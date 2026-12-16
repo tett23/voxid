@@ -1,0 +1,8 @@
+[package]
+name = "voxid"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Virtual audio device for real-time voice conversion with GPUI"
+
+[dependencies]

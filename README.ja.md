@@ -1,0 +1,45 @@
+# voxid
+
+[English](README.md)
+
+この文書は [README.md](README.md) の日本語訳であり、正本は英語版である。
+
+`voxid` は、Rust と GPUI を用いてリアルタイムの声変換を実現する仮想音声デバイスのプロジェクトである。
+現在このリポジトリは初期セットアップ段階にあり、実装予定の機能は [docs/roadmap.md](docs/roadmap.md) で管理している。
+
+## 計画している機能
+
+本プロジェクトは、ステレオ前提の仮想音声デバイスとして複数の入力と複数の出力を扱い、リアルタイムの声変換を提供することを目的とする。
+手動および動的な声変換、複数の声プロファイル管理、ステレオ定位の調整、入力ごとの変換バイパス、デバイスの追加と削除の UI、および 2D と 3D の波形表示を計画している。
+現在の状態は [docs/specifications.md](docs/specifications.md) に記載している。
+
+## 始め方
+
+Cargo を用いて現在の Rust スケルトンを検査し、テストを実行できる。
+
+```sh
+cargo test
+```
+
+## 開発環境のセットアップ
+
+このリポジトリは、`docs/adr/` 配下のコミット済み ADR を保護するために `adr-guard` を使用する。
+クローンごとに次のコマンドを実行し、リポジトリの Git フックを有効にする。
+
+```sh
+git config core.hooksPath .githooks
+```
+
+## ドキュメント
+
+`docs/` ディレクトリには、仕様書、ロードマップ、および Architecture Decision Record（ADR）を配置する。
+新しい機能を実装する前に、`docs/adr/` へ ADR を作成する。
+
+- [docs/specifications.md](docs/specifications.md)：現在の振る舞いとリポジトリ構成。
+- [docs/roadmap.md](docs/roadmap.md)：実装予定の機能と未決事項。
+- [docs/adr/](docs/adr/)：Architecture Decision Record。
+
+## ライセンス
+
+このプロジェクトは MIT ライセンスのもとで公開している。
+詳細は [LICENSE](LICENSE) を参照する。

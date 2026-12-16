@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: classify
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          result=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            check="$RUNNER_TEMP/docs-only.sh"
+            if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
+               git show "$BASE:scripts/ci-docs-only.sh" > "$check"; then
+              result=$(bash "$check" "$GITHUB_EVENT_NAME" "$BASE" "$HEAD_SHA") || result=false
+            fi
+          else
+            result=$(bash scripts/ci-docs-only.sh "$GITHUB_EVENT_NAME" "$BASE" "$HEAD_SHA") || result=false
+          fi
+          [[ "$result" == true ]] || result=false
+          printf 'docs_only=%s\n' "$result" >> "$GITHUB_OUTPUT"
+
+  adr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: tett23/adr-guard@v0.18.0
+        with:
+          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          allow-status: true
+          allow-links: true
+
+  build-and-test:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  ci:
+    needs: [changes, adr, build-and-test]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Verify required jobs
+        shell: bash
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          ADR_RESULT: ${{ needs.adr.result }}
+          BUILD_RESULT: ${{ needs.build-and-test.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" || "$ADR_RESULT" != "success" ]]; then
+            exit 1
+          fi
+          if [[ "$DOCS_ONLY" == "true" ]]; then
+            [[ "$BUILD_RESULT" == "skipped" || "$BUILD_RESULT" == "success" ]] || exit 1
+          else
+            [[ "$BUILD_RESULT" == "success" ]] || exit 1
+          fi
