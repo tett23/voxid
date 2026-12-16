@@ -142,10 +142,9 @@
     }
     .device-row {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 5px 7px;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 8px;
       border-radius: 5px;
       cursor: pointer;
       border: 1px solid transparent;
@@ -159,10 +158,9 @@
     .device-row.disabled { opacity: 0.48; }
     .group-row {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 5px 7px;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 8px;
       border-radius: 5px;
       cursor: pointer;
       background: rgba(255, 255, 255, 0.03);
@@ -170,6 +168,18 @@
       font-size: 12px;
       font-weight: 600;
       margin-top: 4px;
+    }
+    .row-top {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .row-fader {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-left: 30px;
     }
     .group-row:first-child { margin-top: 0; }
     .group-row:hover { border-color: var(--cyan); }
@@ -179,12 +189,13 @@
     }
     .group-row.disabled { opacity: 0.48; }
     .group-child {
-      padding-left: 20px;
+      padding-left: 16px;
       border-left: 1px solid var(--border);
       margin-left: 10px;
     }
     .device-name {
       flex: 1;
+      min-width: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -198,7 +209,7 @@
     }
     .pill.bypass { color: var(--amber); border-color: rgba(251, 191, 36, 0.4); }
     .mini-fader {
-      width: 52px;
+      flex: 1;
       height: 12px;
       margin: 0;
       accent-color: var(--emerald);
@@ -206,9 +217,9 @@
     }
     .mini-db {
       font-family: ui-monospace, monospace;
-      font-size: 9px;
+      font-size: 10px;
       color: var(--muted);
-      min-width: 28px;
+      min-width: 34px;
       text-align: right;
     }
     .toggle-dot {
@@ -776,12 +787,16 @@
         grpRow.dataset.selType = "group";
         grpRow.dataset.selId = grp.id;
         grpRow.innerHTML = `
-          <button data-expand-grp="${grp.id}" style="padding:0 4px; border:none; background:transparent; color:var(--muted);">${grp.expanded ? "▼" : "▶"}</button>
-          <button class="toggle-dot ${grp.enabled ? "on" : ""}" data-toggle-grp="${grp.id}" title="Enable / Disable Group"></button>
-          <span class="device-name">${grp.name} (${members.length})</span>
-          <input type="range" class="mini-fader" min="-60" max="12" value="${grp.gain}" data-gain-grp="${grp.id}" title="Group Volume (dB)" />
-          <span class="mini-db">${grp.gain > 0 ? "+" : ""}${grp.gain}dB</span>
-          <button class="${grp.solo ? "active" : ""}" data-solo-grp="${grp.id}" style="padding:1px 5px; font-size:9px;" title="Solo Group">S</button>
+          <div class="row-top">
+            <button data-expand-grp="${grp.id}" style="padding:0 4px; border:none; background:transparent; color:var(--muted);">${grp.expanded ? "▼" : "▶"}</button>
+            <button class="toggle-dot ${grp.enabled ? "on" : ""}" data-toggle-grp="${grp.id}" title="Enable / Disable Group"></button>
+            <span class="device-name">${grp.name} (${members.length})</span>
+            <button class="${grp.solo ? "active" : ""}" data-solo-grp="${grp.id}" style="padding:1px 5px; font-size:9px;" title="Solo Group">S</button>
+          </div>
+          <div class="row-fader">
+            <input type="range" class="mini-fader" min="-60" max="12" value="${grp.gain}" data-gain-grp="${grp.id}" title="Group Volume (dB)" />
+            <span class="mini-db">${grp.gain > 0 ? "+" : ""}${grp.gain}dB</span>
+          </div>
         `;
         inEl.appendChild(grpRow);
 
@@ -794,13 +809,17 @@
             row.dataset.selType = "input";
             row.dataset.selId = inp.id;
             row.innerHTML = `
-              <button class="toggle-dot ${inp.enabled ? "on" : ""}" data-toggle-in="${inp.id}" title="Mute / Enable"></button>
-              <span class="device-name">${inp.name}</span>
-              <input type="range" class="mini-fader" min="-60" max="12" value="${inp.gain}" data-gain-in="${inp.id}" title="Input Volume (dB)" />
-              <span class="mini-db">${inp.gain > 0 ? "+" : ""}${inp.gain}</span>
-              <button class="${inp.solo ? "active" : ""}" data-solo-in="${inp.id}" style="padding:1px 5px; font-size:9px;" title="Solo">S</button>
-              ${inp.bypass ? `<span class="pill bypass">BYP</span>` : ""}
-              <button class="danger" data-del-in="${inp.id}">-</button>
+              <div class="row-top">
+                <button class="toggle-dot ${inp.enabled ? "on" : ""}" data-toggle-in="${inp.id}" title="Mute / Enable"></button>
+                <span class="device-name">${inp.name}</span>
+                ${inp.bypass ? `<span class="pill bypass">BYP</span>` : ""}
+                <button class="${inp.solo ? "active" : ""}" data-solo-in="${inp.id}" style="padding:1px 5px; font-size:9px;" title="Solo">S</button>
+                <button class="danger" data-del-in="${inp.id}">-</button>
+              </div>
+              <div class="row-fader">
+                <input type="range" class="mini-fader" min="-60" max="12" value="${inp.gain}" data-gain-in="${inp.id}" title="Input Volume (dB)" />
+                <span class="mini-db">${inp.gain > 0 ? "+" : ""}${inp.gain}dB</span>
+              </div>
             `;
             inEl.appendChild(row);
           });
@@ -816,11 +835,15 @@
         row.dataset.selType = "output";
         row.dataset.selId = out.id;
         row.innerHTML = `
-          <button class="toggle-dot ${out.enabled ? "on" : ""}" data-toggle-out="${out.id}" title="Enable / Disable"></button>
-          <span class="device-name">${out.name}</span>
-          <input type="range" class="mini-fader" min="-60" max="12" value="${out.gain}" data-gain-out="${out.id}" title="Output Volume (dB)" />
-          <span class="mini-db">${out.gain > 0 ? "+" : ""}${out.gain}</span>
-          <button class="danger" data-del-out="${out.id}">-</button>
+          <div class="row-top">
+            <button class="toggle-dot ${out.enabled ? "on" : ""}" data-toggle-out="${out.id}" title="Enable / Disable"></button>
+            <span class="device-name">${out.name}</span>
+            <button class="danger" data-del-out="${out.id}">-</button>
+          </div>
+          <div class="row-fader">
+            <input type="range" class="mini-fader" min="-60" max="12" value="${out.gain}" data-gain-out="${out.id}" title="Output Volume (dB)" />
+            <span class="mini-db">${out.gain > 0 ? "+" : ""}${out.gain}dB</span>
+          </div>
         `;
         outEl.appendChild(row);
       });
