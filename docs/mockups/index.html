@@ -157,6 +157,32 @@
       border-color: rgba(56, 189, 248, 0.45);
     }
     .device-row.disabled { opacity: 0.48; }
+    .group-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(44, 53, 69, 0.7);
+      font-size: 12px;
+      font-weight: 600;
+      margin-top: 4px;
+    }
+    .group-row:first-child { margin-top: 0; }
+    .group-row:hover { border-color: var(--cyan); }
+    .group-row.selected {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.55);
+    }
+    .group-row.disabled { opacity: 0.48; }
+    .group-child {
+      padding-left: 20px;
+      border-left: 1px solid var(--border);
+      margin-left: 10px;
+    }
     .device-name {
       flex: 1;
       white-space: nowrap;
@@ -455,7 +481,10 @@
         <div class="device-group">
           <div class="section-head">
             <span id="inputs-count">Inputs (12)</span>
-            <button class="primary" id="add-input-btn">+ Add</button>
+            <div class="tabs">
+              <button id="add-group-btn">+ Group</button>
+              <button class="primary" id="add-input-btn">+ Add</button>
+            </div>
           </div>
           <div class="device-scroll" id="input-list"></div>
         </div>
@@ -642,17 +671,23 @@
       peakHold: {},
       clipped: {},
       selectedDevice: { type: "input", id: 1 },
+      groups: [
+        { id: "Mic", name: "Mic Group", expanded: true, enabled: true, solo: false, gain: 0 },
+        { id: "Comms", name: "Comms & Guests", expanded: true, enabled: true, solo: false, gain: 0 },
+        { id: "Game", name: "Game & BGM", expanded: true, enabled: true, solo: false, gain: -2 },
+        { id: "Foley", name: "Foley & DAW", expanded: false, enabled: true, solo: false, gain: 0 }
+      ],
       inputs: [
         { id: 1, name: "Mic 1 (Main USB)", enabled: true, solo: false, phase: false, delayMs: 0, group: "Mic", duckBy: "", duckDb: 0, bypass: false, pan: -10, gain: 0, sends: [{ busId: 101, db: 0, pre: false }, { busId: 103, db: 0, pre: false }] },
         { id: 2, name: "Mic 2 (Headset)", enabled: true, solo: false, phase: false, delayMs: 0, group: "Mic", duckBy: "", duckDb: 0, bypass: false, pan: 15, gain: -2, sends: [{ busId: 102, db: 0, pre: false }, { busId: 103, db: -2, pre: false }] },
         { id: 3, name: "App: Discord", enabled: true, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "Mic 1", duckDb: -6, bypass: true, pan: 0, gain: -4, sends: [{ busId: 103, db: -3, pre: false }, { busId: 104, db: 0, pre: true }] },
-        { id: 4, name: "App: Browser", enabled: true, solo: false, phase: false, delayMs: 0, group: "BGM", duckBy: "Mic 1", duckDb: -9, bypass: true, pan: 0, gain: -8, sends: [{ busId: 103, db: -4, pre: false }, { busId: 104, db: 0, pre: false }] },
-        { id: 5, name: "App: DAW Bus A", enabled: false, solo: false, phase: false, delayMs: 0, group: "DAW", duckBy: "", duckDb: 0, bypass: false, pan: -30, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
-        { id: 6, name: "App: DAW Bus B", enabled: false, solo: false, phase: false, delayMs: 0, group: "DAW", duckBy: "", duckDb: 0, bypass: false, pan: 30, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 4, name: "App: Browser", enabled: true, solo: false, phase: false, delayMs: 0, group: "Game", duckBy: "Mic 1", duckDb: -9, bypass: true, pan: 0, gain: -8, sends: [{ busId: 103, db: -4, pre: false }, { busId: 104, db: 0, pre: false }] },
+        { id: 5, name: "App: DAW Bus A", enabled: false, solo: false, phase: false, delayMs: 0, group: "Foley", duckBy: "", duckDb: 0, bypass: false, pan: -30, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 6, name: "App: DAW Bus B", enabled: false, solo: false, phase: false, delayMs: 0, group: "Foley", duckBy: "", duckDb: 0, bypass: false, pan: 30, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
         { id: 7, name: "Line-In L/R", enabled: true, solo: false, phase: false, delayMs: 12, group: "Foley", duckBy: "", duckDb: 0, bypass: true, pan: 0, gain: -6, sends: [{ busId: 103, db: 0, pre: false }, { busId: 108, db: 0, pre: false }] },
         { id: 8, name: "Game Capture Ch1", enabled: false, solo: false, phase: false, delayMs: 25, group: "Game", duckBy: "Mic 1", duckDb: -6, bypass: true, pan: 0, gain: -3, sends: [{ busId: 108, db: 0, pre: false }] },
         { id: 9, name: "Game Capture Ch2", enabled: false, solo: false, phase: false, delayMs: 25, group: "Game", duckBy: "Mic 1", duckDb: -6, bypass: true, pan: 0, gain: -3, sends: [{ busId: 108, db: 0, pre: false }] },
-        { id: 10, name: "Sampler Deck", enabled: true, solo: false, phase: false, delayMs: 0, group: "SFX", duckBy: "", duckDb: 0, bypass: false, pan: 0, gain: -5, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 10, name: "Sampler Deck", enabled: true, solo: false, phase: false, delayMs: 0, group: "Foley", duckBy: "", duckDb: 0, bypass: false, pan: 0, gain: -5, sends: [{ busId: 103, db: 0, pre: false }] },
         { id: 11, name: "Guest Mic 1", enabled: false, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "", duckDb: 0, bypass: false, pan: -45, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
         { id: 12, name: "Guest Mic 2", enabled: false, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "", duckDb: 0, bypass: false, pan: 45, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] }
       ],
@@ -703,8 +738,13 @@
       return true;
     };
 
+    const isInputEffectivelyEnabled = (inp) => {
+      const grp = state.groups.find((g) => g.id === inp.group);
+      return inp.enabled && (!grp || grp.enabled);
+    };
+
     function renderDevices() {
-      const enabledIn = state.inputs.filter((x) => x.enabled).length;
+      const enabledIn = state.inputs.filter(isInputEffectivelyEnabled).length;
       const enabledOut = state.outputs.filter((x) => x.enabled).length;
       document.getElementById("inputs-count").textContent = `Inputs (${enabledIn}/${state.inputs.length})`;
       document.getElementById("outputs-count").textContent = `Outputs (${enabledOut}/${state.outputs.length})`;
@@ -712,21 +752,42 @@
 
       const inEl = document.getElementById("input-list");
       inEl.innerHTML = "";
-      state.inputs.filter(matchesFilter).forEach((inp) => {
-        const isSel = state.selectedDevice.type === "input" && state.selectedDevice.id === inp.id;
-        const row = document.createElement("div");
-        row.className = `device-row ${isSel ? "selected" : ""} ${inp.enabled ? "" : "disabled"}`;
-        row.dataset.selType = "input";
-        row.dataset.selId = inp.id;
-        row.innerHTML = `
-          <button class="toggle-dot ${inp.enabled ? "on" : ""}" data-toggle-in="${inp.id}" title="Mute / Enable"></button>
-          <span class="device-name">${inp.name}</span>
-          <button class="${inp.solo ? "active" : ""}" data-solo-in="${inp.id}" style="padding:1px 5px; font-size:9px;" title="Solo">S</button>
-          <span class="pill" title="DCA Group">${inp.group}</span>
-          ${inp.bypass ? `<span class="pill bypass">BYP</span>` : ""}
-          <button class="danger" data-del-in="${inp.id}">-</button>
+      state.groups.forEach((grp) => {
+        const members = state.inputs.filter((i) => i.group === grp.id).filter(matchesFilter);
+        if ((state.search || state.activeOnly) && members.length === 0) return;
+
+        const isGrpSel = state.selectedDevice.type === "group" && state.selectedDevice.id === grp.id;
+        const grpRow = document.createElement("div");
+        grpRow.className = `group-row ${isGrpSel ? "selected" : ""} ${grp.enabled ? "" : "disabled"}`;
+        grpRow.dataset.selType = "group";
+        grpRow.dataset.selId = grp.id;
+        grpRow.innerHTML = `
+          <button data-expand-grp="${grp.id}" style="padding:0 4px; border:none; background:transparent; color:var(--muted);">${grp.expanded ? "▼" : "▶"}</button>
+          <button class="toggle-dot ${grp.enabled ? "on" : ""}" data-toggle-grp="${grp.id}" title="Enable / Disable Group"></button>
+          <span class="device-name">${grp.name} (${members.length})</span>
+          <button class="${grp.solo ? "active" : ""}" data-solo-grp="${grp.id}" style="padding:1px 5px; font-size:9px;" title="Solo Group">S</button>
+          <span class="pill">${grp.gain > 0 ? "+" : ""}${grp.gain}dB</span>
         `;
-        inEl.appendChild(row);
+        inEl.appendChild(grpRow);
+
+        if (grp.expanded || state.search) {
+          members.forEach((inp) => {
+            const isSel = state.selectedDevice.type === "input" && state.selectedDevice.id === inp.id;
+            const effOn = isInputEffectivelyEnabled(inp);
+            const row = document.createElement("div");
+            row.className = `device-row group-child ${isSel ? "selected" : ""} ${effOn ? "" : "disabled"}`;
+            row.dataset.selType = "input";
+            row.dataset.selId = inp.id;
+            row.innerHTML = `
+              <button class="toggle-dot ${inp.enabled ? "on" : ""}" data-toggle-in="${inp.id}" title="Mute / Enable"></button>
+              <span class="device-name">${inp.name}</span>
+              <button class="${inp.solo ? "active" : ""}" data-solo-in="${inp.id}" style="padding:1px 5px; font-size:9px;" title="Solo">S</button>
+              ${inp.bypass ? `<span class="pill bypass">BYP</span>` : ""}
+              <button class="danger" data-del-in="${inp.id}">-</button>
+            `;
+            inEl.appendChild(row);
+          });
+        }
       });
 
       const outEl = document.getElementById("output-list");
@@ -834,13 +895,16 @@
     }
 
     function getVisibleTracks() {
-      const inTracks = state.inputs.map((i) => ({ kind: "input", dev: i }));
+      const inTracks = state.inputs.map((i) => ({ kind: "input", dev: { ...i, enabled: isInputEffectivelyEnabled(i) } }));
       const outTracks = state.outputs.map((o) => ({ kind: "output", dev: o }));
       const combined = [...inTracks, ...outTracks];
       if (state.waveScope === "enabled") {
         return combined.filter((t) => t.dev.enabled);
       }
       if (state.waveScope === "selected") {
+        if (state.selectedDevice.type === "group") {
+          return inTracks.filter((t) => t.dev.group === state.selectedDevice.id);
+        }
         return combined.filter((t) => t.kind === state.selectedDevice.type && t.dev.id === state.selectedDevice.id);
       }
       return combined;
@@ -881,9 +945,28 @@
 
     function renderInspector() {
       const el = document.getElementById("device-inspector");
-      if (state.selectedDevice.type === "input") {
+      if (state.selectedDevice.type === "group") {
+        const grp = state.groups.find((g) => g.id === state.selectedDevice.id);
+        if (!grp) { el.innerHTML = `<span style="color:var(--muted);">Select a device or group</span>`; return; }
+        const members = state.inputs.filter((i) => i.group === grp.id);
+        el.innerHTML = `
+          <div class="row">
+            <strong style="font-size:12px;">Group: ${grp.name}</strong>
+            <div class="tabs">
+              <button class="${grp.solo ? "active" : ""}" data-solo-grp="${grp.id}" style="padding:2px 6px;">S</button>
+              <button class="${grp.enabled ? "active" : ""}" data-toggle-grp="${grp.id}">${grp.enabled ? "Enabled" : "Muted"}</button>
+            </div>
+          </div>
+          <div class="slider-row">
+            <label><span>Group Master / DCA Gain</span><span>${grp.gain > 0 ? "+" : ""}${grp.gain} dB</span></label>
+            <input type="range" min="-60" max="12" value="${grp.gain}" data-gain-grp="${grp.id}" />
+          </div>
+          <div style="font-size:11px; color:var(--muted);">Members (${members.length}): ${members.map((m) => m.name).join(", ") || "None"}</div>
+        `;
+      } else if (state.selectedDevice.type === "input") {
         const inp = state.inputs.find((x) => x.id === state.selectedDevice.id);
         if (!inp) { el.innerHTML = `<span style="color:var(--muted);">Select a device</span>`; return; }
+        const grpOpts = state.groups.map((g) => `<option value="${g.id}" ${g.id === inp.group ? "selected" : ""}>${g.name}</option>`).join("");
         const sendRows = state.outputs.slice(0, 4).map((o) => {
           const send = inp.sends.find((s) => s.busId === o.id);
           const active = Boolean(send);
@@ -916,7 +999,7 @@
             </div>
           </div>
           <div class="row" style="font-size:10px;">
-            <span>DCA: <strong>${inp.group}</strong></span>
+            <span>Group: <select data-grp-select-in="${inp.id}" style="background:#0b0e14; color:var(--text); border:1px solid var(--border); border-radius:4px; font-size:10px; padding:1px 4px;">${grpOpts}</select></span>
             <span>Duck: <button data-duck-in="${inp.id}" style="font-size:9px; padding:1px 5px;">${inp.duckBy ? `${inp.duckBy} (${inp.duckDb}dB)` : "None"}</button></span>
           </div>
           <div class="slider-row">
@@ -1063,9 +1146,17 @@
       renderDevices();
     });
 
+    document.getElementById("add-group-btn").onclick = () => {
+      const idx = state.groups.length + 1;
+      const id = `Group${idx}`;
+      state.groups.push({ id, name: `Source Group ${idx}`, expanded: true, enabled: true, solo: false, gain: 0 });
+      state.selectedDevice = { type: "group", id };
+      renderDevices();
+    };
     document.getElementById("add-input-btn").onclick = () => {
       const id = state.nextId++;
-      state.inputs.push({ id, name: `Input ${state.inputs.length + 1}`, enabled: true, solo: false, phase: false, delayMs: 0, group: "Misc", duckBy: "", duckDb: 0, bypass: false, pan: 0, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] });
+      const targetGrp = state.selectedDevice.type === "group" ? state.selectedDevice.id : state.groups[0].id;
+      state.inputs.push({ id, name: `Input ${state.inputs.length + 1}`, enabled: true, solo: false, phase: false, delayMs: 0, group: targetGrp, duckBy: "", duckDb: 0, bypass: false, pan: 0, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] });
       state.selectedDevice = { type: "input", id };
       renderDevices();
     };
@@ -1184,7 +1275,22 @@
     document.addEventListener("click", (e) => {
       const t = e.target;
       const p = getActiveProfile();
-      if (t.dataset.toggleIn) {
+      if (t.dataset.expandGrp) {
+        e.stopPropagation();
+        const grp = state.groups.find((g) => g.id === t.dataset.expandGrp);
+        if (grp) grp.expanded = !grp.expanded;
+        renderDevices();
+      } else if (t.dataset.toggleGrp) {
+        e.stopPropagation();
+        const grp = state.groups.find((g) => g.id === t.dataset.toggleGrp);
+        if (grp) grp.enabled = !grp.enabled;
+        renderDevices();
+      } else if (t.dataset.soloGrp) {
+        e.stopPropagation();
+        const grp = state.groups.find((g) => g.id === t.dataset.soloGrp);
+        if (grp) grp.solo = !grp.solo;
+        renderDevices();
+      } else if (t.dataset.toggleIn) {
         e.stopPropagation();
         const inp = state.inputs.find((x) => x.id === Number(t.dataset.toggleIn));
         if (inp) inp.enabled = !inp.enabled;
@@ -1208,7 +1314,9 @@
         renderDevices();
       } else if (t.closest("[data-sel-id]")) {
         const row = t.closest("[data-sel-id]");
-        state.selectedDevice = { type: row.dataset.selType, id: Number(row.dataset.selId) };
+        const selType = row.dataset.selType;
+        const selId = selType === "group" ? row.dataset.selId : Number(row.dataset.selId);
+        state.selectedDevice = { type: selType, id: selId };
         renderDevices();
       } else if (t.dataset.soloIn) {
         e.stopPropagation();
@@ -1279,6 +1387,12 @@
       } else if (t.dataset.gainIn) {
         const inp = state.inputs.find((x) => x.id === Number(t.dataset.gainIn));
         if (inp) { inp.gain = Number(t.value); renderInspector(); }
+      } else if (t.dataset.gainGrp) {
+        const grp = state.groups.find((g) => g.id === t.dataset.gainGrp);
+        if (grp) { grp.gain = Number(t.value); renderDevices(); }
+      } else if (t.dataset.grpSelectIn) {
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.grpSelectIn));
+        if (inp) { inp.group = t.value; renderDevices(); }
       } else if (t.dataset.delayIn) {
         const inp = state.inputs.find((x) => x.id === Number(t.dataset.delayIn));
         if (inp) { inp.delayMs = Number(t.value); renderInspector(); }
@@ -1474,7 +1588,9 @@
         const kind = canvas.dataset.trackKind;
         const id = Number(canvas.dataset.trackId);
         const idx = Number(canvas.dataset.trackIdx);
-        const dev = (kind === "input" ? state.inputs : state.outputs).find((d) => d.id === id);
+        const dev = kind === "input"
+          ? (() => { const d = state.inputs.find((x) => x.id === id); return d ? { ...d, enabled: isInputEffectivelyEnabled(d) } : null; })()
+          : state.outputs.find((d) => d.id === id);
         if (!dev) return;
         drawSingleTrack(canvas, kind, dev, idx, pitch);
         const hist = state.waveHistory[`${kind}-${id}`];
