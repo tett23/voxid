@@ -517,7 +517,14 @@
         <div class="device-group">
           <div class="section-head">
             <span id="outputs-count">Outputs (10)</span>
-            <button class="primary" id="add-output-btn">+ Add</button>
+            <div class="tabs">
+              <select id="monitor-hw-select" title="Physical Monitor Device" style="background:var(--card); color:var(--cyan); border:1px solid var(--border); border-radius:5px; padding:2px 4px; font-size:9px; max-width:118px;">
+                <option value="headphones">Mon: Headphones</option>
+                <option value="speakers">Mon: Studio Mon</option>
+                <option value="none">Mon: Off</option>
+              </select>
+              <button class="primary" id="add-output-btn">+ Add</button>
+            </div>
           </div>
           <div class="device-scroll" id="output-list"></div>
         </div>
@@ -674,6 +681,7 @@
     const state = {
       masterBypass: false,
       snapshot: "live_stream",
+      monitorDevice: "headphones",
       recording: false,
       recSeconds: 0,
       collapsed3d: false,
@@ -717,16 +725,16 @@
         { id: 12, name: "Guest Mic 2", enabled: false, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "", duckDb: 0, bypass: false, pan: 45, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] }
       ],
       outputs: [
-        { id: 101, name: "voxid Virtual Mic 1", enabled: true, gain: 0 },
-        { id: 102, name: "voxid Virtual Mic 2", enabled: true, gain: 0 },
-        { id: 103, name: "voxid OBS Stream Mix", enabled: true, gain: 0 },
-        { id: 104, name: "voxid Monitor Out", enabled: true, gain: -3 },
-        { id: 105, name: "voxid Record Stem A", enabled: false, gain: 0 },
-        { id: 106, name: "voxid Record Stem B", enabled: false, gain: 0 },
-        { id: 107, name: "voxid Discord Out", enabled: true, gain: 0 },
-        { id: 108, name: "voxid OBS Game Bus", enabled: true, gain: 0 },
-        { id: 109, name: "voxid OBS BGM Bus", enabled: false, gain: -6 },
-        { id: 110, name: "voxid Loopback Aux", enabled: false, gain: 0 }
+        { id: 101, name: "voxid Virtual Mic 1", enabled: true, monitor: false, gain: 0 },
+        { id: 102, name: "voxid Virtual Mic 2", enabled: true, monitor: false, gain: 0 },
+        { id: 103, name: "voxid OBS Stream Mix", enabled: true, monitor: true, gain: 0 },
+        { id: 104, name: "voxid Monitor Out", enabled: true, monitor: true, gain: -3 },
+        { id: 105, name: "voxid Record Stem A", enabled: false, monitor: false, gain: 0 },
+        { id: 106, name: "voxid Record Stem B", enabled: false, monitor: false, gain: 0 },
+        { id: 107, name: "voxid Discord Out", enabled: true, monitor: false, gain: 0 },
+        { id: 108, name: "voxid OBS Game Bus", enabled: true, monitor: true, gain: 0 },
+        { id: 109, name: "voxid OBS BGM Bus", enabled: false, monitor: false, gain: -6 },
+        { id: 110, name: "voxid Loopback Aux", enabled: false, monitor: false, gain: 0 }
       ],
       profiles: [
         {
@@ -838,6 +846,7 @@
           <div class="row-top">
             <button class="toggle-dot ${out.enabled ? "on" : ""}" data-toggle-out="${out.id}" title="Enable / Disable"></button>
             <span class="device-name">${out.name}</span>
+            <button class="${out.monitor ? "active" : ""}" data-mon-out="${out.id}" style="padding:1px 5px; font-size:9px;" title="Monitor this output">MON</button>
             <button class="danger" data-del-out="${out.id}">-</button>
           </div>
           <div class="row-fader">
@@ -1055,13 +1064,16 @@
         el.innerHTML = `
           <div class="row">
             <strong style="font-size:12px;">Output: ${out.name}</strong>
-            <button class="${out.enabled ? "active" : ""}" data-toggle-out="${out.id}">${out.enabled ? "Enabled" : "Muted"}</button>
+            <div class="tabs">
+              <button class="${out.monitor ? "active" : ""}" data-mon-out="${out.id}">${out.monitor ? "MON: ON" : "MON: OFF"}</button>
+              <button class="${out.enabled ? "active" : ""}" data-toggle-out="${out.id}">${out.enabled ? "Enabled" : "Muted"}</button>
+            </div>
           </div>
           <div class="slider-row">
             <label><span>Bus Master Gain</span><span>${out.gain > 0 ? "+" : ""}${out.gain} dB</span></label>
             <input type="range" min="-60" max="12" value="${out.gain}" data-gain-out="${out.id}" />
           </div>
-          <div style="font-size:11px; color:var(--muted);">Virtual stereo endpoint for OBS / apps.</div>
+          <div style="font-size:11px; color:var(--muted);">Monitor Target: ${state.monitorDevice}</div>
         `;
       }
     }
@@ -1115,6 +1127,7 @@
       const lines = [
         `# voxid configuration (Git-tracked plaintext)`,
         `snapshot = "${state.snapshot}"`,
+        `monitor_device = "${state.monitorDevice}"`,
         `mode = "${state.mode}"`,
         `master_bypass = ${state.masterBypass}`,
         ``,
@@ -1139,6 +1152,7 @@
           `id = ${o.id}`,
           `name = "${o.name}"`,
           `enabled = ${o.enabled}`,
+          `monitor = ${o.monitor}`,
           `gain_db = ${o.gain}`,
           ``
         ]),
@@ -1202,9 +1216,13 @@
       state.selectedDevice = { type: "input", id };
       renderDevices();
     };
+    document.getElementById("monitor-hw-select").addEventListener("change", (e) => {
+      state.monitorDevice = e.target.value;
+      renderInspector();
+    });
     document.getElementById("add-output-btn").onclick = () => {
       const id = state.nextId++;
-      state.outputs.push({ id, name: `voxid Virtual Out ${state.outputs.length + 1}`, enabled: true, gain: 0 });
+      state.outputs.push({ id, name: `voxid Virtual Out ${state.outputs.length + 1}`, enabled: true, monitor: false, gain: 0 });
       state.selectedDevice = { type: "output", id };
       renderDevices();
     };
@@ -1341,6 +1359,11 @@
         e.stopPropagation();
         const out = state.outputs.find((x) => x.id === Number(t.dataset.toggleOut));
         if (out) out.enabled = !out.enabled;
+        renderDevices();
+      } else if (t.dataset.monOut) {
+        e.stopPropagation();
+        const out = state.outputs.find((x) => x.id === Number(t.dataset.monOut));
+        if (out) out.monitor = !out.monitor;
         renderDevices();
       } else if (t.dataset.delIn) {
         e.stopPropagation();
