@@ -255,17 +255,21 @@
     .viz-3d-panel.detached .section-head { cursor: move; }
     .stacked-2d {
       flex: 1;
-      display: grid;
-      grid-template-rows: 1fr 1fr;
-      gap: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow-y: auto;
+      padding-right: 4px;
       min-height: 0;
     }
     .wave-track {
       display: flex;
-      gap: 10px;
-      min-height: 0;
+      gap: 8px;
+      height: 64px;
+      flex-shrink: 0;
       align-items: stretch;
     }
+    .wave-track.muted { opacity: 0.45; }
     .wave-canvas-wrap {
       flex: 1;
       position: relative;
@@ -273,14 +277,17 @@
     }
     .track-label {
       position: absolute;
-      top: 6px;
-      left: 8px;
+      top: 4px;
+      left: 6px;
       font-size: 10px;
-      padding: 2px 6px;
+      padding: 1px 6px;
       border-radius: 4px;
-      background: rgba(15, 18, 24, 0.8);
+      background: rgba(15, 18, 24, 0.85);
       border: 1px solid var(--border);
       pointer-events: none;
+      display: flex;
+      gap: 6px;
+      align-items: center;
     }
     canvas {
       width: 100%;
@@ -415,38 +422,14 @@
     <section class="center">
       <div class="viz-panel viz-2d-panel">
         <div class="section-head">
-          <span>2D Waveforms (Stacked Vertical Comparison)</span>
-          <span style="font-size:10px; color:var(--muted);">Top: Original / Input | Bottom: Converted / Output</span>
-        </div>
-        <div class="stacked-2d">
-          <div class="wave-track">
-            <div class="wave-canvas-wrap">
-              <span class="track-label" style="color:var(--cyan);">Original / Input</span>
-              <canvas id="wave2d-in"></canvas>
-            </div>
-            <div class="meters">
-              <div style="text-align:center;">IN L/R</div>
-              <div class="meter-pair">
-                <div class="meter-bar" id="in-l" style="height:50%"></div>
-                <div class="meter-bar" id="in-r" style="height:45%"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="wave-track">
-            <div class="wave-canvas-wrap">
-              <span class="track-label" style="color:var(--emerald);">Converted / Output</span>
-              <canvas id="wave2d-out"></canvas>
-            </div>
-            <div class="meters">
-              <div style="text-align:center;">OUT L/R</div>
-              <div class="meter-pair">
-                <div class="meter-bar" id="out-l" style="height:65%"></div>
-                <div class="meter-bar" id="out-r" style="height:60%"></div>
-              </div>
-            </div>
+          <span>2D Waveforms (All I/O Stacked Tracks)</span>
+          <div class="tabs">
+            <button class="wave-scope-btn active" data-scope="enabled">Enabled I/O</button>
+            <button class="wave-scope-btn" data-scope="all">All I/O</button>
+            <button class="wave-scope-btn" data-scope="selected">Selected Only</button>
           </div>
         </div>
+        <div class="stacked-2d" id="wave-track-list"></div>
       </div>
 
       <div class="viz-panel viz-3d-panel" id="panel-3d">
@@ -541,6 +524,7 @@
       mode: "manual",
       search: "",
       activeOnly: false,
+      waveScope: "enabled",
       selectedDevice: { type: "input", id: 1 },
       inputs: [
         { id: 1, name: "Mic 1 (Main USB)", enabled: true, bypass: false, pan: -10, gain: 0, routes: [101, 103] },
@@ -644,6 +628,48 @@
       });
 
       renderInspector();
+      renderWaveTracks();
+    }
+
+    function getVisibleTracks() {
+      const inTracks = state.inputs.map((i) => ({ kind: "input", dev: i }));
+      const outTracks = state.outputs.map((o) => ({ kind: "output", dev: o }));
+      const combined = [...inTracks, ...outTracks];
+      if (state.waveScope === "enabled") {
+        return combined.filter((t) => t.dev.enabled);
+      }
+      if (state.waveScope === "selected") {
+        return combined.filter((t) => t.kind === state.selectedDevice.type && t.dev.id === state.selectedDevice.id);
+      }
+      return combined;
+    }
+
+    function renderWaveTracks() {
+      const el = document.getElementById("wave-track-list");
+      el.innerHTML = "";
+      getVisibleTracks().forEach((t, idx) => {
+        const isIn = t.kind === "input";
+        const tag = isIn ? (t.dev.bypass ? "IN (Bypass)" : "IN (Orig + Conv)") : "OUT";
+        const color = isIn ? "var(--cyan)" : "var(--emerald)";
+        const row = document.createElement("div");
+        row.className = `wave-track ${t.dev.enabled ? "" : "muted"}`;
+        row.innerHTML = `
+          <div class="wave-canvas-wrap">
+            <span class="track-label" style="color:${color};">
+              <strong>${tag}</strong>
+              <span style="color:var(--text);">${t.dev.name}</span>
+            </span>
+            <canvas class="multi-wave-canvas" data-track-kind="${t.kind}" data-track-id="${t.dev.id}" data-track-idx="${idx}"></canvas>
+          </div>
+          <div class="meters">
+            <div class="meter-pair">
+              <div class="meter-bar" id="m-l-${t.kind}-${t.dev.id}" style="height:40%"></div>
+              <div class="meter-bar" id="m-r-${t.kind}-${t.dev.id}" style="height:36%"></div>
+            </div>
+          </div>
+        `;
+        el.appendChild(row);
+      });
     }
 
     function renderInspector() {
@@ -1012,37 +1038,80 @@
       document.getElementById("dynamic-status").textContent = "Sample captured: F0 median 218 Hz, Formant ratio 1.14 applied.";
     };
 
-    function drawWave(canvasId, color, freqScale) {
-      const c = document.getElementById(canvasId);
-      c.width = c.clientWidth;
-      c.height = c.clientHeight;
-      const ctx = c.getContext("2d");
-      const w = c.width, h = c.height;
+    document.querySelectorAll(".wave-scope-btn").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".wave-scope-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.waveScope = btn.dataset.scope;
+        renderWaveTracks();
+      };
+    });
+
+    function drawSingleTrack(canvas, kind, dev, idx, pitch) {
+      if (canvas.width !== canvas.clientWidth) canvas.width = canvas.clientWidth;
+      if (canvas.height !== canvas.clientHeight) canvas.height = canvas.clientHeight;
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width, h = canvas.height;
       ctx.clearRect(0, 0, w, h);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      for (let x = 0; x < w; x += 2) {
-        const y = h / 2 + Math.sin(x * 0.03 * freqScale + state.phase) * (h * 0.3) * Math.sin(x * 0.008);
-        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      if (!dev.enabled) return;
+
+      const phaseOffset = idx * 0.7;
+      if (kind === "input") {
+        // Original waveform (cyan)
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (let x = 0; x < w; x += 3) {
+          const y = (dev.bypass ? h * 0.5 : h * 0.34) + Math.sin(x * 0.035 + state.phase + phaseOffset) * (h * 0.2) * Math.sin(x * 0.01);
+          x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Converted waveform (emerald) when not bypassed
+        if (!dev.bypass) {
+          const freqScale = state.masterBypass ? 1 : Math.pow(2, pitch / 12);
+          ctx.strokeStyle = "#34d399";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          for (let x = 0; x < w; x += 3) {
+            const y = h * 0.68 + Math.sin(x * 0.035 * freqScale + state.phase * 1.2 + phaseOffset) * (h * 0.2) * Math.sin(x * 0.01);
+            x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      } else {
+        // Output bus waveform (emerald)
+        ctx.strokeStyle = "#34d399";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let x = 0; x < w; x += 3) {
+          const y = h * 0.5 + Math.sin(x * 0.04 + state.phase * 1.1 + phaseOffset) * (h * 0.32) * Math.sin(x * 0.009);
+          x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
     }
 
     function draw() {
       state.phase += 0.08;
       const pitchStage = getActiveProfile().pipeline.find((s) => s.kind === "pitch" && s.enabled);
       const pitch = pitchStage ? pitchStage.value : 0;
-      const freqScale = state.masterBypass ? 1 : Math.pow(2, pitch / 12);
 
-      drawWave("wave2d-in", "#38bdf8", 1);
-      drawWave("wave2d-out", "#34d399", freqScale);
-
-      const lvl = 45 + Math.sin(state.phase * 1.7) * 25;
-      document.getElementById("in-l").style.height = `${lvl}%`;
-      document.getElementById("in-r").style.height = `${Math.max(15, lvl - 6)}%`;
-      document.getElementById("out-l").style.height = `${Math.min(95, lvl + 12)}%`;
-      document.getElementById("out-r").style.height = `${Math.min(95, lvl + 8)}%`;
+      document.querySelectorAll(".multi-wave-canvas").forEach((canvas) => {
+        const kind = canvas.dataset.trackKind;
+        const id = Number(canvas.dataset.trackId);
+        const idx = Number(canvas.dataset.trackIdx);
+        const dev = (kind === "input" ? state.inputs : state.outputs).find((d) => d.id === id);
+        if (!dev) return;
+        drawSingleTrack(canvas, kind, dev, idx, pitch);
+        const ml = document.getElementById(`m-l-${kind}-${id}`);
+        const mr = document.getElementById(`m-r-${kind}-${id}`);
+        if (ml && mr) {
+          const lvl = dev.enabled ? Math.max(10, 48 + Math.sin(state.phase * 1.6 + idx) * 30) : 4;
+          ml.style.height = `${lvl}%`;
+          mr.style.height = `${Math.max(4, lvl - 5)}%`;
+        }
+      });
 
       if (!state.collapsed3d) {
         const c3 = document.getElementById("wave3d");
