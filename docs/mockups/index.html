@@ -321,7 +321,7 @@
       display: block;
     }
     .meters {
-      width: 96px;
+      width: 112px;
       display: flex;
       gap: 6px;
       font-size: 10px;
@@ -426,6 +426,12 @@
       <span class="badge" id="io-summary-badge" style="color:var(--emerald); border-color:rgba(52,211,153,0.35);">12 In / 10 Out</span>
     </div>
     <div class="header-controls">
+      <select id="snapshot-select" style="background:var(--card); color:var(--emerald); border:1px solid rgba(52,211,153,0.4); border-radius:6px; padding:4px 6px; font-size:11px;">
+        <option value="live_stream">Snapshot: Live Stream</option>
+        <option value="foley_rec">Snapshot: Foley Rec</option>
+        <option value="just_chat">Snapshot: Just Chatting</option>
+        <option value="brb_mute">Snapshot: BRB Mute</option>
+      </select>
       <select id="rec-target" style="background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 6px; font-size:11px;">
         <option value="converted">Rec: Converted</option>
         <option value="raw">Rec: Raw Input (Foley)</option>
@@ -613,6 +619,7 @@
   <script>
     const state = {
       masterBypass: false,
+      snapshot: "live_stream",
       recording: false,
       recSeconds: 0,
       collapsed3d: false,
@@ -636,18 +643,18 @@
       clipped: {},
       selectedDevice: { type: "input", id: 1 },
       inputs: [
-        { id: 1, name: "Mic 1 (Main USB)", enabled: true, bypass: false, pan: -10, gain: 0, routes: [101, 103] },
-        { id: 2, name: "Mic 2 (Headset)", enabled: true, bypass: false, pan: 15, gain: -2, routes: [102, 103] },
-        { id: 3, name: "App: Discord", enabled: true, bypass: true, pan: 0, gain: -4, routes: [103, 104] },
-        { id: 4, name: "App: Browser", enabled: true, bypass: true, pan: 0, gain: -8, routes: [103, 104] },
-        { id: 5, name: "App: DAW Bus A", enabled: false, bypass: false, pan: -30, gain: 0, routes: [103] },
-        { id: 6, name: "App: DAW Bus B", enabled: false, bypass: false, pan: 30, gain: 0, routes: [103] },
-        { id: 7, name: "Line-In L/R", enabled: true, bypass: true, pan: 0, gain: -6, routes: [103, 108] },
-        { id: 8, name: "Game Capture Ch1", enabled: false, bypass: true, pan: 0, gain: -3, routes: [108] },
-        { id: 9, name: "Game Capture Ch2", enabled: false, bypass: true, pan: 0, gain: -3, routes: [108] },
-        { id: 10, name: "Sampler Deck", enabled: true, bypass: false, pan: 0, gain: -5, routes: [103] },
-        { id: 11, name: "Guest Mic 1", enabled: false, bypass: false, pan: -45, gain: 0, routes: [103] },
-        { id: 12, name: "Guest Mic 2", enabled: false, bypass: false, pan: 45, gain: 0, routes: [103] }
+        { id: 1, name: "Mic 1 (Main USB)", enabled: true, solo: false, phase: false, delayMs: 0, group: "Mic", duckBy: "", duckDb: 0, bypass: false, pan: -10, gain: 0, sends: [{ busId: 101, db: 0, pre: false }, { busId: 103, db: 0, pre: false }] },
+        { id: 2, name: "Mic 2 (Headset)", enabled: true, solo: false, phase: false, delayMs: 0, group: "Mic", duckBy: "", duckDb: 0, bypass: false, pan: 15, gain: -2, sends: [{ busId: 102, db: 0, pre: false }, { busId: 103, db: -2, pre: false }] },
+        { id: 3, name: "App: Discord", enabled: true, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "Mic 1", duckDb: -6, bypass: true, pan: 0, gain: -4, sends: [{ busId: 103, db: -3, pre: false }, { busId: 104, db: 0, pre: true }] },
+        { id: 4, name: "App: Browser", enabled: true, solo: false, phase: false, delayMs: 0, group: "BGM", duckBy: "Mic 1", duckDb: -9, bypass: true, pan: 0, gain: -8, sends: [{ busId: 103, db: -4, pre: false }, { busId: 104, db: 0, pre: false }] },
+        { id: 5, name: "App: DAW Bus A", enabled: false, solo: false, phase: false, delayMs: 0, group: "DAW", duckBy: "", duckDb: 0, bypass: false, pan: -30, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 6, name: "App: DAW Bus B", enabled: false, solo: false, phase: false, delayMs: 0, group: "DAW", duckBy: "", duckDb: 0, bypass: false, pan: 30, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 7, name: "Line-In L/R", enabled: true, solo: false, phase: false, delayMs: 12, group: "Foley", duckBy: "", duckDb: 0, bypass: true, pan: 0, gain: -6, sends: [{ busId: 103, db: 0, pre: false }, { busId: 108, db: 0, pre: false }] },
+        { id: 8, name: "Game Capture Ch1", enabled: false, solo: false, phase: false, delayMs: 25, group: "Game", duckBy: "Mic 1", duckDb: -6, bypass: true, pan: 0, gain: -3, sends: [{ busId: 108, db: 0, pre: false }] },
+        { id: 9, name: "Game Capture Ch2", enabled: false, solo: false, phase: false, delayMs: 25, group: "Game", duckBy: "Mic 1", duckDb: -6, bypass: true, pan: 0, gain: -3, sends: [{ busId: 108, db: 0, pre: false }] },
+        { id: 10, name: "Sampler Deck", enabled: true, solo: false, phase: false, delayMs: 0, group: "SFX", duckBy: "", duckDb: 0, bypass: false, pan: 0, gain: -5, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 11, name: "Guest Mic 1", enabled: false, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "", duckDb: 0, bypass: false, pan: -45, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 12, name: "Guest Mic 2", enabled: false, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "", duckDb: 0, bypass: false, pan: 45, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] }
       ],
       outputs: [
         { id: 101, name: "voxid Virtual Mic 1", enabled: true, gain: 0 },
@@ -712,10 +719,11 @@
         row.dataset.selType = "input";
         row.dataset.selId = inp.id;
         row.innerHTML = `
-          <button class="toggle-dot ${inp.enabled ? "on" : ""}" data-toggle-in="${inp.id}" title="Enable / Disable"></button>
+          <button class="toggle-dot ${inp.enabled ? "on" : ""}" data-toggle-in="${inp.id}" title="Mute / Enable"></button>
           <span class="device-name">${inp.name}</span>
+          <button class="${inp.solo ? "active" : ""}" data-solo-in="${inp.id}" style="padding:1px 5px; font-size:9px;" title="Solo">S</button>
+          <span class="pill" title="DCA Group">${inp.group}</span>
           ${inp.bypass ? `<span class="pill bypass">BYP</span>` : ""}
-          <span class="pill">${formatPan(inp.pan)}</span>
           <button class="danger" data-del-in="${inp.id}">-</button>
         `;
         inEl.appendChild(row);
@@ -858,8 +866,8 @@
           <div class="meters">
             <div class="meter-readout">
               <div class="clip-badge" id="clip-${t.kind}-${t.dev.id}">CLIP</div>
-              <div id="db-pk-${t.kind}-${t.dev.id}" style="text-align:right; color:var(--text);">-12.0</div>
-              <div id="db-rms-${t.kind}-${t.dev.id}" style="text-align:right; font-size:9px;">RMS -18</div>
+              <div id="db-pk-${t.kind}-${t.dev.id}" style="text-align:right; color:var(--text);">-12.0 TP</div>
+              <div id="db-rms-${t.kind}-${t.dev.id}" style="text-align:right; font-size:9px;">-14.2 LUFS</div>
             </div>
             <div class="meter-pair">
               <div class="meter-bar" id="m-l-${t.kind}-${t.dev.id}" style="height:40%"></div>
@@ -876,30 +884,44 @@
       if (state.selectedDevice.type === "input") {
         const inp = state.inputs.find((x) => x.id === state.selectedDevice.id);
         if (!inp) { el.innerHTML = `<span style="color:var(--muted);">Select a device</span>`; return; }
-        const routeBtns = state.outputs.slice(0, 6).map((o) => {
-          const active = inp.routes.includes(o.id);
-          return `<button class="${active ? "active" : ""}" data-route-in="${inp.id}" data-route-out="${o.id}" style="font-size:10px; padding:2px 6px;">${o.name.replace("voxid ", "")}</button>`;
+        const sendRows = state.outputs.slice(0, 4).map((o) => {
+          const send = inp.sends.find((s) => s.busId === o.id);
+          const active = Boolean(send);
+          return `
+            <div class="row" style="font-size:10px;">
+              <button class="${active ? "active" : ""}" data-route-in="${inp.id}" data-route-out="${o.id}" style="font-size:9px; padding:1px 5px; min-width:96px; text-align:left;">${o.name.replace("voxid ", "")}</button>
+              ${active ? `
+                <button data-pre-in="${inp.id}" data-pre-out="${o.id}" style="font-size:9px; padding:1px 4px;">${send.pre ? "PRE" : "PST"}</button>
+                <input type="range" min="-40" max="6" value="${send.db}" data-send-in="${inp.id}" data-send-out="${o.id}" style="max-width:70px;" />
+                <span style="min-width:30px; text-align:right;">${send.db}dB</span>
+              ` : `<span style="color:var(--muted);">Off</span>`}
+            </div>
+          `;
         }).join("");
         el.innerHTML = `
           <div class="row">
-            <strong style="font-size:12px;">Input: ${inp.name}</strong>
-            <button class="${inp.enabled ? "active" : ""}" data-toggle-in="${inp.id}">${inp.enabled ? "Enabled" : "Muted"}</button>
-          </div>
-          <div class="row">
-            <span style="font-size:11px; color:var(--muted);">Voice Conversion</span>
-            <button class="${inp.bypass ? "active" : ""}" data-bypass-in="${inp.id}">${inp.bypass ? "Bypass: ON" : "Convert: ON"}</button>
-          </div>
-          <div class="slider-row">
-            <label><span>Mixer Gain</span><span>${inp.gain > 0 ? "+" : ""}${inp.gain} dB</span></label>
-            <input type="range" min="-60" max="12" value="${inp.gain}" data-gain-in="${inp.id}" />
+            <strong style="font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${inp.name}</strong>
+            <div class="tabs">
+              <button class="${inp.solo ? "active" : ""}" data-solo-in="${inp.id}" style="padding:2px 6px;">S</button>
+              <button class="${inp.phase ? "active" : ""}" data-phase-in="${inp.id}" style="padding:2px 6px;">φ</button>
+              <button class="${inp.bypass ? "active" : ""}" data-bypass-in="${inp.id}" style="padding:2px 6px;">${inp.bypass ? "BYP" : "CONV"}</button>
+            </div>
           </div>
           <div class="slider-row">
-            <label><span>Stereo Pan</span><span>${formatPan(inp.pan)}</span></label>
-            <input type="range" min="-100" max="100" value="${inp.pan}" data-pan-in="${inp.id}" />
+            <label><span>Gain / Pan / Delay</span><span>${inp.gain > 0 ? "+" : ""}${inp.gain}dB | ${formatPan(inp.pan)} | ${inp.delayMs}ms</span></label>
+            <div class="row">
+              <input type="range" min="-60" max="12" value="${inp.gain}" data-gain-in="${inp.id}" title="Gain dB" />
+              <input type="range" min="-100" max="100" value="${inp.pan}" data-pan-in="${inp.id}" title="Pan" />
+              <input type="range" min="0" max="100" value="${inp.delayMs}" data-delay-in="${inp.id}" title="Delay ms" />
+            </div>
+          </div>
+          <div class="row" style="font-size:10px;">
+            <span>DCA: <strong>${inp.group}</strong></span>
+            <span>Duck: <button data-duck-in="${inp.id}" style="font-size:9px; padding:1px 5px;">${inp.duckBy ? `${inp.duckBy} (${inp.duckDb}dB)` : "None"}</button></span>
           </div>
           <div class="slider-row">
-            <label><span>Send to Output Buses (OBS / Monitor)</span></label>
-            <div class="tabs">${routeBtns}</div>
+            <label><span>Bus Sends (Level / Pre-Post)</span></label>
+            ${sendRows}
           </div>
         `;
       } else {
@@ -967,6 +989,7 @@
       const p = getActiveProfile();
       const lines = [
         `# voxid configuration (Git-tracked plaintext)`,
+        `snapshot = "${state.snapshot}"`,
         `mode = "${state.mode}"`,
         `master_bypass = ${state.masterBypass}`,
         ``,
@@ -974,10 +997,16 @@
           `[[inputs]]`,
           `name = "${i.name}"`,
           `enabled = ${i.enabled}`,
+          `solo = ${i.solo}`,
+          `phase_invert = ${i.phase}`,
+          `delay_ms = ${i.delayMs}`,
+          `group = "${i.group}"`,
+          `duck_trigger = "${i.duckBy}"`,
+          `duck_db = ${i.duckDb}`,
           `bypass = ${i.bypass}`,
           `gain_db = ${i.gain}`,
           `stereo_pan = ${i.pan}`,
-          `routes = [${i.routes.join(", ")}]`,
+          `sends = [${i.sends.map((s) => `{ bus = ${s.busId}, db = ${s.db}, pre = ${s.pre} }`).join(", ")}]`,
           ``
         ]),
         ...state.outputs.flatMap((o) => [
@@ -1020,9 +1049,23 @@
       e.target.classList.toggle("active", state.activeOnly);
       renderDevices();
     };
+    document.getElementById("snapshot-select").addEventListener("change", (e) => {
+      state.snapshot = e.target.value;
+      if (state.snapshot === "foley_rec") {
+        state.inputs.forEach((i) => { i.enabled = i.group === "Foley" || i.id === 1; });
+      } else if (state.snapshot === "brb_mute") {
+        state.inputs.forEach((i) => { i.enabled = i.group === "BGM"; });
+      } else if (state.snapshot === "just_chat") {
+        state.inputs.forEach((i) => { i.enabled = i.group === "Mic" || i.group === "Comms" || i.group === "BGM"; });
+      } else {
+        state.inputs.forEach((i, idx) => { i.enabled = idx < 4 || idx === 6 || idx === 9; });
+      }
+      renderDevices();
+    });
+
     document.getElementById("add-input-btn").onclick = () => {
       const id = state.nextId++;
-      state.inputs.push({ id, name: `Input ${state.inputs.length + 1}`, enabled: true, bypass: false, pan: 0, gain: 0, routes: [103] });
+      state.inputs.push({ id, name: `Input ${state.inputs.length + 1}`, enabled: true, solo: false, phase: false, delayMs: 0, group: "Misc", duckBy: "", duckDb: 0, bypass: false, pan: 0, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] });
       state.selectedDevice = { type: "input", id };
       renderDevices();
     };
@@ -1167,13 +1210,34 @@
         const row = t.closest("[data-sel-id]");
         state.selectedDevice = { type: row.dataset.selType, id: Number(row.dataset.selId) };
         renderDevices();
+      } else if (t.dataset.soloIn) {
+        e.stopPropagation();
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.soloIn));
+        if (inp) inp.solo = !inp.solo;
+        renderDevices();
+      } else if (t.dataset.phaseIn) {
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.phaseIn));
+        if (inp) inp.phase = !inp.phase;
+        renderInspector();
+      } else if (t.dataset.duckIn) {
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.duckIn));
+        if (inp) {
+          inp.duckBy = inp.duckBy ? "" : "Mic 1";
+          inp.duckDb = inp.duckBy ? -6 : 0;
+          renderInspector();
+        }
+      } else if (t.dataset.preIn) {
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.preIn));
+        const send = inp && inp.sends.find((s) => s.busId === Number(t.dataset.preOut));
+        if (send) { send.pre = !send.pre; renderInspector(); }
       } else if (t.dataset.routeIn) {
         const inp = state.inputs.find((x) => x.id === Number(t.dataset.routeIn));
         const outId = Number(t.dataset.routeOut);
         if (inp) {
-          inp.routes = inp.routes.includes(outId)
-            ? inp.routes.filter((r) => r !== outId)
-            : [...inp.routes, outId];
+          const exists = inp.sends.some((s) => s.busId === outId);
+          inp.sends = exists
+            ? inp.sends.filter((s) => s.busId !== outId)
+            : [...inp.sends, { busId: outId, db: 0, pre: false }];
           renderInspector();
         }
       } else if (t.dataset.delProfile && state.profiles.length > 1) {
@@ -1215,6 +1279,13 @@
       } else if (t.dataset.gainIn) {
         const inp = state.inputs.find((x) => x.id === Number(t.dataset.gainIn));
         if (inp) { inp.gain = Number(t.value); renderInspector(); }
+      } else if (t.dataset.delayIn) {
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.delayIn));
+        if (inp) { inp.delayMs = Number(t.value); renderInspector(); }
+      } else if (t.dataset.sendIn) {
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.sendIn));
+        const send = inp && inp.sends.find((s) => s.busId === Number(t.dataset.sendOut));
+        if (send) { send.db = Number(t.value); renderInspector(); }
       } else if (t.dataset.gainOut) {
         const out = state.outputs.find((x) => x.id === Number(t.dataset.gainOut));
         if (out) { out.gain = Number(t.value); renderInspector(); }
@@ -1387,8 +1458,9 @@
         const pkEl = document.getElementById(`db-pk-${key}`);
         const rmsEl = document.getElementById(`db-rms-${key}`);
         const clipEl = document.getElementById(`clip-${key}`);
-        if (pkEl) pkEl.textContent = `${pkDb.toFixed(1)} dB`;
-        if (rmsEl) rmsEl.textContent = `RMS ${rmsDb.toFixed(0)}`;
+        const lufsDb = (rmsDb - 0.6).toFixed(1);
+        if (pkEl) pkEl.textContent = `${pkDb.toFixed(1)} dBTP`;
+        if (rmsEl) rmsEl.textContent = `${lufsDb} LUFS`;
         if (clipEl) clipEl.classList.toggle("hot", Boolean(state.clipped[key]));
       }
     }

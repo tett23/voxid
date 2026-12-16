@@ -8,7 +8,7 @@ This repository is currently in the initial setup stage, and planned features ar
 ## Planned Scope
 
 The project aims to provide a stereo virtual audio device with multiple inputs, multiple outputs, and real-time voice conversion for streaming apps such as OBS Studio as well as local Foley recording.
-Planned features include an editable DSP pipeline (equalizer, noise reduction, noise suppression, noise gate, compressor, limiter, gain, voice conversion, and VST plugins), manual and dynamic voice conversion, multiple voice profiles, stereo panning, per-input bypass, audio recording, device management UI, and 2D/3D waveform visualization.
+Planned features include a full multi-bus audio mixer (solo, per-bus send levels, Pre/Post Fader, DCA groups, sidechain ducking, delay offset, phase invert, snapshots, and LUFS/True Peak metering), an editable DSP pipeline (equalizer, noise reduction, noise suppression, noise gate, compressor, limiter, gain, voice conversion, and VST plugins), manual and dynamic voice conversion, multiple voice profiles, stereo panning, per-input bypass, audio recording, device management UI, and 2D/3D waveform visualization.
 Details of the current state are in [docs/specifications.md](docs/specifications.md).
 
 ## Getting Started
