@@ -197,6 +197,20 @@
       color: var(--muted);
     }
     .pill.bypass { color: var(--amber); border-color: rgba(251, 191, 36, 0.4); }
+    .mini-fader {
+      width: 52px;
+      height: 12px;
+      margin: 0;
+      accent-color: var(--emerald);
+      cursor: pointer;
+    }
+    .mini-db {
+      font-family: ui-monospace, monospace;
+      font-size: 9px;
+      color: var(--muted);
+      min-width: 28px;
+      text-align: right;
+    }
     .toggle-dot {
       width: 26px;
       height: 15px;
@@ -765,8 +779,9 @@
           <button data-expand-grp="${grp.id}" style="padding:0 4px; border:none; background:transparent; color:var(--muted);">${grp.expanded ? "▼" : "▶"}</button>
           <button class="toggle-dot ${grp.enabled ? "on" : ""}" data-toggle-grp="${grp.id}" title="Enable / Disable Group"></button>
           <span class="device-name">${grp.name} (${members.length})</span>
+          <input type="range" class="mini-fader" min="-60" max="12" value="${grp.gain}" data-gain-grp="${grp.id}" title="Group Volume (dB)" />
+          <span class="mini-db">${grp.gain > 0 ? "+" : ""}${grp.gain}dB</span>
           <button class="${grp.solo ? "active" : ""}" data-solo-grp="${grp.id}" style="padding:1px 5px; font-size:9px;" title="Solo Group">S</button>
-          <span class="pill">${grp.gain > 0 ? "+" : ""}${grp.gain}dB</span>
         `;
         inEl.appendChild(grpRow);
 
@@ -781,6 +796,8 @@
             row.innerHTML = `
               <button class="toggle-dot ${inp.enabled ? "on" : ""}" data-toggle-in="${inp.id}" title="Mute / Enable"></button>
               <span class="device-name">${inp.name}</span>
+              <input type="range" class="mini-fader" min="-60" max="12" value="${inp.gain}" data-gain-in="${inp.id}" title="Input Volume (dB)" />
+              <span class="mini-db">${inp.gain > 0 ? "+" : ""}${inp.gain}</span>
               <button class="${inp.solo ? "active" : ""}" data-solo-in="${inp.id}" style="padding:1px 5px; font-size:9px;" title="Solo">S</button>
               ${inp.bypass ? `<span class="pill bypass">BYP</span>` : ""}
               <button class="danger" data-del-in="${inp.id}">-</button>
@@ -801,6 +818,8 @@
         row.innerHTML = `
           <button class="toggle-dot ${out.enabled ? "on" : ""}" data-toggle-out="${out.id}" title="Enable / Disable"></button>
           <span class="device-name">${out.name}</span>
+          <input type="range" class="mini-fader" min="-60" max="12" value="${out.gain}" data-gain-out="${out.id}" title="Output Volume (dB)" />
+          <span class="mini-db">${out.gain > 0 ? "+" : ""}${out.gain}</span>
           <button class="danger" data-del-out="${out.id}">-</button>
         `;
         outEl.appendChild(row);
@@ -1386,7 +1405,7 @@
         if (inp) { inp.pan = Number(t.value); renderDevices(); }
       } else if (t.dataset.gainIn) {
         const inp = state.inputs.find((x) => x.id === Number(t.dataset.gainIn));
-        if (inp) { inp.gain = Number(t.value); renderInspector(); }
+        if (inp) { inp.gain = Number(t.value); renderDevices(); }
       } else if (t.dataset.gainGrp) {
         const grp = state.groups.find((g) => g.id === t.dataset.gainGrp);
         if (grp) { grp.gain = Number(t.value); renderDevices(); }
@@ -1402,7 +1421,7 @@
         if (send) { send.db = Number(t.value); renderInspector(); }
       } else if (t.dataset.gainOut) {
         const out = state.outputs.find((x) => x.id === Number(t.dataset.gainOut));
-        if (out) { out.gain = Number(t.value); renderInspector(); }
+        if (out) { out.gain = Number(t.value); renderDevices(); }
       } else if (t.dataset.stageVal) {
         const st = getActiveProfile().pipeline.find((s) => s.id === Number(t.dataset.stageVal));
         if (st) { st.value = Number(t.value); renderPipeline(); }
