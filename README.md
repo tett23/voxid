@@ -7,7 +7,7 @@ This repository is currently in the initial setup stage, and planned features ar
 
 ## Planned Scope
 
-The project aims to provide a stereo virtual audio device with multiple inputs, multiple outputs, and real-time voice conversion.
+The project aims to provide a stereo virtual audio device with multiple inputs, multiple outputs, and real-time voice conversion for streaming and communication apps such as OBS Studio.
 Planned features include manual and dynamic voice conversion, multiple voice profiles, stereo panning, per-input bypass, device management UI, and 2D/3D waveform visualization.
 Details of the current state are in [docs/specifications.md](docs/specifications.md).
 

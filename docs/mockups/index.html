@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>voxid - Interactive UI Mockup</title>
+  <title>voxid - Interactive UI Mockup (10+ I/O)</title>
   <style>
     :root {
       --bg: #0f1218;
@@ -53,27 +53,28 @@
     main {
       flex: 1;
       display: grid;
-      grid-template-columns: 270px 1fr 330px;
+      grid-template-columns: 300px 1fr 320px;
       min-height: 0;
     }
     aside {
       background: var(--panel);
       border-right: 1px solid var(--border);
-      padding: 12px;
-      overflow-y: auto;
+      padding: 10px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 10px;
+      min-height: 0;
     }
     aside.right {
       border-right: none;
       border-left: 1px solid var(--border);
+      overflow-y: auto;
     }
     .section-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
       font-size: 11px;
       font-weight: 700;
       text-transform: uppercase;
@@ -105,7 +106,104 @@
       border-color: var(--violet);
       color: var(--violet);
     }
-    button.danger { color: var(--rose); padding: 2px 7px; }
+    button.danger { color: var(--rose); padding: 2px 6px; }
+    input[type="text"] {
+      width: 100%;
+      background: #0b0e14;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--cyan); }
+    .filter-bar { display: flex; gap: 6px; align-items: center; }
+    .device-sections {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+    }
+    .device-group {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .device-scroll {
+      flex: 1;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #0b0e14;
+      padding: 4px;
+    }
+    .device-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      font-size: 12px;
+    }
+    .device-row:hover { background: rgba(255, 255, 255, 0.04); }
+    .device-row.selected {
+      background: rgba(56, 189, 248, 0.12);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+    .device-row.disabled { opacity: 0.48; }
+    .device-name {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pill {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.bypass { color: var(--amber); border-color: rgba(251, 191, 36, 0.4); }
+    .toggle-dot {
+      width: 26px;
+      height: 15px;
+      border-radius: 999px;
+      background: #334155;
+      position: relative;
+      border: none;
+      padding: 0;
+      flex-shrink: 0;
+    }
+    .toggle-dot::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #cbd5e1;
+      transition: transform 120ms ease;
+    }
+    .toggle-dot.on { background: rgba(52, 211, 153, 0.35); border: 1px solid var(--emerald); }
+    .toggle-dot.on::after { transform: translateX(10px); background: var(--emerald); }
+    .inspector {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+    }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -147,7 +245,7 @@
     .viz-3d-panel.detached {
       position: fixed;
       top: 76px;
-      left: 300px;
+      left: 320px;
       width: 560px;
       height: 360px;
       z-index: 50;
@@ -271,7 +369,7 @@
     <div class="brand">
       <span>voxid</span>
       <span class="badge">Stereo 48 kHz | 4.2 ms</span>
-      <span class="badge" style="color:var(--muted); border-color:var(--border); background:transparent;">CLI + Lib + Plaintext</span>
+      <span class="badge" id="io-summary-badge" style="color:var(--emerald); border-color:rgba(52,211,153,0.35);">12 In / 10 Out</span>
     </div>
     <div class="header-controls">
       <span class="badge" id="active-profile-badge">Profile: Neon Alto</span>
@@ -282,21 +380,30 @@
 
   <main>
     <aside>
-      <div>
-        <div class="section-head">
-          <span>Input Devices</span>
-          <button class="primary" id="add-input-btn">+ Add</button>
-        </div>
-        <div id="input-list"></div>
+      <div class="filter-bar">
+        <input id="device-search" type="text" placeholder="Filter inputs / outputs..." />
+        <button id="active-only-btn" title="Show enabled only">Active</button>
       </div>
 
-      <div>
-        <div class="section-head">
-          <span>Output Devices (Virtual)</span>
-          <button class="primary" id="add-output-btn">+ Add</button>
+      <div class="device-sections">
+        <div class="device-group">
+          <div class="section-head">
+            <span id="inputs-count">Inputs (12)</span>
+            <button class="primary" id="add-input-btn">+ Add</button>
+          </div>
+          <div class="device-scroll" id="input-list"></div>
         </div>
-        <div id="output-list"></div>
+
+        <div class="device-group">
+          <div class="section-head">
+            <span id="outputs-count">Outputs (10)</span>
+            <button class="primary" id="add-output-btn">+ Add</button>
+          </div>
+          <div class="device-scroll" id="output-list"></div>
+        </div>
       </div>
+
+      <div class="inspector" id="device-inspector"></div>
     </aside>
 
     <section class="center">
@@ -413,13 +520,34 @@
       detached3d: false,
       angle: 24,
       mode: "manual",
+      search: "",
+      activeOnly: false,
+      selectedDevice: { type: "input", id: 1 },
       inputs: [
-        { id: 1, name: "Mic 1 (USB)", bypass: false, pan: -15 },
-        { id: 2, name: "System Audio", bypass: true, pan: 0 }
+        { id: 1, name: "Mic 1 (Main USB)", enabled: true, bypass: false, pan: -10, gain: 0, routes: [101, 103] },
+        { id: 2, name: "Mic 2 (Headset)", enabled: true, bypass: false, pan: 15, gain: -2, routes: [102, 103] },
+        { id: 3, name: "App: Discord", enabled: true, bypass: true, pan: 0, gain: -4, routes: [103, 104] },
+        { id: 4, name: "App: Browser", enabled: true, bypass: true, pan: 0, gain: -8, routes: [103, 104] },
+        { id: 5, name: "App: DAW Bus A", enabled: false, bypass: false, pan: -30, gain: 0, routes: [103] },
+        { id: 6, name: "App: DAW Bus B", enabled: false, bypass: false, pan: 30, gain: 0, routes: [103] },
+        { id: 7, name: "Line-In L/R", enabled: true, bypass: true, pan: 0, gain: -6, routes: [103, 108] },
+        { id: 8, name: "Game Capture Ch1", enabled: false, bypass: true, pan: 0, gain: -3, routes: [108] },
+        { id: 9, name: "Game Capture Ch2", enabled: false, bypass: true, pan: 0, gain: -3, routes: [108] },
+        { id: 10, name: "Sampler Deck", enabled: true, bypass: false, pan: 0, gain: -5, routes: [103] },
+        { id: 11, name: "Guest Mic 1", enabled: false, bypass: false, pan: -45, gain: 0, routes: [103] },
+        { id: 12, name: "Guest Mic 2", enabled: false, bypass: false, pan: 45, gain: 0, routes: [103] }
       ],
       outputs: [
-        { id: 1, name: "voxid Virtual Mic 1" },
-        { id: 2, name: "voxid Monitor Out" }
+        { id: 101, name: "voxid Virtual Mic 1", enabled: true, gain: 0 },
+        { id: 102, name: "voxid Virtual Mic 2", enabled: true, gain: 0 },
+        { id: 103, name: "voxid OBS Stream Mix", enabled: true, gain: 0 },
+        { id: 104, name: "voxid Monitor Out", enabled: true, gain: -3 },
+        { id: 105, name: "voxid Record Stem A", enabled: false, gain: 0 },
+        { id: 106, name: "voxid Record Stem B", enabled: false, gain: 0 },
+        { id: 107, name: "voxid Discord Out", enabled: true, gain: 0 },
+        { id: 108, name: "voxid OBS Game Bus", enabled: true, gain: 0 },
+        { id: 109, name: "voxid OBS BGM Bus", enabled: false, gain: -6 },
+        { id: 110, name: "voxid Loopback Aux", enabled: false, gain: 0 }
       ],
       profiles: [
         {
@@ -442,51 +570,109 @@
         }
       ],
       activeProfileId: 1,
-      nextId: 300,
+      nextId: 500,
       phase: 0,
       history3d: []
     };
 
-    const formatPan = (v) => v === 0 ? "Center" : (v < 0 ? `L ${Math.abs(v)}` : `R ${v}`);
+    const formatPan = (v) => v === 0 ? "C" : (v < 0 ? `L${Math.abs(v)}` : `R${v}`);
     const getActiveProfile = () => state.profiles.find((p) => p.id === state.activeProfileId) || state.profiles[0];
+    const matchesFilter = (dev) => {
+      if (state.activeOnly && !dev.enabled) return false;
+      if (state.search && !dev.name.toLowerCase().includes(state.search.toLowerCase())) return false;
+      return true;
+    };
 
-    function renderInputs() {
-      const el = document.getElementById("input-list");
-      el.innerHTML = "";
-      state.inputs.forEach((inp) => {
-        const card = document.createElement("div");
-        card.className = "card";
-        card.innerHTML = `
-          <div class="row">
-            <strong>${inp.name}</strong>
-            <button class="danger" data-del-in="${inp.id}">-</button>
-          </div>
-          <div class="row">
-            <button class="${inp.bypass ? "active" : ""}" data-bypass-in="${inp.id}">
-              ${inp.bypass ? "Bypass: ON" : "Convert: ON"}
-            </button>
-            <span style="font-size:11px; color:var(--muted);">Pan: ${formatPan(inp.pan)}</span>
-          </div>
-          <input type="range" min="-100" max="100" value="${inp.pan}" data-pan-in="${inp.id}" />
+    function renderDevices() {
+      const enabledIn = state.inputs.filter((x) => x.enabled).length;
+      const enabledOut = state.outputs.filter((x) => x.enabled).length;
+      document.getElementById("inputs-count").textContent = `Inputs (${enabledIn}/${state.inputs.length})`;
+      document.getElementById("outputs-count").textContent = `Outputs (${enabledOut}/${state.outputs.length})`;
+      document.getElementById("io-summary-badge").textContent = `${enabledIn} In / ${enabledOut} Out Active`;
+
+      const inEl = document.getElementById("input-list");
+      inEl.innerHTML = "";
+      state.inputs.filter(matchesFilter).forEach((inp) => {
+        const isSel = state.selectedDevice.type === "input" && state.selectedDevice.id === inp.id;
+        const row = document.createElement("div");
+        row.className = `device-row ${isSel ? "selected" : ""} ${inp.enabled ? "" : "disabled"}`;
+        row.dataset.selType = "input";
+        row.dataset.selId = inp.id;
+        row.innerHTML = `
+          <button class="toggle-dot ${inp.enabled ? "on" : ""}" data-toggle-in="${inp.id}" title="Enable / Disable"></button>
+          <span class="device-name">${inp.name}</span>
+          ${inp.bypass ? `<span class="pill bypass">BYP</span>` : ""}
+          <span class="pill">${formatPan(inp.pan)}</span>
+          <button class="danger" data-del-in="${inp.id}">-</button>
         `;
-        el.appendChild(card);
+        inEl.appendChild(row);
       });
+
+      const outEl = document.getElementById("output-list");
+      outEl.innerHTML = "";
+      state.outputs.filter(matchesFilter).forEach((out) => {
+        const isSel = state.selectedDevice.type === "output" && state.selectedDevice.id === out.id;
+        const row = document.createElement("div");
+        row.className = `device-row ${isSel ? "selected" : ""} ${out.enabled ? "" : "disabled"}`;
+        row.dataset.selType = "output";
+        row.dataset.selId = out.id;
+        row.innerHTML = `
+          <button class="toggle-dot ${out.enabled ? "on" : ""}" data-toggle-out="${out.id}" title="Enable / Disable"></button>
+          <span class="device-name">${out.name}</span>
+          <button class="danger" data-del-out="${out.id}">-</button>
+        `;
+        outEl.appendChild(row);
+      });
+
+      renderInspector();
     }
 
-    function renderOutputs() {
-      const el = document.getElementById("output-list");
-      el.innerHTML = "";
-      state.outputs.forEach((out) => {
-        const card = document.createElement("div");
-        card.className = "card";
-        card.innerHTML = `
+    function renderInspector() {
+      const el = document.getElementById("device-inspector");
+      if (state.selectedDevice.type === "input") {
+        const inp = state.inputs.find((x) => x.id === state.selectedDevice.id);
+        if (!inp) { el.innerHTML = `<span style="color:var(--muted);">Select a device</span>`; return; }
+        const routeBtns = state.outputs.slice(0, 6).map((o) => {
+          const active = inp.routes.includes(o.id);
+          return `<button class="${active ? "active" : ""}" data-route-in="${inp.id}" data-route-out="${o.id}" style="font-size:10px; padding:2px 6px;">${o.name.replace("voxid ", "")}</button>`;
+        }).join("");
+        el.innerHTML = `
           <div class="row">
-            <strong>${out.name}</strong>
-            <button class="danger" data-del-out="${out.id}">-</button>
+            <strong style="font-size:12px;">Input: ${inp.name}</strong>
+            <button class="${inp.enabled ? "active" : ""}" data-toggle-in="${inp.id}">${inp.enabled ? "Enabled" : "Muted"}</button>
+          </div>
+          <div class="row">
+            <span style="font-size:11px; color:var(--muted);">Voice Conversion</span>
+            <button class="${inp.bypass ? "active" : ""}" data-bypass-in="${inp.id}">${inp.bypass ? "Bypass: ON" : "Convert: ON"}</button>
+          </div>
+          <div class="slider-row">
+            <label><span>Mixer Gain</span><span>${inp.gain > 0 ? "+" : ""}${inp.gain} dB</span></label>
+            <input type="range" min="-60" max="12" value="${inp.gain}" data-gain-in="${inp.id}" />
+          </div>
+          <div class="slider-row">
+            <label><span>Stereo Pan</span><span>${formatPan(inp.pan)}</span></label>
+            <input type="range" min="-100" max="100" value="${inp.pan}" data-pan-in="${inp.id}" />
+          </div>
+          <div class="slider-row">
+            <label><span>Send to Output Buses (OBS / Monitor)</span></label>
+            <div class="tabs">${routeBtns}</div>
           </div>
         `;
-        el.appendChild(card);
-      });
+      } else {
+        const out = state.outputs.find((x) => x.id === state.selectedDevice.id);
+        if (!out) { el.innerHTML = `<span style="color:var(--muted);">Select a device</span>`; return; }
+        el.innerHTML = `
+          <div class="row">
+            <strong style="font-size:12px;">Output: ${out.name}</strong>
+            <button class="${out.enabled ? "active" : ""}" data-toggle-out="${out.id}">${out.enabled ? "Enabled" : "Muted"}</button>
+          </div>
+          <div class="slider-row">
+            <label><span>Bus Master Gain</span><span>${out.gain > 0 ? "+" : ""}${out.gain} dB</span></label>
+            <input type="range" min="-60" max="12" value="${out.gain}" data-gain-out="${out.id}" />
+          </div>
+          <div style="font-size:11px; color:var(--muted);">Virtual stereo endpoint for OBS / apps.</div>
+        `;
+      }
     }
 
     function renderProfiles() {
@@ -543,13 +729,19 @@
         ...state.inputs.flatMap((i) => [
           `[[inputs]]`,
           `name = "${i.name}"`,
+          `enabled = ${i.enabled}`,
           `bypass = ${i.bypass}`,
+          `gain_db = ${i.gain}`,
           `stereo_pan = ${i.pan}`,
+          `routes = [${i.routes.join(", ")}]`,
           ``
         ]),
         ...state.outputs.flatMap((o) => [
           `[[outputs]]`,
+          `id = ${o.id}`,
           `name = "${o.name}"`,
+          `enabled = ${o.enabled}`,
+          `gain_db = ${o.gain}`,
           ``
         ]),
         `[profile]`,
@@ -567,13 +759,26 @@
       return lines.join("\n");
     }
 
+    document.getElementById("device-search").addEventListener("input", (e) => {
+      state.search = e.target.value;
+      renderDevices();
+    });
+    document.getElementById("active-only-btn").onclick = (e) => {
+      state.activeOnly = !state.activeOnly;
+      e.target.classList.toggle("active", state.activeOnly);
+      renderDevices();
+    };
     document.getElementById("add-input-btn").onclick = () => {
-      state.inputs.push({ id: state.nextId++, name: `Input ${state.inputs.length + 1}`, bypass: false, pan: 0 });
-      renderInputs();
+      const id = state.nextId++;
+      state.inputs.push({ id, name: `Input ${state.inputs.length + 1}`, enabled: true, bypass: false, pan: 0, gain: 0, routes: [103] });
+      state.selectedDevice = { type: "input", id };
+      renderDevices();
     };
     document.getElementById("add-output-btn").onclick = () => {
-      state.outputs.push({ id: state.nextId++, name: `voxid Virtual Out ${state.outputs.length + 1}` });
-      renderOutputs();
+      const id = state.nextId++;
+      state.outputs.push({ id, name: `voxid Virtual Out ${state.outputs.length + 1}`, enabled: true, gain: 0 });
+      state.selectedDevice = { type: "output", id };
+      renderDevices();
     };
     document.getElementById("add-profile-btn").onclick = () => {
       const id = state.nextId++;
@@ -623,7 +828,6 @@
       e.target.textContent = state.detached3d ? "Dock Panel" : "Detach Window";
     };
 
-    // Drag detached 3D window
     (() => {
       const panel = document.getElementById("panel-3d");
       const handle = document.getElementById("panel-3d-drag");
@@ -654,16 +858,41 @@
     document.addEventListener("click", (e) => {
       const t = e.target;
       const p = getActiveProfile();
-      if (t.dataset.delIn) {
+      if (t.dataset.toggleIn) {
+        e.stopPropagation();
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.toggleIn));
+        if (inp) inp.enabled = !inp.enabled;
+        renderDevices();
+      } else if (t.dataset.toggleOut) {
+        e.stopPropagation();
+        const out = state.outputs.find((x) => x.id === Number(t.dataset.toggleOut));
+        if (out) out.enabled = !out.enabled;
+        renderDevices();
+      } else if (t.dataset.delIn) {
+        e.stopPropagation();
         state.inputs = state.inputs.filter((x) => x.id !== Number(t.dataset.delIn));
-        renderInputs();
+        renderDevices();
       } else if (t.dataset.bypassIn) {
         const inp = state.inputs.find((x) => x.id === Number(t.dataset.bypassIn));
         if (inp) inp.bypass = !inp.bypass;
-        renderInputs();
+        renderDevices();
       } else if (t.dataset.delOut) {
+        e.stopPropagation();
         state.outputs = state.outputs.filter((x) => x.id !== Number(t.dataset.delOut));
-        renderOutputs();
+        renderDevices();
+      } else if (t.closest("[data-sel-id]")) {
+        const row = t.closest("[data-sel-id]");
+        state.selectedDevice = { type: row.dataset.selType, id: Number(row.dataset.selId) };
+        renderDevices();
+      } else if (t.dataset.routeIn) {
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.routeIn));
+        const outId = Number(t.dataset.routeOut);
+        if (inp) {
+          inp.routes = inp.routes.includes(outId)
+            ? inp.routes.filter((r) => r !== outId)
+            : [...inp.routes, outId];
+          renderInspector();
+        }
       } else if (t.dataset.delProfile && state.profiles.length > 1) {
         e.stopPropagation();
         const id = Number(t.dataset.delProfile);
@@ -699,7 +928,13 @@
       const t = e.target;
       if (t.dataset.panIn) {
         const inp = state.inputs.find((x) => x.id === Number(t.dataset.panIn));
-        if (inp) { inp.pan = Number(t.value); renderInputs(); }
+        if (inp) { inp.pan = Number(t.value); renderDevices(); }
+      } else if (t.dataset.gainIn) {
+        const inp = state.inputs.find((x) => x.id === Number(t.dataset.gainIn));
+        if (inp) { inp.gain = Number(t.value); renderInspector(); }
+      } else if (t.dataset.gainOut) {
+        const out = state.outputs.find((x) => x.id === Number(t.dataset.gainOut));
+        if (out) { out.gain = Number(t.value); renderInspector(); }
       } else if (t.dataset.stageVal) {
         const st = getActiveProfile().pipeline.find((s) => s.id === Number(t.dataset.stageVal));
         if (st) { st.value = Number(t.value); renderPipeline(); }
@@ -795,8 +1030,7 @@
       requestAnimationFrame(draw);
     }
 
-    renderInputs();
-    renderOutputs();
+    renderDevices();
     renderProfiles();
     requestAnimationFrame(draw);
   </script>
