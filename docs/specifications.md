@@ -6,7 +6,7 @@
 ## リポジトリ構成
 
 リポジトリは単一の Rust クレートとして構成している。
-現在の実装は最小限のスケルトンであり、音声処理および GUI の機能はまだ実装していない。
+現在の実装は最小限のスケルトンであり、音声処理、CLI、ライブラリ公開 API、および GUI の機能はまだ実装していない。
 
 | パス | 役割 |
 | --- | --- |
@@ -15,6 +15,8 @@
 | `docs/adr/` | Architecture Decision Record の格納先 |
 | `docs/specifications.md` | 現在の振る舞いの仕様書 |
 | `docs/roadmap.md` | 実装予定の項目と未決事項 |
+| `docs/research/` | 技術調査の記録と図解 |
+| `docs/mockups/` | UI モックと画面構成の解説 |
 | `.githooks/pre-commit` | `adr-guard pre-commit` を実行する Git フック |
 | `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust ビルドとテストを実行する CI ワークフロー |
 | `scripts/ci-docs-only.sh` | 文書のみの変更を判定するスクリプト |
@@ -29,3 +31,4 @@
 実装言語には Rust（edition 2024）を用いる。
 GUI フレームワークには GPUI を用いる予定である。
 音声処理はステレオを前提とする。
+パラメータやプロファイルを含む設定ファイルは、Git で差分管理できるプレーンテキスト形式で保存する方針とする。
