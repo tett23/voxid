@@ -372,6 +372,12 @@
       <span class="badge" id="io-summary-badge" style="color:var(--emerald); border-color:rgba(52,211,153,0.35);">12 In / 10 Out</span>
     </div>
     <div class="header-controls">
+      <select id="rec-target" style="background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 6px; font-size:11px;">
+        <option value="converted">Rec: Converted</option>
+        <option value="raw">Rec: Raw Input (Foley)</option>
+        <option value="mix">Rec: OBS Stream Mix</option>
+      </select>
+      <button id="rec-btn" style="border-color:var(--rose); color:var(--rose);">● REC</button>
       <span class="badge" id="active-profile-badge">Profile: Neon Alto</span>
       <button id="toml-btn" class="primary">View Plaintext Config (TOML)</button>
       <button id="master-bypass-btn">Master Bypass: OFF</button>
@@ -494,6 +500,17 @@
         <div class="section-head">
           <span>Conversion Pipeline</span>
           <div class="tabs">
+            <select id="stage-kind-select" style="background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:3px 5px; font-size:10px; max-width:110px;">
+              <option value="noise_reduction">Noise Reduction</option>
+              <option value="noise_suppression">Noise Suppression</option>
+              <option value="noise_gate">Noise Gate</option>
+              <option value="gain">Gain</option>
+              <option value="compressor">Compressor</option>
+              <option value="limiter">Limiter</option>
+              <option value="pitch">Pitch Shift</option>
+              <option value="formant">Formant Filter</option>
+              <option value="pan">Stereo Pan</option>
+            </select>
             <button class="primary" id="add-stage-btn">+ Stage</button>
             <button class="vst" id="add-vst-btn">+ VST</button>
           </div>
@@ -516,6 +533,8 @@
   <script>
     const state = {
       masterBypass: false,
+      recording: false,
+      recSeconds: 0,
       collapsed3d: false,
       detached3d: false,
       angle: 24,
@@ -790,12 +809,42 @@
       state.activeProfileId = id;
       renderProfiles();
     };
+    const stagePresets = {
+      noise_reduction: { kind: "noise_reduction", label: "Noise Reduction", value: 45, min: 0, max: 100, step: 1, unit: "%" },
+      noise_suppression: { kind: "noise_suppression", label: "Noise Suppression", value: 60, min: 0, max: 100, step: 1, unit: "%" },
+      noise_gate: { kind: "noise_gate", label: "Noise Gate", value: -45, min: -80, max: 0, step: 1, unit: "dB" },
+      gain: { kind: "gain", label: "Gain", value: 3, min: -24, max: 24, step: 0.5, unit: "dB" },
+      compressor: { kind: "compressor", label: "Compressor", value: 4.0, min: 1, max: 12, step: 0.5, unit: ":1" },
+      limiter: { kind: "limiter", label: "Limiter", value: -1.0, min: -12, max: 0, step: 0.5, unit: "dB" },
+      pitch: { kind: "pitch", label: "Pitch Shift", value: 0, min: -12, max: 12, step: 0.5, unit: "st" },
+      formant: { kind: "formant", label: "Formant Filter", value: 0, min: -50, max: 50, step: 1, unit: "%" },
+      pan: { kind: "pan", label: "Stereo Pan", value: 0, min: -100, max: 100, step: 1, unit: "" }
+    };
+
     document.getElementById("add-stage-btn").onclick = () => {
-      getActiveProfile().pipeline.push({
-        id: state.nextId++, kind: "formant", label: "Formant Filter", enabled: true, value: 0, min: -50, max: 50, step: 1, unit: "%"
-      });
+      const kind = document.getElementById("stage-kind-select").value;
+      const preset = stagePresets[kind];
+      getActiveProfile().pipeline.push({ id: state.nextId++, ...preset, enabled: true });
       renderPipeline();
     };
+    document.getElementById("rec-btn").onclick = (e) => {
+      state.recording = !state.recording;
+      if (state.recording) {
+        state.recSeconds = 0;
+        e.target.style.background = "rgba(251, 113, 133, 0.22)";
+        e.target.textContent = "■ REC 00:00";
+      } else {
+        e.target.style.background = "var(--card)";
+        e.target.textContent = "● REC";
+      }
+    };
+    setInterval(() => {
+      if (!state.recording) return;
+      state.recSeconds += 1;
+      const m = String(Math.floor(state.recSeconds / 60)).padStart(2, "0");
+      const s = String(state.recSeconds % 60).padStart(2, "0");
+      document.getElementById("rec-btn").textContent = `■ REC ${m}:${s}`;
+    }, 1000);
     document.getElementById("add-vst-btn").onclick = () => {
       getActiveProfile().pipeline.push({
         id: state.nextId++, kind: "vst", label: "VST3: Studio Reverb", enabled: true, value: 25, min: 0, max: 100, step: 1, unit: "% mix"
