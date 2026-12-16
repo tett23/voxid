@@ -515,6 +515,7 @@
           <span>Conversion Pipeline</span>
           <div class="tabs">
             <select id="stage-kind-select" style="background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:3px 5px; font-size:10px; max-width:110px;">
+              <option value="eq">Equalizer (EQ)</option>
               <option value="noise_reduction">Noise Reduction</option>
               <option value="noise_suppression">Noise Suppression</option>
               <option value="noise_gate">Noise Gate</option>
@@ -593,6 +594,7 @@
           id: 1,
           name: "Neon Alto",
           pipeline: [
+            { id: 100, kind: "eq", label: "Parametric EQ (HPF 80Hz / Mid)", enabled: true, value: 2.0, min: -12, max: 12, step: 0.5, unit: "dB" },
             { id: 101, kind: "pitch", label: "Pitch Shift", enabled: true, value: 4.0, min: -12, max: 12, step: 0.5, unit: "st" },
             { id: 102, kind: "formant", label: "Formant Filter", enabled: true, value: 15, min: -50, max: 50, step: 1, unit: "%" },
             { id: 103, kind: "pan", label: "Stereo Pan", enabled: true, value: 0, min: -100, max: 100, step: 1, unit: "" },
@@ -877,6 +879,7 @@
       renderProfiles();
     };
     const stagePresets = {
+      eq: { kind: "eq", label: "Parametric EQ", value: 0, min: -12, max: 12, step: 0.5, unit: "dB" },
       noise_reduction: { kind: "noise_reduction", label: "Noise Reduction", value: 45, min: 0, max: 100, step: 1, unit: "%" },
       noise_suppression: { kind: "noise_suppression", label: "Noise Suppression", value: 60, min: 0, max: 100, step: 1, unit: "%" },
       noise_gate: { kind: "noise_gate", label: "Noise Gate", value: -45, min: -80, max: 0, step: 1, unit: "dB" },
