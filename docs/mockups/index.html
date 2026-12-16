@@ -465,17 +465,41 @@
 
       <div class="viz-panel viz-3d-panel" id="panel-3d">
         <div class="section-head" id="panel-3d-drag">
-          <span>3D Waveform Panel</span>
+          <span>3D Spectrum / Waterfall Analyzer</span>
           <div class="tabs">
+            <select id="spec-source-select" style="background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:2px 6px; font-size:10px;">
+              <option value="converted">Source: Converted</option>
+              <option value="original">Source: Original</option>
+              <option value="compare">Source: Orig vs Conv</option>
+              <option value="obs_mix">Source: OBS Stream Mix</option>
+            </select>
+            <select id="spec-mode-select" style="background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:2px 6px; font-size:10px;">
+              <option value="waterfall">3D Waterfall</option>
+              <option value="heatmap">Spectrogram</option>
+            </select>
+            <select id="spec-floor-select" style="background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:2px 6px; font-size:10px;">
+              <option value="-60">Floor: -60 dB</option>
+              <option value="-90">Floor: -90 dB</option>
+            </select>
             <button id="collapse-3d-btn">Collapse</button>
             <button id="detach-3d-btn" class="primary">Detach Window</button>
           </div>
         </div>
         <div class="viz-body" style="flex:1; display:flex; flex-direction:column; min-height:0;">
-          <div style="flex:1; min-height:0;"><canvas id="wave3d"></canvas></div>
+          <div style="flex:1; min-height:0; position:relative;">
+            <canvas id="wave3d"></canvas>
+            <div id="spec-readout" style="position:absolute; top:6px; left:8px; font-family:ui-monospace,monospace; font-size:10px; padding:2px 7px; border-radius:4px; background:rgba(15,18,24,0.85); border:1px solid var(--border); color:var(--cyan); pointer-events:none;">
+              Peak: 440 Hz (-8.4 dBFS) | F0: 196 Hz
+            </div>
+          </div>
           <div class="row" style="padding-top:6px;">
-            <span style="font-size:11px; color:var(--muted);">3D Camera Angle</span>
-            <input id="angle-slider" type="range" min="-60" max="60" value="24" style="max-width:220px;" />
+            <div class="tabs" style="align-items:center;">
+              <span style="font-size:11px; color:var(--muted);">Azimuth</span>
+              <input id="angle-slider" type="range" min="-60" max="60" value="24" style="max-width:120px;" />
+              <span style="font-size:11px; color:var(--muted);">Elevation</span>
+              <input id="elev-slider" type="range" min="15" max="75" value="42" style="max-width:120px;" />
+            </div>
+            <span style="font-size:10px; color:var(--muted);">Log Scale: 20 Hz - 20 kHz</span>
           </div>
         </div>
       </div>
@@ -553,6 +577,10 @@
       collapsed3d: false,
       detached3d: false,
       angle: 24,
+      elevation: 42,
+      specSource: "converted",
+      specMode: "waterfall",
+      specFloor: -60,
       mode: "manual",
       search: "",
       activeOnly: false,
@@ -1059,7 +1087,19 @@
         if (st) { st.value = Number(t.value); renderPipeline(); }
       } else if (t.id === "angle-slider") {
         state.angle = Number(t.value);
+      } else if (t.id === "elev-slider") {
+        state.elevation = Number(t.value);
       }
+    });
+
+    document.getElementById("spec-source-select").addEventListener("change", (e) => {
+      state.specSource = e.target.value;
+    });
+    document.getElementById("spec-mode-select").addEventListener("change", (e) => {
+      state.specMode = e.target.value;
+    });
+    document.getElementById("spec-floor-select").addEventListener("change", (e) => {
+      state.specFloor = Number(e.target.value);
     });
 
     document.querySelectorAll(".mode-btn").forEach((btn) => {
@@ -1220,42 +1260,153 @@
 
       if (!state.collapsed3d) {
         const c3 = document.getElementById("wave3d");
-        c3.width = c3.clientWidth;
-        c3.height = c3.clientHeight;
+        if (c3.width !== c3.clientWidth) c3.width = c3.clientWidth;
+        if (c3.height !== c3.clientHeight) c3.height = c3.clientHeight;
         const ctx3 = c3.getContext("2d");
         const w3 = c3.width, h3 = c3.height;
         ctx3.clearRect(0, 0, w3, h3);
 
-        const bins = 40;
+        const bins = 48;
+        const shiftNorm = state.specSource === "original" ? 0 : (pitch / 24) * 0.14;
+        const f0Pos = Math.max(0.08, Math.min(0.65, 0.24 + shiftNorm));
         const slice = Array.from({ length: bins }, (_, i) => {
-          const f = i / bins;
-          return Math.max(0.05, Math.exp(-Math.pow((f - 0.28) * 5, 2)) * (0.6 + 0.4 * Math.sin(state.phase + i * 0.4)));
+          const f = i / (bins - 1);
+          const f1 = Math.exp(-Math.pow((f - f0Pos) * 7.5, 2)) * 0.78;
+          const f2 = Math.exp(-Math.pow((f - (f0Pos + 0.24)) * 6.5, 2)) * 0.56;
+          const f3 = Math.exp(-Math.pow((f - 0.76) * 8, 2)) * 0.28;
+          const mod = 0.65 + 0.35 * Math.sin(state.phase * 1.4 + i * 0.35);
+          const noise = 0.04 + 0.03 * Math.sin(state.phase * 3 + i * 1.7);
+          return Math.min(1, (f1 + f2 + f3) * mod + noise);
         });
-        state.history3d.unshift(slice);
-        if (state.history3d.length > 22) state.history3d.pop();
+        const origSlice = Array.from({ length: bins }, (_, i) => {
+          const f = i / (bins - 1);
+          const f1 = Math.exp(-Math.pow((f - 0.24) * 7.5, 2)) * 0.75;
+          const f2 = Math.exp(-Math.pow((f - 0.48) * 6.5, 2)) * 0.52;
+          return Math.min(1, (f1 + f2) * (0.65 + 0.35 * Math.sin(state.phase * 1.4 + i * 0.35)) + 0.04);
+        });
 
-        const skew = state.angle * 1.4;
-        ctx3.fillStyle = "rgba(148, 163, 184, 0.55)";
+        if (!state.frozen) {
+          state.history3d.unshift({ main: slice, orig: origSlice });
+          if (state.history3d.length > 26) state.history3d.pop();
+        }
+
+        // Peak frequency readout
+        let maxIdx = 0, maxVal = 0;
+        slice.forEach((v, i) => { if (v > maxVal) { maxVal = v; maxIdx = i; } });
+        const peakHz = Math.round(20 * Math.pow(1000, maxIdx / (bins - 1)));
+        const peakDb = (maxVal * Math.abs(state.specFloor) + state.specFloor).toFixed(1);
+        const f0Hz = Math.round(20 * Math.pow(1000, f0Pos));
+        const readoutEl = document.getElementById("spec-readout");
+        if (readoutEl) readoutEl.textContent = `Peak: ${peakHz} Hz (${peakDb} dBFS) | F0: ${f0Hz} Hz`;
+
+        const colorForVal = (val, alpha) => {
+          if (val > 0.9) return `rgba(251, 113, 133, ${alpha})`;
+          if (val > 0.7) return `rgba(251, 191, 36, ${alpha})`;
+          if (val > 0.45) return `rgba(52, 211, 153, ${alpha})`;
+          return `rgba(56, 189, 248, ${alpha})`;
+        };
+
+        const plotL = 16, plotR = w3 - 54, plotW = plotR - plotL;
+        const freqMarks = [["80Hz", 0.2], ["250Hz", 0.37], ["1kHz", 0.57], ["4kHz", 0.77], ["12kHz", 0.92]];
+
+        // Right-side dBFS color scale bar
+        const barX = w3 - 36, barW = 8, barT = 22, barH = h3 - 48;
+        const grad = ctx3.createLinearGradient(0, barT, 0, barT + barH);
+        grad.addColorStop(0, "#fb7185");
+        grad.addColorStop(0.25, "#fbbf24");
+        grad.addColorStop(0.55, "#34d399");
+        grad.addColorStop(1, "#1e3a8a");
+        ctx3.fillStyle = grad;
+        ctx3.fillRect(barX, barT, barW, barH);
+        ctx3.fillStyle = "rgba(148, 163, 184, 0.7)";
         ctx3.font = "9px ui-monospace, monospace";
-        [["100Hz", 0.08], ["500Hz", 0.3], ["1kHz", 0.52], ["4kHz", 0.74], ["10kHz", 0.94]].forEach(([lbl, pos]) => {
-          ctx3.fillText(lbl, w3 * 0.12 + pos * w3 * 0.68, h3 * 0.92);
-        });
-        ctx3.fillText("0 dBFS", 8, 16);
-        ctx3.fillText("-60 dBFS", 8, h3 * 0.82);
+        ctx3.fillText("0dB", barX - 2, barT - 6);
+        ctx3.fillText(`${state.specFloor}`, barX - 6, barT + barH + 11);
 
-        state.history3d.forEach((row, d) => {
-          const depth = d / 22;
-          const alpha = 1 - depth * 0.85;
-          ctx3.strokeStyle = `rgba(${Math.round(56 + depth * 180)}, ${Math.round(189 - depth * 90)}, 248, ${alpha})`;
-          ctx3.lineWidth = 1.4;
-          ctx3.beginPath();
-          row.forEach((val, i) => {
-            const x = w3 * 0.14 + (i / (bins - 1)) * w3 * 0.68 + depth * skew;
-            const y = h3 * 0.82 - depth * h3 * 0.48 - val * h3 * 0.28;
-            i === 0 ? ctx3.moveTo(x, y) : ctx3.lineTo(x, y);
+        if (state.specMode === "heatmap") {
+          const rows = state.history3d.length || 1;
+          const cellW = plotW / bins;
+          const cellH = (h3 - 44) / 26;
+          freqMarks.forEach(([lbl, pos]) => {
+            const gx = plotL + pos * plotW;
+            ctx3.strokeStyle = "rgba(148, 163, 184, 0.16)";
+            ctx3.beginPath(); ctx3.moveTo(gx, 20); ctx3.lineTo(gx, h3 - 22); ctx3.stroke();
+            ctx3.fillStyle = "rgba(148, 163, 184, 0.65)";
+            ctx3.fillText(lbl, gx - 10, h3 - 8);
           });
-          ctx3.stroke();
-        });
+          state.history3d.forEach((entry, d) => {
+            const y = h3 - 24 - (d + 1) * cellH;
+            entry.main.forEach((val, i) => {
+              ctx3.fillStyle = colorForVal(val, 0.2 + val * 0.8);
+              ctx3.fillRect(plotL + i * cellW, y, Math.ceil(cellW), Math.ceil(cellH));
+            });
+          });
+        } else {
+          const skew = state.angle * 1.1;
+          const elevRatio = state.elevation / 100;
+          const baseW = plotW * 0.82;
+          const baseL = plotL + (state.angle < 0 ? Math.abs(skew) : 12);
+
+          freqMarks.forEach(([lbl, pos]) => {
+            const gx = baseL + pos * baseW;
+            ctx3.strokeStyle = "rgba(148, 163, 184, 0.12)";
+            ctx3.beginPath();
+            ctx3.moveTo(gx, h3 * 0.84);
+            ctx3.lineTo(gx + skew, h3 * (0.84 - elevRatio));
+            ctx3.stroke();
+            ctx3.fillStyle = "rgba(148, 163, 184, 0.65)";
+            ctx3.fillText(lbl, gx - 10, h3 * 0.94);
+          });
+
+          // Draw back-to-front for proper occlusion
+          for (let d = state.history3d.length - 1; d >= 0; d--) {
+            const depth = d / 26;
+            const alpha = 1 - depth * 0.78;
+            const entry = state.history3d[d];
+            const ox = depth * skew;
+            const baseY = h3 * 0.84 - depth * h3 * elevRatio;
+            const peakScale = h3 * 0.34;
+
+            // Fill under curve to occlude behind lines
+            ctx3.fillStyle = "rgba(11, 14, 20, 0.78)";
+            ctx3.beginPath();
+            ctx3.moveTo(baseL + ox, baseY);
+            entry.main.forEach((val, i) => {
+              const x = baseL + ox + (i / (bins - 1)) * baseW;
+              ctx3.lineTo(x, baseY - val * peakScale);
+            });
+            ctx3.lineTo(baseL + ox + baseW, baseY);
+            ctx3.closePath();
+            ctx3.fill();
+
+            // Stroke spectrum ridge
+            ctx3.strokeStyle = colorForVal(maxVal * (1 - depth * 0.3), alpha);
+            ctx3.lineWidth = d === 0 ? 2.0 : 1.2;
+            ctx3.beginPath();
+            entry.main.forEach((val, i) => {
+              const x = baseL + ox + (i / (bins - 1)) * baseW;
+              const y = baseY - val * peakScale;
+              i === 0 ? ctx3.moveTo(x, y) : ctx3.lineTo(x, y);
+            });
+            ctx3.stroke();
+
+            // Comparison dashed line for original when "Orig vs Conv" selected
+            if (state.specSource === "compare" && d === 0) {
+              ctx3.save();
+              ctx3.setLineDash([4, 3]);
+              ctx3.strokeStyle = "rgba(56, 189, 248, 0.85)";
+              ctx3.lineWidth = 1.5;
+              ctx3.beginPath();
+              entry.orig.forEach((val, i) => {
+                const x = baseL + ox + (i / (bins - 1)) * baseW;
+                const y = baseY - val * peakScale;
+                i === 0 ? ctx3.moveTo(x, y) : ctx3.lineTo(x, y);
+              });
+              ctx3.stroke();
+              ctx3.restore();
+            }
+          }
+        }
       }
 
       requestAnimationFrame(draw);
