@@ -239,7 +239,30 @@
       min-height: 0;
     }
     .viz-2d-panel { flex: 1.15; }
-    .viz-3d-panel { flex: 1; }
+    .viz-eq-panel { flex: 0 0 138px; padding: 8px 12px; }
+    .eq-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.2fr 1.6fr;
+      gap: 12px;
+      min-height: 0;
+      align-items: center;
+    }
+    .eq-bands {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+    .eq-band {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .eq-band input[type="range"] { width: 100%; }
+    .viz-3d-panel { flex: 0.95; }
     .viz-3d-panel.collapsed { flex: 0 0 auto; }
     .viz-3d-panel.collapsed .viz-body { display: none; }
     .viz-3d-panel.detached {
@@ -463,6 +486,24 @@
         <div class="stacked-2d" id="wave-track-list"></div>
       </div>
 
+      <div class="viz-panel viz-eq-panel">
+        <div class="section-head" style="margin-bottom:4px;">
+          <div class="tabs" style="align-items:center;">
+            <span>Equalizer</span>
+            <button id="eq-scope-device" class="active">Device: Mic 1 (Main USB)</button>
+            <button id="eq-scope-master">Master (Global) EQ</button>
+          </div>
+          <div class="tabs">
+            <button id="eq-bypass-btn">EQ: Active</button>
+            <button id="eq-reset-btn">Reset Flat</button>
+          </div>
+        </div>
+        <div class="eq-grid">
+          <div style="height:86px; min-width:0;"><canvas id="eq-curve"></canvas></div>
+          <div class="eq-bands" id="eq-bands-container"></div>
+        </div>
+      </div>
+
       <div class="viz-panel viz-3d-panel" id="panel-3d">
         <div class="section-head" id="panel-3d-drag">
           <span>3D Spectrum / Waterfall Analyzer</span>
@@ -581,6 +622,9 @@
       specSource: "converted",
       specMode: "waterfall",
       specFloor: -60,
+      eqScope: "device",
+      masterEq: { enabled: true, hpf: 30, low: 1.0, lowMid: -1.5, highMid: 2.0, high: 1.5 },
+      deviceEqs: {},
       mode: "manual",
       search: "",
       activeOnly: false,
@@ -695,6 +739,90 @@
 
       renderInspector();
       renderWaveTracks();
+      renderEqPanel();
+    }
+
+    function getCurrentEqTarget() {
+      if (state.eqScope === "master") {
+        return { label: "Master (Global) EQ", eq: state.masterEq };
+      }
+      const list = state.selectedDevice.type === "input" ? state.inputs : state.outputs;
+      const dev = list.find((d) => d.id === state.selectedDevice.id) || state.inputs[0];
+      const key = `${state.selectedDevice.type}-${dev.id}`;
+      if (!state.deviceEqs[key]) {
+        state.deviceEqs[key] = { enabled: true, hpf: 80, low: 0, lowMid: 0, highMid: 1.5, high: 0 };
+      }
+      return { label: `Device: ${dev.name}`, eq: state.deviceEqs[key] };
+    }
+
+    function renderEqPanel() {
+      const { label, eq } = getCurrentEqTarget();
+      const devBtn = document.getElementById("eq-scope-device");
+      const mstBtn = document.getElementById("eq-scope-master");
+      if (state.eqScope === "device") {
+        devBtn.textContent = label;
+        devBtn.classList.add("active");
+        mstBtn.classList.remove("active");
+      } else {
+        mstBtn.classList.add("active");
+        devBtn.classList.remove("active");
+      }
+      const bypBtn = document.getElementById("eq-bypass-btn");
+      bypBtn.textContent = eq.enabled ? "EQ: Active" : "EQ: Bypassed";
+      bypBtn.classList.toggle("active", eq.enabled);
+
+      const bands = [
+        { key: "hpf", label: "HPF", min: 20, max: 300, step: 5, unit: "Hz", val: eq.hpf },
+        { key: "low", label: "Low 120Hz", min: -12, max: 12, step: 0.5, unit: "dB", val: eq.low },
+        { key: "lowMid", label: "LMid 450Hz", min: -12, max: 12, step: 0.5, unit: "dB", val: eq.lowMid },
+        { key: "highMid", label: "HMid 2.5k", min: -12, max: 12, step: 0.5, unit: "dB", val: eq.highMid },
+        { key: "high", label: "High 8kHz", min: -12, max: 12, step: 0.5, unit: "dB", val: eq.high }
+      ];
+      const container = document.getElementById("eq-bands-container");
+      container.innerHTML = bands.map((b) => `
+        <div class="eq-band">
+          <span>${b.label}</span>
+          <strong style="color:var(--text);">${b.val > 0 && b.unit === "dB" ? "+" : ""}${b.val} ${b.unit}</strong>
+          <input type="range" min="${b.min}" max="${b.max}" step="${b.step}" value="${b.val}" data-eq-band="${b.key}" />
+        </div>
+      `).join("");
+      drawEqCurve();
+    }
+
+    function drawEqCurve() {
+      const c = document.getElementById("eq-curve");
+      if (!c) return;
+      if (c.width !== c.clientWidth) c.width = c.clientWidth;
+      if (c.height !== c.clientHeight) c.height = c.clientHeight;
+      const ctx = c.getContext("2d");
+      const w = c.width, h = c.height;
+      ctx.clearRect(0, 0, w, h);
+
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+      ctx.lineWidth = 1;
+      [0.25, 0.5, 0.75].forEach((r) => {
+        ctx.beginPath(); ctx.moveTo(0, h * r); ctx.lineTo(w, h * r); ctx.stroke();
+      });
+
+      const { eq } = getCurrentEqTarget();
+      const hpfNorm = Math.log10(eq.hpf / 20) / Math.log10(1000);
+      ctx.strokeStyle = eq.enabled ? (state.eqScope === "master" ? "#a78bfa" : "#38bdf8") : "#64748b";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let x = 0; x < w; x += 2) {
+        const f = x / w;
+        let db = 0;
+        if (eq.enabled) {
+          if (f < hpfNorm) db -= Math.min(14, (hpfNorm - f) * 90);
+          db += eq.low * Math.exp(-Math.pow((f - 0.25) * 6, 2));
+          db += eq.lowMid * Math.exp(-Math.pow((f - 0.45) * 6, 2));
+          db += eq.highMid * Math.exp(-Math.pow((f - 0.68) * 6, 2));
+          db += eq.high * Math.exp(-Math.pow((f - 0.86) * 5, 2));
+        }
+        const y = h * 0.5 - (db / 14) * (h * 0.42);
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.stroke();
     }
 
     function getVisibleTracks() {
@@ -860,6 +988,14 @@
           `gain_db = ${o.gain}`,
           ``
         ]),
+        `[master_eq]`,
+        `enabled = ${state.masterEq.enabled}`,
+        `hpf_hz = ${state.masterEq.hpf}`,
+        `low_db = ${state.masterEq.low}`,
+        `low_mid_db = ${state.masterEq.lowMid}`,
+        `high_mid_db = ${state.masterEq.highMid}`,
+        `high_db = ${state.masterEq.high}`,
+        ``,
         `[profile]`,
         `name = "${p.name}"`,
         ``,
@@ -1085,6 +1221,10 @@
       } else if (t.dataset.stageVal) {
         const st = getActiveProfile().pipeline.find((s) => s.id === Number(t.dataset.stageVal));
         if (st) { st.value = Number(t.value); renderPipeline(); }
+      } else if (t.dataset.eqBand) {
+        const { eq } = getCurrentEqTarget();
+        eq[t.dataset.eqBand] = Number(t.value);
+        renderEqPanel();
       } else if (t.id === "angle-slider") {
         state.angle = Number(t.value);
       } else if (t.id === "elev-slider") {
@@ -1120,6 +1260,25 @@
 
     document.getElementById("sample-btn").onclick = () => {
       document.getElementById("dynamic-status").textContent = "Sample captured: F0 median 218 Hz, Formant ratio 1.14 applied.";
+    };
+
+    document.getElementById("eq-scope-device").onclick = () => {
+      state.eqScope = "device";
+      renderEqPanel();
+    };
+    document.getElementById("eq-scope-master").onclick = () => {
+      state.eqScope = "master";
+      renderEqPanel();
+    };
+    document.getElementById("eq-bypass-btn").onclick = () => {
+      const { eq } = getCurrentEqTarget();
+      eq.enabled = !eq.enabled;
+      renderEqPanel();
+    };
+    document.getElementById("eq-reset-btn").onclick = () => {
+      const { eq } = getCurrentEqTarget();
+      eq.hpf = 20; eq.low = 0; eq.lowMid = 0; eq.highMid = 0; eq.high = 0;
+      renderEqPanel();
     };
 
     document.getElementById("freeze-btn").onclick = (e) => {
