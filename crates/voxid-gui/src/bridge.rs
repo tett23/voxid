@@ -13,11 +13,11 @@ use voxid::catalog::{
 };
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, BgmDeckConfig,
-    BgmTransitionMode, ChannelGroup, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
-    GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputDevice, InputSoloMode,
-    InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget,
-    SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig,
-    VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+    BgmTransitionMode, BuiltInVoicePreset, ChannelGroup, DuckingTarget, GraphEdgeConfig,
+    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputDevice,
+    InputSoloMode, InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind,
+    RecordingTarget, SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline,
+    UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -2208,6 +2208,48 @@ impl GuiEngineBridge {
         self.profiles.push(profile.clone());
         self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(profile)
+    }
+
+    /// Creates `profiles/<preset.id>.toml` if absent without overwriting an existing profile (ADR 0069).
+    pub fn ensure_preset_profile(
+        &mut self,
+        preset: BuiltInVoicePreset,
+    ) -> Result<VoiceProfileConfig, EngineError> {
+        let id = preset.id();
+        if let Some(existing) = self.profiles.iter().find(|p| p.id == id).cloned() {
+            return Ok(existing);
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let path = vfs::profile_path(&self.config_path, id)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            if path.exists() {
+                let existing = vfs::load_profile(&self.config_path, id)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                self.profiles.push(existing.clone());
+                self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+                return Ok(existing);
+            }
+        }
+        let profile = edit::create_voice_profile_from_preset(preset, None, None)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_profile(&self.config_path, &profile)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        self.profiles.push(profile.clone());
+        self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(profile)
+    }
+
+    /// Ensures the built-in preset exists and switches `active_profile` to it (ADR 0069).
+    pub fn activate_preset_profile(
+        &mut self,
+        preset: BuiltInVoicePreset,
+    ) -> Result<VoiceProfileConfig, EngineError> {
+        let _ = self.ensure_preset_profile(preset)?;
+        self.switch_profile(preset.id())
     }
 
     /// Duplicates an existing voice profile to `new_id`.

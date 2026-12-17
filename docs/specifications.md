@@ -137,7 +137,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 
 設定はプレーンテキストの TOML で保存する。
 メイン設定ファイルは `config.toml` であり、スナップショットは `config.toml` と同じディレクトリの `snapshots/<id>.toml` に置く。
-プロファイルのパスは `profiles/<id>.toml` と定めているが、プロファイルを使う機能はまだ無い。
+プロファイルのパスは `profiles/<id>.toml` であり、声変換プロファイル（[ADR 0038](adr/0038-voice-conversion-engine-and-profile-management.md)）とビルトイン声変換プリセット `BuiltInVoicePreset::MoeVoice`（`moe-voice`、表示名「萌え声」、[ADR 0069](adr/0069-voice-profile-moe-preset.md)）を管理する。
 `<id>` に使える文字は英数字、`-`、`_`、`.` であり、先頭の `.` は使えない。
 
 `config.toml` のルートは次のキーを持つ。
@@ -229,6 +229,8 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid service install [--dry-run]` | Linux の systemd ユーザーユニットファイルを書き出して `systemctl --user daemon-reload` を実行する |
 | `voxid service uninstall [--dry-run]` | Linux の systemd ユーザーユニットファイルを削除して `systemctl --user daemon-reload` を実行する |
 | `voxid perf <status\|enable\|disable\|reset\|report\|bench>` | 組み込みプロファイラの状態確認・有効化制御・ホットスポット出力（`text`、`json`、`chrome-trace`、および `--snapshot` による `docs/benchmarks/` 保存）・`MemoryAudioBackend` オフラインベンチマークを実行する（[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md)） |
+| `voxid profile presets` | 利用可能なビルトイン声変換プリセット（`moe-voice` 等）の ID・表示名・モード・初期パラメータを表示する（[ADR 0069](adr/0069-voice-profile-moe-preset.md)） |
+| `voxid profile create [<ID>] [--name <NAME>] [--mode <MODE>] [--preset <PRESET>]` | 新規声プロファイルを作成し、`--preset` 指定時はビルトインプリセットの初期値（`ID` 省略時はプリセット ID）で保存する（[ADR 0038](adr/0038-voice-conversion-engine-and-profile-management.md)、[ADR 0069](adr/0069-voice-profile-moe-preset.md)） |
 
 設定ファイルが存在しないとき、`run` 以外のコマンドは既定の設定を使う。
 既定の設定は、`schema_version = 1`、`sample_rate = 48000`、`buffer_frames = 256` を持ち、デバイスを持たない。
@@ -258,6 +260,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 起動時は `--config`（または `-c`）、環境変数 `VOXID_CONFIG`、カレントディレクトリの `config.toml` の順に設定を解決して読み込み、`engine.sock` が応答すれば `RuntimeMode::AttachedClient`、未応答であれば `RuntimeMode::EmbeddedInGui` として `AudioEngineRuntime` を起動する。
 単一パラメータの編集は即座に `EngineCommand` または IPC へ送りつつ 50 ms デバウンスで `config.toml` へアトミック保存し、構造変更は検証成功時のみ即時保存とスナップショット再読込を行う。
 `ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行い、`EmbeddedInGui` の終了時はエンジン停止、ロックとソケット解放、および保留中設定の保存を完了してから終了する。
+右ペインの `Voice Profiles` ヘッダ直下にはビルトインプリセット行（`right-pane-profile-presets`、`prof-preset-moe-voice`）を常時表示する。起動時に `profiles/moe-voice.toml` を自動生成せず既存の並び順と `active_profile` を維持し、未作成時は 1 クリックで作成・適用、既存時は既存設定を上書きせず切り替えのみを行う（[ADR 0069](adr/0069-voice-profile-moe-preset.md)）。
 状態モデルとスレッド間データ境界は `voxid::ui_state` に分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` を含むプラットフォーム非依存環境で検証できる。
 
 ウィンドウ上部には上部バーを配置し、左端に `assets/icon.svg` 準拠の VOX Monogram アイコンとタイトルを置き、スナップショット切り替え、マスターバイパストグル、ハウリング保護モード切り替え（`Guard: Attenuate / Mute / Off`）とトリップ時の警告バッジ・ワンクリック `Reset` ボタン（[ADR 0021](adr/0021-howling-detection-and-auto-protection.md)）、録音ボタン（`REC` / `Stop (MM:SS)`）および管理画面 `Settings` トグルボタン（[ADR 0026](adr/0026-audio-recording-and-output-directory.md)）、バッファサイズプリセット切り替え（`64` / `128` / `256` / `512` フレーム）、`DeviceLatencyMetrics` 内訳付きの実測推定遅延およびオーディオエンジン稼働状態表示（[ADR 0023](adr/0023-hardware-buffer-size-and-latency-metrics.md)）、ならびに右ペインの折りたたみ切り替えを提供する。

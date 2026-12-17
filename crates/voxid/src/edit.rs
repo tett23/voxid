@@ -8,10 +8,10 @@ use std::fmt;
 
 use crate::asset_catalog::normalize_asset_path;
 use crate::config::{
-    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, DuckingTarget,
-    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice,
-    InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition,
-    OutputDevice, SendTap, SidechainDuckingConfig, SpeakerBaseline, ValidationError,
+    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, BuiltInVoicePreset, ChannelGroup,
+    DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
+    InputDevice, InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot,
+    NodePosition, OutputDevice, SendTap, SidechainDuckingConfig, SpeakerBaseline, ValidationError,
     VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
 };
 
@@ -1160,6 +1160,23 @@ pub fn create_voice_profile(
         .to_string();
     let mut profile = VoiceProfileConfig::new(id, resolved_name);
     profile.mode = mode;
+    profile.validate().map_err(EditError::Invalid)?;
+    Ok(profile)
+}
+
+/// Creates a validated [`VoiceProfileConfig`] initialized from a built-in preset (ADR 0069).
+pub fn create_voice_profile_from_preset(
+    preset: BuiltInVoicePreset,
+    id_override: Option<&str>,
+    name_override: Option<&str>,
+) -> Result<VoiceProfileConfig, EditError> {
+    let mut profile = preset.to_profile_config();
+    if let Some(id) = id_override {
+        profile.id = id.to_string();
+    }
+    if let Some(name) = name_override.map(str::trim).filter(|s| !s.is_empty()) {
+        profile.name = name.to_string();
+    }
     profile.validate().map_err(EditError::Invalid)?;
     Ok(profile)
 }

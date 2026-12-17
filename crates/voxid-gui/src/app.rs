@@ -18,10 +18,10 @@ use voxid::asset_catalog::{
 };
 use voxid::catalog::CatalogSnapshot;
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, DECK_HEIGHT_MIN_PX,
-    DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN,
-    DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN,
-    DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX,
+    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, BUILT_IN_VOICE_PRESETS,
+    DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX,
+    DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX,
+    DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX,
     DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
     EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType, GraphNodeKind,
     GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
@@ -7844,6 +7844,40 @@ impl VoxidApp {
             ),
             None => (Vec::new(), None),
         };
+        let mut presets_row = div()
+            .id("right-pane-profile-presets")
+            .debug_selector(|| "right-pane-profile-presets".to_string())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1();
+        for &preset in BUILT_IN_VOICE_PRESETS {
+            let preset_id = preset.id();
+            let exists = profiles.iter().any(|p| p.id == preset_id);
+            let is_active = active_profile_id.as_deref() == Some(preset_id);
+            let label = if exists {
+                preset.display_name().to_string()
+            } else {
+                format!("+ {}", preset.display_name())
+            };
+            let btn_id = format!("prof-preset-{preset_id}");
+            let dbg_id = btn_id.clone();
+            presets_row = presets_row.child(
+                small_toggle(btn_id, label, exists && is_active)
+                    .debug_selector(move || dbg_id.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(b) = &mut this.bridge {
+                            if exists {
+                                let _ = b.switch_profile(preset_id);
+                            } else {
+                                let _ = b.activate_preset_profile(preset);
+                            }
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
         let mut profiles_list = div().flex().flex_col().gap_1();
         if profiles.is_empty() {
             profiles_list = profiles_list.child(
@@ -7997,12 +8031,14 @@ impl VoxidApp {
                                             ),
                                         )
                                         .when(!is_active, |d| {
+                                            let dbg_del = format!("prof-del-{}", prof.id);
                                             d.child(
                                                 small_toggle(
                                                     format!("prof-del-{}", prof.id),
                                                     "Del",
                                                     false,
                                                 )
+                                                .debug_selector(move || dbg_del.clone())
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if let Some(b) = &mut this.bridge {
                                                         let _ = b.delete_profile(&pid_del);
@@ -8106,6 +8142,7 @@ impl VoxidApp {
                             })),
                     ),
             )
+            .child(presets_row)
             .child(profiles_list)
             .child(vc_section)
     }

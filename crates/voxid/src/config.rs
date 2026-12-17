@@ -1129,6 +1129,88 @@ pub fn is_valid_profile_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Built-in voice conversion preset catalog (ADR 0069).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltInVoicePreset {
+    /// Bright high-pitch and formant-shifted vocal preset ("萌え声").
+    MoeVoice,
+}
+
+/// All built-in voice conversion presets exposed to GUI and CLI (ADR 0069).
+pub const BUILT_IN_VOICE_PRESETS: &[BuiltInVoicePreset] = &[BuiltInVoicePreset::MoeVoice];
+
+impl BuiltInVoicePreset {
+    /// Parses a preset identifier (`moe-voice`, `moe_voice`, or `moe`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "moe-voice" | "moe_voice" | "moe" => Some(Self::MoeVoice),
+            _ => None,
+        }
+    }
+
+    /// Canonical profile identifier (`"moe-voice"`).
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::MoeVoice => "moe-voice",
+        }
+    }
+
+    /// Default human-readable display name (`"萌え声"`).
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::MoeVoice => "萌え声",
+        }
+    }
+
+    /// Default optional description stored in TOML.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::MoeVoice => "Moe Voice: bright high-pitch and formant-shifted voice preset",
+        }
+    }
+
+    /// Default tuning mode (`VoiceTuningMode::Manual`).
+    #[must_use]
+    pub const fn default_mode(self) -> VoiceTuningMode {
+        match self {
+            Self::MoeVoice => VoiceTuningMode::Manual,
+        }
+    }
+
+    /// Default DSP parameters within ADR 0038 bounds.
+    #[must_use]
+    pub const fn default_params(self) -> VoiceConversionParams {
+        match self {
+            Self::MoeVoice => VoiceConversionParams {
+                pitch_semitones: 5.0,
+                formant_shift_st: 3.5,
+                stereo_width_pct: 100.0,
+                mix_pct: 100.0,
+            },
+        }
+    }
+
+    /// Materializes a validated [`VoiceProfileConfig`] with default metadata and parameters.
+    #[must_use]
+    pub fn to_profile_config(self) -> VoiceProfileConfig {
+        VoiceProfileConfig {
+            schema_version: SCHEMA_VERSION,
+            id: self.id().to_string(),
+            name: self.display_name().to_string(),
+            description: Some(self.description().to_string()),
+            mode: self.default_mode(),
+            params: self.default_params(),
+            target_f0_hz: None,
+            baseline: None,
+            stages: Vec::new(),
+        }
+    }
+}
+
 /// A processing stage in a pipeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PipelineStageConfig {
