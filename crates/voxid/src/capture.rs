@@ -20,26 +20,97 @@ const MAX_CAPTURE_SLOTS: usize = 32;
 /// Maximum number of frames handled per OS audio callback without heap allocation.
 pub const MAX_CAPTURE_FRAMES: usize = 4096;
 
+/// Adaptive sample rate conversion (ASRC) control parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AsrcConfig {
+    /// Whether ASRC is enabled (default: `true`).
+    pub enabled: bool,
+    /// Target ring fill level in frames (default: `2 * block_frames`).
+    pub target_fill_frames: usize,
+    /// High-watermark threshold that triggers excess frame discard (default: `target_fill_frames + 2 * block_frames`).
+    pub high_watermark_frames: usize,
+    /// EMA smoothing factor for fill-level error (default: `0.05`).
+    pub ema_alpha: f64,
+    /// Proportional gain for PI controller (default: `1.0e-6`).
+    pub kp: f64,
+    /// Integral gain for PI controller (default: `2.0e-8`).
+    pub ki: f64,
+    /// Maximum absolute integral accumulator for anti-windup (default: `25_000.0`).
+    pub max_integral: f64,
+    /// Maximum absolute rate adjustment (default: `0.0005` = ±0.05%).
+    pub max_rate_adjust: f64,
+}
+
+impl AsrcConfig {
+    /// Builds a safe default ASRC configuration from `block_frames` and `ring_capacity_frames`.
+    #[must_use]
+    pub fn for_block_frames(block_frames: usize, ring_capacity_frames: usize) -> Self {
+        let block = block_frames.max(1);
+        let cap = ring_capacity_frames.max(2);
+        let max_target = cap / 2;
+        let min_target = block.min(max_target);
+        let target_fill_frames = (block.saturating_mul(2)).clamp(min_target, max_target);
+        let high_watermark_frames = target_fill_frames
+            .saturating_add(block.saturating_mul(2))
+            .clamp(target_fill_frames, cap);
+        Self {
+            enabled: true,
+            target_fill_frames,
+            high_watermark_frames,
+            ema_alpha: 0.05,
+            kp: 1.0e-6,
+            ki: 2.0e-8,
+            max_integral: 25_000.0,
+            max_rate_adjust: 0.0005,
+        }
+    }
+}
+
+impl Default for AsrcConfig {
+    fn default() -> Self {
+        Self::for_block_frames(128, 2048)
+    }
+}
+
 /// Configuration for a single preallocated capture slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CaptureSlotConfig {
     pub id: String,
     pub source_sample_rate_hz: u32,
     pub ring_capacity_frames: usize,
+    pub asrc: AsrcConfig,
 }
 
 impl CaptureSlotConfig {
-    /// Creates a new capture slot configuration.
+    /// Creates a new capture slot configuration with default ASRC settings.
     #[must_use]
     pub fn new(
         id: impl Into<String>,
         source_sample_rate_hz: u32,
         ring_capacity_frames: usize,
     ) -> Self {
+        let cap = ring_capacity_frames.max(64);
+        Self {
+            id: id.into(),
+            source_sample_rate_hz: source_sample_rate_hz.max(1),
+            ring_capacity_frames: cap,
+            asrc: AsrcConfig::for_block_frames(128, cap),
+        }
+    }
+
+    /// Creates a new capture slot configuration with explicit ASRC settings.
+    #[must_use]
+    pub fn with_asrc(
+        id: impl Into<String>,
+        source_sample_rate_hz: u32,
+        ring_capacity_frames: usize,
+        asrc: AsrcConfig,
+    ) -> Self {
         Self {
             id: id.into(),
             source_sample_rate_hz: source_sample_rate_hz.max(1),
             ring_capacity_frames: ring_capacity_frames.max(64),
+            asrc,
         }
     }
 }
@@ -48,8 +119,14 @@ impl CaptureSlotConfig {
 pub struct CaptureProducer {
     ring: Arc<OwnedSharedRing>,
     source_sample_rate_hz: u32,
+    asrc: AsrcConfig,
     phase: Cell<f64>,
     prev_frame: Cell<StereoFrame>,
+    has_prev: Cell<bool>,
+    smoothed_error: Cell<f64>,
+    integral: Cell<f64>,
+    rate_adjust: Cell<f64>,
+    last_xrun_count: Cell<u64>,
 }
 
 impl CaptureProducer {
@@ -58,10 +135,41 @@ impl CaptureProducer {
         self.source_sample_rate_hz = rate_hz.max(1);
     }
 
+    /// Returns the current ASRC fractional rate adjustment (`[-max_rate_adjust, +max_rate_adjust]`).
+    #[must_use]
+    pub fn current_rate_adjust(&self) -> f64 {
+        self.rate_adjust.get()
+    }
+
+    fn update_rate_adjust(&self, view: &crate::backend::ring::SharedRing<'_>) -> f64 {
+        let current_xrun = view.header().xrun_count.load(Ordering::Relaxed);
+        if current_xrun != self.last_xrun_count.get() {
+            self.last_xrun_count.set(current_xrun);
+            self.smoothed_error.set(0.0);
+            self.integral.set(0.0);
+        }
+
+        let fill_frames = view.available_frames();
+        let error = (fill_frames as f64) - (self.asrc.target_fill_frames as f64);
+        let alpha = self.asrc.ema_alpha.clamp(0.0, 1.0);
+        let smoothed = alpha * error + (1.0 - alpha) * self.smoothed_error.get();
+        self.smoothed_error.set(smoothed);
+
+        let max_int = self.asrc.max_integral.abs();
+        let integral = (self.integral.get() + smoothed).clamp(-max_int, max_int);
+        self.integral.set(integral);
+
+        let raw_adjust = self.asrc.kp * smoothed + self.asrc.ki * integral;
+        let max_adj = self.asrc.max_rate_adjust.abs();
+        let rate_adjust = raw_adjust.clamp(-max_adj, max_adj);
+        self.rate_adjust.set(rate_adjust);
+        rate_adjust
+    }
+
     /// Pushes interleaved stereo frames into the SPSC ring buffer.
     ///
-    /// When `source_sample_rate_hz != 48_000`, performs linear resampling into a
-    /// stack-allocated buffer before writing to the ring.
+    /// When ASRC is enabled or `source_sample_rate_hz != 48_000`, performs linear resampling
+    /// with adaptive step control into a stack-allocated buffer before writing to the ring.
     pub fn push_stereo_frames(&self, frames: &[StereoFrame]) -> usize {
         if frames.is_empty() {
             return 0;
@@ -72,23 +180,34 @@ impl CaptureProducer {
         }
         view.header().active.store(true, Ordering::Release);
 
-        if self.source_sample_rate_hz == SAMPLE_RATE_HZ {
-            let mut total = 0;
-            let mut chunk_buf = [0.0_f32; 512];
-            for chunk in frames.chunks(256) {
-                for (i, &[l, r]) in chunk.iter().enumerate() {
-                    chunk_buf[i * 2] = if l.is_finite() { l } else { 0.0 };
-                    chunk_buf[i * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+        let nominal_step = f64::from(self.source_sample_rate_hz) / f64::from(SAMPLE_RATE_HZ);
+        let step = if self.asrc.enabled {
+            let rate_adjust = self.update_rate_adjust(&view);
+            nominal_step * (1.0 + rate_adjust)
+        } else {
+            if self.source_sample_rate_hz == SAMPLE_RATE_HZ {
+                let mut total = 0;
+                let mut chunk_buf = [0.0_f32; 512];
+                for chunk in frames.chunks(256) {
+                    for (i, &[l, r]) in chunk.iter().enumerate() {
+                        chunk_buf[i * 2] = if l.is_finite() { l } else { 0.0 };
+                        chunk_buf[i * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+                    }
+                    total += view.write_frames(&chunk_buf[..chunk.len() * 2]);
                 }
-                total += view.write_frames(&chunk_buf[..chunk.len() * 2]);
+                return total;
             }
-            return total;
-        }
+            nominal_step
+        };
 
         // Resample on the producer side into 48 kHz using stack storage.
-        let step = f64::from(self.source_sample_rate_hz) / f64::from(SAMPLE_RATE_HZ);
         let mut phase = self.phase.get();
-        let mut prev = self.prev_frame.get();
+        let mut prev = if self.has_prev.get() {
+            self.prev_frame.get()
+        } else {
+            self.has_prev.set(true);
+            frames[0]
+        };
         let mut out_buf = [0.0_f32; 512];
         let mut out_frames = 0usize;
         let mut total_written = 0usize;
@@ -163,10 +282,12 @@ impl CaptureProducer {
 struct CaptureSlot {
     _id: String,
     source_sample_rate_hz: u32,
+    asrc: AsrcConfig,
     ring: Arc<OwnedSharedRing>,
     read_scratch: Vec<f32>,
     stereo_scratch: Vec<StereoFrame>,
     state: DeviceLifecycleState,
+    initialized: bool,
 }
 
 /// Preallocated pool of SPSC capture bridges consumed on the audio thread.
@@ -189,10 +310,12 @@ impl CaptureBridgePool {
                 CaptureSlot {
                     _id: cfg.id.clone(),
                     source_sample_rate_hz: cfg.source_sample_rate_hz,
+                    asrc: cfg.asrc,
                     ring,
                     read_scratch: vec![0.0_f32; cap_frames * 2],
                     stereo_scratch: vec![[0.0, 0.0]; cap_frames],
                     state: DeviceLifecycleState::Enabled,
+                    initialized: false,
                 }
             })
             .collect();
@@ -209,8 +332,14 @@ impl CaptureBridgePool {
         self.slots.get(index).map(|slot| CaptureProducer {
             ring: Arc::clone(&slot.ring),
             source_sample_rate_hz: slot.source_sample_rate_hz,
+            asrc: slot.asrc,
             phase: Cell::new(0.0),
             prev_frame: Cell::new([0.0, 0.0]),
+            has_prev: Cell::new(false),
+            smoothed_error: Cell::new(0.0),
+            integral: Cell::new(0.0),
+            rate_adjust: Cell::new(0.0),
+            last_xrun_count: Cell::new(0),
         })
     }
 
@@ -218,6 +347,14 @@ impl CaptureBridgePool {
     #[must_use]
     pub fn slot_state(&self, index: usize) -> Option<DeviceLifecycleState> {
         self.slots.get(index).map(|s| s.state)
+    }
+
+    /// Returns the number of readable frames currently buffered in slot `index`.
+    #[must_use]
+    pub fn slot_available_frames(&self, index: usize) -> Option<usize> {
+        self.slots
+            .get(index)
+            .map(|s| s.ring.as_view().available_frames())
     }
 
     /// Returns the most recently consumed stereo slice for slot `index`.
@@ -237,6 +374,32 @@ impl CaptureBridgePool {
             .sum()
     }
 
+    fn consume_slots(&mut self, n: usize) {
+        let sample_len = n * 2;
+        for slot in &mut self.slots {
+            let view = slot.ring.as_view();
+            if !view.header().peer_alive.load(Ordering::Acquire) {
+                slot.state = DeviceLifecycleState::Faulted;
+                slot.stereo_scratch[..n].fill([0.0, 0.0]);
+                continue;
+            }
+            if slot.asrc.enabled {
+                let avail = view.available_frames();
+                let should_reset = !slot.initialized || avail > slot.asrc.high_watermark_frames;
+                if should_reset && avail > slot.asrc.target_fill_frames {
+                    let excess = avail - slot.asrc.target_fill_frames;
+                    view.discard_frames(excess);
+                }
+                slot.initialized = true;
+            }
+            let _read = view.read_frames(&mut slot.read_scratch[..sample_len]);
+            for f in 0..n {
+                slot.stereo_scratch[f] = [slot.read_scratch[f * 2], slot.read_scratch[f * 2 + 1]];
+            }
+            slot.state = DeviceLifecycleState::Enabled;
+        }
+    }
+
     /// Consumes `frames` from all capture slots without allocating or locking,
     /// then runs `graph.process_block`.
     pub fn process_graph_block(
@@ -247,21 +410,7 @@ impl CaptureBridgePool {
         frames: usize,
     ) -> usize {
         let n = frames.min(self.max_block_frames).min(monitor.len());
-        let sample_len = n * 2;
-
-        for slot in &mut self.slots {
-            let view = slot.ring.as_view();
-            if !view.header().peer_alive.load(Ordering::Acquire) {
-                slot.state = DeviceLifecycleState::Faulted;
-                slot.stereo_scratch[..n].fill([0.0, 0.0]);
-                continue;
-            }
-            let _read = view.read_frames(&mut slot.read_scratch[..sample_len]);
-            for f in 0..n {
-                slot.stereo_scratch[f] = [slot.read_scratch[f * 2], slot.read_scratch[f * 2 + 1]];
-            }
-            slot.state = DeviceLifecycleState::Enabled;
-        }
+        self.consume_slots(n);
 
         let mut slice_refs: [&[StereoFrame]; MAX_CAPTURE_SLOTS] = [&[]; MAX_CAPTURE_SLOTS];
         let count = self.slots.len().min(MAX_CAPTURE_SLOTS);
@@ -282,21 +431,7 @@ impl CaptureBridgePool {
         frames: usize,
     ) -> usize {
         let n = frames.min(self.max_block_frames).min(monitor.len());
-        let sample_len = n * 2;
-
-        for slot in &mut self.slots {
-            let view = slot.ring.as_view();
-            if !view.header().peer_alive.load(Ordering::Acquire) {
-                slot.state = DeviceLifecycleState::Faulted;
-                slot.stereo_scratch[..n].fill([0.0, 0.0]);
-                continue;
-            }
-            let _read = view.read_frames(&mut slot.read_scratch[..sample_len]);
-            for f in 0..n {
-                slot.stereo_scratch[f] = [slot.read_scratch[f * 2], slot.read_scratch[f * 2 + 1]];
-            }
-            slot.state = DeviceLifecycleState::Enabled;
-        }
+        self.consume_slots(n);
 
         let mut slice_refs: [&[StereoFrame]; MAX_CAPTURE_SLOTS] = [&[]; MAX_CAPTURE_SLOTS];
         let count = self.slots.len().min(MAX_CAPTURE_SLOTS);

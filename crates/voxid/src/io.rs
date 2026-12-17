@@ -255,10 +255,12 @@ impl PlatformAudioIoDriver {
             .inputs
             .iter()
             .map(|inp| {
-                crate::capture::CaptureSlotConfig::new(
+                let ring_capacity = n * 16;
+                crate::capture::CaptureSlotConfig::with_asrc(
                     inp.id.clone(),
                     crate::backend::SAMPLE_RATE_HZ,
-                    n * 16,
+                    ring_capacity,
+                    crate::capture::AsrcConfig::for_block_frames(n, ring_capacity),
                 )
             })
             .collect();
