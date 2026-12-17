@@ -17,16 +17,17 @@ use voxid::asset_catalog::{
     AssetBrowserEmptyState, AssetBrowserFilter, AudioAssetCatalog, AudioAssetEntry,
 };
 use voxid::catalog::CatalogSnapshot;
-#[cfg(target_family = "wasm")]
-use voxid::config::VoxidConfig;
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, GraphPortRef, InputSourceKind, OutputTargetKind,
-    RecordingTarget,
+    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB,
+    EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType,
+    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS,
+    NodePosition, OutputTargetKind, ParametricEqConfig, RecordingTarget, VoxidConfig,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
     PreflightWarning, SystemAudioPermission, format_preflight_warning,
 };
+use voxid::engine::compiled_graph::eq_magnitude_db;
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
     ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, MAX_GAIN_DB,
@@ -40,6 +41,46 @@ use voxid::web_trial::{
 };
 
 use crate::bridge::GuiEngineBridge;
+
+/// Fixed upper bound of frequency response curve columns painted via `paint_quad` (ADR 0040).
+pub const MAX_EQ_CURVE_COLUMNS: usize = 256;
+/// Horizontal pixel step between adjacent EQ curve columns (ADR 0040).
+pub const EQ_CURVE_STEP_PX: f32 = 4.0;
+
+/// Target EQ selector tab in the main-screen EQ panel (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqTargetTab {
+    SelectedDevice,
+    Master,
+}
+
+/// Single sampled point along the logarithmic EQ magnitude curve (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EqCurveSample {
+    pub freq_hz: f32,
+    pub gain_db: f32,
+}
+
+/// Samples the combined EQ magnitude response into a fixed-size stack buffer (ADR 0040).
+pub fn sample_eq_curve_columns(
+    eq: &ParametricEqConfig,
+    sample_rate_hz: f32,
+    width_px: f32,
+    out: &mut [EqCurveSample; MAX_EQ_CURVE_COLUMNS],
+) -> usize {
+    let cols = ((width_px.max(EQ_CURVE_STEP_PX) / EQ_CURVE_STEP_PX).floor() as usize)
+        .clamp(1, MAX_EQ_CURVE_COLUMNS);
+    let min_log = EQ_MIN_FREQ_HZ.ln();
+    let max_log = EQ_MAX_FREQ_HZ.ln();
+    let denom = (cols.saturating_sub(1)).max(1) as f32;
+    for (i, slot) in out.iter_mut().take(cols).enumerate() {
+        let t = if cols == 1 { 0.5 } else { i as f32 / denom };
+        let freq_hz = (min_log + (max_log - min_log) * t).exp();
+        let gain_db = eq_magnitude_db(&eq.bands, eq.bypass, freq_hz, sample_rate_hz);
+        *slot = EqCurveSample { freq_hz, gain_db };
+    }
+    cols
+}
 
 pub(crate) const BG_WINDOW: u32 = 0x111318;
 pub(crate) const BG_PANEL: u32 = 0x181b22;
@@ -239,6 +280,10 @@ pub struct VoxidApp {
     pub recording_status_notice: Option<String>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
+    pub eq_target_tab: EqTargetTab,
+    pub eq_selected_band: usize,
+    pub show_eq_panel: bool,
+    pub pipeline_add_kind: GraphNodeKind,
     window_activation_observed: bool,
     last_recording_elapsed_sec: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
@@ -465,6 +510,10 @@ impl VoxidApp {
             recording_status_notice: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
+            eq_target_tab: EqTargetTab::SelectedDevice,
+            eq_selected_band: 0,
+            show_eq_panel: true,
+            pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             window_activation_observed: false,
             last_recording_elapsed_sec,
             #[cfg(not(target_family = "wasm"))]
@@ -5023,6 +5072,14 @@ impl VoxidApp {
                             }),
                         ),
                     )
+                    .child(
+                        pill_button("toggle-eq-panel", "EQ", self.show_eq_panel).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.show_eq_panel = !this.show_eq_panel;
+                                cx.notify();
+                            }),
+                        ),
+                    )
                     .child(div().w(px(8.0)))
                     .child(
                         pill_button(
@@ -5133,14 +5190,18 @@ impl VoxidApp {
                 .into_any_element(),
         };
 
-        div()
+        let mut root_col = div()
             .flex_1()
             .h_full()
             .flex()
             .flex_col()
             .bg(rgb(BG_WINDOW))
             .child(toolbar)
-            .child(body)
+            .child(body);
+        if self.show_eq_panel {
+            root_col = root_col.child(self.render_eq_panel(cx));
+        }
+        root_col
     }
 
     fn render_waveform_track(
@@ -5245,12 +5306,872 @@ impl VoxidApp {
             )
     }
 
-    fn render_right_pane(&self) -> impl IntoElement {
+    /// Returns a snapshot of the current [`VoxidConfig`] (ADR 0040).
+    #[must_use]
+    pub fn config_snapshot(&self) -> VoxidConfig {
+        self.bridge
+            .as_ref()
+            .map(|b| b.config().clone())
+            .unwrap_or_default()
+    }
+
+    /// Switches the active EQ panel target between Selected Device EQ and Master EQ (ADR 0040).
+    pub fn set_eq_target_tab(&mut self, tab: EqTargetTab) {
+        self.eq_target_tab = tab;
+        self.eq_selected_band = 0;
+    }
+
+    fn resolved_eq_target(&self) -> Option<ChannelId> {
+        if self.eq_target_tab == EqTargetTab::Master {
+            return None;
+        }
+        match self.state.selected_target {
+            Some(SelectionTarget::Channel(cid)) => Some(cid),
+            _ => None,
+        }
+    }
+
+    /// Returns the active [`ParametricEqConfig`] for the currently selected EQ tab (ADR 0040).
+    #[must_use]
+    pub fn active_eq_config(&self) -> ParametricEqConfig {
+        let cfg = self.config_snapshot();
+        if let Some(cid) = self.resolved_eq_target() {
+            if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
+                let idx = (cid.0 - crate::bridge::OUTPUT_CHANNEL_ID_OFFSET) as usize;
+                if let Some(out) = cfg.outputs.get(idx) {
+                    return out.eq.clone();
+                }
+            } else if let Some(inp) = cfg.inputs.get(cid.0 as usize) {
+                return inp.eq.clone();
+            }
+        }
+        cfg.master_eq
+    }
+
+    /// Applies an updated [`ParametricEqConfig`] to the active target (device or master) and engine (ADR 0040).
+    pub fn apply_active_eq_config(&mut self, eq: ParametricEqConfig) {
+        let norm_eq = eq.normalized();
+        let target = self.resolved_eq_target();
+        if let Some(bridge) = &mut self.bridge {
+            let res = match target {
+                Some(cid) if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET => {
+                    bridge.set_bus_eq(cid, norm_eq)
+                }
+                Some(cid) => bridge.set_input_eq(cid, norm_eq),
+                None => bridge.set_master_eq(norm_eq),
+            };
+            if let Err(err) = res {
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Updates a specific band (initializing default 4-band EQ if empty) and syncs to config/runtime (ADR 0040).
+    pub fn update_active_eq_band(&mut self, band_idx: usize, f: impl FnOnce(&mut EqBandConfig)) {
+        if band_idx >= MAX_EQ_BANDS {
+            return;
+        }
+        let mut eq = self.active_eq_config();
+        if eq.bands.is_empty() {
+            eq = ParametricEqConfig::default_4band();
+        }
+        while eq.bands.len() <= band_idx && eq.bands.len() < MAX_EQ_BANDS {
+            eq.bands.push(EqBandConfig::default());
+        }
+        if let Some(band) = eq.bands.get_mut(band_idx) {
+            f(band);
+            *band = band.clamped();
+        }
+        self.apply_active_eq_config(eq);
+    }
+
+    /// Toggles bypass on the active EQ (ADR 0040).
+    pub fn toggle_active_eq_bypass(&mut self) {
+        let mut eq = self.active_eq_config();
+        eq.bypass = !eq.bypass;
+        self.apply_active_eq_config(eq);
+    }
+
+    /// Appends a new peaking band (up to `MAX_EQ_BANDS`) to the active EQ (ADR 0040).
+    pub fn add_active_eq_band(&mut self) -> bool {
+        let mut eq = self.active_eq_config();
+        if eq.bands.is_empty() {
+            eq = ParametricEqConfig::default_4band();
+            self.apply_active_eq_config(eq);
+            return true;
+        }
+        if eq.bands.len() >= MAX_EQ_BANDS {
+            return false;
+        }
+        eq.bands.push(EqBandConfig::default());
+        self.eq_selected_band = eq.bands.len() - 1;
+        self.apply_active_eq_config(eq);
+        true
+    }
+
+    /// Removes the specified band from the active EQ (ADR 0040).
+    pub fn remove_active_eq_band(&mut self, band_idx: usize) -> bool {
+        let mut eq = self.active_eq_config();
+        if band_idx >= eq.bands.len() {
+            return false;
+        }
+        eq.bands.remove(band_idx);
+        if self.eq_selected_band >= eq.bands.len() {
+            self.eq_selected_band = eq.bands.len().saturating_sub(1);
+        }
+        self.apply_active_eq_config(eq);
+        true
+    }
+
+    /// Returns intermediate pipeline stage node IDs in topological order (ADR 0040).
+    #[must_use]
+    pub fn pipeline_stage_ids(&self) -> Vec<String> {
+        let cfg = self.config_snapshot();
+        let Some(ref graph) = cfg.graph else {
+            return Vec::new();
+        };
+        let ordered = graph
+            .validate_and_sort(&cfg.inputs, &cfg.outputs)
+            .unwrap_or_else(|_| graph.nodes.iter().map(|n| n.id.clone()).collect());
+        ordered
+            .into_iter()
+            .filter(|id| {
+                graph.nodes.iter().any(|n| {
+                    n.id == *id && !matches!(n.kind, GraphNodeKind::Input | GraphNodeKind::Output)
+                })
+            })
+            .collect()
+    }
+
+    fn rebuild_pipeline_chain(graph: &mut AudioGraphConfig, stage_ids: &[String]) {
+        let input_ids: Vec<String> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == GraphNodeKind::Input)
+            .map(|n| n.id.clone())
+            .collect();
+        let output_ids: Vec<String> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == GraphNodeKind::Output)
+            .map(|n| n.id.clone())
+            .collect();
+
+        // Preserve any non-linear/splitter/mixer edges, rebuild linear pipeline chain between inputs -> stages -> outputs
+        graph.edges.clear();
+        if stage_ids.is_empty() {
+            for in_id in &input_ids {
+                for out_id in &output_ids {
+                    graph.edges.push(GraphEdgeConfig {
+                        from: GraphPortRef {
+                            node_id: in_id.clone(),
+                            port: "out".to_string(),
+                        },
+                        to: GraphPortRef {
+                            node_id: out_id.clone(),
+                            port: "in".to_string(),
+                        },
+                        enabled: true,
+                    });
+                }
+            }
+            return;
+        }
+        let first = &stage_ids[0];
+        for in_id in &input_ids {
+            graph.edges.push(GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: in_id.clone(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: first.clone(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            });
+        }
+        for pair in stage_ids.windows(2) {
+            graph.edges.push(GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: pair[0].clone(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: pair[1].clone(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            });
+        }
+        let last = &stage_ids[stage_ids.len() - 1];
+        for out_id in &output_ids {
+            graph.edges.push(GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: last.clone(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: out_id.clone(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            });
+        }
+    }
+
+    /// Appends a new intermediate processing stage to the pipeline (ADR 0040).
+    pub fn add_pipeline_stage(&mut self, kind: GraphNodeKind) -> Option<String> {
+        if matches!(kind, GraphNodeKind::Input | GraphNodeKind::Output) {
+            return None;
+        }
+        self.ensure_graph_initialized();
+        let mut graph = self.config_snapshot().graph?;
+        self.next_node_seq += 1;
+        let id = format!(
+            "stage-{}-{:03}",
+            crate::node_editor::kind_slug_pub(kind),
+            self.next_node_seq
+        );
+        let mut stage_ids = self.pipeline_stage_ids();
+        let mut params = std::collections::BTreeMap::new();
+        if kind == GraphNodeKind::NoiseSuppressor {
+            params.insert("strength".to_string(), toml::Value::Float(0.7));
+            params.insert("threshold_db".to_string(), toml::Value::Float(-35.0));
+        }
+        let x = 200.0 + stage_ids.len() as f32 * 160.0;
+        graph.nodes.push(GraphNodeConfig {
+            id: id.clone(),
+            kind,
+            label: Some(kind.display_name().to_string()),
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x, y: 120.0 },
+            params,
+        });
+        stage_ids.push(id.clone());
+        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_graph(graph)
+        {
+            self.last_error = Some(err.to_string());
+            return None;
+        }
+        Some(id)
+    }
+
+    /// Removes an intermediate stage from the pipeline and reconnects neighbors (ADR 0040).
+    pub fn remove_pipeline_stage(&mut self, node_id: &str) -> bool {
+        let Some(mut graph) = self.config_snapshot().graph else {
+            return false;
+        };
+        let mut stage_ids = self.pipeline_stage_ids();
+        let Some(pos) = stage_ids.iter().position(|id| id == node_id) else {
+            return false;
+        };
+        stage_ids.remove(pos);
+        graph.nodes.retain(|n| n.id != node_id);
+        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_graph(graph)
+        {
+            self.last_error = Some(err.to_string());
+            return false;
+        }
+        true
+    }
+
+    /// Moves an intermediate pipeline stage up (`delta = -1`) or down (`delta = +1`) (ADR 0040).
+    pub fn move_pipeline_stage(&mut self, node_id: &str, delta: isize) -> bool {
+        let Some(mut graph) = self.config_snapshot().graph else {
+            return false;
+        };
+        let mut stage_ids = self.pipeline_stage_ids();
+        let Some(idx) = stage_ids.iter().position(|id| id == node_id) else {
+            return false;
+        };
+        let target_isize = idx as isize + delta;
+        if target_isize < 0 || target_isize >= stage_ids.len() as isize {
+            return false;
+        }
+        stage_ids.swap(idx, target_isize as usize);
+        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_graph(graph)
+        {
+            self.last_error = Some(err.to_string());
+            return false;
+        }
+        true
+    }
+
+    /// Toggles `enabled` on a pipeline stage (ADR 0040).
+    pub fn toggle_pipeline_stage_enabled(&mut self, node_id: &str) -> bool {
+        let Some(graph) = self.config_snapshot().graph else {
+            return false;
+        };
+        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
+            return false;
+        };
+        let next = !node.enabled;
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_graph_node_enabled(node_id, next)
+        {
+            self.last_error = Some(err.to_string());
+            return false;
+        }
+        true
+    }
+
+    /// Toggles `bypass` on a pipeline stage (ADR 0040).
+    pub fn toggle_pipeline_stage_bypass(&mut self, node_id: &str) -> bool {
+        let Some(graph) = self.config_snapshot().graph else {
+            return false;
+        };
+        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
+            return false;
+        };
+        let next = !node.bypass;
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_graph_node_bypass(node_id, next)
+        {
+            self.last_error = Some(err.to_string());
+            return false;
+        }
+        true
+    }
+
+    /// Adjusts a numeric parameter on a pipeline stage (e.g. `NoiseSuppressor` `strength` / `threshold_db`).
+    pub fn adjust_pipeline_stage_param(&mut self, node_id: &str, key: &str, delta: f32) {
+        let Some(graph) = self.config_snapshot().graph else {
+            return;
+        };
+        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
+            return;
+        };
+        let cur = crate::node_editor::node_param_f64(
+            node,
+            key,
+            if key == "strength" { 0.7 } else { -35.0 },
+        ) as f32;
+        let next = crate::node_editor::clamp_dsp_node_param(node.kind, key, f64::from(cur + delta));
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_graph_node_param(node_id, key, toml::Value::Float(next))
+        {
+            self.last_error = Some(err.to_string());
+        }
+    }
+
+    fn render_eq_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let eq = self.active_eq_config();
+        let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
+        let selected_band = self.eq_selected_band.min(eq.bands.len().saturating_sub(1));
+        let target_label = match self.resolved_eq_target() {
+            Some(cid) => self
+                .state
+                .channel(cid)
+                .map(|c| format!("Device EQ: {}", c.name))
+                .unwrap_or_else(|| "Device EQ".to_string()),
+            None => "Master EQ".to_string(),
+        };
+
+        let header =
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(target_label),
+                        )
+                        .child(
+                            pill_button(
+                                "eq-tab-device",
+                                "Device EQ",
+                                self.eq_target_tab == EqTargetTab::SelectedDevice,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_eq_target_tab(EqTargetTab::SelectedDevice);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            pill_button(
+                                "eq-tab-master",
+                                "Master EQ",
+                                self.eq_target_tab == EqTargetTab::Master,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_eq_target_tab(EqTargetTab::Master);
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(small_toggle("eq-bypass", "Bypass", eq.bypass).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_active_eq_bypass();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            small_toggle("eq-add-band", "+ Band", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.add_active_eq_band();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            small_toggle("eq-rem-band", "- Band", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.remove_active_eq_band(selected_band);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+
+        let eq_for_canvas = eq.clone();
+        let curve_box = div()
+            .w_full()
+            .h(px(110.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(0x10131a))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        paint_eq_curve_canvas(bounds, &eq_for_canvas, sr, selected_band, window);
+                    },
+                )
+                .size_full(),
+            );
+
+        let mut band_pills = div().flex().items_center().gap_1().flex_wrap();
+        if eq.bands.is_empty() {
+            band_pills = band_pills.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Flat (click + Band to initialize 4-band EQ)"),
+            );
+        } else {
+            for (idx, band) in eq.bands.iter().enumerate() {
+                let label = format!("B{} {:.0}Hz", idx + 1, band.freq_hz);
+                band_pills = band_pills.child(
+                    pill_button(
+                        SharedString::from(format!("eq-band-sel-{idx}")),
+                        label,
+                        idx == selected_band,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.eq_selected_band = idx;
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+
+        let band_controls =
+            if let Some(band) = eq.bands.get(selected_band).copied() {
+                let next_filter = {
+                    let all = EqFilterType::all();
+                    let pos = all.iter().position(|f| *f == band.filter_type).unwrap_or(0);
+                    all[(pos + 1) % all.len()]
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        small_toggle(
+                            "eq-band-en",
+                            if band.enabled { "On" } else { "Off" },
+                            band.enabled,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_active_eq_band(selected_band, |b| b.enabled = !b.enabled);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle("eq-band-type", band.filter_type.label(), false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.update_active_eq_band(selected_band, |b| {
+                                    b.filter_type = next_filter;
+                                });
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(small_toggle("eq-freq-dn", "Freq-", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.update_active_eq_band(selected_band, |b| {
+                                        b.freq_hz = (b.freq_hz * 0.85)
+                                            .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(format!("{:.0} Hz", band.freq_hz)),
+                            )
+                            .child(small_toggle("eq-freq-up", "Freq+", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.update_active_eq_band(selected_band, |b| {
+                                        b.freq_hz = (b.freq_hz * 1.18)
+                                            .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
+                                    });
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(small_toggle("eq-gain-dn", "Gain-", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.update_active_eq_band(selected_band, |b| {
+                                        b.gain_db =
+                                            (b.gain_db - 1.5).clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(format!("{:+.1} dB", band.gain_db)),
+                            )
+                            .child(small_toggle("eq-gain-up", "Gain+", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.update_active_eq_band(selected_band, |b| {
+                                        b.gain_db =
+                                            (b.gain_db + 1.5).clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+                                    });
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(small_toggle("eq-q-dn", "Q-", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.update_active_eq_band(selected_band, |b| {
+                                        b.q = (b.q * 0.8).clamp(EQ_MIN_Q, EQ_MAX_Q);
+                                    });
+                                    cx.notify();
+                                },
+                            )))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(format!("Q {:.2}", band.q)),
+                            )
+                            .child(small_toggle("eq-q-up", "Q+", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.update_active_eq_band(selected_band, |b| {
+                                        b.q = (b.q * 1.25).clamp(EQ_MIN_Q, EQ_MAX_Q);
+                                    });
+                                    cx.notify();
+                                },
+                            ))),
+                    )
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
+
+        div()
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_PANEL))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(header)
+            .child(curve_box)
+            .child(band_pills)
+            .child(band_controls)
+    }
+
+    fn render_right_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.state.right_pane_collapsed {
             return div().w(px(0.0)).h_full();
         }
+        let cfg = self.config_snapshot();
+        let stage_ids = self.pipeline_stage_ids();
+        let addable = [
+            GraphNodeKind::NoiseSuppressor,
+            GraphNodeKind::Equalizer,
+            GraphNodeKind::NoiseGate,
+            GraphNodeKind::Compressor,
+            GraphNodeKind::Limiter,
+            GraphNodeKind::GainPan,
+        ];
+
+        let mut add_row = div().flex().items_center().gap_1().flex_wrap();
+        for kind in addable {
+            let label = match kind {
+                GraphNodeKind::NoiseSuppressor => "+ Denoiser",
+                GraphNodeKind::Equalizer => "+ EQ",
+                GraphNodeKind::NoiseGate => "+ Gate",
+                GraphNodeKind::Compressor => "+ Comp",
+                GraphNodeKind::Limiter => "+ Limit",
+                GraphNodeKind::GainPan => "+ Gain",
+                _ => "+ Stage",
+            };
+            add_row = add_row.child(
+                small_toggle(
+                    SharedString::from(format!(
+                        "pipe-add-{}",
+                        crate::node_editor::kind_slug_pub(kind)
+                    )),
+                    label,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_pipeline_stage(kind);
+                    cx.notify();
+                })),
+            );
+        }
+
+        let mut stage_list = div()
+            .id("pipeline-stages")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .overflow_y_scroll();
+        if stage_ids.is_empty() {
+            stage_list =
+                stage_list.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                    "No intermediate stages. Add Denoiser, EQ, Gate, Comp, Limiter, or Gain.",
+                ));
+        } else if let Some(ref graph) = cfg.graph {
+            for (idx, id) in stage_ids.iter().enumerate() {
+                let Some(node) = graph.nodes.iter().find(|n| n.id == *id) else {
+                    continue;
+                };
+                let id_en = id.clone();
+                let id_byp = id.clone();
+                let id_up = id.clone();
+                let id_dn = id.clone();
+                let id_rm = id.clone();
+                let title = node
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| node.kind.display_name().to_string());
+                let summary = crate::node_editor::dsp_node_param_summary(node);
+
+                let mut card = div()
+                    .p_2()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_CARD))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(format!(
+                                "{}. {}",
+                                idx + 1,
+                                title
+                            )))
+                            .when_some(summary, |row, s| {
+                                row.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(s))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("pipe-en-{idx}")),
+                                    if node.enabled { "On" } else { "Off" },
+                                    node.enabled,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.toggle_pipeline_stage_enabled(&id_en);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("pipe-byp-{idx}")),
+                                    "Bypass",
+                                    node.bypass,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.toggle_pipeline_stage_bypass(&id_byp);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("pipe-up-{idx}")),
+                                    "Up",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.move_pipeline_stage(&id_up, -1);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("pipe-dn-{idx}")),
+                                    "Dn",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.move_pipeline_stage(&id_dn, 1);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("pipe-rm-{idx}")),
+                                    "Del",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.remove_pipeline_stage(&id_rm);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
+
+                if node.kind == GraphNodeKind::NoiseSuppressor {
+                    let id_s1 = id.clone();
+                    let id_s2 = id.clone();
+                    let id_t1 = id.clone();
+                    let id_t2 = id.clone();
+                    card = card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("ns-s-dn-{idx}")),
+                                    "Str-",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.adjust_pipeline_stage_param(&id_s1, "strength", -0.1);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("ns-s-up-{idx}")),
+                                    "Str+",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.adjust_pipeline_stage_param(&id_s2, "strength", 0.1);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("ns-t-dn-{idx}")),
+                                    "Thr-",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.adjust_pipeline_stage_param(
+                                            &id_t1,
+                                            "threshold_db",
+                                            -5.0,
+                                        );
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_toggle(
+                                    SharedString::from(format!("ns-t-up-{idx}")),
+                                    "Thr+",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.adjust_pipeline_stage_param(
+                                            &id_t2,
+                                            "threshold_db",
+                                            5.0,
+                                        );
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
+                }
+
+                stage_list = stage_list.child(card);
+            }
+        }
+
         div()
-            .w(px(260.0))
+            .w(px(280.0))
             .h_full()
             .bg(rgb(BG_PANEL))
             .border_l_1()
@@ -5265,12 +6186,8 @@ impl VoxidApp {
                     .text_color(rgb(TEXT_PRIMARY))
                     .child("Conversion Pipeline"),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Expansion slot for v1.0.0-rc.2"),
-            )
+            .child(add_row)
+            .child(stage_list)
     }
 }
 
@@ -5374,7 +6291,7 @@ impl Render for VoxidApp {
                     .overflow_hidden()
                     .child(self.render_sidebar(cx))
                     .child(self.render_center_pane(cx))
-                    .child(self.render_right_pane()),
+                    .child(self.render_right_pane(cx)),
             );
 
         if self.show_settings_panel {
@@ -6281,6 +7198,130 @@ pub fn decimate_waveform_buckets(
         });
     }
     out
+}
+
+fn paint_eq_curve_canvas(
+    bounds: Bounds<Pixels>,
+    eq: &ParametricEqConfig,
+    sample_rate_hz: f32,
+    selected_band: usize,
+    window: &mut Window,
+) {
+    let w: f32 = bounds.size.width.into();
+    let h: f32 = bounds.size.height.into();
+    if w <= 2.0 || h <= 2.0 {
+        return;
+    }
+    let x0: f32 = bounds.origin.x.into();
+    let y0: f32 = bounds.origin.y.into();
+    let mid_y = y0 + h * 0.5;
+    let db_to_y = |db: f32| -> f32 {
+        let clamped = db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+        let norm = (EQ_MAX_GAIN_DB - clamped) / (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB);
+        y0 + norm * h
+    };
+
+    // Horizontal dB grid lines (+12, 0, -12 dB)
+    for db in [12.0_f32, 0.0, -12.0] {
+        let gy = db_to_y(db);
+        let color = if db == 0.0 { BORDER_SUBTLE } else { 0x202530 };
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(x0), px(gy)),
+                size: size(px(w), px(1.0)),
+            },
+            gpui::Corners::default(),
+            rgb(color),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+    }
+
+    // Vertical logarithmic frequency grid lines (100 Hz, 1 kHz, 10 kHz)
+    let min_log = EQ_MIN_FREQ_HZ.ln();
+    let max_log = EQ_MAX_FREQ_HZ.ln();
+    for freq in [100.0_f32, 1000.0, 10_000.0] {
+        let t = ((freq.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0);
+        let gx = x0 + t * w;
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(gx), px(y0)),
+                size: size(px(1.0), px(h)),
+            },
+            gpui::Corners::default(),
+            rgb(0x202530),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+    }
+
+    // Sample combined EQ magnitude response into fixed stack buffer and paint columns via paint_quad.
+    let mut samples = [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS];
+    let count = sample_eq_curve_columns(eq, sample_rate_hz, w, &mut samples);
+    let col_w = (w / count as f32).max(1.0);
+    let curve_color = if eq.bypass { 0x64748b } else { 0x38bdf8 };
+    let fill_color = if eq.bypass { 0x64748b18 } else { 0x38bdf828 };
+
+    for (i, sample) in samples.iter().take(count).enumerate() {
+        let cx = x0 + i as f32 * col_w;
+        let cy = db_to_y(sample.gain_db);
+        let (fill_top, fill_h) = if cy <= mid_y {
+            (cy, (mid_y - cy).max(1.0))
+        } else {
+            (mid_y, (cy - mid_y).max(1.0))
+        };
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(cx), px(fill_top)),
+                size: size(px(col_w), px(fill_h)),
+            },
+            gpui::Corners::default(),
+            rgba(fill_color),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(cx), px((cy - 1.0).clamp(y0, y0 + h - 2.0))),
+                size: size(px(col_w), px(2.0)),
+            },
+            gpui::Corners::default(),
+            rgb(curve_color),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+    }
+
+    // Paint band handles as small quads
+    for (idx, band) in eq.bands.iter().take(MAX_EQ_BANDS).enumerate() {
+        if !band.enabled {
+            continue;
+        }
+        let b = band.clamped();
+        let t = ((b.freq_hz.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0);
+        let hx = (x0 + t * w - 4.0).clamp(x0, x0 + w - 8.0);
+        let hy = (db_to_y(b.gain_db) - 4.0).clamp(y0, y0 + h - 8.0);
+        let handle_color = if idx == selected_band {
+            0xf59e0b
+        } else {
+            0xe2e8f0
+        };
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(hx), px(hy)),
+                size: size(px(8.0), px(8.0)),
+            },
+            gpui::Corners::all(px(4.0)),
+            rgb(handle_color),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+    }
 }
 
 fn paint_waveform_canvas(

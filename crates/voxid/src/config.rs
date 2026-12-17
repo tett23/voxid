@@ -42,6 +42,181 @@ pub struct VoxidConfig {
     pub window_bounds: Option<WindowBoundsConfig>,
     #[serde(default)]
     pub recording: RecordingConfig,
+    #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
+    pub master_eq: ParametricEqConfig,
+}
+
+/// Maximum number of parametric EQ bands per device or master stage (ADR 0040).
+pub const MAX_EQ_BANDS: usize = 8;
+/// Minimum EQ band center/cutoff frequency in Hz (ADR 0040).
+pub const EQ_MIN_FREQ_HZ: f32 = 20.0;
+/// Maximum EQ band center/cutoff frequency in Hz (ADR 0040).
+pub const EQ_MAX_FREQ_HZ: f32 = 20_000.0;
+/// Minimum EQ band gain in dB (ADR 0040).
+pub const EQ_MIN_GAIN_DB: f32 = -24.0;
+/// Maximum EQ band gain in dB (ADR 0040).
+pub const EQ_MAX_GAIN_DB: f32 = 24.0;
+/// Minimum EQ band Q factor (ADR 0040).
+pub const EQ_MIN_Q: f32 = 0.1;
+/// Maximum EQ band Q factor (ADR 0040).
+pub const EQ_MAX_Q: f32 = 18.0;
+
+/// Filter topology for a parametric EQ band (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EqFilterType {
+    LowShelf,
+    Peaking,
+    HighShelf,
+    LowPass,
+    HighPass,
+}
+
+impl EqFilterType {
+    /// Returns a short display label for UI controls.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LowShelf => "Low Shelf",
+            Self::Peaking => "Peaking",
+            Self::HighShelf => "High Shelf",
+            Self::LowPass => "Low Pass",
+            Self::HighPass => "High Pass",
+        }
+    }
+
+    /// Returns all supported filter types in UI cycle order.
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::LowShelf,
+            Self::Peaking,
+            Self::HighShelf,
+            Self::LowPass,
+            Self::HighPass,
+        ]
+    }
+}
+
+/// Single band configuration in a parametric EQ (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EqBandConfig {
+    pub enabled: bool,
+    pub filter_type: EqFilterType,
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+impl Default for EqBandConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            filter_type: EqFilterType::Peaking,
+            freq_hz: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+        }
+    }
+}
+
+impl EqBandConfig {
+    /// Returns a copy with `freq_hz`, `gain_db`, and `q` sanitized and clamped to ADR 0040 bounds.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        let freq_hz = if self.freq_hz.is_finite() {
+            self.freq_hz.clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ)
+        } else {
+            1000.0
+        };
+        let gain_db = if self.gain_db.is_finite() {
+            self.gain_db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+        } else {
+            0.0
+        };
+        let q = if self.q.is_finite() {
+            self.q.clamp(EQ_MIN_Q, EQ_MAX_Q)
+        } else {
+            1.0
+        };
+        Self {
+            enabled: self.enabled,
+            filter_type: self.filter_type,
+            freq_hz,
+            gain_db,
+            q,
+        }
+    }
+}
+
+/// Parametric EQ configuration for a device or master stage (ADR 0040).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ParametricEqConfig {
+    #[serde(default)]
+    pub bypass: bool,
+    #[serde(default)]
+    pub bands: Vec<EqBandConfig>,
+}
+
+impl ParametricEqConfig {
+    /// Returns `true` when bypass is off and no bands are configured.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        !self.bypass && self.bands.is_empty()
+    }
+
+    /// Returns a default 4-band neutral EQ preset for interactive GUI editing.
+    #[must_use]
+    pub fn default_4band() -> Self {
+        Self {
+            bypass: false,
+            bands: vec![
+                EqBandConfig {
+                    enabled: true,
+                    filter_type: EqFilterType::LowShelf,
+                    freq_hz: 100.0,
+                    gain_db: 0.0,
+                    q: 0.707,
+                },
+                EqBandConfig {
+                    enabled: true,
+                    filter_type: EqFilterType::Peaking,
+                    freq_hz: 500.0,
+                    gain_db: 0.0,
+                    q: 1.0,
+                },
+                EqBandConfig {
+                    enabled: true,
+                    filter_type: EqFilterType::Peaking,
+                    freq_hz: 2500.0,
+                    gain_db: 0.0,
+                    q: 1.0,
+                },
+                EqBandConfig {
+                    enabled: true,
+                    filter_type: EqFilterType::HighShelf,
+                    freq_hz: 8000.0,
+                    gain_db: 0.0,
+                    q: 0.707,
+                },
+            ],
+        }
+    }
+
+    /// Returns a normalized copy truncated to [`MAX_EQ_BANDS`] with clamped parameters.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        Self {
+            bypass: self.bypass,
+            bands: self
+                .bands
+                .iter()
+                .take(MAX_EQ_BANDS)
+                .copied()
+                .map(EqBandConfig::clamped)
+                .collect(),
+        }
+    }
 }
 
 /// Persisted desktop window position and size in logical pixels.
@@ -382,6 +557,8 @@ pub struct InputDevice {
     /// Delay compensation in milliseconds (0.0..=500.0).
     pub delay_ms: f32,
     pub bypass: bool,
+    #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
+    pub eq: ParametricEqConfig,
 }
 
 /// An output bus or output device.
@@ -398,6 +575,8 @@ pub struct OutputDevice {
     pub mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub monitor: bool,
+    #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
+    pub eq: ParametricEqConfig,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -637,6 +816,7 @@ impl InputDevice {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            eq: ParametricEqConfig::default(),
         }
     }
 }
@@ -669,6 +849,7 @@ impl OutputDevice {
             gain_db: 0.0,
             mute: false,
             monitor: false,
+            eq: ParametricEqConfig::default(),
         }
     }
 }
@@ -701,6 +882,7 @@ impl Default for VoxidConfig {
             howling_guard: HowlingGuardConfig::default(),
             window_bounds: None,
             recording: RecordingConfig::default(),
+            master_eq: ParametricEqConfig::default(),
         }
     }
 }
@@ -721,12 +903,21 @@ impl VoxidConfig {
     /// devices and groups by `id`, group members by id, and sends by
     /// `(input_id, output_id)`.
     pub fn normalized(&self) -> Self {
+        let mut inputs = sorted_by_key(&self.inputs, |d| d.id.clone());
+        for d in &mut inputs {
+            d.eq = d.eq.normalized();
+        }
+        let mut outputs = sorted_by_key(&self.outputs, |d| d.id.clone());
+        for d in &mut outputs {
+            d.eq = d.eq.normalized();
+        }
         VoxidConfig {
-            inputs: sorted_by_key(&self.inputs, |d| d.id.clone()),
-            outputs: sorted_by_key(&self.outputs, |d| d.id.clone()),
+            inputs,
+            outputs,
             groups: normalize_groups(&self.groups),
             sends: normalize_sends(&self.sends),
             graph: self.graph.as_ref().map(AudioGraphConfig::normalized),
+            master_eq: self.master_eq.normalized(),
             ..self.clone()
         }
     }

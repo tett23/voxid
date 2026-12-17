@@ -55,6 +55,7 @@ fn base_input(id: &str, name: &str, kind: InputSourceKind) -> InputDevice {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     }
 }
 
@@ -68,6 +69,7 @@ fn base_output(id: &str, name: &str, monitor: bool) -> OutputDevice {
         gain_db: 0.0,
         mute: false,
         monitor,
+        eq: Default::default(),
     }
 }
 

@@ -1136,6 +1136,60 @@ impl GuiEngineBridge {
         })
     }
 
+    pub fn set_input_eq(
+        &mut self,
+        id: ChannelId,
+        eq: voxid::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let norm_eq = eq.normalized();
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.eq = norm_eq.clone();
+        self.mark_dirty();
+        let snap = voxid::engine::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.dispatch_command(EngineCommand::SetInputEq {
+            id: InputId(id.0),
+            eq: snap,
+        })
+    }
+
+    pub fn set_bus_eq(
+        &mut self,
+        id: ChannelId,
+        eq: voxid::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let norm_eq = eq.normalized();
+        let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        let Some(dev) = self.config.outputs.get_mut(bus_idx as usize) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        dev.eq = norm_eq.clone();
+        self.mark_dirty();
+        let snap = voxid::engine::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.dispatch_command(EngineCommand::SetBusEq {
+            id: EngineBusId(bus_idx),
+            eq: snap,
+        })
+    }
+
+    pub fn set_master_eq(
+        &mut self,
+        eq: voxid::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let norm_eq = eq.normalized();
+        self.config.master_eq = norm_eq.clone();
+        self.mark_dirty();
+        let snap = voxid::engine::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.dispatch_command(EngineCommand::SetMasterEq { eq: snap })
+    }
+
     pub fn set_bus_enabled(&mut self, id: ChannelId, enabled: bool) -> Result<(), EngineError> {
         let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
             return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
@@ -1662,6 +1716,13 @@ impl GuiEngineBridge {
         next.active_snapshot = Some(snapshot_id.to_string());
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Replaces `config.graph` atomically, validating and recompiling on success.
+    pub fn set_graph(&mut self, graph: AudioGraphConfig) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.graph = Some(graph);
         self.apply_structural_config(next)
     }
 

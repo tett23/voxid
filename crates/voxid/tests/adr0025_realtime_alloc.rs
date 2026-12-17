@@ -37,6 +37,7 @@ fn adr0025_i5_a2_asrc_producer_and_consumer_zero_alloc() {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            eq: Default::default(),
         });
     }
     cfg.outputs.push(OutputDevice {
@@ -48,6 +49,7 @@ fn adr0025_i5_a2_asrc_producer_and_consumer_zero_alloc() {
         gain_db: 0.0,
         mute: false,
         monitor: true,
+        eq: Default::default(),
     });
 
     let mut runtime =

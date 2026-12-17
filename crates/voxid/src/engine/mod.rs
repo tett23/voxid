@@ -207,6 +207,17 @@ pub enum EngineCommand {
         tap: RecordingTap,
     },
     StopRecording,
+    SetInputEq {
+        id: InputId,
+        eq: compiled_graph::ParametricEqSnapshot,
+    },
+    SetBusEq {
+        id: BusId,
+        eq: compiled_graph::ParametricEqSnapshot,
+    },
+    SetMasterEq {
+        eq: compiled_graph::ParametricEqSnapshot,
+    },
 }
 
 /// Execution counters of the real-time audio graph.

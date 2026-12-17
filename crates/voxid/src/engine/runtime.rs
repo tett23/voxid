@@ -501,6 +501,57 @@ impl AudioEngineRuntime {
         self.running = false;
     }
 
+    /// Updates a specific input device's parametric EQ and pushes a zero-alloc update command (ADR 0040).
+    pub fn set_input_eq(
+        &mut self,
+        id: &str,
+        eq: crate::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let input_id = self
+            .input_id(id)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown input `{id}`")))?;
+        let norm_eq = eq.normalized();
+        if let Some(dev) = self.config.inputs.iter_mut().find(|d| d.id == id) {
+            dev.eq = norm_eq.clone();
+        }
+        let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.send_command(EngineCommand::SetInputEq {
+            id: input_id,
+            eq: snap,
+        })
+    }
+
+    /// Updates a specific output bus's parametric EQ and pushes a zero-alloc update command (ADR 0040).
+    pub fn set_bus_eq(
+        &mut self,
+        id: &str,
+        eq: crate::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let bus_id = self
+            .bus_id(id)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown output bus `{id}`")))?;
+        let norm_eq = eq.normalized();
+        if let Some(dev) = self.config.outputs.iter_mut().find(|d| d.id == id) {
+            dev.eq = norm_eq.clone();
+        }
+        let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.send_command(EngineCommand::SetBusEq {
+            id: bus_id,
+            eq: snap,
+        })
+    }
+
+    /// Updates the master parametric EQ and pushes a zero-alloc update command (ADR 0040).
+    pub fn set_master_eq(
+        &mut self,
+        eq: crate::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let norm_eq = eq.normalized();
+        self.config.master_eq = norm_eq.clone();
+        let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.send_command(EngineCommand::SetMasterEq { eq: snap })
+    }
+
     /// Resolves a [`RecordingTarget`] to an audio-thread [`RecordingTap`].
     pub fn resolve_recording_tap(
         &self,

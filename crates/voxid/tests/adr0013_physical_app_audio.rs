@@ -70,6 +70,7 @@ fn adr0013_i2_a1_application_source_requires_non_empty_selector() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     assert!(
         cfg_missing_selector.validate().is_err(),
@@ -203,6 +204,7 @@ fn adr0013_i5_a3_disconnect_or_app_exit_faults_channel_without_stopping_engine()
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.inputs.push(InputDevice {
         id: "app-1".to_string(),
@@ -223,6 +225,7 @@ fn adr0013_i5_a3_disconnect_or_app_exit_faults_channel_without_stopping_engine()
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -233,6 +236,7 @@ fn adr0013_i5_a3_disconnect_or_app_exit_faults_channel_without_stopping_engine()
         gain_db: 0.0,
         mute: false,
         monitor: true,
+        eq: Default::default(),
     });
     cfg.sends.push(MixerSend {
         input_id: "mic-1".to_string(),
@@ -352,6 +356,7 @@ fn adr0013_nonexistent_pid_application_tap_fails_gracefully_and_faults_slot() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -362,6 +367,7 @@ fn adr0013_nonexistent_pid_application_tap_fails_gracefully_and_faults_slot() {
         gain_db: 0.0,
         mute: false,
         monitor: true,
+        eq: Default::default(),
     });
     cfg.validate().expect("config should validate");
 
@@ -413,6 +419,7 @@ fn adr0013_system_audio_slot_wiring_in_platform_driver() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -423,6 +430,7 @@ fn adr0013_system_audio_slot_wiring_in_platform_driver() {
         gain_db: 0.0,
         mute: false,
         monitor: true,
+        eq: Default::default(),
     });
     cfg.validate().expect("config should validate");
 
