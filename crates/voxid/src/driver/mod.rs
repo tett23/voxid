@@ -320,6 +320,68 @@ pub trait MicrophonePermissionProvider {
     fn request_access(&mut self) -> MicrophonePermission;
 }
 
+/// Reads and optionally requests macOS system audio recording authorization.
+pub trait SystemAudioPermissionProvider {
+    fn authorization_status(&self) -> SystemAudioPermission;
+    fn request_access(&mut self) -> SystemAudioPermission;
+}
+
+/// Result of automatic `Voxid.driver` bundle discovery (ADR 0014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriverBundleResolution {
+    Found(PathBuf),
+    NotFound { searched_paths: Vec<PathBuf> },
+}
+
+/// Search roots used to locate `Voxid.driver` (ADR 0014).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BundleSearchContext {
+    pub env_override: Option<PathBuf>,
+    pub exe_path: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+}
+
+/// Outcome of a GUI-initiated privileged driver installation (ADR 0014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuiDriverInstallOutcome {
+    Installed(PathBuf),
+    Cancelled,
+    BundleMissing { searched_paths: Vec<PathBuf> },
+    Failed(String),
+}
+
+/// Abstracts privileged driver installation from the GUI (production vs. mock).
+pub trait GuiDriverInstaller {
+    fn install_driver(&mut self) -> GuiDriverInstallOutcome;
+}
+
+/// Target macOS System Settings privacy pane (ADR 0014).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemSettingsPane {
+    Microphone,
+    ScreenAndSystemAudio,
+}
+
+impl SystemSettingsPane {
+    /// Returns the `x-apple.systempreferences:` URL for this privacy pane.
+    #[must_use]
+    pub const fn url(self) -> &'static str {
+        match self {
+            Self::Microphone => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+            Self::ScreenAndSystemAudio => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+        }
+    }
+}
+
+/// Abstracts opening macOS System Settings privacy panes (production vs. mock).
+pub trait SystemSettingsOpener {
+    fn open_pane(&mut self, pane: SystemSettingsPane) -> Result<(), String>;
+}
+
 /// Computes driver-engine compatibility from the installation state.
 #[must_use]
 pub const fn compatibility_for(
