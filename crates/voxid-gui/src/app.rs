@@ -8931,8 +8931,11 @@ impl VoxidApp {
 
         div()
             .id(SharedString::from(bar_id))
+            .flex()
             .flex_1()
+            .min_w(px(40.0))
             .h(px(height_px))
+            .min_h(px(height_px))
             .rounded_sm()
             .bg(rgb(BG_WINDOW))
             .border_1()
