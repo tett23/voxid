@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 #[cfg(all(unix, not(target_family = "wasm")))]
 use std::time::{Duration, Instant};
 
+use voxid::catalog::{
+    AudioSourceCatalog, CatalogSnapshot, NativeAudioSourceCatalog, add_input_from_catalog,
+    add_output_from_catalog,
+};
 use voxid::config::{
-    AudioGraphConfig, ChannelGroup, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
-    GroupKind, InputDevice, InputSoloMode, MixerSend, NodePosition, OutputDevice,
-    SendTap as ConfigSendTap, VoxidConfig,
+    AppAudioSelector, AudioGraphConfig, ChannelGroup, GraphEdgeConfig, GraphNodeConfig,
+    GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode, InputSourceKind, MixerSend,
+    NodePosition, OutputDevice, OutputTargetKind, SendTap as ConfigSendTap, VoxidConfig,
 };
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::{AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode};
@@ -88,6 +92,8 @@ pub struct GuiEngineBridge {
     attached_wf_tx: Option<WaveformProducer>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     attached_wf_rx: Option<WaveformConsumer>,
+    catalog: Box<dyn AudioSourceCatalog>,
+    last_catalog: Option<CatalogSnapshot>,
 }
 
 impl GuiEngineBridge {
@@ -126,6 +132,8 @@ impl GuiEngineBridge {
                 runtime: None,
                 attached_wf_tx: Some(wf_tx),
                 attached_wf_rx: Some(wf_rx),
+                catalog: Box::new(NativeAudioSourceCatalog::new()),
+                last_catalog: None,
             });
         }
 
@@ -146,6 +154,8 @@ impl GuiEngineBridge {
             runtime: Some(runtime),
             attached_wf_tx: None,
             attached_wf_rx: None,
+            catalog: Box::new(NativeAudioSourceCatalog::new()),
+            last_catalog: None,
         })
     }
 
@@ -175,6 +185,8 @@ impl GuiEngineBridge {
             attached_wf_tx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             attached_wf_rx: None,
+            catalog: Box::new(NativeAudioSourceCatalog::new()),
+            last_catalog: None,
         })
     }
 
@@ -227,6 +239,13 @@ impl GuiEngineBridge {
             IpcRequest::DevicesList { .. } | IpcRequest::GetConfig => {
                 IpcResponse::Config(self.config.clone())
             }
+            IpcRequest::CatalogList => match self.refresh_catalog() {
+                Ok(snap) => IpcResponse::Catalog(snap),
+                Err(e) => IpcResponse::Error {
+                    code: "catalog_error".to_string(),
+                    message: e.to_string(),
+                },
+            },
             IpcRequest::SendCommand(cmd) => match self.dispatch_command(cmd) {
                 Ok(()) => IpcResponse::Ok,
                 Err(e) => IpcResponse::Error {
@@ -852,6 +871,80 @@ impl GuiEngineBridge {
         self.config.monitor_device = device.clone();
         self.mark_dirty();
         self.dispatch_command(EngineCommand::SetMonitorDevice(device))
+    }
+
+    /// Replaces the [`AudioSourceCatalog`] implementation (useful for mock testing).
+    pub fn set_catalog(&mut self, catalog: Box<dyn AudioSourceCatalog>) {
+        self.catalog = catalog;
+        self.last_catalog = None;
+    }
+
+    /// Returns the most recently fetched [`CatalogSnapshot`], if any.
+    #[must_use]
+    pub const fn catalog_snapshot(&self) -> Option<&CatalogSnapshot> {
+        self.last_catalog.as_ref()
+    }
+
+    /// Refreshes and caches the [`CatalogSnapshot`] from the engine IPC or local catalog.
+    pub fn refresh_catalog(&mut self) -> Result<CatalogSnapshot, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient
+            && let Ok(IpcResponse::Catalog(snap)) =
+                send_ipc_request(&self.socket_path, &IpcRequest::CatalogList)
+        {
+            self.last_catalog = Some(snap.clone());
+            return Ok(snap);
+        }
+        let snap = self
+            .catalog
+            .snapshot()
+            .map_err(|e| EngineError::Ipc(e.to_string()))?;
+        self.last_catalog = Some(snap.clone());
+        Ok(snap)
+    }
+
+    /// Validates catalog capability support and adds a typed input source.
+    pub fn add_input_from_source(
+        &mut self,
+        id: &str,
+        name: &str,
+        source_kind: InputSourceKind,
+        driver_device: Option<String>,
+        app_selector: Option<AppAudioSelector>,
+    ) -> Result<(), EngineError> {
+        let snap = match self.last_catalog.clone() {
+            Some(s) => s,
+            None => self.refresh_catalog()?,
+        };
+        let next = add_input_from_catalog(
+            &self.config,
+            &snap,
+            id,
+            name,
+            source_kind,
+            driver_device,
+            app_selector,
+        )
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Validates catalog capability support and adds a typed output target.
+    pub fn add_output_from_target(
+        &mut self,
+        id: &str,
+        name: &str,
+        target_kind: OutputTargetKind,
+        driver_device: Option<String>,
+    ) -> Result<(), EngineError> {
+        let snap = match self.last_catalog.clone() {
+            Some(s) => s,
+            None => self.refresh_catalog()?,
+        };
+        let next =
+            add_output_from_catalog(&self.config, &snap, id, name, target_kind, driver_device)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
     }
 
     pub fn add_input_device(&mut self, id: &str, name: &str) -> Result<(), EngineError> {

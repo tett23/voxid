@@ -7,7 +7,8 @@ use std::process::Command;
 use super::{
     DRIVER_BUNDLE_NAME, DriverBundleInfo, DriverError, DriverInstallState, DriverStatus,
     InstallStep, MicrophonePermission, MicrophonePermissionProvider, PipeWireStatus, Platform,
-    Privilege, PrivilegedOps, SHM_PROTOCOL_VERSION, compatibility_for, parse_info_plist,
+    Privilege, PrivilegedOps, SHM_PROTOCOL_VERSION, SystemAudioPermission, compatibility_for,
+    parse_info_plist,
 };
 use crate::VERSION;
 
@@ -88,6 +89,10 @@ pub fn collect_status(
         Platform::MacOs => mic_provider.authorization_status(),
         Platform::Linux | Platform::Other => MicrophonePermission::NotApplicable,
     };
+    let system_audio = match platform {
+        Platform::MacOs => SystemAudioPermission::NotDetermined,
+        Platform::Linux | Platform::Other => SystemAudioPermission::NotApplicable,
+    };
     DriverStatus {
         platform,
         install,
@@ -95,6 +100,7 @@ pub fn collect_status(
         engine_protocol_version: SHM_PROTOCOL_VERSION,
         compatibility,
         microphone,
+        system_audio,
         pipewire,
     }
 }

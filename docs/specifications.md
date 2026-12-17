@@ -251,6 +251,9 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
 
 左サイドバー上部には 10 個以上の入出力に対応する高密度一覧を配置し、検索フィルタ、有効のみフィルタ、OBS 風のグループ折りたたみ、グループおよびチャンネルの追加と削除、入力チャンネルのドラッグ＆ドロップによるグループ割り当てと移動・解除（[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、有効無効トグル、ソロトグル、モニター聴取切り替え、および物理モニター先選択を提供する。
+さらに `+ Input`、`+ Output`、および `Monitor Out:` のピッカー UI を備え、仮想デバイスに加えて `AudioSourceCatalog` から列挙した物理入出力デバイス、実行中アプリケーション音声、および OS システム音声を選択して追加できる（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)）。
+`InputSourceKind`（`Virtual`、`PhysicalDevice`、`Application`、`SystemAudio`）と `OutputTargetKind`（`Virtual`、`PhysicalDevice`）は省略時に `Virtual` として後方互換を保ち、`Application` は `AppAudioSelector`（非空の `bundle_id` または `process_name`）を必須とする。
+実デバイスおよびアプリ・システム音声の取り込みは事前確保済み SPSC ロックフリーリングバッファ経由で行い、抜線・アプリ終了時は該当チャンネルのみを `DeviceLifecycleState::Faulted` として無音縮退させ、`PreflightReport` はマイク権限に加えて `SystemAudioPermission` を報告する。
 左サイドバー下部のミキサーインスペクタでは、選択中の入出力デバイスおよびグループの表示名のインライン編集（`Enter` 確定・`Escape` キャンセル・空白文字のみの名前拒否、[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、ゲイン（`-60.0` から `12.0` dB）、ステレオ定位（`-1.0` から `1.0`）、ディレイ補正（`0.0` から `500.0` ms）、位相反転、変換バイパス、および出力バスごとのセンド設定を編集でき、数値は許容範囲へクランプされる。
 
 中央ペインでは `gpui::canvas` を用いて縦並び 2D 波形ビューを描画し、表示対象（`EnabledOnly`、`All`、`SelectedOnly`）、時間軸（`500 ms`、`2 s`、`10 s`）、および更新を一時停止するフリーズトグルを切り替えられる。
@@ -267,7 +270,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 ブラウザ試用版は `crates/voxid-gui` を `wasm32-unknown-unknown` 向けに `wasm-bindgen` と `trunk` でビルドして提供する（[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)）。
 起動時は `gpui_platform::web_init()` と `gpui_platform::single_threaded_web()` で `<canvas>` へ描画し、音声処理は `AudioContext`（48,000 Hz 固定）上の `AudioWorkletProcessor` で 128 フレーム単位のリアルタイム処理を行う。
 入力ソースは `getUserMedia` によるマイク入力とバンドル済み 48 kHz ステレオサンプルを切り替えられ、計測データは `COOP` および `COEP` 有効時は `SharedArrayBuffer` 経由、非有効時は `MessagePort` バッチ転送で UI へ渡す。
-ブラウザ環境では仮想音声デバイス登録、OBS 連携、およびローカル設定ファイル同期が利用できないため、上部バーに試用モード通知を表示し、サイドバーのモニター出力先選択を「ネイティブ版限定」として無効化する。
+ブラウザ環境では仮想音声デバイス登録、OBS 連携、物理出力、他アプリ音声、OS システム音声、およびローカル設定ファイル同期が利用できないため、上部バーに試用モード通知を表示し、非対応カテゴリおよびモニター出力先選択を「ネイティブ版限定」として無効化する（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)）。
 
 ヘッドレス検証向けの `wasm32-wasip2` ビルドでは、`voxid` の `MemoryAudioBackend` 単体テストおよび `voxid-cli` の `--help` 表示が `wasmtime` ランナー上で動作する。
 

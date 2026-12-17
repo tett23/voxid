@@ -488,6 +488,16 @@ fn handle_ipc_request(
             IpcResponse::Ok
         }
         IpcRequest::GetConfig => IpcResponse::Config(runtime.config().clone()),
+        IpcRequest::CatalogList => {
+            let mut cat = voxid::catalog::NativeAudioSourceCatalog::new();
+            match voxid::catalog::AudioSourceCatalog::snapshot(&mut cat) {
+                Ok(snap) => IpcResponse::Catalog(snap),
+                Err(err) => IpcResponse::Error {
+                    code: "catalog_error".to_string(),
+                    message: err.to_string(),
+                },
+            }
+        }
         IpcRequest::SendCommand(cmd) => match runtime.send_command(cmd) {
             Ok(()) => IpcResponse::Ok,
             Err(err) => engine_err_response(err),
@@ -545,7 +555,10 @@ pub fn query_live_status() -> Option<AudioEngineStatus> {
 pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
     let sock = socket_file_path(&default_runtime_dir());
     match send_ipc_request(&sock, &request) {
-        Ok(IpcResponse::Ok) | Ok(IpcResponse::Status(_)) | Ok(IpcResponse::Config(_)) => Ok(()),
+        Ok(IpcResponse::Ok)
+        | Ok(IpcResponse::Status(_))
+        | Ok(IpcResponse::Config(_))
+        | Ok(IpcResponse::Catalog(_)) => Ok(()),
         Ok(IpcResponse::Error { message, .. }) => Err(message.into()),
         Err(EngineError::NotRunning) => Ok(()),
         Err(err) => Err(err.into()),

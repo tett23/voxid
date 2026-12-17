@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use voxid::config::VoxidConfig;
 use voxid::driver::{
     Compatibility, DriverBundleInfo, DriverInstallState, DriverStatus, MicrophonePermission,
-    Platform, PreflightWarning, SHM_PROTOCOL_VERSION, evaluate_preflight,
+    Platform, PreflightWarning, SHM_PROTOCOL_VERSION, SystemAudioPermission, evaluate_preflight,
 };
 use voxid::engine::{Bs1770MeteringTap, MeteringTap};
 use voxid::metering::{LevelFrame, LevelMeter, METER_SAMPLE_RATE_HZ};
@@ -203,6 +203,7 @@ fn adr0009_i6_a4_preflight_warns_without_blocking_virtual_routing() {
             engine: SHM_PROTOCOL_VERSION,
         },
         microphone: MicrophonePermission::Denied,
+        system_audio: SystemAudioPermission::NotApplicable,
         pipewire: None,
     };
 

@@ -11,9 +11,15 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     canvas, div, point, px, quad, rgb, size,
 };
-use voxid::config::GraphPortRef;
+use voxid::catalog::CatalogSnapshot;
 #[cfg(target_family = "wasm")]
 use voxid::config::VoxidConfig;
+use voxid::config::{AppAudioSelector, GraphPortRef, InputSourceKind, OutputTargetKind};
+#[cfg(all(unix, not(target_family = "wasm")))]
+use voxid::driver::{
+    HAL_PLUGIN_DIR, Platform, evaluate_preflight, format_preflight_warning,
+    inspect::{SystemMicrophonePermissionProvider, collect_status},
+};
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, GroupId,
     IoDirection, IoGroup, PrePostMode, SelectionTarget, SnapshotId, Timebase, TrackWaveformHistory,
@@ -102,6 +108,14 @@ impl Render for DragChannelGhost {
     }
 }
 
+/// サイドバーで開くソース・出力・モニター選択ピッカー種別 (ADR 0013)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerKind {
+    InputSource,
+    OutputTarget,
+    MonitorDevice,
+}
+
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
 pub struct VoxidApp {
     pub state: VoxidShellState,
@@ -122,6 +136,9 @@ pub struct VoxidApp {
     pub(crate) pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
+    pub active_picker: Option<PickerKind>,
+    pub catalog_snapshot: CatalogSnapshot,
+    pub preflight_warnings: Vec<String>,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -173,7 +190,7 @@ impl VoxidApp {
 
         let mut last_error = None;
         #[cfg(all(unix, not(target_family = "wasm")))]
-        let bridge =
+        let mut bridge =
             match GuiEngineBridge::startup(config_path, voxid::engine::default_runtime_dir()) {
                 Ok(b) => {
                     b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
@@ -185,7 +202,7 @@ impl VoxidApp {
                 }
             };
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
-        let bridge = {
+        let mut bridge = {
             let _ = config_path;
             match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
                 Ok(b) => {
@@ -199,7 +216,45 @@ impl VoxidApp {
             }
         };
 
-        let mut monitor_devices = vec!["System Default".to_string()];
+        let catalog_snapshot = bridge
+            .as_mut()
+            .and_then(|b| b.refresh_catalog().ok())
+            .unwrap_or_else(|| {
+                if cfg!(target_family = "wasm") {
+                    CatalogSnapshot::wasm_browser_demo()
+                } else {
+                    CatalogSnapshot::default()
+                }
+            });
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let preflight_warnings = {
+            let status = collect_status(
+                Platform::current(),
+                std::path::Path::new(HAL_PLUGIN_DIR),
+                &SystemMicrophonePermissionProvider,
+                None,
+            );
+            let cfg_ref = bridge.as_ref().map(|b| b.config());
+            if let Some(cfg) = cfg_ref {
+                evaluate_preflight(&status, cfg)
+                    .warnings
+                    .iter()
+                    .map(format_preflight_warning)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        let preflight_warnings: Vec<String> = Vec::new();
+
+        let mut monitor_devices = vec!["System Default".to_string(), "None".to_string()];
+        for dev in &catalog_snapshot.physical_outputs {
+            if !monitor_devices.contains(&dev.uid) {
+                monitor_devices.push(dev.uid.clone());
+            }
+        }
         if let Some(b) = &bridge
             && let Some(mon) = &b.config().monitor_device
             && !monitor_devices.contains(mon)
@@ -233,6 +288,9 @@ impl VoxidApp {
             pending_wire_from: None,
             next_node_seq: 1,
             inline_rename: None,
+            active_picker: None,
+            catalog_snapshot,
+            preflight_warnings,
         }
     }
 
@@ -298,6 +356,105 @@ impl VoxidApp {
             return;
         }
         self.state.switch_snapshot(target);
+    }
+
+    fn toggle_picker(&mut self, kind: PickerKind) {
+        if self.active_picker == Some(kind) {
+            self.active_picker = None;
+            return;
+        }
+        if let Some(bridge) = &mut self.bridge
+            && let Ok(snap) = bridge.refresh_catalog()
+        {
+            self.catalog_snapshot = snap;
+        }
+        self.active_picker = Some(kind);
+    }
+
+    fn add_picked_input(
+        &mut self,
+        name: &str,
+        source_kind: InputSourceKind,
+        driver_device: Option<String>,
+        app_selector: Option<AppAudioSelector>,
+    ) {
+        if let Some(bridge) = &mut self.bridge {
+            let (str_id, _) = bridge.next_unique_input_id();
+            if let Err(err) = bridge.add_input_from_source(
+                &str_id,
+                name,
+                source_kind,
+                driver_device,
+                app_selector,
+            ) {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            if let Some(cid) = bridge
+                .config()
+                .inputs
+                .len()
+                .checked_sub(1)
+                .map(|idx| ChannelId(idx as u32))
+            {
+                self.state.selected_target = Some(SelectionTarget::Channel(cid));
+            }
+            self.last_error = None;
+            self.active_picker = None;
+            return;
+        }
+        self.add_new_channel(IoDirection::Input);
+        self.active_picker = None;
+    }
+
+    fn add_picked_output(
+        &mut self,
+        name: &str,
+        target_kind: OutputTargetKind,
+        driver_device: Option<String>,
+    ) {
+        if let Some(bridge) = &mut self.bridge {
+            let (str_id, _) = bridge.next_unique_output_id();
+            if let Err(err) =
+                bridge.add_output_from_target(&str_id, name, target_kind, driver_device)
+            {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            if let Some(cid) = bridge
+                .config()
+                .outputs
+                .len()
+                .checked_sub(1)
+                .map(|idx| ChannelId(crate::bridge::OUTPUT_CHANNEL_ID_OFFSET + idx as u32))
+            {
+                self.state.selected_target = Some(SelectionTarget::Channel(cid));
+            }
+            self.last_error = None;
+            self.active_picker = None;
+            return;
+        }
+        self.add_new_channel(IoDirection::Output);
+        self.active_picker = None;
+    }
+
+    fn select_monitor_device(&mut self, label: String, device: Option<String>) {
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_monitor_device(device)
+        {
+            self.last_error = Some(err.to_string());
+            return;
+        }
+        if let Some(idx) = self.monitor_devices.iter().position(|d| d == &label) {
+            self.selected_monitor_device_idx = idx;
+        } else {
+            self.monitor_devices.push(label);
+            self.selected_monitor_device_idx = self.monitor_devices.len() - 1;
+        }
+        self.last_error = None;
+        self.active_picker = None;
     }
 
     fn add_new_channel(&mut self, direction: IoDirection) {
@@ -852,6 +1009,29 @@ impl VoxidApp {
             .unwrap_or_else(|| "None".to_string());
 
         let mut list = div().flex().flex_col().gap_1().p_2();
+        if !self.preflight_warnings.is_empty() {
+            let mut warn_box = div()
+                .p_2()
+                .rounded_sm()
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(ACCENT_AMBER))
+                .flex()
+                .flex_col()
+                .gap_1();
+            for msg in &self.preflight_warnings {
+                warn_box = warn_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(ACCENT_AMBER))
+                        .child(msg.clone()),
+                );
+            }
+            list = list.child(warn_box);
+        }
+        if let Some(picker) = self.active_picker {
+            list = list.child(self.render_picker_panel(picker, cx));
+        }
         if channels.is_empty() && groups.is_empty() {
             list = list.child(
                 div()
@@ -1025,15 +1205,16 @@ impl VoxidApp {
                 .child(self.trial_banner.native_only_label())
                 .into_any_element()
         } else {
-            pill_button("monitor-dev", monitor_name, false)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !this.monitor_devices.is_empty() {
-                        this.selected_monitor_device_idx =
-                            (this.selected_monitor_device_idx + 1) % this.monitor_devices.len();
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
+            pill_button(
+                "monitor-dev",
+                monitor_name,
+                self.active_picker == Some(PickerKind::MonitorDevice),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_picker(PickerKind::MonitorDevice);
+                cx.notify();
+            }))
+            .into_any_element()
         };
 
         list = list.child(
@@ -1105,17 +1286,27 @@ impl VoxidApp {
                             .items_center()
                             .gap_1()
                             .child(
-                                pill_button("add-in", "+ Input", false).on_click(cx.listener(
+                                pill_button(
+                                    "add-in",
+                                    "+ Input",
+                                    self.active_picker == Some(PickerKind::InputSource),
+                                )
+                                .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.add_new_channel(IoDirection::Input);
+                                        this.toggle_picker(PickerKind::InputSource);
                                         cx.notify();
                                     },
                                 )),
                             )
                             .child(
-                                pill_button("add-out", "+ Output", false).on_click(cx.listener(
+                                pill_button(
+                                    "add-out",
+                                    "+ Output",
+                                    self.active_picker == Some(PickerKind::OutputTarget),
+                                )
+                                .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.add_new_channel(IoDirection::Output);
+                                        this.toggle_picker(PickerKind::OutputTarget);
                                         cx.notify();
                                     },
                                 )),
@@ -1138,6 +1329,255 @@ impl VoxidApp {
                     .child(list),
             )
             .child(self.render_inspector(cx))
+    }
+
+    fn render_picker_panel(&self, kind: PickerKind, cx: &mut Context<Self>) -> impl IntoElement {
+        let caps = self.catalog_snapshot.capabilities;
+        let is_browser = self.trial_banner.is_native_only_disabled();
+        let mut panel = div()
+            .p_2()
+            .rounded_sm()
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(ACCENT_BLUE))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(match kind {
+                                PickerKind::InputSource => "Select Input Source",
+                                PickerKind::OutputTarget => "Select Output Target",
+                                PickerKind::MonitorDevice => "Select Monitor Output",
+                            }),
+                    )
+                    .child(
+                        small_toggle("picker-close", "x", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.active_picker = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+
+        match kind {
+            PickerKind::InputSource => {
+                panel = panel.child(
+                    pill_button("pick-in-virtual", "Virtual Input", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.add_picked_input(
+                                "Virtual In",
+                                InputSourceKind::Virtual,
+                                None,
+                                None,
+                            );
+                            cx.notify();
+                        },
+                    )),
+                );
+
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Physical Input"),
+                );
+                if !caps.supports_physical_inputs {
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Native only (unavailable in browser)"),
+                    );
+                } else {
+                    for (idx, dev) in self.catalog_snapshot.physical_inputs.iter().enumerate() {
+                        let uid = dev.uid.clone();
+                        let name = dev.name.clone();
+                        panel = panel.child(
+                            pill_button(
+                                format!("pick-phys-in-{idx}"),
+                                format!("{} ({} Hz)", dev.name, dev.sample_rate_hz),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.add_picked_input(
+                                        &name,
+                                        InputSourceKind::PhysicalDevice,
+                                        Some(uid.clone()),
+                                        None,
+                                    );
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                }
+
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Application Audio"),
+                );
+                if is_browser || !caps.supports_application_audio {
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Native only (unavailable in browser)"),
+                    );
+                } else {
+                    for (idx, app) in self.catalog_snapshot.applications.iter().enumerate() {
+                        let name = app.name.clone();
+                        let selector = AppAudioSelector {
+                            bundle_id: app.bundle_id.clone(),
+                            process_name: Some(app.name.clone()),
+                            pid: Some(app.pid),
+                        };
+                        panel = panel.child(
+                            pill_button(
+                                format!("pick-app-{idx}"),
+                                format!("{} (PID {})", app.name, app.pid),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.add_picked_input(
+                                        &name,
+                                        InputSourceKind::Application,
+                                        None,
+                                        Some(selector.clone()),
+                                    );
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                }
+
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("System Audio"),
+                );
+                if is_browser
+                    || !caps.supports_system_audio
+                    || !self.catalog_snapshot.system_audio_available
+                {
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Native only (unavailable in browser)"),
+                    );
+                } else {
+                    panel = panel.child(
+                        pill_button("pick-sys-audio", "System Audio (Loopback)", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.add_picked_input(
+                                    "System Audio",
+                                    InputSourceKind::SystemAudio,
+                                    None,
+                                    None,
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+            }
+            PickerKind::OutputTarget => {
+                panel = panel.child(
+                    pill_button("pick-out-virtual", "Virtual Output", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.add_picked_output("Virtual Out", OutputTargetKind::Virtual, None);
+                            cx.notify();
+                        },
+                    )),
+                );
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Physical Output"),
+                );
+                if is_browser || !caps.supports_physical_outputs {
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Native only (unavailable in browser)"),
+                    );
+                } else {
+                    for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate() {
+                        let uid = dev.uid.clone();
+                        let name = dev.name.clone();
+                        panel = panel.child(
+                            pill_button(
+                                format!("pick-phys-out-{idx}"),
+                                format!("{} ({} Hz)", dev.name, dev.sample_rate_hz),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.add_picked_output(
+                                        &name,
+                                        OutputTargetKind::PhysicalDevice,
+                                        Some(uid.clone()),
+                                    );
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                }
+            }
+            PickerKind::MonitorDevice => {
+                panel = panel
+                    .child(
+                        pill_button("pick-mon-default", "System Default", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.select_monitor_device(
+                                    "System Default".to_string(),
+                                    Some("System Default".to_string()),
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        pill_button("pick-mon-none", "None", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.select_monitor_device("None".to_string(), None);
+                                cx.notify();
+                            },
+                        )),
+                    );
+                for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate() {
+                    let uid = dev.uid.clone();
+                    let label = dev.name.clone();
+                    panel = panel.child(
+                        pill_button(format!("pick-mon-{idx}"), dev.name.clone(), false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.select_monitor_device(label.clone(), Some(uid.clone()));
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+            }
+        }
+        panel
     }
 
     fn render_channel_row(

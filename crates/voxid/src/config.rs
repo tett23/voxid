@@ -75,12 +75,64 @@ fn default_true() -> bool {
     true
 }
 
+/// Audio source kind for an input channel (ADR 0013).
+/// Defaults to [`InputSourceKind::Virtual`] for backward compatibility with older configs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputSourceKind {
+    #[default]
+    Virtual,
+    PhysicalDevice,
+    Application,
+    SystemAudio,
+}
+
+/// Target kind for an output channel (ADR 0013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputTargetKind {
+    #[default]
+    Virtual,
+    PhysicalDevice,
+}
+
+/// Selector identifying an application audio source (ADR 0013).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AppAudioSelector {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+}
+
+impl AppAudioSelector {
+    /// Returns `true` when at least one of `bundle_id` or `process_name` is non-empty.
+    #[must_use]
+    pub fn has_non_empty_identity(&self) -> bool {
+        let has_bundle = self
+            .bundle_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_process = self
+            .process_name
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        has_bundle || has_process
+    }
+}
+
 /// An input device with its mixer parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InputDevice {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub source_kind: InputSourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_selector: Option<AppAudioSelector>,
     #[serde(default)]
     pub driver_device: Option<String>,
     pub gain_db: f32,
@@ -101,6 +153,8 @@ pub struct OutputDevice {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub target_kind: OutputTargetKind,
     #[serde(default)]
     pub driver_device: Option<String>,
     pub gain_db: f32,
@@ -225,6 +279,7 @@ pub enum ValidationError {
     InvalidDelayMs { id: String },
     NonFiniteGain { collection: Collection, id: String },
     NonFiniteSendLevel { input_id: String, output_id: String },
+    EmptyAppAudioSelector { id: String },
     InvalidGraph(GraphValidationError),
 }
 
@@ -276,6 +331,12 @@ impl fmt::Display for ValidationError {
                     "send `{input_id}` -> `{output_id}` level_db must be finite"
                 )
             }
+            ValidationError::EmptyAppAudioSelector { id } => {
+                write!(
+                    f,
+                    "application input `{id}` requires a non-empty bundle_id or process_name"
+                )
+            }
             ValidationError::InvalidGraph(err) => write!(f, "invalid audio graph: {err}"),
         }
     }
@@ -302,6 +363,8 @@ impl InputDevice {
             id: id.into(),
             name: name.into(),
             enabled: true,
+            source_kind: InputSourceKind::Virtual,
+            app_selector: None,
             driver_device: None,
             gain_db: 0.0,
             pan: 0.0,
@@ -337,6 +400,7 @@ impl OutputDevice {
             id: id.into(),
             name: name.into(),
             enabled: true,
+            target_kind: OutputTargetKind::Virtual,
             driver_device: None,
             gain_db: 0.0,
             mute: false,
@@ -539,6 +603,13 @@ fn check_mixer_state(
             Err(ValidationError::InvalidPan { id: d.id.clone() })
         } else if !d.delay_ms.is_finite() || !(0.0..=500.0).contains(&d.delay_ms) {
             Err(ValidationError::InvalidDelayMs { id: d.id.clone() })
+        } else if d.source_kind == InputSourceKind::Application
+            && !d
+                .app_selector
+                .as_ref()
+                .is_some_and(AppAudioSelector::has_non_empty_identity)
+        {
+            Err(ValidationError::EmptyAppAudioSelector { id: d.id.clone() })
         } else {
             Ok(())
         }
