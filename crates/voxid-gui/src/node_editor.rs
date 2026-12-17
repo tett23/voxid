@@ -32,6 +32,172 @@ const NODE_GRID_SNAP_PX: f32 = 16.0;
 const NODE_ALIGN_THRESHOLD_PX: f32 = 10.0;
 const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
 
+/// Single-input/single-output intermediate node kinds that can be inserted
+/// directly onto an existing edge via the edge context menu (ADR 0051).
+pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 8] = [
+    GraphNodeKind::GainPan,
+    GraphNodeKind::Delay,
+    GraphNodeKind::NoiseGate,
+    GraphNodeKind::NoiseSuppressor,
+    GraphNodeKind::Equalizer,
+    GraphNodeKind::Compressor,
+    GraphNodeKind::Limiter,
+    GraphNodeKind::VoiceConversion,
+];
+
+/// Result of computing an edge node insertion without mutating engine state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeInsertPlan {
+    pub prev_graph: AudioGraphConfig,
+    pub next_graph: AudioGraphConfig,
+    pub new_node_id: String,
+}
+
+fn default_intermediate_node_params(kind: GraphNodeKind) -> BTreeMap<String, toml::Value> {
+    let mut params = BTreeMap::new();
+    match kind {
+        GraphNodeKind::GainPan => {
+            params.insert("gain_db".to_string(), toml::Value::Float(0.0));
+            params.insert("pan".to_string(), toml::Value::Float(0.0));
+        }
+        GraphNodeKind::Delay => {
+            params.insert("delay_ms".to_string(), toml::Value::Float(0.0));
+        }
+        GraphNodeKind::Compressor => {
+            params.insert("threshold_db".to_string(), toml::Value::Float(-18.0));
+            params.insert("ratio".to_string(), toml::Value::Float(4.0));
+            params.insert("attack_ms".to_string(), toml::Value::Float(10.0));
+            params.insert("release_ms".to_string(), toml::Value::Float(100.0));
+            params.insert("makeup_db".to_string(), toml::Value::Float(0.0));
+        }
+        GraphNodeKind::Limiter => {
+            params.insert("ceiling_db".to_string(), toml::Value::Float(-1.0));
+            params.insert("release_ms".to_string(), toml::Value::Float(50.0));
+        }
+        GraphNodeKind::NoiseGate => {
+            params.insert("threshold_db".to_string(), toml::Value::Float(-40.0));
+            params.insert("attack_ms".to_string(), toml::Value::Float(2.0));
+            params.insert("release_ms".to_string(), toml::Value::Float(100.0));
+        }
+        GraphNodeKind::Equalizer => {
+            params.insert("low_gain_db".to_string(), toml::Value::Float(0.0));
+            params.insert("mid_gain_db".to_string(), toml::Value::Float(0.0));
+            params.insert("high_gain_db".to_string(), toml::Value::Float(0.0));
+        }
+        _ => {}
+    }
+    params
+}
+
+fn make_intermediate_node(
+    kind: GraphNodeKind,
+    seq: u32,
+    position: NodePosition,
+) -> GraphNodeConfig {
+    GraphNodeConfig {
+        id: format!("node-{}-{seq}", kind_slug(kind)),
+        kind,
+        label: Some(format!("{} {seq}", kind.display_name())),
+        device_id: None,
+        enabled: true,
+        bypass: false,
+        position,
+        params: default_intermediate_node_params(kind),
+    }
+}
+
+/// Builds a new `AudioGraphConfig` by replacing edge `from -> to` with
+/// `from -> new_node.in` and `new_node.out -> to`, inheriting `enabled`.
+pub fn build_graph_with_inserted_node(
+    graph: &AudioGraphConfig,
+    from: &GraphPortRef,
+    to: &GraphPortRef,
+    new_node: GraphNodeConfig,
+) -> Result<AudioGraphConfig, String> {
+    let (in_ports, out_ports) = new_node.kind.ports();
+    if !in_ports.contains(&"in") || !out_ports.contains(&"out") {
+        return Err(format!(
+            "node kind {:?} does not have single `in`/`out` ports",
+            new_node.kind
+        ));
+    }
+
+    let mut next = graph.clone();
+    let Some(edge_idx) = next
+        .edges
+        .iter()
+        .position(|e| &e.from == from && &e.to == to)
+    else {
+        return Err(format!(
+            "edge `{}:{}` -> `{}:{}` not found",
+            from.node_id, from.port, to.node_id, to.port
+        ));
+    };
+    let removed = next.edges.remove(edge_idx);
+
+    let new_node_id = new_node.id.clone();
+    if next.nodes.iter().any(|n| n.id == new_node_id) {
+        return Err(format!("duplicate node id `{new_node_id}`"));
+    }
+
+    next.nodes.push(new_node);
+    next.edges.push(GraphEdgeConfig {
+        from: from.clone(),
+        to: GraphPortRef {
+            node_id: new_node_id.clone(),
+            port: "in".to_string(),
+        },
+        enabled: removed.enabled,
+    });
+    next.edges.push(GraphEdgeConfig {
+        from: GraphPortRef {
+            node_id: new_node_id,
+            port: "out".to_string(),
+        },
+        to: to.clone(),
+        enabled: removed.enabled,
+    });
+    Ok(next)
+}
+
+/// Computes the before/after `AudioGraphConfig` snapshots for inserting a node
+/// of `kind` onto the edge `from -> to` at the grid-snapped midpoint.
+pub fn compute_insert_node_on_edge(
+    graph: &AudioGraphConfig,
+    from: &GraphPortRef,
+    to: &GraphPortRef,
+    kind: GraphNodeKind,
+    seq: u32,
+) -> Result<EdgeInsertPlan, String> {
+    let from_pos = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == from.node_id)
+        .map(|n| n.position)
+        .ok_or_else(|| format!("source node `{}` not found", from.node_id))?;
+    let to_pos = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == to.node_id)
+        .map(|n| n.position)
+        .ok_or_else(|| format!("target node `{}` not found", to.node_id))?;
+
+    let raw = NodePosition {
+        x: (from_pos.x + to_pos.x) * 0.5,
+        y: (from_pos.y + to_pos.y) * 0.5,
+    };
+    let (snapped, _, _) = snap_node_position(raw, None, &graph.nodes);
+    let new_node = make_intermediate_node(kind, seq, snapped);
+    let new_node_id = new_node.id.clone();
+    let next_graph = build_graph_with_inserted_node(graph, from, to, new_node)?;
+
+    Ok(EdgeInsertPlan {
+        prev_graph: graph.clone(),
+        next_graph,
+        new_node_id,
+    })
+}
+
 type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
 
 fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
@@ -313,53 +479,16 @@ impl VoxidApp {
         self.ensure_graph_initialized();
         let seq = self.next_node_seq;
         self.next_node_seq = self.next_node_seq.saturating_add(1);
-        let id = format!("node-{}-{seq}", kind_slug(kind));
         let offset = (seq as f32 % 5.0) * 32.0;
-        let mut params = BTreeMap::new();
-        match kind {
-            GraphNodeKind::GainPan => {
-                params.insert("gain_db".to_string(), toml::Value::Float(0.0));
-                params.insert("pan".to_string(), toml::Value::Float(0.0));
-            }
-            GraphNodeKind::Delay => {
-                params.insert("delay_ms".to_string(), toml::Value::Float(0.0));
-            }
-            GraphNodeKind::Compressor => {
-                params.insert("threshold_db".to_string(), toml::Value::Float(-18.0));
-                params.insert("ratio".to_string(), toml::Value::Float(4.0));
-                params.insert("attack_ms".to_string(), toml::Value::Float(10.0));
-                params.insert("release_ms".to_string(), toml::Value::Float(100.0));
-                params.insert("makeup_db".to_string(), toml::Value::Float(0.0));
-            }
-            GraphNodeKind::Limiter => {
-                params.insert("ceiling_db".to_string(), toml::Value::Float(-1.0));
-                params.insert("release_ms".to_string(), toml::Value::Float(50.0));
-            }
-            GraphNodeKind::NoiseGate => {
-                params.insert("threshold_db".to_string(), toml::Value::Float(-40.0));
-                params.insert("attack_ms".to_string(), toml::Value::Float(2.0));
-                params.insert("release_ms".to_string(), toml::Value::Float(100.0));
-            }
-            GraphNodeKind::Equalizer => {
-                params.insert("low_gain_db".to_string(), toml::Value::Float(0.0));
-                params.insert("mid_gain_db".to_string(), toml::Value::Float(0.0));
-                params.insert("high_gain_db".to_string(), toml::Value::Float(0.0));
-            }
-            _ => {}
-        }
-        let node = GraphNodeConfig {
-            id: id.clone(),
+        let node = make_intermediate_node(
             kind,
-            label: Some(format!("{} {seq}", kind.display_name())),
-            device_id: None,
-            enabled: true,
-            bypass: false,
-            position: NodePosition {
+            seq,
+            NodePosition {
                 x: 260.0 + offset,
                 y: 120.0 + offset,
             },
-            params,
-        };
+        );
+        let id = node.id.clone();
         let prev = self.current_graph_snapshot();
         if let Some(bridge) = &mut self.bridge {
             match bridge.add_graph_node(node) {
@@ -371,6 +500,41 @@ impl VoxidApp {
                     self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(id));
                 }
                 Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Inserts a new intermediate node of `kind` onto the edge `from -> to`
+    /// as an atomic single-step graph replacement, returning the previous
+    /// `AudioGraphConfig` snapshot on success for Undo history integration.
+    pub(crate) fn insert_node_on_edge(
+        &mut self,
+        from: &GraphPortRef,
+        to: &GraphPortRef,
+        kind: GraphNodeKind,
+    ) -> Option<AudioGraphConfig> {
+        self.ensure_graph_initialized();
+        let seq = self.next_node_seq;
+        let prev_graph = self.bridge.as_ref()?.config().graph.clone()?;
+        let plan = match compute_insert_node_on_edge(&prev_graph, from, to, kind, seq) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.last_error = Some(err);
+                return None;
+            }
+        };
+        let bridge = self.bridge.as_mut()?;
+        match bridge.set_graph(plan.next_graph) {
+            Ok(()) => {
+                self.next_node_seq = seq.saturating_add(1);
+                self.last_error = None;
+                self.state.graph_selection =
+                    Some(GraphSelectionTarget::GraphNode(plan.new_node_id));
+                Some(plan.prev_graph)
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                None
             }
         }
     }
@@ -1224,13 +1388,38 @@ impl VoxidApp {
         if let Some((ctx_from, ctx_to, mx, my)) = self.edge_context_menu.clone() {
             let from_del = ctx_from.clone();
             let to_del = ctx_to.clone();
+            let mut insert_list = div()
+                .id("ctx-edge-insert-list")
+                .max_h(px(220.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_1();
+            for kind in INSERTABLE_EDGE_NODE_KINDS {
+                let from_ins = ctx_from.clone();
+                let to_ins = ctx_to.clone();
+                insert_list = insert_list.child(
+                    pill_button(
+                        format!("ctx-edge-insert-{}", kind_slug(kind)),
+                        kind.display_name(),
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(prev) = this.insert_node_on_edge(&from_ins, &to_ins, kind) {
+                            this.push_graph_undo(prev);
+                        }
+                        this.edge_context_menu = None;
+                        cx.notify();
+                    })),
+                );
+            }
             canvas_area = canvas_area.child(
                 div()
                     .id("edge-context-menu")
                     .absolute()
                     .left(px(mx))
                     .top(px(my))
-                    .w(px(140.0))
+                    .w(px(180.0))
                     .p_1()
                     .rounded_md()
                     .bg(rgb(BG_CARD))
@@ -1242,6 +1431,15 @@ impl VoxidApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
+                    .child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Insert Node"),
+                    )
+                    .child(insert_list)
+                    .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
                     .child(
                         pill_button("ctx-edge-delete", "Delete Edge", true).on_click(cx.listener(
                             move |this, _, _, cx| {
