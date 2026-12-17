@@ -25,7 +25,8 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    WCAG_TARGET_MIN_PX, empty_state_card, pill_button, render_close_icon, small_toggle,
+    WCAG_TARGET_MIN_PX, empty_state_card, pill_button, pill_button_disabled, render_close_icon,
+    small_toggle,
 };
 use crate::bridge::GuiEngineBridge;
 
@@ -2652,19 +2653,30 @@ impl VoxidApp {
             ));
         }
 
+        let is_calibrating = self.is_voice_calibration_in_progress();
+        let is_calibrating_this_node =
+            self.voice_calibration_node_id.as_deref() == Some(node.id.as_str());
         let baseline_f0 = node_param_f64(node, "baseline_f0_hz", 0.0);
-        let live_label = if baseline_f0 > 0.0 {
+        let live_label = if is_calibrating_this_node {
+            "Calibrating baseline...".to_string()
+        } else if baseline_f0 > 0.0 {
             format!("Baseline: {baseline_f0:.1} Hz | Mode: {current_mode}")
         } else {
             format!("Live Adaptation: {current_mode}")
         };
         let cal_nid = node.id.clone();
-        let sr = self
-            .bridge
-            .as_ref()
-            .map_or(48_000, |b| b.config().audio.sample_rate.max(8_000));
         let cal_id = format!("{id_prefix}vc-calibrate-sample");
         let cal_dbg = cal_id.clone();
+        let cal_button = if is_calibrating {
+            pill_button_disabled(cal_id, "Calibrating...").debug_selector(move || cal_dbg.clone())
+        } else {
+            pill_button(cal_id, calibrate_label, false)
+                .debug_selector(move || cal_dbg.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.start_voice_calibration(cal_nid.clone());
+                    cx.notify();
+                }))
+        };
         box_el = box_el.child(
             div()
                 .flex()
@@ -2679,26 +2691,7 @@ impl VoxidApp {
                         .text_color(rgb(TEXT_MUTED))
                         .child(live_label),
                 )
-                .child(
-                    div().flex_shrink_0().child(
-                        pill_button(cal_id, calibrate_label, false)
-                            .debug_selector(move || cal_dbg.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(b) = &mut this.bridge {
-                                    let n = (sr as usize) * 3;
-                                    let sample: Vec<f32> = (0..n)
-                                        .map(|i| {
-                                            let t = i as f32 / sr as f32;
-                                            0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
-                                        })
-                                        .collect();
-                                    let _ =
-                                        b.calibrate_voice_conversion_node(&cal_nid, &sample, sr);
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                ),
+                .child(div().flex_shrink_0().child(cal_button)),
         );
         box_el
     }
