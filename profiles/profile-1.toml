@@ -1,0 +1,11 @@
+schema_version = 1
+id = "profile-1"
+name = "Profile 1"
+mode = "manual"
+stages = []
+
+[params]
+pitch_semitones = 0.0
+formant_shift_st = 0.0
+stereo_width_pct = 100.0
+mix_pct = 100.0

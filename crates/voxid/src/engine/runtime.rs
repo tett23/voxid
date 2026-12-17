@@ -799,6 +799,33 @@ impl AudioEngineRuntime {
         self.se_button_clip_map.get(button_or_asset_id).copied()
     }
 
+    fn ensure_bgm_deck_enabled(&self) -> Result<(), EngineError> {
+        if !self.config.has_enabled_loop_audio_input() {
+            return Err(EngineError::InvalidConfig(
+                "no enabled LoopAudio input configured for BGM deck".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_loop_audio_track_enabled(&self, track_id: &str) -> Result<(), EngineError> {
+        if !self.config.is_loop_audio_input_enabled(track_id) {
+            return Err(EngineError::InvalidConfig(format!(
+                "BGM track `{track_id}` is disabled or not a LoopAudio input"
+            )));
+        }
+        Ok(())
+    }
+
+    fn ensure_se_queue_enabled(&self, queue_id: &str) -> Result<(), EngineError> {
+        if !self.config.is_se_queue_input_enabled(queue_id) {
+            return Err(EngineError::InvalidConfig(format!(
+                "no enabled SeQueue input configured for queue `{queue_id}`"
+            )));
+        }
+        Ok(())
+    }
+
     /// Starts or resumes BGM deck playback.
     pub fn bgm_play(
         &mut self,
@@ -806,18 +833,23 @@ impl AudioEngineRuntime {
         mode: Option<BgmTransitionMode>,
         fade_seconds: Option<f32>,
     ) -> Result<(), EngineError> {
-        let track_idx =
-            match track_id {
-                Some(id) => Some(self.bgm_track_index(id).ok_or_else(|| {
+        self.ensure_bgm_deck_enabled()?;
+        let track_idx = match track_id {
+            Some(id) => {
+                let idx = self.bgm_track_index(id).ok_or_else(|| {
                     EngineError::InvalidConfig(format!("unknown BGM track `{id}`"))
-                })?),
-                None => self
-                    .config
-                    .bgm_deck
-                    .active_track_id
-                    .as_deref()
-                    .and_then(|id| self.bgm_track_index(id)),
-            };
+                })?;
+                self.ensure_loop_audio_track_enabled(id)?;
+                Some(idx)
+            }
+            None => self
+                .config
+                .bgm_deck
+                .active_track_id
+                .as_deref()
+                .filter(|id| self.config.is_loop_audio_input_enabled(id))
+                .and_then(|id| self.bgm_track_index(id)),
+        };
         let mode = mode.unwrap_or(self.config.bgm_deck.transition_mode);
         let fade = BgmDeckConfig::clamp_fade_seconds(
             fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
@@ -840,6 +872,7 @@ impl AudioEngineRuntime {
         mode: Option<BgmTransitionMode>,
         fade_seconds: Option<f32>,
     ) -> Result<(), EngineError> {
+        self.ensure_bgm_deck_enabled()?;
         let mode = mode.unwrap_or(self.config.bgm_deck.transition_mode);
         let fade = BgmDeckConfig::clamp_fade_seconds(
             fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
@@ -857,9 +890,11 @@ impl AudioEngineRuntime {
         mode: Option<BgmTransitionMode>,
         fade_seconds: Option<f32>,
     ) -> Result<(), EngineError> {
+        self.ensure_bgm_deck_enabled()?;
         let track_idx = self
             .bgm_track_index(track_id)
             .ok_or_else(|| EngineError::InvalidConfig(format!("unknown BGM track `{track_id}`")))?;
+        self.ensure_loop_audio_track_enabled(track_id)?;
         let mode = mode.unwrap_or(self.config.bgm_deck.transition_mode);
         let fade = BgmDeckConfig::clamp_fade_seconds(
             fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
@@ -876,6 +911,7 @@ impl AudioEngineRuntime {
 
     /// Sets the default BGM fade duration in seconds (clamped to `0.1..=10.0`).
     pub fn bgm_set_fade(&mut self, fade_seconds: f32) -> Result<(), EngineError> {
+        self.ensure_bgm_deck_enabled()?;
         if !fade_seconds.is_finite() {
             return Err(EngineError::InvalidConfig(format!(
                 "fade_seconds must be finite, got {fade_seconds}"
@@ -894,6 +930,7 @@ impl AudioEngineRuntime {
         queue_id: &str,
         button_or_asset_id: &str,
     ) -> Result<(), EngineError> {
+        self.ensure_se_queue_enabled(queue_id)?;
         let queue_idx = self
             .se_queue_index(queue_id)
             .ok_or_else(|| EngineError::InvalidConfig(format!("unknown SE queue `{queue_id}`")))?;
@@ -912,6 +949,7 @@ impl AudioEngineRuntime {
 
     /// Clears all waiting SE clips in `queue_id`.
     pub fn se_clear_queue(&mut self, queue_id: &str) -> Result<(), EngineError> {
+        self.ensure_se_queue_enabled(queue_id)?;
         let queue_idx = self
             .se_queue_index(queue_id)
             .ok_or_else(|| EngineError::InvalidConfig(format!("unknown SE queue `{queue_id}`")))?;

@@ -1,4 +1,7 @@
 schema_version = 1
+active_snapshot = "default"
+active_profile = "profile-1"
+ducking = []
 
 [audio]
 sample_rate = 48000
@@ -16,6 +19,44 @@ solo = "off"
 phase_invert = false
 delay_ms = 0.0
 bypass = false
+
+[inputs.eq]
+bypass = false
+
+[[inputs.eq.bands]]
+enabled = true
+filter_type = "low_shelf"
+freq_hz = 24.967312
+gain_db = -24.0
+q = 0.707
+
+[[inputs.eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 32.83945
+gain_db = 6.9288197
+q = 1.0
+
+[[inputs.eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 2433.1455
+gain_db = 13.649305
+q = 1.0
+
+[[inputs.eq.bands]]
+enabled = true
+filter_type = "high_shelf"
+freq_hz = 8000.0
+gain_db = 0.0
+q = 0.707
+
+[[inputs.eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 63.318897
+gain_db = -1.7361107
+q = 1.0
 
 [[inputs]]
 id = "in-4"
@@ -39,15 +80,15 @@ target_kind = "physical_device"
 driver_device = "AppleUSBAudioEngine:FOSTEX:FOSTEX USB AUDIO HP-A4:00001:1"
 gain_db = -0.0
 mute = false
-monitor = true
 
 [[outputs]]
 id = "out-3"
 name = "Virtual Out"
-enabled = false
+enabled = true
 target_kind = "virtual"
 gain_db = 0.0
 mute = false
+monitor = true
 
 [[groups]]
 id = "grp-1"
@@ -75,8 +116,8 @@ enabled = true
 bypass = false
 
 [graph.nodes.position]
-x = 101.99219
-y = 320.0
+x = -32.0
+y = 256.0
 
 [graph.nodes.params]
 
@@ -89,8 +130,8 @@ enabled = true
 bypass = false
 
 [graph.nodes.position]
-x = 101.99219
-y = 429.5
+x = -32.0
+y = 496.0
 
 [graph.nodes.params]
 
@@ -109,6 +150,22 @@ y = 400.0
 threshold_db = -40.0
 
 [[graph.nodes]]
+id = "node-eq-1"
+kind = "equalizer"
+label = "Equalizer 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 292.0
+y = 152.0
+
+[graph.nodes.params]
+high_gain_db = 0.0
+low_gain_db = 0.0
+mid_gain_db = 0.0
+
+[[graph.nodes]]
 id = "node-split-1"
 kind = "splitter"
 label = "Splitter 1"
@@ -120,6 +177,24 @@ x = 560.0
 y = 336.0
 
 [graph.nodes.params]
+
+[[graph.nodes]]
+id = "node-vc-7"
+kind = "voice_conversion"
+label = "Voice Conversion 7"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 592.0
+y = 152.0
+
+[graph.nodes.params]
+formant_shift_st = 0.0
+mix_pct = 100.0
+pitch_semitones = 0.0
+stereo_width_pct = 100.0
+voice_tuning_mode = 0.0
 
 [[graph.nodes]]
 id = "out-out-2"
@@ -157,7 +232,7 @@ node_id = "in-in-3"
 port = "out"
 
 [graph.edges.to]
-node_id = "node-split-1"
+node_id = "node-eq-1"
 port = "in"
 
 [[graph.edges]]
@@ -168,7 +243,7 @@ node_id = "in-in-4"
 port = "out"
 
 [graph.edges.to]
-node_id = "node-comp-1"
+node_id = "node-eq-1"
 port = "in"
 
 [[graph.edges]]
@@ -186,11 +261,11 @@ port = "in"
 enabled = true
 
 [graph.edges.from]
-node_id = "node-split-1"
-port = "out_a"
+node_id = "node-eq-1"
+port = "out"
 
 [graph.edges.to]
-node_id = "out-out-3"
+node_id = "node-comp-1"
 port = "in"
 
 [[graph.edges]]
@@ -198,10 +273,21 @@ enabled = true
 
 [graph.edges.from]
 node_id = "node-split-1"
-port = "out_b"
+port = "out"
 
 [graph.edges.to]
 node_id = "out-out-2"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "node-split-1"
+port = "out"
+
+[graph.edges.to]
+node_id = "out-out-3"
 port = "in"
 
 [assets]
@@ -220,11 +306,70 @@ attenuation_db = -18.0
 safety_ceiling_dbfs = -1.0
 
 [window_bounds]
-x = 71.0
-y = 731.0
-width = 1489.0
-height = 1614.0
+x = 145.0
+y = 424.0
+width = 1885.0
+height = 1736.0
 display_uuid = "75f23fd5-c0a9-4144-9b03-6494c02289d2"
 
 [recording.target]
 kind = "monitor_output"
+
+[master_eq]
+bypass = false
+
+[[master_eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 2500.0
+gain_db = 0.0
+q = 1.0
+
+[[master_eq.bands]]
+enabled = true
+filter_type = "high_shelf"
+freq_hz = 8000.0
+gain_db = 0.0
+q = 0.707
+
+[[master_eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 1000.0
+gain_db = 0.0
+q = 1.0
+
+[[master_eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 1000.0
+gain_db = 0.0
+q = 1.0
+
+[[master_eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 1000.0
+gain_db = 0.0
+q = 1.0
+
+[[master_eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 1000.0
+gain_db = 0.0
+q = 1.0
+
+[[master_eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 1000.0
+gain_db = 0.0
+q = 1.0
+
+[[master_eq.bands]]
+enabled = true
+filter_type = "peaking"
+freq_hz = 1000.0
+gain_db = 0.0
+q = 1.0

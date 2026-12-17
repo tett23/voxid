@@ -456,6 +456,17 @@ fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
             modify_and_sync(
                 path,
                 |config| {
+                    if !config.has_enabled_loop_audio_input() {
+                        return Err("no enabled LoopAudio input configured for BGM deck".into());
+                    }
+                    if let Some(ref t) = track
+                        && !config.is_loop_audio_input_enabled(t)
+                    {
+                        return Err(format!(
+                            "BGM track `{t}` is disabled or not a LoopAudio input"
+                        )
+                        .into());
+                    }
                     let mut next = config.clone();
                     if let Some(ref t) = track {
                         next.bgm_deck.active_track_id = Some(t.clone());
@@ -491,6 +502,15 @@ fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
             modify_and_sync(
                 path,
                 |config| {
+                    if !config.has_enabled_loop_audio_input() {
+                        return Err("no enabled LoopAudio input configured for BGM deck".into());
+                    }
+                    if !config.is_loop_audio_input_enabled(&track_id) {
+                        return Err(format!(
+                            "BGM track `{track_id}` is disabled or not a LoopAudio input"
+                        )
+                        .into());
+                    }
                     let mut next = config.clone();
                     next.bgm_deck.active_track_id = Some(track_id.clone());
                     if let Some(m) = mode {
@@ -512,6 +532,9 @@ fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
             modify_and_sync(
                 path,
                 |config| {
+                    if !config.has_enabled_loop_audio_input() {
+                        return Err("no enabled LoopAudio input configured for BGM deck".into());
+                    }
                     let mut next = config.clone();
                     next.bgm_deck.fade_seconds = clamped;
                     Ok(next)
