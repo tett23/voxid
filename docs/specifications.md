@@ -308,4 +308,5 @@ UI の入力遮断理由を `UiBlockingReason::UserConsentRequired` のみに限
 実装言語には Rust（edition 2024）を用いる。
 GUI フレームワークには GPUI を用いる予定である。
 音声処理はステレオ（OBS などの配信ソフトウェアとの接続を想定した 48 kHz）を前提とする。
+OBS Studio や他の配信・収録アプリケーションと同時稼働することを前提とし、リアルタイム音声処理・GUI ともに CPU やメモリなどのリソース消費を最小限に抑え、配信を妨げない設計とする。そのためメータリングは整定済み無音ブロックの高速パスと二重リングバッファによる True Peak 演算を用い、GUI は条件付き再描画（30 fps 上限）と波形キャンバスの GPU `quad` 描画を用いる（[ADR 0033](adr/0033-gui-conditional-redraw-and-30fps-throttle.md)、[ADR 0034](adr/0034-metering-silence-skip-and-waveform-quad-rendering.md)）。
 利用者がブラウザ上で動作を試して利用可否を判断できるよう、コア機能と GUI は Wasm（ブラウザ向け）および WASI ターゲットへの対応を前提とする。

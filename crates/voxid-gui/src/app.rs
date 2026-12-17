@@ -6259,26 +6259,27 @@ fn paint_waveform_canvas(
     let total = timebase.visible_bucket_count().max(1);
     let step_w = w / total as f32;
     let bar_w = step_w.max(1.0);
+    let bridge_w = 1.8_f32.min(bar_w).max(1.0);
+    let cap_h = 2.0_f32;
     let start_idx = total.saturating_sub(buckets.len());
 
-    let mut l_points = Vec::with_capacity(buckets.len());
-    let mut r_points = Vec::with_capacity(buckets.len());
+    let mut prev_top_l: Option<f32> = None;
+    let mut prev_bot_r: Option<f32> = None;
 
     for (idx, bucket) in buckets.iter().enumerate() {
         let bx = x0 + (start_idx + idx) as f32 * step_w;
-        let cx = bx + step_w * 0.5;
         let peak_l = shape_waveform_sample(bucket.peak_l_linear.max(0.0)) * lane_h;
         let rms_l = shape_waveform_sample(bucket.rms_l_linear.max(0.0)) * lane_h;
         let peak_r = shape_waveform_sample(bucket.peak_r_linear.max(0.0)) * lane_h;
         let rms_r = shape_waveform_sample(bucket.rms_r_linear.max(0.0)) * lane_h;
 
-        l_points.push(point(px(cx), px(mid_y - peak_l)));
-        r_points.push(point(px(cx), px(mid_y + 1.0 + peak_r)));
+        let top_l = mid_y - peak_l;
+        let bot_r = mid_y + 1.0 + peak_r;
 
-        // Translucent peak envelope + brighter RMS core per bucket
+        // Translucent peak envelope + brighter RMS core per bucket (GPU quads, zero CPU path rasterization)
         window.paint_quad(quad(
             Bounds {
-                origin: point(px(bx), px(mid_y - peak_l)),
+                origin: point(px(bx), px(top_l)),
                 size: size(px(bar_w), px(peak_l.max(1.0))),
             },
             gpui::Corners::default(),
@@ -6321,51 +6322,66 @@ fn paint_waveform_canvas(
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,
         ));
-    }
 
-    // Crisp filled envelope polygon and 1.8 px peak contour strokes for L and R.
-    if l_points.len() >= 2 {
-        let mut fill_l = gpui::PathBuilder::fill();
-        fill_l.move_to(point(l_points[0].x, px(mid_y)));
-        for pt in &l_points {
-            fill_l.line_to(*pt);
+        // 2 px peak caps + vertical step bridges between adjacent buckets
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(top_l - 1.0)),
+                size: size(px(bar_w), px(cap_h)),
+            },
+            gpui::Corners::default(),
+            rgb(WAVE_PEAK_L),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(bot_r - 1.0)),
+                size: size(px(bar_w), px(cap_h)),
+            },
+            gpui::Corners::default(),
+            rgb(WAVE_PEAK_R),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+
+        if let Some(prev_y) = prev_top_l {
+            let bridge_h = (prev_y - top_l).abs();
+            if bridge_h > 1.0 {
+                window.paint_quad(quad(
+                    Bounds {
+                        origin: point(px(bx), px(prev_y.min(top_l))),
+                        size: size(px(bridge_w), px(bridge_h)),
+                    },
+                    gpui::Corners::default(),
+                    rgb(WAVE_PEAK_L),
+                    gpui::Edges::default(),
+                    gpui::transparent_black(),
+                    gpui::BorderStyle::Solid,
+                ));
+            }
         }
-        fill_l.line_to(point(l_points[l_points.len() - 1].x, px(mid_y)));
-        fill_l.close();
-        if let Ok(path) = fill_l.build() {
-            window.paint_path(path, rgba((WAVE_PEAK_L << 8) | 0x44));
+        if let Some(prev_y) = prev_bot_r {
+            let bridge_h = (prev_y - bot_r).abs();
+            if bridge_h > 1.0 {
+                window.paint_quad(quad(
+                    Bounds {
+                        origin: point(px(bx), px(prev_y.min(bot_r))),
+                        size: size(px(bridge_w), px(bridge_h)),
+                    },
+                    gpui::Corners::default(),
+                    rgb(WAVE_PEAK_R),
+                    gpui::Edges::default(),
+                    gpui::transparent_black(),
+                    gpui::BorderStyle::Solid,
+                ));
+            }
         }
 
-        let mut stroke_l = gpui::PathBuilder::stroke(px(1.8));
-        stroke_l.move_to(l_points[0]);
-        for pt in &l_points[1..] {
-            stroke_l.line_to(*pt);
-        }
-        if let Ok(path) = stroke_l.build() {
-            window.paint_path(path, rgb(WAVE_PEAK_L));
-        }
-    }
-
-    if r_points.len() >= 2 {
-        let mut fill_r = gpui::PathBuilder::fill();
-        fill_r.move_to(point(r_points[0].x, px(mid_y + 1.0)));
-        for pt in &r_points {
-            fill_r.line_to(*pt);
-        }
-        fill_r.line_to(point(r_points[r_points.len() - 1].x, px(mid_y + 1.0)));
-        fill_r.close();
-        if let Ok(path) = fill_r.build() {
-            window.paint_path(path, rgba((WAVE_PEAK_R << 8) | 0x44));
-        }
-
-        let mut stroke_r = gpui::PathBuilder::stroke(px(1.8));
-        stroke_r.move_to(r_points[0]);
-        for pt in &r_points[1..] {
-            stroke_r.line_to(*pt);
-        }
-        if let Ok(path) = stroke_r.build() {
-            window.paint_path(path, rgb(WAVE_PEAK_R));
-        }
+        prev_top_l = Some(top_l);
+        prev_bot_r = Some(bot_r);
     }
 }
 
