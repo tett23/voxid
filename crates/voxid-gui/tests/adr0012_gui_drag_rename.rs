@@ -62,6 +62,7 @@ fn new_shell_state() -> VoxidShellState {
             sample_rate_hz: 48_000,
             block_size_frames: 256,
             estimated_latency_ms: 5.33,
+            clock_mode: Default::default(),
             howling_mode: Default::default(),
             howling_tripped: false,
             current_attenuation_db: 0.0,

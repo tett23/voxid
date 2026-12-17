@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::backend::SAMPLE_RATE_HZ;
 use crate::backend::ring::OwnedSharedRing;
 use crate::capture::{CaptureProducer, MAX_CAPTURE_FRAMES};
-use crate::engine::EngineError;
+use crate::engine::{AudioGraph, EngineError};
+use crate::io::DirectCallbackProcessor;
 use crate::mixer::StereoFrame;
 
 type AudioObjectID = u32;
@@ -237,6 +238,58 @@ fn device_sample_rate(dev: AudioObjectID) -> u32 {
     } else {
         SAMPLE_RATE_HZ
     }
+}
+
+/// Returns the device UID string for the OS default input or output device, if available.
+#[must_use]
+pub fn default_device_uid(is_input: bool) -> Option<String> {
+    let id = resolve_audio_object_id(None, is_input)?;
+    device_uid(id)
+}
+
+fn resolve_exact_audio_object_id(uid: Option<&str>, is_input: bool) -> Option<AudioObjectID> {
+    let non_empty = uid.filter(|s| !s.is_empty() && *s != "System Default");
+    if let Some(target_uid) = non_empty {
+        let addr = AudioObjectPropertyAddress {
+            selector: K_AUDIO_HARDWARE_PROPERTY_DEVICES,
+            scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+            element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        };
+        let mut size: u32 = 0;
+        let status = unsafe {
+            AudioObjectGetPropertyDataSize(
+                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                &addr,
+                0,
+                ptr::null(),
+                &mut size,
+            )
+        };
+        if status == 0 && size > 0 {
+            let count = (size as usize) / size_of::<AudioObjectID>();
+            let mut ids = vec![0_u32; count];
+            let status = unsafe {
+                AudioObjectGetPropertyData(
+                    K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                    &addr,
+                    0,
+                    ptr::null(),
+                    &mut size,
+                    ids.as_mut_ptr().cast::<c_void>(),
+                )
+            };
+            if status == 0 {
+                for id in ids {
+                    if device_uid(id).as_deref() == Some(target_uid) {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    resolve_audio_object_id(None, is_input)
 }
 
 fn resolve_audio_object_id(uid: Option<&str>, is_input: bool) -> Option<AudioObjectID> {
@@ -648,5 +701,337 @@ impl Drop for MacOsOutputStream {
             AudioUnitUninitialize(self.unit);
             AudioComponentInstanceDispose(self.unit);
         }
+    }
+}
+
+struct DirectOutputCallbackState {
+    processor: DirectCallbackProcessor,
+    stop: Arc<AtomicBool>,
+}
+
+unsafe extern "C" fn direct_output_render_callback(
+    in_ref_con: *mut c_void,
+    _io_action_flags: *mut u32,
+    _in_time_stamp: *const c_void,
+    _in_bus_number: u32,
+    in_number_frames: u32,
+    io_data: *mut AudioBufferList,
+) -> OSStatus {
+    if io_data.is_null() {
+        return 0;
+    }
+    let state = unsafe { &mut *(in_ref_con.cast::<DirectOutputCallbackState>()) };
+    let abl = unsafe { &mut *io_data };
+    if abl.number_buffers == 0 {
+        return 0;
+    }
+    let buf = &mut abl.buffers[0];
+    if buf.data.is_null() {
+        return 0;
+    }
+    let frames = in_number_frames as usize;
+    let total_samples = frames * 2;
+    let dst = unsafe { std::slice::from_raw_parts_mut(buf.data.cast::<f32>(), total_samples) };
+    if state.stop.load(Ordering::Acquire) {
+        dst.fill(0.0);
+        return 0;
+    }
+    state.processor.process_callback_interleaved(None, dst);
+    0
+}
+
+unsafe fn set_hal_io_enable(unit: AudioUnit, scope: u32, element: u32, enabled: bool) -> OSStatus {
+    let val: u32 = u32::from(enabled);
+    unsafe {
+        AudioUnitSetProperty(
+            unit,
+            K_AUDIO_OUTPUT_UNIT_PROPERTY_ENABLE_IO,
+            scope,
+            element,
+            (&raw const val).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        )
+    }
+}
+
+unsafe fn set_hal_device_and_render_callback(
+    unit: AudioUnit,
+    dev_id: AudioObjectID,
+    callback: unsafe extern "C" fn(
+        *mut c_void,
+        *mut u32,
+        *const c_void,
+        u32,
+        u32,
+        *mut AudioBufferList,
+    ) -> OSStatus,
+    ref_con: *mut c_void,
+) -> Result<(), EngineError> {
+    unsafe {
+        let s_dev = AudioUnitSetProperty(
+            unit,
+            K_AUDIO_OUTPUT_UNIT_PROPERTY_CURRENT_DEVICE,
+            K_AUDIO_UNIT_SCOPE_GLOBAL,
+            0,
+            (&raw const dev_id).cast::<c_void>(),
+            size_of::<AudioObjectID>() as u32,
+        );
+        let asbd = stereo_f32_asbd(SAMPLE_RATE_HZ);
+        let s_fmt = AudioUnitSetProperty(
+            unit,
+            K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+            K_AUDIO_UNIT_SCOPE_INPUT,
+            0,
+            (&raw const asbd).cast::<c_void>(),
+            size_of::<AudioStreamBasicDescription>() as u32,
+        );
+        let cb = AURenderCallbackStruct {
+            input_proc: Some(callback),
+            input_proc_ref_con: ref_con,
+        };
+        let s_cb = AudioUnitSetProperty(
+            unit,
+            K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK,
+            K_AUDIO_UNIT_SCOPE_INPUT,
+            0,
+            (&raw const cb).cast::<c_void>(),
+            size_of::<AURenderCallbackStruct>() as u32,
+        );
+        if s_dev != 0 || s_fmt != 0 || s_cb != 0 {
+            return Err(EngineError::Ipc(format!(
+                "CoreAudio AUHAL callback configuration failed ({s_dev}, {s_fmt}, {s_cb})"
+            )));
+        }
+        let s_init = AudioUnitInitialize(unit);
+        let s_start = AudioOutputUnitStart(unit);
+        if s_init != 0 || s_start != 0 {
+            AudioUnitUninitialize(unit);
+            return Err(EngineError::Ipc(format!(
+                "CoreAudio AUHAL start failed ({s_init}, {s_start})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// CoreAudio AUHAL output stream that directly drives [`AudioGraph::process_block`]
+/// from the hardware render callback without an intermediate sleep thread (ADR 0022).
+pub struct MacOsDirectOutputDriver {
+    unit: AudioUnit,
+    state: Option<Box<DirectOutputCallbackState>>,
+}
+
+unsafe impl Send for MacOsDirectOutputDriver {}
+
+impl MacOsDirectOutputDriver {
+    /// Opens a direct-callback AUHAL output stream on `uid` (or OS default output when `None`).
+    /// Returns an error if an explicit `uid` does not match any connected device.
+    pub fn open(
+        uid: Option<&str>,
+        processor: DirectCallbackProcessor,
+    ) -> Result<Self, EngineError> {
+        let dev_id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
+            EngineError::Ipc(format!(
+                "no macOS output device found for {}",
+                uid.unwrap_or("default")
+            ))
+        })?;
+        let unit = new_hal_unit()?;
+        unsafe {
+            let s1 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_OUTPUT, 0, true);
+            let s2 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_INPUT, 1, false);
+            if s1 != 0 || s2 != 0 {
+                AudioComponentInstanceDispose(unit);
+                return Err(EngineError::Ipc(format!(
+                    "CoreAudio AUHAL direct output IO setup failed ({s1}, {s2})"
+                )));
+            }
+        }
+
+        let mut state = Box::new(DirectOutputCallbackState {
+            processor,
+            stop: Arc::new(AtomicBool::new(false)),
+        });
+        let ref_con = (&raw mut *state).cast::<c_void>();
+        if let Err(err) = unsafe {
+            set_hal_device_and_render_callback(unit, dev_id, direct_output_render_callback, ref_con)
+        } {
+            unsafe { AudioComponentInstanceDispose(unit) };
+            return Err(err);
+        }
+
+        Ok(Self {
+            unit,
+            state: Some(state),
+        })
+    }
+
+    /// Stops the AUHAL stream and returns the owned [`AudioGraph`].
+    pub fn stop(&mut self) -> Result<Option<AudioGraph>, EngineError> {
+        let Some(state) = self.state.take() else {
+            return Ok(None);
+        };
+        state.stop.store(true, Ordering::Release);
+        unsafe {
+            AudioOutputUnitStop(self.unit);
+            AudioUnitUninitialize(self.unit);
+            AudioComponentInstanceDispose(self.unit);
+        }
+        Ok(Some(state.processor.into_graph()))
+    }
+}
+
+impl Drop for MacOsDirectOutputDriver {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+struct FullDuplexCallbackState {
+    unit: AudioUnit,
+    processor: DirectCallbackProcessor,
+    stop: Arc<AtomicBool>,
+    input_scratch: [StereoFrame; MAX_CAPTURE_FRAMES],
+}
+
+unsafe extern "C" fn full_duplex_render_callback(
+    in_ref_con: *mut c_void,
+    io_action_flags: *mut u32,
+    in_time_stamp: *const c_void,
+    _in_bus_number: u32,
+    in_number_frames: u32,
+    io_data: *mut AudioBufferList,
+) -> OSStatus {
+    if io_data.is_null() {
+        return 0;
+    }
+    let state = unsafe { &mut *(in_ref_con.cast::<FullDuplexCallbackState>()) };
+    let abl = unsafe { &mut *io_data };
+    if abl.number_buffers == 0 {
+        return 0;
+    }
+    let buf = &mut abl.buffers[0];
+    if buf.data.is_null() {
+        return 0;
+    }
+    let frames = (in_number_frames as usize).min(MAX_CAPTURE_FRAMES);
+    let total_samples = (in_number_frames as usize) * 2;
+    let dst = unsafe { std::slice::from_raw_parts_mut(buf.data.cast::<f32>(), total_samples) };
+    if state.stop.load(Ordering::Acquire) || frames == 0 {
+        dst.fill(0.0);
+        return 0;
+    }
+
+    let mut in_abl = AudioBufferList {
+        number_buffers: 1,
+        buffers: [AudioBuffer {
+            number_channels: 2,
+            data_byte_size: (frames * size_of::<StereoFrame>()) as u32,
+            data: state.input_scratch.as_mut_ptr().cast::<c_void>(),
+        }],
+    };
+    let status = unsafe {
+        AudioUnitRender(
+            state.unit,
+            io_action_flags,
+            in_time_stamp,
+            1,
+            frames as u32,
+            &mut in_abl,
+        )
+    };
+    if status != 0 {
+        state.input_scratch[..frames].fill([0.0, 0.0]);
+    }
+    state
+        .processor
+        .process_callback_interleaved(Some(&state.input_scratch[..frames]), &mut dst[..frames * 2]);
+    if frames * 2 < total_samples {
+        dst[frames * 2..].fill(0.0);
+    }
+    0
+}
+
+/// Single-device full-duplex CoreAudio AUHAL stream enabling both input bus 1
+/// and output bus 0 on the same `AudioUnit` (ADR 0022).
+pub struct MacOsFullDuplexStream {
+    unit: AudioUnit,
+    state: Option<Box<FullDuplexCallbackState>>,
+}
+
+unsafe impl Send for MacOsFullDuplexStream {}
+
+impl MacOsFullDuplexStream {
+    /// Opens a full-duplex AUHAL stream on `uid` (or OS default output when `None`).
+    /// Returns an error if an explicit `uid` does not match any connected device.
+    pub fn open(
+        uid: Option<&str>,
+        processor: DirectCallbackProcessor,
+    ) -> Result<Self, EngineError> {
+        let dev_id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
+            EngineError::Ipc(format!(
+                "no macOS full-duplex device found for {}",
+                uid.unwrap_or("default")
+            ))
+        })?;
+        let unit = new_hal_unit()?;
+        unsafe {
+            let s1 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_INPUT, 1, true);
+            let s2 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_OUTPUT, 0, true);
+            let asbd = stereo_f32_asbd(SAMPLE_RATE_HZ);
+            let s3 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                1,
+                (&raw const asbd).cast::<c_void>(),
+                size_of::<AudioStreamBasicDescription>() as u32,
+            );
+            if s1 != 0 || s2 != 0 || s3 != 0 {
+                AudioComponentInstanceDispose(unit);
+                return Err(EngineError::Ipc(format!(
+                    "CoreAudio AUHAL full-duplex IO setup failed ({s1}, {s2}, {s3})"
+                )));
+            }
+        }
+
+        let mut state = Box::new(FullDuplexCallbackState {
+            unit,
+            processor,
+            stop: Arc::new(AtomicBool::new(false)),
+            input_scratch: [[0.0, 0.0]; MAX_CAPTURE_FRAMES],
+        });
+        let ref_con = (&raw mut *state).cast::<c_void>();
+        if let Err(err) = unsafe {
+            set_hal_device_and_render_callback(unit, dev_id, full_duplex_render_callback, ref_con)
+        } {
+            unsafe { AudioComponentInstanceDispose(unit) };
+            return Err(err);
+        }
+
+        Ok(Self {
+            unit,
+            state: Some(state),
+        })
+    }
+
+    /// Stops the full-duplex AUHAL stream and returns the owned [`AudioGraph`].
+    pub fn stop(&mut self) -> Result<Option<AudioGraph>, EngineError> {
+        let Some(state) = self.state.take() else {
+            return Ok(None);
+        };
+        state.stop.store(true, Ordering::Release);
+        unsafe {
+            AudioOutputUnitStop(self.unit);
+            AudioUnitUninitialize(self.unit);
+            AudioComponentInstanceDispose(self.unit);
+        }
+        Ok(Some(state.processor.into_graph()))
+    }
+}
+
+impl Drop for MacOsFullDuplexStream {
+    fn drop(&mut self) {
+        let _ = self.stop();
     }
 }

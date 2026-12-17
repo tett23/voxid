@@ -237,11 +237,20 @@ impl CaptureBridgePool {
             .sum()
     }
 
-    /// Consumes `frames` from all capture slots without allocating or locking,
-    /// then runs `graph.process_block`.
-    pub fn process_graph_block(
+    /// Returns the number of configured capture slots.
+    #[must_use]
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Consumes `frames` from non-direct capture slots, supplies `direct_input` to any
+    /// slot marked `true` in `direct_slots`, and runs `graph.process_block` without
+    /// allocating or locking.
+    pub fn process_graph_block_with_direct(
         &mut self,
         graph: &mut crate::engine::AudioGraph,
+        direct_slots: &[bool],
+        direct_input: Option<&[StereoFrame]>,
         outputs: &mut [&mut [StereoFrame]],
         monitor: &mut [StereoFrame],
         frames: usize,
@@ -249,7 +258,11 @@ impl CaptureBridgePool {
         let n = frames.min(self.max_block_frames).min(monitor.len());
         let sample_len = n * 2;
 
-        for slot in &mut self.slots {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if direct_slots.get(i).copied().unwrap_or(false) && direct_input.is_some() {
+                slot.state = DeviceLifecycleState::Enabled;
+                continue;
+            }
             let view = slot.ring.as_view();
             if !view.header().peer_alive.load(Ordering::Acquire) {
                 slot.state = DeviceLifecycleState::Faulted;
@@ -266,10 +279,29 @@ impl CaptureBridgePool {
         let mut slice_refs: [&[StereoFrame]; MAX_CAPTURE_SLOTS] = [&[]; MAX_CAPTURE_SLOTS];
         let count = self.slots.len().min(MAX_CAPTURE_SLOTS);
         for (i, slot) in self.slots.iter().take(count).enumerate() {
-            slice_refs[i] = &slot.stereo_scratch[..n];
+            if direct_slots.get(i).copied().unwrap_or(false)
+                && let Some(direct) = direct_input
+                && direct.len() >= n
+            {
+                slice_refs[i] = &direct[..n];
+            } else {
+                slice_refs[i] = &slot.stereo_scratch[..n];
+            }
         }
 
         graph.process_block(&slice_refs[..count], outputs, monitor, n)
+    }
+
+    /// Consumes `frames` from all capture slots without allocating or locking,
+    /// then runs `graph.process_block`.
+    pub fn process_graph_block(
+        &mut self,
+        graph: &mut crate::engine::AudioGraph,
+        outputs: &mut [&mut [StereoFrame]],
+        monitor: &mut [StereoFrame],
+        frames: usize,
+    ) -> usize {
+        self.process_graph_block_with_direct(graph, &[], None, outputs, monitor, frames)
     }
 
     /// Consumes `frames` from all capture slots without allocating or locking,

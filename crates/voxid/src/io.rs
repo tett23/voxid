@@ -2,12 +2,15 @@
 //! and platform audio thread runner (ADR 0015).
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::backend::DeviceLifecycleState;
 use crate::backend::ring::OwnedSharedRing;
+use crate::capture::{CaptureBridgePool, CaptureProducer, CaptureSlotConfig};
+use crate::config::{InputSourceKind, OutputTargetKind, VoxidConfig};
 use crate::engine::{AudioGraph, EngineError};
 use crate::mixer::StereoFrame;
+pub use crate::ui_state::IoClockMode;
 
 /// Maximum input or output buses handled without dynamic slice-table allocation.
 const MAX_IO_SLOTS: usize = 32;
@@ -19,6 +22,342 @@ pub struct IoDriverStats {
     pub input_xruns: u64,
     pub output_xruns: u64,
     pub faulted_slots: u32,
+    pub clock_mode: IoClockMode,
+}
+
+/// Resolved clock mode and master physical output selection for a [`VoxidConfig`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IoClockPlan {
+    pub mode: IoClockMode,
+    /// Device UID of the master physical output (`None` means OS default output device).
+    pub master_output_uid: Option<String>,
+    /// Output bus index when the master output comes from `config.outputs` instead of `monitor_device`.
+    pub master_output_bus: Option<usize>,
+    /// Per-input-slot flag indicating direct synchronous delivery (no input SPSC ring).
+    pub direct_input_slots: [bool; MAX_IO_SLOTS],
+}
+
+/// Resolves the [`IoClockPlan`] from `config`, optionally resolving OS default device UIDs
+/// via `resolve_default_uid(is_input)` when `driver_device` / `monitor_device` is `"System Default"`
+/// or `None`.
+#[must_use]
+pub fn select_clock_plan_with_resolver<F>(
+    config: &VoxidConfig,
+    mut resolve_default_uid: F,
+) -> IoClockPlan
+where
+    F: FnMut(bool) -> Option<String>,
+{
+    let mut direct_input_slots = [false; MAX_IO_SLOTS];
+
+    let (master_output_uid, master_output_bus) =
+        if let Some(mon) = config.monitor_device.as_deref().filter(|s| !s.is_empty()) {
+            let uid = if mon == "System Default" {
+                None
+            } else {
+                Some(mon.to_string())
+            };
+            (uid, None)
+        } else if let Some((idx, out)) = config
+            .outputs
+            .iter()
+            .enumerate()
+            .find(|(_, o)| o.enabled && o.target_kind == OutputTargetKind::PhysicalDevice)
+        {
+            let uid = out
+                .driver_device
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            (uid, Some(idx))
+        } else {
+            return IoClockPlan {
+                mode: IoClockMode::TimerFallback,
+                master_output_uid: None,
+                master_output_bus: None,
+                direct_input_slots,
+            };
+        };
+
+    let resolved_master_uid = master_output_uid
+        .clone()
+        .or_else(|| resolve_default_uid(false));
+    let mut resolved_default_in_uid: Option<Option<String>> = None;
+
+    let mut has_same_device_input = false;
+    if let Some(ref master_uid) = resolved_master_uid {
+        for (idx, inp) in config.inputs.iter().enumerate().take(MAX_IO_SLOTS) {
+            if !inp.enabled || inp.source_kind != InputSourceKind::PhysicalDevice {
+                continue;
+            }
+            let in_uid_opt = inp
+                .driver_device
+                .as_deref()
+                .filter(|s| !s.is_empty() && *s != "System Default")
+                .map(str::to_string);
+            let resolved_in_uid = match in_uid_opt {
+                Some(u) => Some(u),
+                None => resolved_default_in_uid
+                    .get_or_insert_with(|| resolve_default_uid(true))
+                    .clone(),
+            };
+            if resolved_in_uid.as_deref() == Some(master_uid.as_str()) {
+                direct_input_slots[idx] = true;
+                has_same_device_input = true;
+            }
+        }
+    }
+
+    let mode = if has_same_device_input {
+        IoClockMode::FullDuplexCallback
+    } else {
+        IoClockMode::OutputCallbackDirect
+    };
+
+    IoClockPlan {
+        mode,
+        master_output_uid,
+        master_output_bus,
+        direct_input_slots,
+    }
+}
+
+/// Pure configuration-only clock mode selection (ADR 0022).
+#[must_use]
+pub fn select_clock_mode(config: &VoxidConfig) -> IoClockMode {
+    select_clock_plan_with_resolver(config, |_| None).mode
+}
+
+/// Zero-allocation, lock-free audio callback processor driven directly from an OS
+/// output or full-duplex hardware callback (ADR 0022).
+pub struct DirectCallbackProcessor {
+    graph: AudioGraph,
+    pool: CaptureBridgePool,
+    direct_input_slots: [bool; MAX_IO_SLOTS],
+    out_bufs: Vec<Vec<StereoFrame>>,
+    out_count: usize,
+    monitor_buf: Vec<StereoFrame>,
+    out_interleaved: Vec<f32>,
+    extra_output_rings: Vec<Option<Arc<OwnedSharedRing>>>,
+    master_output_bus: Option<usize>,
+    max_block_frames: usize,
+    clock_mode: IoClockMode,
+    callbacks_processed: Arc<AtomicU64>,
+}
+
+impl DirectCallbackProcessor {
+    /// Preallocates all scratch buffers, capture SPSC slots, and extra output rings.
+    #[must_use]
+    pub fn from_config(
+        graph: AudioGraph,
+        config: &VoxidConfig,
+        block_frames: usize,
+        clock_mode: IoClockMode,
+    ) -> Self {
+        let plan = select_clock_plan_with_resolver(config, |_| None);
+        Self::from_plan(
+            graph,
+            config,
+            block_frames,
+            clock_mode,
+            &plan,
+            Arc::new(AtomicU64::new(0)),
+        )
+    }
+
+    /// Preallocates all buffers from a resolved [`IoClockPlan`] and shared callback counter.
+    #[must_use]
+    pub fn from_plan(
+        graph: AudioGraph,
+        config: &VoxidConfig,
+        block_frames: usize,
+        clock_mode: IoClockMode,
+        plan: &IoClockPlan,
+        callbacks_processed: Arc<AtomicU64>,
+    ) -> Self {
+        let n = block_frames.max(64);
+        let slot_configs: Vec<CaptureSlotConfig> = config
+            .inputs
+            .iter()
+            .map(|inp| {
+                CaptureSlotConfig::new(inp.id.clone(), crate::backend::SAMPLE_RATE_HZ, n * 16)
+            })
+            .collect();
+        let pool = CaptureBridgePool::new(&slot_configs, n);
+        let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
+        let mut extra_output_rings = Vec::with_capacity(out_count);
+        for (idx, out) in config.outputs.iter().enumerate().take(out_count) {
+            if out.enabled
+                && out.target_kind == OutputTargetKind::PhysicalDevice
+                && plan.master_output_bus != Some(idx)
+            {
+                let ring = Arc::new(OwnedSharedRing::new(n * 16));
+                ring.reset(true);
+                extra_output_rings.push(Some(ring));
+            } else {
+                extra_output_rings.push(None);
+            }
+        }
+
+        Self {
+            graph,
+            pool,
+            direct_input_slots: plan.direct_input_slots,
+            out_bufs: vec![vec![[0.0, 0.0]; n]; out_count],
+            out_count,
+            monitor_buf: vec![[0.0, 0.0]; n],
+            out_interleaved: vec![0.0_f32; n * 2],
+            extra_output_rings,
+            master_output_bus: plan.master_output_bus,
+            max_block_frames: n,
+            clock_mode,
+            callbacks_processed,
+        }
+    }
+
+    /// Returns a producer handle for SPSC input slot `slot`.
+    #[must_use]
+    pub fn input_producer(&self, slot: usize) -> Option<CaptureProducer> {
+        self.pool.producer(slot)
+    }
+
+    /// Returns the preallocated SPSC ring for extra physical output bus `bus_idx`.
+    #[must_use]
+    pub fn extra_output_ring(&self, bus_idx: usize) -> Option<Arc<OwnedSharedRing>> {
+        self.extra_output_rings.get(bus_idx).and_then(Clone::clone)
+    }
+
+    /// Returns whether input slot `slot` bypasses the SPSC ring for direct synchronous delivery.
+    #[must_use]
+    pub fn is_direct_input_slot(&self, slot: usize) -> bool {
+        self.direct_input_slots.get(slot).copied().unwrap_or(false)
+    }
+
+    /// Returns the active [`IoClockMode`].
+    #[must_use]
+    pub const fn clock_mode(&self) -> IoClockMode {
+        self.clock_mode
+    }
+
+    /// Returns `true` only when running in [`IoClockMode::TimerFallback`].
+    #[must_use]
+    pub const fn uses_timer_thread(&self) -> bool {
+        matches!(self.clock_mode, IoClockMode::TimerFallback)
+    }
+
+    /// Returns the total number of callbacks processed so far.
+    #[must_use]
+    pub fn callbacks_processed(&self) -> u64 {
+        self.callbacks_processed.load(Ordering::Relaxed)
+    }
+
+    /// Returns the configured maximum block size in frames.
+    #[must_use]
+    pub const fn max_block_frames(&self) -> usize {
+        self.max_block_frames
+    }
+
+    /// Consumes the processor and returns the inner [`AudioGraph`].
+    #[must_use]
+    pub fn into_graph(self) -> AudioGraph {
+        self.graph
+    }
+
+    fn process_single_chunk(
+        &mut self,
+        direct_input: Option<&[StereoFrame]>,
+        frames: usize,
+    ) -> usize {
+        let mut out_slices: [&mut [StereoFrame]; MAX_IO_SLOTS] =
+            [(); MAX_IO_SLOTS].map(|()| &mut [][..]);
+        for (dst, buf) in out_slices[..self.out_count]
+            .iter_mut()
+            .zip(self.out_bufs.iter_mut())
+        {
+            *dst = &mut buf[..frames];
+        }
+
+        let processed = self.pool.process_graph_block_with_direct(
+            &mut self.graph,
+            &self.direct_input_slots,
+            direct_input,
+            &mut out_slices[..self.out_count],
+            &mut self.monitor_buf[..frames],
+            frames,
+        );
+
+        for (idx, ring_opt) in self.extra_output_rings.iter().enumerate() {
+            if let Some(ring) = ring_opt {
+                for (f, &[l, r]) in self.out_bufs[idx][..frames].iter().enumerate() {
+                    self.out_interleaved[f * 2] = if l.is_finite() { l } else { 0.0 };
+                    self.out_interleaved[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+                }
+                let _ = ring
+                    .as_view()
+                    .write_frames(&self.out_interleaved[..frames * 2]);
+            }
+        }
+
+        self.callbacks_processed.fetch_add(1, Ordering::Relaxed);
+        processed
+    }
+
+    /// Processes a single hardware callback into stereo `master_output` frames
+    /// without heap allocation or blocking locks.
+    pub fn process_callback(
+        &mut self,
+        direct_input: Option<&[StereoFrame]>,
+        master_output: &mut [StereoFrame],
+    ) -> usize {
+        let total = master_output.len();
+        let mut offset = 0;
+        let mut total_processed = 0;
+        while offset < total {
+            let chunk = (total - offset).min(self.max_block_frames);
+            let direct_chunk = direct_input.and_then(|d| d.get(offset..offset + chunk));
+            total_processed += self.process_single_chunk(direct_chunk, chunk);
+            let src = match self.master_output_bus {
+                Some(idx) if idx < self.out_bufs.len() => &self.out_bufs[idx][..chunk],
+                _ => &self.monitor_buf[..chunk],
+            };
+            for (dst, &[l, r]) in master_output[offset..offset + chunk].iter_mut().zip(src) {
+                *dst = [
+                    if l.is_finite() { l } else { 0.0 },
+                    if r.is_finite() { r } else { 0.0 },
+                ];
+            }
+            offset += chunk;
+        }
+        total_processed
+    }
+
+    /// Processes a single hardware callback into interleaved stereo `f32` samples
+    /// without heap allocation or blocking locks.
+    pub fn process_callback_interleaved(
+        &mut self,
+        direct_input: Option<&[StereoFrame]>,
+        master_output_interleaved: &mut [f32],
+    ) -> usize {
+        let total_frames = master_output_interleaved.len() / 2;
+        let mut offset = 0;
+        let mut total_processed = 0;
+        while offset < total_frames {
+            let chunk = (total_frames - offset).min(self.max_block_frames);
+            let direct_chunk = direct_input.and_then(|d| d.get(offset..offset + chunk));
+            total_processed += self.process_single_chunk(direct_chunk, chunk);
+            let src = match self.master_output_bus {
+                Some(idx) if idx < self.out_bufs.len() => &self.out_bufs[idx][..chunk],
+                _ => &self.monitor_buf[..chunk],
+            };
+            let out_slice = &mut master_output_interleaved[offset * 2..(offset + chunk) * 2];
+            for (f, &[l, r]) in src.iter().enumerate() {
+                out_slice[f * 2] = if l.is_finite() { l } else { 0.0 };
+                out_slice[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+            }
+            offset += chunk;
+        }
+        total_processed
+    }
 }
 
 /// Control-plane trait driving an [`AudioGraph`] from OS audio callbacks or synthetic I/O.
@@ -212,13 +551,33 @@ impl AudioIoDriver for MemoryIoDriver {
     }
 }
 
-/// Native background audio I/O driver thread (128-frame master clock / SHM bridge).
+#[cfg(not(target_arch = "wasm32"))]
+enum IoDriverBackend {
+    Idle,
+    TimerThread(std::thread::JoinHandle<AudioGraph>),
+    #[cfg(target_os = "macos")]
+    MacOsDirect {
+        stream: crate::io_macos::MacOsDirectOutputDriver,
+        _keep_inputs: Vec<crate::io_macos::MacOsInputStream>,
+        _keep_extra_outputs: Vec<crate::io_macos::MacOsOutputStream>,
+    },
+    #[cfg(target_os = "macos")]
+    MacOsFullDuplex {
+        stream: crate::io_macos::MacOsFullDuplexStream,
+        _keep_inputs: Vec<crate::io_macos::MacOsInputStream>,
+        _keep_extra_outputs: Vec<crate::io_macos::MacOsOutputStream>,
+    },
+}
+
+/// Native audio I/O driver selecting direct hardware callbacks (`OutputCallbackDirect`,
+/// `FullDuplexCallback`) when physical output is present, or `TimerFallback` otherwise.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct PlatformAudioIoDriver {
     block_frames: usize,
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
-    callbacks_processed: Arc<std::sync::atomic::AtomicU64>,
-    thread: Option<std::thread::JoinHandle<AudioGraph>>,
+    callbacks_processed: Arc<AtomicU64>,
+    clock_mode: IoClockMode,
+    backend: IoDriverBackend,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -229,20 +588,25 @@ impl PlatformAudioIoDriver {
         Self {
             block_frames: block_frames.max(64),
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            callbacks_processed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            thread: None,
+            callbacks_processed: Arc::new(AtomicU64::new(0)),
+            clock_mode: IoClockMode::TimerFallback,
+            backend: IoDriverBackend::Idle,
         }
     }
 
-    /// Starts real-time audio I/O with OS capture and monitor output streams configured from `config`.
-    pub fn start_with_config(
+    /// Returns `true` when the driver is currently running with a `std::thread::sleep` timer loop.
+    #[must_use]
+    pub const fn uses_timer_thread(&self) -> bool {
+        matches!(self.backend, IoDriverBackend::TimerThread(_))
+    }
+
+    fn spawn_timer_loop(
         &mut self,
         mut graph: AudioGraph,
-        config: &crate::config::VoxidConfig,
+        mut pool_opt: Option<CaptureBridgePool>,
+        out_count: usize,
+        #[cfg(target_os = "macos")] keep_inputs: Vec<crate::io_macos::MacOsInputStream>,
     ) -> Result<(), EngineError> {
-        if self.thread.is_some() {
-            return Err(EngineError::AlreadyRunning);
-        }
         self.stop_flag.store(false, Ordering::Release);
         let stop = Arc::clone(&self.stop_flag);
         let callbacks = Arc::clone(&self.callbacks_processed);
@@ -251,76 +615,13 @@ impl PlatformAudioIoDriver {
             ((n as u64) * 1_000_000_000) / u64::from(crate::backend::SAMPLE_RATE_HZ),
         );
 
-        let slot_configs: Vec<crate::capture::CaptureSlotConfig> = config
-            .inputs
-            .iter()
-            .map(|inp| {
-                crate::capture::CaptureSlotConfig::new(
-                    inp.id.clone(),
-                    crate::backend::SAMPLE_RATE_HZ,
-                    n * 16,
-                )
-            })
-            .collect();
-        let mut pool = crate::capture::CaptureBridgePool::new(&slot_configs, n);
-
-        #[cfg(target_os = "macos")]
-        let mut input_streams = Vec::new();
-        #[cfg(target_os = "macos")]
-        for (idx, inp) in config.inputs.iter().enumerate() {
-            if inp.source_kind == crate::config::InputSourceKind::PhysicalDevice
-                && let Some(producer) = pool.producer(idx)
-            {
-                let uid_opt = inp.driver_device.as_deref().filter(|s| !s.is_empty());
-                if let Ok(stream) = crate::io_macos::MacOsInputStream::open(uid_opt, producer) {
-                    input_streams.push(stream);
-                }
-            }
-        }
-
-        let monitor_ring = Arc::new(OwnedSharedRing::new(n * 16));
-        monitor_ring.reset(true);
-        #[cfg(target_os = "macos")]
-        let _output_stream = {
-            let mon_uid = config
-                .monitor_device
-                .as_deref()
-                .filter(|s| !s.is_empty() && *s != "System Default");
-            crate::io_macos::MacOsOutputStream::open(mon_uid, Arc::clone(&monitor_ring)).ok()
-        };
-
-        let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
-        let mut phys_output_rings: Vec<Option<Arc<OwnedSharedRing>>> = vec![None; out_count];
-        #[cfg(target_os = "macos")]
-        let mut phys_output_streams = Vec::new();
-        #[cfg(target_os = "macos")]
-        for (idx, out) in config.outputs.iter().enumerate().take(out_count) {
-            if out.enabled && out.target_kind == crate::config::OutputTargetKind::PhysicalDevice {
-                let ring = Arc::new(OwnedSharedRing::new(n * 16));
-                ring.reset(true);
-                let uid_opt = out.driver_device.as_deref().filter(|s| !s.is_empty());
-                if let Ok(stream) =
-                    crate::io_macos::MacOsOutputStream::open(uid_opt, Arc::clone(&ring))
-                {
-                    phys_output_rings[idx] = Some(ring);
-                    phys_output_streams.push(stream);
-                }
-            }
-        }
-
         let handle = std::thread::Builder::new()
             .name("voxid-audio-io".to_string())
             .spawn(move || {
                 #[cfg(target_os = "macos")]
-                let _keep_inputs = input_streams;
-                #[cfg(target_os = "macos")]
-                let _keep_output = _output_stream;
-                #[cfg(target_os = "macos")]
-                let _keep_phys_outputs = phys_output_streams;
+                let _keep_inputs = keep_inputs;
 
                 let mut monitor = vec![[0.0_f32, 0.0_f32]; n];
-                let mut monitor_interleaved = vec![0.0_f32; n * 2];
-                let mut out_interleaved = vec![0.0_f32; n * 2];
                 let mut out_bufs = vec![vec![[0.0_f32, 0.0_f32]; n]; out_count];
                 let mut next_tick = std::time::Instant::now();
                 while !stop.load(Ordering::Acquire) {
@@ -329,27 +630,21 @@ impl PlatformAudioIoDriver {
                     for (dst, buf) in out_slices[..out_count].iter_mut().zip(out_bufs.iter_mut()) {
                         *dst = &mut buf[..n];
                     }
-                    let _ = pool.process_graph_block(
-                        &mut graph,
-                        &mut out_slices[..out_count],
-                        &mut monitor[..n],
-                        n,
-                    );
-                    for (idx, ring_opt) in phys_output_rings.iter().enumerate() {
-                        if let Some(ring) = ring_opt {
-                            for (f, &[l, r]) in out_bufs[idx][..n].iter().enumerate() {
-                                out_interleaved[f * 2] = if l.is_finite() { l } else { 0.0 };
-                                out_interleaved[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
-                            }
-                            let _ = ring.as_view().write_frames(&out_interleaved);
-                        }
+                    if let Some(ref mut pool) = pool_opt {
+                        let _ = pool.process_graph_block(
+                            &mut graph,
+                            &mut out_slices[..out_count],
+                            &mut monitor[..n],
+                            n,
+                        );
+                    } else {
+                        let _ = graph.process_block(
+                            &[],
+                            &mut out_slices[..out_count],
+                            &mut monitor[..n],
+                            n,
+                        );
                     }
-                    for (f, &[l, r]) in monitor[..n].iter().enumerate() {
-                        monitor_interleaved[f * 2] = if l.is_finite() { l } else { 0.0 };
-                        monitor_interleaved[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
-                    }
-                    let _ = monitor_ring.as_view().write_frames(&monitor_interleaved);
-
                     callbacks.fetch_add(1, Ordering::Relaxed);
                     next_tick += period;
                     let now = std::time::Instant::now();
@@ -363,8 +658,147 @@ impl PlatformAudioIoDriver {
             })
             .map_err(|e| EngineError::Ipc(format!("spawn audio thread: {e}")))?;
 
-        self.thread = Some(handle);
+        self.backend = IoDriverBackend::TimerThread(handle);
         Ok(())
+    }
+
+    /// Starts real-time audio I/O configured from `config`.
+    ///
+    /// Selects `FullDuplexCallback` when enabled physical input and master output share
+    /// the same physical device UID, `OutputCallbackDirect` when physical output is present,
+    /// and `TimerFallback` only for virtual-only / headless configurations.
+    pub fn start_with_config(
+        &mut self,
+        graph: AudioGraph,
+        config: &VoxidConfig,
+    ) -> Result<(), EngineError> {
+        if !matches!(self.backend, IoDriverBackend::Idle) {
+            return Err(EngineError::AlreadyRunning);
+        }
+
+        #[cfg(target_os = "macos")]
+        let plan = select_clock_plan_with_resolver(config, crate::io_macos::default_device_uid);
+        #[cfg(not(target_os = "macos"))]
+        let plan = select_clock_plan_with_resolver(config, |_| None);
+
+        self.clock_mode = plan.mode;
+        let n = self.block_frames;
+
+        match plan.mode {
+            IoClockMode::TimerFallback => {
+                let slot_configs: Vec<CaptureSlotConfig> = config
+                    .inputs
+                    .iter()
+                    .map(|inp| {
+                        CaptureSlotConfig::new(
+                            inp.id.clone(),
+                            crate::backend::SAMPLE_RATE_HZ,
+                            n * 16,
+                        )
+                    })
+                    .collect();
+                let pool = CaptureBridgePool::new(&slot_configs, n);
+                #[cfg(target_os = "macos")]
+                let mut input_streams = Vec::new();
+                #[cfg(target_os = "macos")]
+                for (idx, inp) in config.inputs.iter().enumerate() {
+                    if inp.enabled
+                        && inp.source_kind == InputSourceKind::PhysicalDevice
+                        && let Some(producer) = pool.producer(idx)
+                    {
+                        let uid_opt = inp.driver_device.as_deref().filter(|s| !s.is_empty());
+                        if let Ok(stream) =
+                            crate::io_macos::MacOsInputStream::open(uid_opt, producer)
+                        {
+                            input_streams.push(stream);
+                        }
+                    }
+                }
+                let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
+                self.spawn_timer_loop(
+                    graph,
+                    Some(pool),
+                    out_count,
+                    #[cfg(target_os = "macos")]
+                    input_streams,
+                )
+            }
+            IoClockMode::OutputCallbackDirect | IoClockMode::FullDuplexCallback => {
+                #[cfg(target_os = "macos")]
+                {
+                    let processor = DirectCallbackProcessor::from_plan(
+                        graph,
+                        config,
+                        n,
+                        plan.mode,
+                        &plan,
+                        Arc::clone(&self.callbacks_processed),
+                    );
+                    let mut keep_inputs = Vec::new();
+                    for (idx, inp) in config.inputs.iter().enumerate() {
+                        if inp.enabled
+                            && inp.source_kind == InputSourceKind::PhysicalDevice
+                            && !processor.is_direct_input_slot(idx)
+                            && let Some(producer) = processor.input_producer(idx)
+                        {
+                            let uid_opt = inp.driver_device.as_deref().filter(|s| !s.is_empty());
+                            if let Ok(stream) =
+                                crate::io_macos::MacOsInputStream::open(uid_opt, producer)
+                            {
+                                keep_inputs.push(stream);
+                            }
+                        }
+                    }
+                    let mut keep_extra_outputs = Vec::new();
+                    for (idx, out) in config.outputs.iter().enumerate().take(MAX_IO_SLOTS) {
+                        if let Some(ring) = processor.extra_output_ring(idx) {
+                            let uid_opt = out.driver_device.as_deref().filter(|s| !s.is_empty());
+                            if let Ok(stream) =
+                                crate::io_macos::MacOsOutputStream::open(uid_opt, ring)
+                            {
+                                keep_extra_outputs.push(stream);
+                            }
+                        }
+                    }
+                    let master_uid = plan.master_output_uid.as_deref();
+                    if plan.mode == IoClockMode::FullDuplexCallback {
+                        let stream =
+                            crate::io_macos::MacOsFullDuplexStream::open(master_uid, processor)?;
+                        self.backend = IoDriverBackend::MacOsFullDuplex {
+                            stream,
+                            _keep_inputs: keep_inputs,
+                            _keep_extra_outputs: keep_extra_outputs,
+                        };
+                    } else {
+                        let stream =
+                            crate::io_macos::MacOsDirectOutputDriver::open(master_uid, processor)?;
+                        self.backend = IoDriverBackend::MacOsDirect {
+                            stream,
+                            _keep_inputs: keep_inputs,
+                            _keep_extra_outputs: keep_extra_outputs,
+                        };
+                    }
+                    Ok(())
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let slot_configs: Vec<CaptureSlotConfig> = config
+                        .inputs
+                        .iter()
+                        .map(|inp| {
+                            CaptureSlotConfig::new(
+                                inp.id.clone(),
+                                crate::backend::SAMPLE_RATE_HZ,
+                                n * 16,
+                            )
+                        })
+                        .collect();
+                    let pool = CaptureBridgePool::new(&slot_configs, n);
+                    let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
+                    self.spawn_timer_loop(graph, Some(pool), out_count)
+                }
+            }
+        }
     }
 }
 
@@ -377,55 +811,35 @@ impl Default for PlatformAudioIoDriver {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AudioIoDriver for PlatformAudioIoDriver {
-    fn start(&mut self, mut graph: AudioGraph) -> Result<(), EngineError> {
-        if self.thread.is_some() {
+    fn start(&mut self, graph: AudioGraph) -> Result<(), EngineError> {
+        if !matches!(self.backend, IoDriverBackend::Idle) {
             return Err(EngineError::AlreadyRunning);
         }
-        self.stop_flag.store(false, Ordering::Release);
-        let stop = Arc::clone(&self.stop_flag);
-        let callbacks = Arc::clone(&self.callbacks_processed);
-        let n = self.block_frames;
-        let period = std::time::Duration::from_nanos(
-            ((n as u64) * 1_000_000_000) / u64::from(crate::backend::SAMPLE_RATE_HZ),
-        );
-
-        let handle = std::thread::Builder::new()
-            .name("voxid-audio-io".to_string())
-            .spawn(move || {
-                let mut monitor = vec![[0.0_f32, 0.0_f32]; n];
-                let mut out_bufs = vec![vec![[0.0_f32, 0.0_f32]; n]; 4];
-                let mut next_tick = std::time::Instant::now();
-                while !stop.load(Ordering::Acquire) {
-                    let mut out_slices: [&mut [StereoFrame]; 4] = Default::default();
-                    for (dst, buf) in out_slices.iter_mut().zip(out_bufs.iter_mut()) {
-                        *dst = &mut buf[..n];
-                    }
-                    let _ = graph.process_block(&[], &mut out_slices, &mut monitor[..n], n);
-                    callbacks.fetch_add(1, Ordering::Relaxed);
-                    next_tick += period;
-                    let now = std::time::Instant::now();
-                    if next_tick > now {
-                        std::thread::sleep(next_tick - now);
-                    } else {
-                        next_tick = now;
-                    }
-                }
-                graph
-            })
-            .map_err(|e| EngineError::Ipc(format!("spawn audio thread: {e}")))?;
-
-        self.thread = Some(handle);
-        Ok(())
+        self.clock_mode = IoClockMode::TimerFallback;
+        self.spawn_timer_loop(
+            graph,
+            None,
+            4,
+            #[cfg(target_os = "macos")]
+            Vec::new(),
+        )
     }
 
     fn stop(&mut self) -> Result<Option<AudioGraph>, EngineError> {
-        let Some(handle) = self.thread.take() else {
-            return Ok(None);
-        };
-        self.stop_flag.store(true, Ordering::Release);
-        match handle.join() {
-            Ok(graph) => Ok(Some(graph)),
-            Err(_) => Err(EngineError::Ipc("audio I/O thread panicked".to_string())),
+        let backend = std::mem::replace(&mut self.backend, IoDriverBackend::Idle);
+        match backend {
+            IoDriverBackend::Idle => Ok(None),
+            IoDriverBackend::TimerThread(handle) => {
+                self.stop_flag.store(true, Ordering::Release);
+                match handle.join() {
+                    Ok(graph) => Ok(Some(graph)),
+                    Err(_) => Err(EngineError::Ipc("audio I/O thread panicked".to_string())),
+                }
+            }
+            #[cfg(target_os = "macos")]
+            IoDriverBackend::MacOsDirect { mut stream, .. } => stream.stop(),
+            #[cfg(target_os = "macos")]
+            IoDriverBackend::MacOsFullDuplex { mut stream, .. } => stream.stop(),
         }
     }
 
@@ -435,6 +849,7 @@ impl AudioIoDriver for PlatformAudioIoDriver {
             input_xruns: 0,
             output_xruns: 0,
             faulted_slots: 0,
+            clock_mode: self.clock_mode,
         }
     }
 }

@@ -232,6 +232,7 @@ impl AudioEngineRuntime {
             sample_rate_hz: sr,
             block_size_frames: frames,
             estimated_latency_ms: (frames as f32) * 1000.0 / (sr as f32),
+            clock_mode: crate::ui_state::IoClockMode::default(),
             howling_mode: self.howling_telemetry.mode(),
             howling_tripped: self.howling_telemetry.tripped(),
             current_attenuation_db: self.howling_telemetry.current_attenuation_db(),

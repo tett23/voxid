@@ -246,6 +246,7 @@ impl VoxidApp {
                 sample_rate_hz: 48_000,
                 block_size_frames: 256,
                 estimated_latency_ms: 5.33,
+                clock_mode: voxid::ui_state::IoClockMode::default(),
                 howling_mode: voxid::config::HowlingProtectionMode::default(),
                 howling_tripped: false,
                 current_attenuation_db: 0.0,
