@@ -1,6 +1,6 @@
 # ADR 0048: 右サイドバーの Conversion Pipeline 削除と Voice Profiles / Voice Conversion への整理
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
