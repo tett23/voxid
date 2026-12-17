@@ -1,6 +1,6 @@
 # ADR 0066: DSP パラメータ編集行へのインタラクティブスライダー追加と 1 ドラッグ 1 Undo 履歴
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
