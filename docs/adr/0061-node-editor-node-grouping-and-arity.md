@@ -1,6 +1,6 @@
 # ADR 0061: ノードエディタのノードグループ化と arity 検証および一括制御
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
