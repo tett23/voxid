@@ -45,6 +45,7 @@ fn sample_trial_config() -> VoxidConfig {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            eq: Default::default(),
         }],
         outputs: vec![OutputDevice {
             id: "main".to_string(),
@@ -55,6 +56,7 @@ fn sample_trial_config() -> VoxidConfig {
             gain_db: 0.0,
             mute: false,
             monitor: true,
+            eq: Default::default(),
         }],
         groups: Vec::new(),
         sends: vec![MixerSend {
@@ -70,6 +72,7 @@ fn sample_trial_config() -> VoxidConfig {
         window_bounds: None,
         recording: Default::default(),
         ducking: Vec::new(),
+        master_eq: Default::default(),
     }
 }
 

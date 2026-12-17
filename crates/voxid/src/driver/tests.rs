@@ -353,6 +353,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
                 phase_invert: false,
                 delay_ms: 0.0,
                 bypass: false,
+                eq: Default::default(),
             },
             InputDevice {
                 id: "virtual-game".to_string(),
@@ -369,6 +370,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
                 phase_invert: false,
                 delay_ms: 0.0,
                 bypass: false,
+                eq: Default::default(),
             },
         ],
         outputs: vec![],
@@ -380,6 +382,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
         window_bounds: None,
         recording: Default::default(),
         ducking: Vec::new(),
+        master_eq: Default::default(),
     };
 
     for perm in [

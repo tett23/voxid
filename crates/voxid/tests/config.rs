@@ -30,6 +30,7 @@ fn empty_config() -> VoxidConfig {
         window_bounds: None,
         recording: Default::default(),
         ducking: Vec::new(),
+        master_eq: Default::default(),
     }
 }
 

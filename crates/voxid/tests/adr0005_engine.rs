@@ -35,6 +35,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            eq: Default::default(),
         })
         .collect();
     let outputs = (0..num_outputs)
@@ -47,6 +48,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
             gain_db: 0.0,
             mute: false,
             monitor: false,
+            eq: Default::default(),
         })
         .collect();
     let sends = if num_inputs > 0 && num_outputs > 0 {
@@ -82,6 +84,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
         window_bounds: None,
         recording: Default::default(),
         ducking: Vec::new(),
+        master_eq: Default::default(),
     }
 }
 

@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::{
-    AudioGraphConfig, DuckingTarget, GraphNodeKind, SidechainDuckingConfig, VoxidConfig,
+    AudioGraphConfig, DuckingTarget, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
+    EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType, GraphNodeKind, MAX_EQ_BANDS,
+    ParametricEqConfig, SidechainDuckingConfig, VoxidConfig,
 };
 use crate::mixer::{StereoFrame, db_to_linear, pan_gains};
 use crate::profile_scope;
@@ -45,6 +47,7 @@ pub enum GraphNodeParamKey {
     LowGainDb,
     MidGainDb,
     HighGainDb,
+    Strength,
 }
 
 impl GraphNodeParamKey {
@@ -64,6 +67,7 @@ impl GraphNodeParamKey {
             "low_gain_db" => Some(Self::LowGainDb),
             "mid_gain_db" => Some(Self::MidGainDb),
             "high_gain_db" => Some(Self::HighGainDb),
+            "strength" => Some(Self::Strength),
             _ => None,
         }
     }
@@ -74,6 +78,20 @@ enum BiquadKind {
     LowShelf,
     Peaking,
     HighShelf,
+    LowPass,
+    HighPass,
+}
+
+impl From<EqFilterType> for BiquadKind {
+    fn from(ft: EqFilterType) -> Self {
+        match ft {
+            EqFilterType::LowShelf => Self::LowShelf,
+            EqFilterType::Peaking => Self::Peaking,
+            EqFilterType::HighShelf => Self::HighShelf,
+            EqFilterType::LowPass => Self::LowPass,
+            EqFilterType::HighPass => Self::HighPass,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,8 +121,27 @@ impl Default for BiquadState {
 
 impl BiquadState {
     fn set_coefficients(&mut self, kind: BiquadKind, freq_hz: f32, q: f32, gain_db: f32, sr: f32) {
-        let sr = sr.max(1.0);
-        let f0 = freq_hz.clamp(10.0, sr * 0.45);
+        let sr = if sr.is_finite() {
+            sr.max(1.0)
+        } else {
+            48_000.0
+        };
+        let freq_clamped = if freq_hz.is_finite() {
+            freq_hz.clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ)
+        } else {
+            1000.0
+        };
+        let f0 = freq_clamped.clamp(10.0, sr * 0.45);
+        let q = if q.is_finite() {
+            q.clamp(EQ_MIN_Q, EQ_MAX_Q)
+        } else {
+            1.0
+        };
+        let gain_db = if gain_db.is_finite() {
+            gain_db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+        } else {
+            0.0
+        };
         let w0 = TAU * f0 / sr;
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
@@ -112,7 +149,7 @@ impl BiquadState {
 
         let (b0, b1, b2, a0, a1, a2) = match kind {
             BiquadKind::Peaking => {
-                let alpha = sin_w0 / (2.0 * q.max(0.1));
+                let alpha = sin_w0 / (2.0 * q);
                 (
                     1.0 + alpha * a,
                     -2.0 * cos_w0,
@@ -146,6 +183,30 @@ impl BiquadState {
                     (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
                 )
             }
+            BiquadKind::LowPass => {
+                let alpha = sin_w0 / (2.0 * q);
+                let one_minus_cos = 1.0 - cos_w0;
+                (
+                    one_minus_cos * 0.5,
+                    one_minus_cos,
+                    one_minus_cos * 0.5,
+                    1.0 + alpha,
+                    -2.0 * cos_w0,
+                    1.0 - alpha,
+                )
+            }
+            BiquadKind::HighPass => {
+                let alpha = sin_w0 / (2.0 * q);
+                let one_plus_cos = 1.0 + cos_w0;
+                (
+                    one_plus_cos * 0.5,
+                    -one_plus_cos,
+                    one_plus_cos * 0.5,
+                    1.0 + alpha,
+                    -2.0 * cos_w0,
+                    1.0 - alpha,
+                )
+            }
         };
 
         let inv_a0 = if a0.abs() > 1e-12 { 1.0 / a0 } else { 1.0 };
@@ -174,6 +235,289 @@ impl BiquadState {
         }
         out
     }
+
+    #[inline]
+    fn magnitude_sq(&self, w: f32) -> f32 {
+        let cos1 = w.cos();
+        let sin1 = w.sin();
+        let cos2 = (2.0 * w).cos();
+        let sin2 = (2.0 * w).sin();
+        let num_re = self.b0 + self.b1 * cos1 + self.b2 * cos2;
+        let num_im = -self.b1 * sin1 - self.b2 * sin2;
+        let den_re = 1.0 + self.a1 * cos1 + self.a2 * cos2;
+        let den_im = -self.a1 * sin1 - self.a2 * sin2;
+        let num_sq = num_re * num_re + num_im * num_im;
+        let den_sq = (den_re * den_re + den_im * den_im).max(1e-12);
+        (num_sq / den_sq).max(1e-12)
+    }
+}
+
+/// Fixed-size, `Copy` snapshot of [`ParametricEqConfig`] for lock-free audio-thread updates (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ParametricEqSnapshot {
+    pub bypass: bool,
+    pub band_count: u8,
+    pub bands: [EqBandConfig; MAX_EQ_BANDS],
+}
+
+impl Default for ParametricEqSnapshot {
+    fn default() -> Self {
+        Self {
+            bypass: false,
+            band_count: 0,
+            bands: [EqBandConfig::default(); MAX_EQ_BANDS],
+        }
+    }
+}
+
+impl ParametricEqSnapshot {
+    /// Converts a [`ParametricEqConfig`] into a clamped, fixed-size snapshot.
+    #[must_use]
+    pub fn from_config(config: &ParametricEqConfig) -> Self {
+        let mut snap = Self {
+            bypass: config.bypass,
+            band_count: config.bands.len().min(MAX_EQ_BANDS) as u8,
+            bands: [EqBandConfig::default(); MAX_EQ_BANDS],
+        };
+        for (dst, src) in snap
+            .bands
+            .iter_mut()
+            .zip(config.bands.iter().take(MAX_EQ_BANDS))
+        {
+            *dst = src.clamped();
+        }
+        snap
+    }
+}
+
+/// Zero-allocation stereo parametric EQ processor with up to [`MAX_EQ_BANDS`] biquad stages (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParametricEqProcessor {
+    bypass: bool,
+    band_count: usize,
+    bands: [BiquadState; MAX_EQ_BANDS],
+    band_enabled: [bool; MAX_EQ_BANDS],
+}
+
+impl Default for ParametricEqProcessor {
+    fn default() -> Self {
+        Self {
+            bypass: false,
+            band_count: 0,
+            bands: [BiquadState::default(); MAX_EQ_BANDS],
+            band_enabled: [false; MAX_EQ_BANDS],
+        }
+    }
+}
+
+impl ParametricEqProcessor {
+    /// Creates a preallocated processor from [`ParametricEqConfig`].
+    #[must_use]
+    pub fn new(config: &ParametricEqConfig, sample_rate_hz: u32) -> Self {
+        let mut proc = Self::default();
+        proc.update_from_config(config, sample_rate_hz);
+        proc
+    }
+
+    /// Updates coefficients in place from [`ParametricEqConfig`] with zero heap allocation.
+    pub fn update_from_config(&mut self, config: &ParametricEqConfig, sample_rate_hz: u32) {
+        let snap = ParametricEqSnapshot::from_config(config);
+        self.update_from_snapshot(&snap, sample_rate_hz);
+    }
+
+    /// Updates coefficients in place from [`ParametricEqSnapshot`] with zero heap allocation.
+    pub fn update_from_snapshot(&mut self, snap: &ParametricEqSnapshot, sample_rate_hz: u32) {
+        let sr = sample_rate_hz.max(1) as f32;
+        self.bypass = snap.bypass;
+        self.band_count = (snap.band_count as usize).min(MAX_EQ_BANDS);
+        for i in 0..MAX_EQ_BANDS {
+            if i < self.band_count {
+                let band = snap.bands[i].clamped();
+                self.band_enabled[i] = band.enabled;
+                self.bands[i].set_coefficients(
+                    BiquadKind::from(band.filter_type),
+                    band.freq_hz,
+                    band.q,
+                    band.gain_db,
+                    sr,
+                );
+            } else {
+                self.band_enabled[i] = false;
+                self.bands[i] = BiquadState::default();
+            }
+        }
+    }
+
+    /// Processes a single stereo frame in place without allocating.
+    #[inline]
+    pub fn process_frame(&mut self, frame: StereoFrame) -> StereoFrame {
+        let mut out = [sanitize_sample(frame[0]), sanitize_sample(frame[1])];
+        if self.bypass || self.band_count == 0 {
+            return out;
+        }
+        let count = self.band_count.min(MAX_EQ_BANDS);
+        for i in 0..count {
+            if self.band_enabled[i] {
+                out = self.bands[i].process_frame(out);
+            }
+        }
+        [sanitize_sample(out[0]), sanitize_sample(out[1])]
+    }
+
+    /// Processes a block of stereo frames in place without allocating.
+    #[inline]
+    pub fn process_block(&mut self, frames: &mut [StereoFrame]) {
+        if self.bypass || self.band_count == 0 {
+            for frame in frames.iter_mut() {
+                frame[0] = sanitize_sample(frame[0]);
+                frame[1] = sanitize_sample(frame[1]);
+            }
+            return;
+        }
+        for frame in frames.iter_mut() {
+            *frame = self.process_frame(*frame);
+        }
+    }
+}
+
+/// Computes the combined magnitude response `H(f)` in dB for an EQ band slice (ADR 0040).
+#[must_use]
+pub fn eq_magnitude_db(
+    bands: &[EqBandConfig],
+    bypass: bool,
+    freq_hz: f32,
+    sample_rate_hz: f32,
+) -> f32 {
+    if bypass || bands.is_empty() {
+        return 0.0;
+    }
+    let sr = if sample_rate_hz.is_finite() {
+        sample_rate_hz.max(1.0)
+    } else {
+        48_000.0
+    };
+    let f = if freq_hz.is_finite() {
+        freq_hz.clamp(EQ_MIN_FREQ_HZ, (sr * 0.49).min(EQ_MAX_FREQ_HZ))
+    } else {
+        1000.0
+    };
+    let w = TAU * f / sr;
+    let mut total_mag_sq = 1.0_f32;
+    let mut state = BiquadState::default();
+    for band in bands.iter().take(MAX_EQ_BANDS) {
+        if !band.enabled {
+            continue;
+        }
+        let b = band.clamped();
+        state.set_coefficients(
+            BiquadKind::from(b.filter_type),
+            b.freq_hz,
+            b.q,
+            b.gain_db,
+            sr,
+        );
+        total_mag_sq *= state.magnitude_sq(w);
+    }
+    let db = 10.0 * total_mag_sq.max(1e-12).log10();
+    if db.is_finite() { db } else { 0.0 }
+}
+
+/// Fixed-size, zero-allocation time-domain adaptive noise suppressor state (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoiseSuppressorState {
+    pub strength: f32,
+    pub threshold_db: f32,
+    signal_env: f32,
+    noise_floor: f32,
+    gain: f32,
+    env_attack_coeff: f32,
+    env_release_coeff: f32,
+    floor_up_coeff: f32,
+    floor_down_coeff: f32,
+    gain_attack_coeff: f32,
+    gain_release_coeff: f32,
+}
+
+impl NoiseSuppressorState {
+    /// Creates a new [`NoiseSuppressorState`] with clamped parameters and precomputed coefficients.
+    #[must_use]
+    pub fn new(strength: f32, threshold_db: f32, sample_rate_hz: u32) -> Self {
+        let strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.7
+        };
+        let threshold_db = if threshold_db.is_finite() {
+            threshold_db.clamp(-90.0, 0.0)
+        } else {
+            -35.0
+        };
+        let thresh_lin = 10.0_f32.powf(threshold_db / 20.0);
+        Self {
+            strength,
+            threshold_db,
+            signal_env: 0.0,
+            noise_floor: thresh_lin * 0.25,
+            gain: 1.0,
+            env_attack_coeff: time_coeff_ms(3.0, sample_rate_hz),
+            env_release_coeff: time_coeff_ms(40.0, sample_rate_hz),
+            floor_up_coeff: time_coeff_ms(400.0, sample_rate_hz),
+            floor_down_coeff: time_coeff_ms(30.0, sample_rate_hz),
+            gain_attack_coeff: time_coeff_ms(3.0, sample_rate_hz),
+            gain_release_coeff: time_coeff_ms(35.0, sample_rate_hz),
+        }
+    }
+
+    /// Processes a single stereo frame with zero heap allocations.
+    #[inline]
+    pub fn process_frame(&mut self, frame: StereoFrame) -> StereoFrame {
+        let l = sanitize_sample(frame[0]);
+        let r = sanitize_sample(frame[1]);
+        if !self.signal_env.is_finite() || !self.noise_floor.is_finite() || !self.gain.is_finite() {
+            self.signal_env = 0.0;
+            self.noise_floor = 10.0_f32.powf(self.threshold_db / 20.0) * 0.25;
+            self.gain = 1.0;
+        }
+        let level = (0.5 * (l * l + r * r)).sqrt();
+        let env_coeff = if level > self.signal_env {
+            self.env_attack_coeff
+        } else {
+            self.env_release_coeff
+        };
+        self.signal_env = env_coeff * self.signal_env + (1.0 - env_coeff) * level;
+
+        let thresh_lin = 10.0_f32.powf(self.threshold_db.clamp(-90.0, 0.0) / 20.0);
+        let floor_coeff = if self.signal_env < self.noise_floor {
+            self.floor_down_coeff
+        } else {
+            self.floor_up_coeff
+        };
+        self.noise_floor = (floor_coeff * self.noise_floor + (1.0 - floor_coeff) * self.signal_env)
+            .min(thresh_lin);
+
+        let eff_thresh = self.noise_floor.max(thresh_lin * 0.5).min(thresh_lin);
+        let upper_thresh = (eff_thresh * 2.5).max(eff_thresh + 1e-6);
+        let min_gain = 1.0 - self.strength.clamp(0.0, 1.0) * 0.95;
+        let target_gain = if self.signal_env <= eff_thresh {
+            min_gain
+        } else if self.signal_env >= upper_thresh {
+            1.0
+        } else {
+            let t = (self.signal_env - eff_thresh) / (upper_thresh - eff_thresh);
+            min_gain + (1.0 - min_gain) * t
+        };
+
+        let g_coeff = if target_gain > self.gain {
+            self.gain_attack_coeff
+        } else {
+            self.gain_release_coeff
+        };
+        self.gain = (g_coeff * self.gain + (1.0 - g_coeff) * target_gain).clamp(0.0, 1.0);
+        [
+            sanitize_sample(l * self.gain),
+            sanitize_sample(r * self.gain),
+        ]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -199,6 +543,8 @@ struct DspNodeParams {
     eq_mid_gain_db: f32,
     eq_high_gain_db: f32,
     eq_bands: [BiquadState; 3],
+    // NoiseSuppressor
+    noise_suppressor: NoiseSuppressorState,
 }
 
 impl DspNodeParams {
@@ -224,6 +570,11 @@ impl DspNodeParams {
             eq_mid_gain_db: get("mid_gain_db", 0.0).clamp(-18.0, 18.0),
             eq_high_gain_db: get("high_gain_db", 0.0).clamp(-18.0, 18.0),
             eq_bands: [BiquadState::default(); 3],
+            noise_suppressor: NoiseSuppressorState::new(
+                get("strength", 0.7),
+                get("threshold_db", -35.0),
+                sample_rate_hz,
+            ),
         };
         dsp.update_eq_coefficients(sample_rate_hz);
         dsp
@@ -486,6 +837,9 @@ pub struct CompiledAudioGraph {
     ducking_rules: Vec<CompiledDuckingRule>,
     input_duck_gains: Vec<Vec<f32>>,
     output_duck_gains: Vec<Vec<f32>>,
+    input_eqs: Vec<ParametricEqProcessor>,
+    output_eqs: Vec<ParametricEqProcessor>,
+    master_eqs: Vec<ParametricEqProcessor>,
 }
 
 impl CompiledAudioGraph {
@@ -601,6 +955,21 @@ impl CompiledAudioGraph {
         let ducking_rules = compile_ducking_rules(&norm);
         let input_duck_gains = vec![vec![1.0_f32; max_block_frames]; norm.inputs.len()];
         let output_duck_gains = vec![vec![1.0_f32; max_block_frames]; norm.outputs.len()];
+        let input_eqs = norm
+            .inputs
+            .iter()
+            .map(|d| ParametricEqProcessor::new(&d.eq, sample_rate_hz))
+            .collect();
+        let output_eqs = norm
+            .outputs
+            .iter()
+            .map(|d| ParametricEqProcessor::new(&d.eq, sample_rate_hz))
+            .collect();
+        let master_eqs = norm
+            .outputs
+            .iter()
+            .map(|_| ParametricEqProcessor::new(&norm.master_eq, sample_rate_hz))
+            .collect();
 
         Ok(Box::new(Self {
             sample_rate_hz,
@@ -610,6 +979,9 @@ impl CompiledAudioGraph {
             ducking_rules,
             input_duck_gains,
             output_duck_gains,
+            input_eqs,
+            output_eqs,
+            master_eqs,
         }))
     }
 
@@ -751,7 +1123,34 @@ impl CompiledAudioGraph {
                 node.dsp.eq_high_gain_db = value.clamp(-18.0, 18.0);
                 node.dsp.update_eq_coefficients(sr);
             }
+            (GraphNodeKind::NoiseSuppressor, GraphNodeParamKey::Strength) => {
+                node.dsp.noise_suppressor.strength = value.clamp(0.0, 1.0);
+            }
+            (GraphNodeKind::NoiseSuppressor, GraphNodeParamKey::ThresholdDb) => {
+                node.dsp.noise_suppressor.threshold_db = value.clamp(-90.0, 0.0);
+            }
             _ => {}
+        }
+    }
+
+    /// Updates the input device parametric EQ processor in place without heap allocation.
+    pub fn set_input_eq(&mut self, device_index: usize, snap: &ParametricEqSnapshot) {
+        if let Some(eq) = self.input_eqs.get_mut(device_index) {
+            eq.update_from_snapshot(snap, self.sample_rate_hz);
+        }
+    }
+
+    /// Updates the output bus parametric EQ processor in place without heap allocation.
+    pub fn set_output_eq(&mut self, device_index: usize, snap: &ParametricEqSnapshot) {
+        if let Some(eq) = self.output_eqs.get_mut(device_index) {
+            eq.update_from_snapshot(snap, self.sample_rate_hz);
+        }
+    }
+
+    /// Updates all master EQ processors in place without heap allocation.
+    pub fn set_master_eq(&mut self, snap: &ParametricEqSnapshot) {
+        for eq in &mut self.master_eqs {
+            eq.update_from_snapshot(snap, self.sample_rate_hz);
         }
     }
 
@@ -812,6 +1211,9 @@ impl CompiledAudioGraph {
                         }
                         if copy_n < n {
                             node.output_buffer[copy_n..n].fill([0.0, 0.0]);
+                        }
+                        if let Some(eq) = self.input_eqs.get_mut(dev_idx) {
+                            eq.process_block(&mut node.output_buffer[..n]);
                         }
                     } else {
                         node.output_buffer[..n].fill([0.0, 0.0]);
@@ -1045,7 +1447,7 @@ impl CompiledAudioGraph {
                         }
                     }
                 }
-                GraphNodeKind::VoiceConversion | GraphNodeKind::NoiseSuppressor => {
+                GraphNodeKind::VoiceConversion => {
                     profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
                     if !node.enabled {
                         node.output_buffer[..n].fill([0.0, 0.0]);
@@ -1058,6 +1460,36 @@ impl CompiledAudioGraph {
                         }
                     }
                 }
+                GraphNodeKind::NoiseSuppressor => {
+                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else if node.bypass {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    } else {
+                        for i in 0..n {
+                            let frame = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                            node.output_buffer[i] = node.dsp.noise_suppressor.process_frame(frame);
+                        }
+                    }
+                }
+            }
+        }
+        for (dev_idx, out_buf) in outputs.iter_mut().enumerate() {
+            let out_n = n.min(out_buf.len());
+            if let Some(eq) = self.output_eqs.get_mut(dev_idx) {
+                eq.process_block(&mut out_buf[..out_n]);
+            }
+            if let Some(master_eq) = self.master_eqs.get_mut(dev_idx) {
+                master_eq.process_block(&mut out_buf[..out_n]);
             }
         }
         for (bus_idx, out_buf) in outputs.iter_mut().enumerate() {

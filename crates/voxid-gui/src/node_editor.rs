@@ -1645,7 +1645,7 @@ impl VoxidApp {
     }
 }
 
-fn node_param_f64(node: &GraphNodeConfig, key: &str, default: f64) -> f64 {
+pub(crate) fn node_param_f64(node: &GraphNodeConfig, key: &str, default: f64) -> f64 {
     node.params
         .get(key)
         .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
@@ -1674,6 +1674,8 @@ pub fn clamp_dsp_node_param(kind: GraphNodeKind, key: &str, value: f64) -> f64 {
         (GraphNodeKind::Equalizer, "low_gain_db" | "mid_gain_db" | "high_gain_db") => {
             v.clamp(-18.0, 18.0)
         }
+        (GraphNodeKind::NoiseSuppressor, "strength") => v.clamp(0.0, 1.0),
+        (GraphNodeKind::NoiseSuppressor, "threshold_db") => v.clamp(-90.0, 0.0),
         _ => v,
     }
 }
@@ -1714,8 +1716,17 @@ pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
             let high = fmt_band(node_param_f64(node, "high_gain_db", 0.0));
             Some(format!("L{low}/M{mid}/H{high}"))
         }
+        GraphNodeKind::NoiseSuppressor => {
+            let strength = node_param_f64(node, "strength", 0.7);
+            let thresh = node_param_f64(node, "threshold_db", -35.0);
+            Some(format!("{:.0}% {thresh:.0}dB", strength * 100.0))
+        }
         _ => None,
     }
+}
+
+pub(crate) fn kind_slug_pub(kind: GraphNodeKind) -> &'static str {
+    kind_slug(kind)
 }
 
 fn kind_slug(kind: GraphNodeKind) -> &'static str {

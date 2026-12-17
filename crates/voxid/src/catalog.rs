@@ -176,6 +176,7 @@ pub fn add_input_from_catalog(
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     next.validate()
         .map_err(|e| AudioBackendError::IpcError(e.to_string()))?;
@@ -207,6 +208,7 @@ pub fn add_output_from_catalog(
         gain_db: 0.0,
         mute: false,
         monitor: false,
+        eq: Default::default(),
     });
     next.validate()
         .map_err(|e| AudioBackendError::IpcError(e.to_string()))?;
