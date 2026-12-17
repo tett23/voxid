@@ -79,6 +79,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
         graph: None,
         assets: Default::default(),
         howling_guard: Default::default(),
+        recording: Default::default(),
     }
 }
 

@@ -228,6 +228,98 @@ fn base_dir(config_path: &Path) -> &Path {
     }
 }
 
+/// Target platform used when resolving the default recording output directory (ADR 0026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingPlatform {
+    MacOs,
+    Windows,
+    Linux,
+    Other,
+}
+
+const fn current_recording_platform() -> RecordingPlatform {
+    if cfg!(target_os = "macos") {
+        RecordingPlatform::MacOs
+    } else if cfg!(target_os = "windows") {
+        RecordingPlatform::Windows
+    } else if cfg!(target_os = "linux") {
+        RecordingPlatform::Linux
+    } else {
+        RecordingPlatform::Other
+    }
+}
+
+/// Pure function resolving the default recording output directory from injected
+/// environment variables (ADR 0026).
+#[must_use]
+pub fn default_recording_dir_for(
+    platform: RecordingPlatform,
+    home: Option<&str>,
+    user_profile: Option<&str>,
+    xdg_download_dir: Option<&str>,
+) -> PathBuf {
+    fn non_empty(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+    match platform {
+        RecordingPlatform::MacOs => match non_empty(home) {
+            Some(h) => PathBuf::from(h).join("Downloads"),
+            None => PathBuf::from("recordings"),
+        },
+        RecordingPlatform::Windows => match non_empty(user_profile) {
+            Some(u) => {
+                if std::path::MAIN_SEPARATOR == '\\' {
+                    PathBuf::from(u).join("Downloads")
+                } else {
+                    PathBuf::from(format!("{}\\Downloads", u.trim_end_matches(['\\', '/'])))
+                }
+            }
+            None => PathBuf::from("recordings"),
+        },
+        RecordingPlatform::Linux => {
+            if let Some(xdg) = non_empty(xdg_download_dir) {
+                PathBuf::from(xdg)
+            } else if let Some(h) = non_empty(home) {
+                PathBuf::from(h).join("Downloads")
+            } else {
+                PathBuf::from("recordings")
+            }
+        }
+        RecordingPlatform::Other => PathBuf::from("recordings"),
+    }
+}
+
+/// Returns the platform default recording output directory (ADR 0026).
+#[must_use]
+pub fn default_recording_dir() -> PathBuf {
+    let home = std::env::var("HOME").ok();
+    let user_profile = std::env::var("USERPROFILE").ok();
+    let xdg_download_dir = std::env::var("XDG_DOWNLOAD_DIR").ok();
+    default_recording_dir_for(
+        current_recording_platform(),
+        home.as_deref(),
+        user_profile.as_deref(),
+        xdg_download_dir.as_deref(),
+    )
+}
+
+/// Resolves the effective recording output directory from `config_path` and
+/// optional `recording.output_dir` (ADR 0026).
+#[must_use]
+pub fn resolve_recording_dir(config_path: &Path, output_dir: Option<&str>) -> PathBuf {
+    match output_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) => {
+            let path = Path::new(dir);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                base_dir(config_path).join(path)
+            }
+        }
+        None => default_recording_dir(),
+    }
+}
+
 /// Reason an externally dropped item was skipped during asset import (ADR 0020).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetImportSkipReason {

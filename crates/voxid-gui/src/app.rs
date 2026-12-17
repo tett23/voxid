@@ -21,6 +21,7 @@ use voxid::catalog::CatalogSnapshot;
 use voxid::config::VoxidConfig;
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, GraphPortRef, InputSourceKind, OutputTargetKind,
+    RecordingTarget,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -78,6 +79,7 @@ pub enum AssetTextField {
     SearchQuery,
     ManualName,
     ManualPath,
+    RecordingOutputDir,
 }
 
 struct DragAssetGhost {
@@ -220,6 +222,11 @@ pub struct VoxidApp {
     pub active_asset_text_field: Option<AssetTextField>,
     pub asset_text_focus: gpui::FocusHandle,
     pub previewing_asset_input: Option<(String, String)>,
+    pub show_settings_panel: bool,
+    pub recording_dir_input: String,
+    pub recording_target_draft: RecordingTarget,
+    pub recording_settings_error: Option<String>,
+    pub recording_status_notice: Option<String>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     window_activation_observed: bool,
@@ -254,6 +261,10 @@ impl VoxidApp {
                 howling_mode: voxid::config::HowlingProtectionMode::default(),
                 howling_tripped: false,
                 current_attenuation_db: 0.0,
+                recording_active: false,
+                recording_elapsed_ms: 0,
+                recording_dropped_frames: 0,
+                recording_output_path: None,
             },
         );
 
@@ -359,6 +370,13 @@ impl VoxidApp {
             .as_ref()
             .map(GuiEngineBridge::scan_audio_assets)
             .unwrap_or_default();
+        let recording_dir_input = bridge
+            .as_ref()
+            .and_then(|b| b.config().recording.output_dir.clone())
+            .unwrap_or_default();
+        let recording_target_draft = bridge.as_ref().map_or_else(RecordingTarget::default, |b| {
+            b.config().recording.target.clone()
+        });
 
         Self {
             state,
@@ -402,6 +420,11 @@ impl VoxidApp {
             active_asset_text_field: None,
             asset_text_focus: cx.focus_handle(),
             previewing_asset_input: None,
+            show_settings_panel: false,
+            recording_dir_input,
+            recording_target_draft,
+            recording_settings_error: None,
+            recording_status_notice: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             window_activation_observed: false,
@@ -919,7 +942,7 @@ impl VoxidApp {
         let library = self
             .bridge
             .as_ref()
-            .map(|b| b.config().assets.clone())
+            .map(GuiEngineBridge::asset_library_with_recording_dir)
             .unwrap_or_default();
 
         #[cfg(not(target_family = "wasm"))]
@@ -1142,6 +1165,7 @@ impl VoxidApp {
             AssetTextField::SearchQuery => &mut self.asset_filter.query,
             AssetTextField::ManualName => &mut self.manual_asset_name,
             AssetTextField::ManualPath => &mut self.manual_asset_path,
+            AssetTextField::RecordingOutputDir => &mut self.recording_dir_input,
         };
         let key = event.keystroke.key.as_str();
         match key {
@@ -1152,6 +1176,8 @@ impl VoxidApp {
             "enter" => {
                 if field == AssetTextField::ManualPath || field == AssetTextField::ManualName {
                     self.register_manual_asset_from_form();
+                } else if field == AssetTextField::RecordingOutputDir {
+                    self.save_recording_settings();
                 } else {
                     self.active_asset_text_field = None;
                 }
@@ -1671,6 +1697,133 @@ impl VoxidApp {
         }
     }
 
+    #[must_use]
+    pub fn format_recording_elapsed(elapsed_ms: u64) -> String {
+        let total_secs = elapsed_ms / 1000;
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        format!("{mins:02}:{secs:02}")
+    }
+
+    pub fn toggle_recording(&mut self) {
+        if cfg!(target_family = "wasm") || self.trial_banner.target == RuntimeTarget::BrowserDemo {
+            self.recording_status_notice =
+                Some("ローカル WAV 録音はブラウザ試用モードでは利用できません".to_string());
+            return;
+        }
+        let Some(bridge) = &mut self.bridge else {
+            self.recording_status_notice = Some("audio bridge is unavailable".to_string());
+            return;
+        };
+        if self.state.audio_status.recording_active {
+            match bridge.stop_recording() {
+                Ok(status) => {
+                    self.state.audio_status = status;
+                    self.recording_status_notice = None;
+                    self.asset_catalog = bridge.scan_audio_assets();
+                }
+                Err(err) => {
+                    self.recording_status_notice = Some(err.to_string());
+                }
+            }
+        } else {
+            match bridge.start_recording() {
+                Ok(status) => {
+                    self.state.audio_status = status;
+                    self.recording_status_notice = None;
+                }
+                Err(err) => {
+                    self.recording_status_notice = Some(err.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn toggle_settings_panel(&mut self) {
+        self.show_settings_panel = !self.show_settings_panel;
+        if self.show_settings_panel {
+            if let Some(bridge) = &self.bridge {
+                self.recording_dir_input = bridge
+                    .config()
+                    .recording
+                    .output_dir
+                    .clone()
+                    .unwrap_or_default();
+                self.recording_target_draft = bridge.config().recording.target.clone();
+            }
+            self.recording_settings_error = None;
+        } else if self.active_asset_text_field == Some(AssetTextField::RecordingOutputDir) {
+            self.active_asset_text_field = None;
+        }
+    }
+
+    pub fn choose_recording_folder(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(output) = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    "POSIX path of (choose folder with prompt \"Select Recording Output Directory\")",
+                ])
+                .output()
+                && output.status.success()
+            {
+                let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !chosen.is_empty() {
+                    self.recording_dir_input = chosen;
+                    self.recording_settings_error = None;
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(output) = std::process::Command::new("zenity")
+                .args(["--file-selection", "--directory"])
+                .output()
+                && output.status.success()
+            {
+                let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !chosen.is_empty() {
+                    self.recording_dir_input = chosen;
+                    self.recording_settings_error = None;
+                }
+            }
+        }
+    }
+
+    pub fn reset_recording_dir_default(&mut self) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        match bridge.save_recording_settings(None, self.recording_target_draft.clone()) {
+            Ok(()) => {
+                self.recording_dir_input.clear();
+                self.recording_settings_error = None;
+                self.asset_catalog = bridge.scan_audio_assets();
+            }
+            Err(err) => {
+                self.recording_settings_error = Some(err.to_string());
+            }
+        }
+    }
+
+    pub fn save_recording_settings(&mut self) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let output_dir = Some(self.recording_dir_input.clone());
+        match bridge.save_recording_settings(output_dir, self.recording_target_draft.clone()) {
+            Ok(()) => {
+                self.recording_settings_error = None;
+                self.active_asset_text_field = None;
+                self.asset_catalog = bridge.scan_audio_assets();
+            }
+            Err(err) => {
+                self.recording_settings_error = Some(err.to_string());
+            }
+        }
+    }
+
     fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
         let bypass_active = self.state.master_bypass;
@@ -1769,7 +1922,37 @@ impl VoxidApp {
                         },
                     )),
                 )
-            });
+            })
+            .child({
+                let rec_active = status.recording_active;
+                let rec_label = if is_browser_demo {
+                    "REC (Desktop Only)".to_string()
+                } else if rec_active {
+                    format!(
+                        "Stop ({})",
+                        Self::format_recording_elapsed(status.recording_elapsed_ms)
+                    )
+                } else {
+                    "REC".to_string()
+                };
+                pill_button("recording-toggle", rec_label, rec_active).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.toggle_recording();
+                        cx.notify();
+                    },
+                ))
+            })
+            .when_some(self.recording_status_notice.clone(), |row, notice| {
+                row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
+            })
+            .child(
+                pill_button("settings-toggle", "Settings", self.show_settings_panel).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_settings_panel();
+                        cx.notify();
+                    }),
+                ),
+            );
 
         if is_browser_demo {
             left_controls = left_controls
@@ -4726,6 +4909,10 @@ impl Render for VoxidApp {
                     .child(self.render_right_pane()),
             );
 
+        if self.show_settings_panel {
+            root = root.child(self.render_settings_panel(cx));
+        }
+
         if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired)
             && let Some(prompt) = &self.state.consent_prompt
         {
@@ -4733,6 +4920,196 @@ impl Render for VoxidApp {
         }
 
         root
+    }
+}
+
+impl VoxidApp {
+    fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let effective_dir = self.bridge.as_ref().map_or_else(
+            || "recordings".to_string(),
+            |b| b.effective_recording_dir().display().to_string(),
+        );
+        let dir_focused = self.active_asset_text_field == Some(AssetTextField::RecordingOutputDir);
+        let input_ids: Vec<String> = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config().inputs.iter().map(|i| i.id.clone()).collect())
+            .unwrap_or_default();
+        let output_ids: Vec<String> = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config().outputs.iter().map(|o| o.id.clone()).collect())
+            .unwrap_or_default();
+
+        let mut target_row = div().flex().flex_wrap().gap_1().child(
+            pill_button(
+                "rec-target-monitor",
+                "Monitor Output",
+                self.recording_target_draft == RecordingTarget::MonitorOutput,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.recording_target_draft = RecordingTarget::MonitorOutput;
+                cx.notify();
+            })),
+        );
+        for (idx, id) in input_ids.iter().enumerate() {
+            let target = RecordingTarget::Input { id: id.clone() };
+            let active = self.recording_target_draft == target;
+            target_row = target_row.child(
+                pill_button(
+                    format!("rec-target-in-{idx}"),
+                    format!("Input: {id}"),
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.recording_target_draft = target.clone();
+                    cx.notify();
+                })),
+            );
+        }
+        for (idx, id) in output_ids.iter().enumerate() {
+            let target = RecordingTarget::OutputBus { id: id.clone() };
+            let active = self.recording_target_draft == target;
+            target_row = target_row.child(
+                pill_button(
+                    format!("rec-target-bus-{idx}"),
+                    format!("Bus: {id}"),
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.recording_target_draft = target.clone();
+                    cx.notify();
+                })),
+            );
+        }
+
+        div()
+            .id("settings-panel-overlay")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x0000_00aa))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(520.0))
+                    .p_4()
+                    .rounded_md()
+                    .bg(rgb(BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("Settings - Audio Recording"),
+                            )
+                            .child(small_toggle("settings-close", "x", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.toggle_settings_panel();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("Effective Output Dir: {effective_dir}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("recording-dir-input")
+                                    .flex_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_WINDOW))
+                                    .border_1()
+                                    .border_color(rgb(if dir_focused {
+                                        ACCENT_BLUE
+                                    } else {
+                                        BORDER_SUBTLE
+                                    }))
+                                    .text_xs()
+                                    .text_color(rgb(if self.recording_dir_input.is_empty() {
+                                        TEXT_MUTED
+                                    } else {
+                                        TEXT_PRIMARY
+                                    }))
+                                    .child(if self.recording_dir_input.is_empty() {
+                                        "Default OS Downloads directory".to_string()
+                                    } else {
+                                        self.recording_dir_input.clone()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.active_asset_text_field =
+                                            Some(AssetTextField::RecordingOutputDir);
+                                        this.asset_text_focus.focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("recording-choose-folder", "Choose Folder...", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.choose_recording_folder();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Recording Target"),
+                            )
+                            .child(target_row),
+                    )
+                    .when_some(self.recording_settings_error.clone(), |panel, err| {
+                        panel.child(div().text_xs().text_color(rgb(ACCENT_RED)).child(err))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                pill_button("recording-reset-default", "Reset Default", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reset_recording_dir_default();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("recording-save-settings", "Save", true).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.save_recording_settings();
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
     }
 }
 

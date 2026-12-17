@@ -280,6 +280,14 @@ pub struct AudioEngineStatus {
     pub howling_tripped: bool,
     #[serde(default)]
     pub current_attenuation_db: f32,
+    #[serde(default)]
+    pub recording_active: bool,
+    #[serde(default)]
+    pub recording_elapsed_ms: u64,
+    #[serde(default)]
+    pub recording_dropped_frames: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_output_path: Option<String>,
 }
 
 /// Fixed-size telemetry bucket sent from the audio thread over an SPSC ring buffer.
@@ -846,6 +854,10 @@ mod tests {
                 howling_mode: HowlingProtectionMode::default(),
                 howling_tripped: false,
                 current_attenuation_db: 0.0,
+                recording_active: false,
+                recording_elapsed_ms: 0,
+                recording_dropped_frames: 0,
+                recording_output_path: None,
             },
         )
     }

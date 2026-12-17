@@ -97,6 +97,10 @@ fn adr0009_i5_frozen_view_drains_ring_without_mutating_history() {
             howling_mode: Default::default(),
             howling_tripped: false,
             current_attenuation_db: 0.0,
+            recording_active: false,
+            recording_elapsed_ms: 0,
+            recording_dropped_frames: 0,
+            recording_output_path: None,
         },
     );
     let ch = ChannelId(1);

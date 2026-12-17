@@ -84,6 +84,10 @@ fn adr0020_i5_a3_a4_external_drop_category_and_non_blocking_loading() {
             howling_mode: Default::default(),
             howling_tripped: false,
             current_attenuation_db: 0.0,
+            recording_active: false,
+            recording_elapsed_ms: 0,
+            recording_dropped_frames: 0,
+            recording_output_path: None,
         },
     );
     let op_id = state

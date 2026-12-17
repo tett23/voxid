@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::{
-    GroupKind, InputSoloMode, InputSourceKind, SendTap as ConfigSendTap, VoxidConfig,
+    GroupKind, InputSoloMode, InputSourceKind, RecordingTarget, SendTap as ConfigSendTap,
+    VoxidConfig,
 };
 use crate::file_source::{
     AudioFileDecoder, DEFAULT_FILE_RETURN_CAPACITY, FileClipReturnConsumer, FileClipReturnQueue,
@@ -22,6 +23,12 @@ use crate::profiler::span::{
 use crate::profiler::{
     ProfilerAggregator, ProfilerReport, reset_global_profiler, set_enabled as set_profiler_flag,
 };
+use crate::recording::{
+    DEFAULT_RECORDING_RING_FRAMES, RecordingConsumer, RecordingRing, RecordingTap,
+    RecordingTelemetry,
+};
+#[cfg(feature = "fs")]
+use crate::recording::{RecordingSummary, RecordingWriter};
 use crate::ui_state::{AudioEngineStatus, WaveformBucket, WaveformConsumer, WaveformRing};
 
 use super::compiled_graph::{
@@ -166,6 +173,12 @@ pub struct AudioEngineRuntime {
     wf_rx: WaveformConsumer,
     graph: Option<AudioGraph>,
     howling_telemetry: Arc<HowlingGuardTelemetry>,
+    recording_telemetry: Arc<RecordingTelemetry>,
+    #[cfg_attr(not(feature = "fs"), allow(dead_code))]
+    recording_consumer: Option<RecordingConsumer>,
+    #[cfg(feature = "fs")]
+    recording_writer: Option<RecordingWriter>,
+    recording_output_path: Option<String>,
     profiler_aggregator: ProfilerAggregator,
 }
 
@@ -181,9 +194,12 @@ impl AudioEngineRuntime {
         let (file_return_tx, file_return_rx) =
             FileClipReturnQueue::new(DEFAULT_FILE_RETURN_CAPACITY);
         let (wf_tx, wf_rx) = WaveformRing::new(4096);
+        let (rec_tx, rec_rx, recording_telemetry) =
+            RecordingRing::new(DEFAULT_RECORDING_RING_FRAMES);
         let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
         graph.set_graph_return_producer(return_tx);
         graph.set_file_return_producer(file_return_tx);
+        graph.set_recording_producer(rec_tx);
         let howling_telemetry = graph.howling_telemetry();
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         let graph_node_index_map = build_graph_node_index_map(&norm);
@@ -206,6 +222,11 @@ impl AudioEngineRuntime {
             wf_rx,
             graph: Some(graph),
             howling_telemetry,
+            recording_telemetry,
+            recording_consumer: Some(rec_rx),
+            #[cfg(feature = "fs")]
+            recording_writer: None,
+            recording_output_path: None,
             profiler_aggregator,
         })
     }
@@ -244,6 +265,16 @@ impl AudioEngineRuntime {
             actual_buffer_frames: frames,
             ..Default::default()
         };
+        #[cfg(feature = "fs")]
+        let writer_active = self.recording_writer.is_some();
+        #[cfg(not(feature = "fs"))]
+        let writer_active = false;
+        let recording_active = self.recording_telemetry.is_active() || writer_active;
+        let recording_elapsed_ms = self
+            .recording_telemetry
+            .recorded_frames()
+            .saturating_mul(1000)
+            / u64::from(sr);
         AudioEngineStatus {
             running: self.running,
             sample_rate_hz: sr,
@@ -254,6 +285,10 @@ impl AudioEngineRuntime {
             howling_mode: self.howling_telemetry.mode(),
             howling_tripped: self.howling_telemetry.tripped(),
             current_attenuation_db: self.howling_telemetry.current_attenuation_db(),
+            recording_active,
+            recording_elapsed_ms,
+            recording_dropped_frames: self.recording_telemetry.dropped_frames(),
+            recording_output_path: self.recording_output_path.clone(),
         }
     }
 
@@ -464,6 +499,108 @@ impl AudioEngineRuntime {
     /// Marks the runtime as stopped.
     pub fn stop(&mut self) {
         self.running = false;
+    }
+
+    /// Resolves a [`RecordingTarget`] to an audio-thread [`RecordingTap`].
+    pub fn resolve_recording_tap(
+        &self,
+        target: &RecordingTarget,
+    ) -> Result<RecordingTap, EngineError> {
+        match target {
+            RecordingTarget::MonitorOutput => Ok(RecordingTap::MonitorOutput),
+            RecordingTarget::Input { id } => {
+                self.input_id(id).map(RecordingTap::Input).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("unknown recording input `{id}`"))
+                })
+            }
+            RecordingTarget::OutputBus { id } => {
+                self.bus_id(id).map(RecordingTap::OutputBus).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("unknown recording output bus `{id}`"))
+                })
+            }
+        }
+    }
+
+    /// Updates `config.recording.output_dir` after validating it.
+    pub fn set_recording_output_dir(
+        &mut self,
+        output_dir: Option<String>,
+    ) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.recording.output_dir = output_dir;
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.config.recording.output_dir = next.recording.output_dir;
+        Ok(())
+    }
+
+    /// Starts recording audio to a 32-bit IEEE float WAV file in the configured output directory.
+    #[cfg(feature = "fs")]
+    pub fn start_recording(
+        &mut self,
+        config_path: &Path,
+        target_override: Option<RecordingTarget>,
+    ) -> Result<String, EngineError> {
+        if self.recording_writer.is_some() {
+            return Err(EngineError::InvalidConfig(
+                "recording is already active".to_string(),
+            ));
+        }
+        let target = target_override.unwrap_or_else(|| self.config.recording.target.clone());
+        let tap = self.resolve_recording_tap(&target)?;
+        let output_dir = crate::fs::resolve_recording_dir(
+            config_path,
+            self.config.recording.output_dir.as_deref(),
+        );
+        let consumer = self.recording_consumer.take().ok_or_else(|| {
+            EngineError::InvalidConfig("recording consumer is unavailable".to_string())
+        })?;
+        let writer = RecordingWriter::start(consumer, &output_dir)?;
+        let path_str = writer.path().display().to_string();
+        if let Err(err) = self.send_command(EngineCommand::StartRecording { tap }) {
+            if let Ok((restored, _)) = writer.stop() {
+                self.recording_consumer = Some(restored);
+            }
+            return Err(err);
+        }
+        self.recording_writer = Some(writer);
+        self.recording_output_path = Some(path_str.clone());
+        Ok(path_str)
+    }
+
+    /// Returns [`EngineError::UnsupportedTarget`] when `fs` support is disabled (e.g. `wasm32`).
+    #[cfg(not(feature = "fs"))]
+    pub fn start_recording(
+        &mut self,
+        config_path: &Path,
+        target_override: Option<RecordingTarget>,
+    ) -> Result<String, EngineError> {
+        let _ = (config_path, target_override);
+        Err(EngineError::UnsupportedTarget(
+            "audio recording requires filesystem support (`fs` feature)".to_string(),
+        ))
+    }
+
+    /// Stops the active recording, finalizes the WAV header, and returns the summary.
+    #[cfg(feature = "fs")]
+    pub fn stop_recording(&mut self) -> Result<RecordingSummary, EngineError> {
+        let writer = self
+            .recording_writer
+            .take()
+            .ok_or_else(|| EngineError::InvalidConfig("no active recording".to_string()))?;
+        let _ = self.send_command(EngineCommand::StopRecording);
+        let (consumer, summary) = writer.stop()?;
+        self.recording_consumer = Some(consumer);
+        self.recording_output_path = Some(summary.path.display().to_string());
+        Ok(summary)
+    }
+
+    /// Returns [`EngineError::UnsupportedTarget`] when `fs` support is disabled (e.g. `wasm32`).
+    #[cfg(not(feature = "fs"))]
+    pub fn stop_recording(&mut self) -> Result<String, EngineError> {
+        Err(EngineError::UnsupportedTarget(
+            "audio recording requires filesystem support (`fs` feature)".to_string(),
+        ))
     }
 }
 
