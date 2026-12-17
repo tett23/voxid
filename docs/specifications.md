@@ -14,7 +14,7 @@
 | `Cargo.toml` | ワークスペース定義（Rust edition 2024、ライセンス MIT、共通の依存クレートの版） |
 | `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作、ステレオミキサー、レベルおよびラウドネスメーター、仮想音声デバイスバックエンド） |
 | `crates/voxid-cli/` | CLI クレート `voxid-cli`（生成するバイナリ名は `voxid`） |
-| `crates/voxid-gui/` | GPUI を用いた 3 ペイン構成の GUI アプリケーション `voxid-gui`（生成するバイナリ名は `voxid-gui`） |
+| `crates/voxid-gui/` | GPUI を用いた 3 ペイン構成の GUI アプリケーション `voxid-gui`、ブラウザ試用エントリ `Trunk.toml`、`index.html`、および `audio-worklet.js`（生成するバイナリ名は `voxid-gui`） |
 | `crates/voxid-hal-driver/` | macOS の `AudioServerPlugIn` 用 `cdylib` クレート |
 | `crates/voxid-pipewire/` | Linux の PipeWire 向け仮想音声デバイスバックエンドクレート |
 | `docs/adr/` | Architecture Decision Record の格納先 |
@@ -23,8 +23,9 @@
 | `docs/research/` | 技術調査の記録と図解 |
 | `docs/mockups/` | UI モックと画面構成の解説 |
 | `.githooks/pre-commit` | `adr-guard pre-commit` を実行する Git フック |
-| `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルドを実行する CI ワークフロー |
+| `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルド、および WASI テストを実行する CI ワークフロー |
 | `scripts/ci-docs-only.sh` | 文書のみの変更を判定するスクリプト |
+| `scripts/serve-web-demo.sh` | ブラウザ試用版を `trunk serve` でローカル配信するスクリプト |
 
 ## コアライブラリ
 
@@ -45,6 +46,7 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::metering` モジュールは、48 kHz ステレオ音声の Peak、RMS、True Peak、Momentary ラウドネス、および Short-term ラウドネスを計算する `LevelMeter` を提供する（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
 `voxid::engine` モジュールは、`AudioEngineRuntime`、6 段階のリアルタイム音声グラフ `AudioGraph`、SPSC 指令キュー `EngineCommandQueue`、サンプル単位平滑化 `SmoothedParam`、およびネイティブ向け単一インスタンスロックとローカル IPC を提供する（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)）。
 `voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクの権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)）。
+`voxid::web_trial` モジュールは、実行環境ごとの機能可否 `FeatureAvailability`、48 kHz かつ 128 フレーム専用の `WebAudioBridgeConfig`、ブラウザ試用バナー状態 `BrowserTrialBannerState`、およびゼロアロケーションで 128 フレームを処理する `WorkletMixerProcessor` を提供する（[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)）。
 
 ## オーディオエンジンランタイムと制御プレーン
 
@@ -223,6 +225,13 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `WaveformRing` はオーディオスレッドから動的メモリ確保とロックなしで `WaveformBucket` を供給し、UI 側はチャンネルあたり最大 1000 バケット（10 s 分）を保持する。
 
 実ウィンドウの起動は `gpui_platform` 依存を `native-window` フィーチャーに分離しており、macOS 上で `native-window` を有効化してビルドするには `MetalToolchain` が必要である。
+
+ブラウザ試用版は `crates/voxid-gui` を `wasm32-unknown-unknown` 向けに `wasm-bindgen` と `trunk` でビルドして提供する（[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)）。
+起動時は `gpui_platform::web_init()` と `gpui_platform::single_threaded_web()` で `<canvas>` へ描画し、音声処理は `AudioContext`（48,000 Hz 固定）上の `AudioWorkletProcessor` で 128 フレーム単位のリアルタイム処理を行う。
+入力ソースは `getUserMedia` によるマイク入力とバンドル済み 48 kHz ステレオサンプルを切り替えられ、計測データは `COOP` および `COEP` 有効時は `SharedArrayBuffer` 経由、非有効時は `MessagePort` バッチ転送で UI へ渡す。
+ブラウザ環境では仮想音声デバイス登録、OBS 連携、およびローカル設定ファイル同期が利用できないため、上部バーに試用モード通知を表示し、サイドバーのモニター出力先選択を「ネイティブ版限定」として無効化する。
+
+ヘッドレス検証向けの `wasm32-wasip2` ビルドでは、`voxid` の `MemoryAudioBackend` 単体テストおよび `voxid-cli` の `--help` 表示が `wasmtime` ランナー上で動作する。
 
 ## 技術前提
 
