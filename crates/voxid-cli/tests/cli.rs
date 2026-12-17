@@ -35,6 +35,10 @@ impl Drop for TempDir {
 fn voxid() -> Command {
     let mut command = Command::new(BIN);
     command.env_remove("VOXID_CONFIG");
+    command.env(
+        "VOXID_RUNTIME_DIR",
+        std::env::temp_dir().join(format!("voxid-cli-rt-{}", std::process::id())),
+    );
     command
 }
 
