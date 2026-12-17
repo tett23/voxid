@@ -18,13 +18,14 @@ use voxid::asset_catalog::{
 };
 use voxid::catalog::CatalogSnapshot;
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, DUCKING_ATTACK_MS_MAX,
-    DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX,
-    DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX,
-    DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ,
-    EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType,
-    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
-    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, VoxidConfig, normalize_eq_slope,
+    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, DECK_HEIGHT_MIN_PX,
+    DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN,
+    DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN,
+    DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX,
+    DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
+    EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType, GraphNodeKind,
+    GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
+    RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig, normalize_eq_slope,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -48,6 +49,110 @@ use crate::bridge::GuiEngineBridge;
 
 /// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
 pub const GRAPH_UNDO_LIMIT: usize = 64;
+
+/// Minimum height reserved for the center main pane body + toolbar (ADR 0060).
+pub const MAIN_PANE_MIN_HEIGHT_PX: f32 = 120.0;
+/// Thickness of horizontal pane height splitters in logical pixels (ADR 0060).
+pub const PANE_DIVIDER_HEIGHT_PX: f32 = 6.0;
+
+/// Active splitter target during a vertical pane-height drag (ADR 0060).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneHeightDragTarget {
+    SplitRatio,
+    EqPanelHeight,
+    BottomDeckHeight,
+}
+
+/// Snapshot of pointer and container state at the start of a splitter drag (ADR 0060).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaneHeightDragState {
+    pub target: PaneHeightDragTarget,
+    pub start_mouse_y: f32,
+    pub start_value: f32,
+    pub container_height_px: f32,
+}
+
+/// Clamps `split_ratio` into `[0.2, 0.8]` (ADR 0060).
+#[must_use]
+pub fn clamp_split_ratio(ratio: f32) -> f32 {
+    UiLayoutConfig::clamp_split_ratio(ratio)
+}
+
+/// Clamps `eq_panel_height_px` into `[160.0, 420.0]` (ADR 0060).
+#[must_use]
+pub fn clamp_eq_panel_height(height_px: f32) -> f32 {
+    UiLayoutConfig::clamp_eq_panel_height_px(height_px)
+}
+
+/// Clamps `deck_height_px` into `[96.0, 320.0]` (ADR 0060).
+#[must_use]
+pub fn clamp_deck_height(height_px: f32) -> f32 {
+    UiLayoutConfig::clamp_deck_height_px(height_px)
+}
+
+/// Computes the next clamped splitter value from a drag state and pointer Y coordinate (ADR 0060).
+#[must_use]
+pub fn apply_pane_height_drag(drag: PaneHeightDragState, current_mouse_y: f32) -> f32 {
+    if !current_mouse_y.is_finite()
+        || !drag.start_mouse_y.is_finite()
+        || !drag.start_value.is_finite()
+    {
+        return match drag.target {
+            PaneHeightDragTarget::SplitRatio => clamp_split_ratio(drag.start_value),
+            PaneHeightDragTarget::EqPanelHeight => clamp_eq_panel_height(drag.start_value),
+            PaneHeightDragTarget::BottomDeckHeight => clamp_deck_height(drag.start_value),
+        };
+    }
+    let dy = current_mouse_y - drag.start_mouse_y;
+    match drag.target {
+        PaneHeightDragTarget::SplitRatio => {
+            if !drag.container_height_px.is_finite() || drag.container_height_px <= 0.0 {
+                return clamp_split_ratio(drag.start_value);
+            }
+            clamp_split_ratio(drag.start_value + dy / drag.container_height_px)
+        }
+        PaneHeightDragTarget::EqPanelHeight => clamp_eq_panel_height(drag.start_value - dy),
+        PaneHeightDragTarget::BottomDeckHeight => clamp_deck_height(drag.start_value - dy),
+    }
+}
+
+/// Constrains a collapsible/resizable panel's effective height so the main region retains at least
+/// `min_main_px` within `available_px` (ADR 0060).
+#[must_use]
+pub fn effective_panel_height(
+    desired_px: f32,
+    min_px: f32,
+    available_px: f32,
+    min_main_px: f32,
+) -> f32 {
+    if !desired_px.is_finite() || !available_px.is_finite() || available_px <= 0.0 {
+        return 0.0;
+    }
+    let safe_min_main = if min_main_px.is_finite() {
+        min_main_px.max(0.0)
+    } else {
+        0.0
+    };
+    let safe_min = if min_px.is_finite() {
+        min_px.max(0.0)
+    } else {
+        0.0
+    };
+    let max_allowed = (available_px - safe_min_main).max(0.0);
+    desired_px.max(safe_min).min(max_allowed)
+}
+
+fn bounds_tracker(bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    div().absolute().inset_0().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), _, _| {
+                *bounds_cell.borrow_mut() = Some(bounds);
+            },
+        )
+        .size_full(),
+    )
+}
 
 /// Fixed upper bound of frequency response curve columns painted via `paint_quad` (ADR 0040).
 pub const MAX_EQ_CURVE_COLUMNS: usize = 256;
@@ -511,6 +616,13 @@ pub struct VoxidApp {
     pub drag_start_graph_snapshot: Option<AudioGraphConfig>,
     window_activation_observed: bool,
     last_recording_elapsed_sec: Option<u64>,
+    pub split_ratio: f32,
+    pub eq_panel_height_px: f32,
+    pub deck_height_px: f32,
+    pub pane_height_drag: Option<PaneHeightDragState>,
+    split_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    center_pane_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    window_root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     #[cfg(not(target_family = "wasm"))]
     started_at: std::time::Instant,
     #[cfg(target_family = "wasm")]
@@ -697,6 +809,10 @@ impl VoxidApp {
             .map_or(voxid::config::DEFAULT_BGM_FADE_SECONDS, |b| {
                 b.config().bgm_deck.fade_seconds
             });
+        let ui_layout = bridge
+            .as_ref()
+            .map(|b| b.config().ui_layout.clamped())
+            .unwrap_or_default();
 
         Self {
             state,
@@ -780,6 +896,13 @@ impl VoxidApp {
             drag_start_graph_snapshot: None,
             window_activation_observed: false,
             last_recording_elapsed_sec,
+            split_ratio: ui_layout.split_ratio,
+            eq_panel_height_px: ui_layout.eq_panel_height_px,
+            deck_height_px: ui_layout.deck_height_px,
+            pane_height_drag: None,
+            split_body_bounds: Rc::new(RefCell::new(None)),
+            center_pane_bounds: Rc::new(RefCell::new(None)),
+            window_root_bounds: Rc::new(RefCell::new(None)),
             #[cfg(not(target_family = "wasm"))]
             started_at: std::time::Instant::now(),
             #[cfg(target_family = "wasm")]
@@ -6297,6 +6420,99 @@ impl VoxidApp {
             .child(content)
     }
 
+    fn begin_pane_height_drag(&mut self, target: PaneHeightDragTarget, start_mouse_y: f32) {
+        let (start_value, container_height_px) = match target {
+            PaneHeightDragTarget::SplitRatio => (
+                self.split_ratio,
+                self.split_body_bounds
+                    .borrow()
+                    .map(|b| (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0))
+                    .unwrap_or(0.0),
+            ),
+            PaneHeightDragTarget::EqPanelHeight => (
+                self.eq_panel_height_px,
+                self.center_pane_bounds
+                    .borrow()
+                    .map(|b| f32::from(b.size.height))
+                    .unwrap_or(0.0),
+            ),
+            PaneHeightDragTarget::BottomDeckHeight => (
+                self.deck_height_px,
+                self.window_root_bounds
+                    .borrow()
+                    .map(|b| f32::from(b.size.height))
+                    .unwrap_or(0.0),
+            ),
+        };
+        self.pane_height_drag = Some(PaneHeightDragState {
+            target,
+            start_mouse_y,
+            start_value,
+            container_height_px,
+        });
+    }
+
+    fn update_pane_height_drag(&mut self, current_mouse_y: f32) -> bool {
+        let Some(drag) = self.pane_height_drag else {
+            return false;
+        };
+        let next = apply_pane_height_drag(drag, current_mouse_y);
+        match drag.target {
+            PaneHeightDragTarget::SplitRatio => self.split_ratio = next,
+            PaneHeightDragTarget::EqPanelHeight => self.eq_panel_height_px = next,
+            PaneHeightDragTarget::BottomDeckHeight => self.deck_height_px = next,
+        }
+        true
+    }
+
+    fn finish_pane_height_drag(&mut self) -> bool {
+        let Some(_) = self.pane_height_drag.take() else {
+            return false;
+        };
+        if let Some(bridge) = &mut self.bridge {
+            bridge.set_ui_layout(UiLayoutConfig {
+                split_ratio: self.split_ratio,
+                eq_panel_height_px: self.eq_panel_height_px,
+                deck_height_px: self.deck_height_px,
+            });
+        }
+        true
+    }
+
+    fn render_pane_height_divider(
+        &self,
+        id: &'static str,
+        target: PaneHeightDragTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .w_full()
+            .h(px(PANE_DIVIDER_HEIGHT_PX))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_row_resize()
+            .bg(rgb(BG_WINDOW))
+            .hover(|s| s.bg(rgb(BORDER_SUBTLE)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_pane_height_drag(target, event.position.y.into());
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(36.0))
+                    .h(px(2.0))
+                    .rounded_full()
+                    .bg(rgb(BORDER_SUBTLE)),
+            )
+    }
+
     fn render_center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.state.center_pane_mode;
         let scope = self.state.waveform_scope;
@@ -6491,44 +6707,70 @@ impl VoxidApp {
                 .flex_col()
                 .child(self.render_node_editor(cx))
                 .into_any_element(),
-            CenterPaneMode::Split => div()
-                .flex_1()
-                .min_h(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .border_b_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .child(self.render_node_editor(cx)),
-                )
-                .child(
-                    div()
-                        .id("waveform-scroll-split")
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_y_scroll()
-                        .child(tracks),
-                )
-                .into_any_element(),
+            CenterPaneMode::Split => {
+                let ratio = clamp_split_ratio(self.split_ratio);
+                let avail_h = self
+                    .split_body_bounds
+                    .borrow()
+                    .map(|b| (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0))
+                    .filter(|&h| h > 0.0);
+                let top_pane = div()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .child(self.render_node_editor(cx));
+                let top_pane = match avail_h {
+                    Some(h) => top_pane.h(px(h * ratio)).flex_shrink_0(),
+                    None => top_pane.flex_1(),
+                };
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(bounds_tracker(Rc::clone(&self.split_body_bounds)))
+                    .child(top_pane)
+                    .child(self.render_pane_height_divider(
+                        "split-divider",
+                        PaneHeightDragTarget::SplitRatio,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .id("waveform-scroll-split")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .child(tracks),
+                    )
+                    .into_any_element()
+            }
         };
 
         let mut root_col = div()
+            .relative()
             .flex_1()
             .h_full()
+            .min_h(px(0.0))
             .flex()
             .flex_col()
             .bg(rgb(BG_WINDOW))
+            .child(bounds_tracker(Rc::clone(&self.center_pane_bounds)))
             .child(toolbar)
             .child(body);
         if self.show_eq_panel {
-            root_col = root_col.child(self.render_eq_panel(cx));
+            root_col = root_col
+                .child(self.render_pane_height_divider(
+                    "eq-height-divider",
+                    PaneHeightDragTarget::EqPanelHeight,
+                    cx,
+                ))
+                .child(self.render_eq_panel(cx));
         }
         root_col
     }
@@ -6861,7 +7103,8 @@ impl VoxidApp {
         let curve_box = div()
             .id("eq-curve-box")
             .w_full()
-            .h(px(110.0))
+            .flex_1()
+            .min_h(px(64.0))
             .rounded_sm()
             .border_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -6870,6 +7113,9 @@ impl VoxidApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    if this.pane_height_drag.is_some() {
+                        return;
+                    }
                     let Some(bounds) = *this.eq_curve_bounds.borrow() else {
                         return;
                     };
@@ -6919,6 +7165,9 @@ impl VoxidApp {
             )
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if this.pane_height_drag.is_some() {
+                        return;
+                    }
                     let Some(band_idx) = this.eq_dragging_band else {
                         return;
                     };
@@ -7196,8 +7445,21 @@ impl VoxidApp {
                 div().into_any_element()
             };
 
+        let desired_h = clamp_eq_panel_height(self.eq_panel_height_px);
+        let effective_h = match *self.center_pane_bounds.borrow() {
+            Some(b) => effective_panel_height(
+                desired_h,
+                EQ_PANEL_HEIGHT_MIN_PX,
+                (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0),
+                MAIN_PANE_MIN_HEIGHT_PX,
+            ),
+            None => desired_h,
+        };
+
         div()
+            .h(px(effective_h))
             .flex_shrink_0()
+            .overflow_hidden()
             .border_t_1()
             .border_color(rgb(BORDER_SUBTLE))
             .bg(rgb(BG_PANEL))
@@ -7632,6 +7894,10 @@ impl Render for VoxidApp {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.update_pane_height_drag(event.position.y.into()) {
+                    cx.notify();
+                    return;
+                }
                 if let Some((cid, left_x, width)) = this.dragging_fader {
                     let pos_x: f32 = event.position.x.into();
                     let db = gain_db_from_bar_x(pos_x - left_x, width);
@@ -7641,14 +7907,28 @@ impl Render for VoxidApp {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
+                    if this.finish_pane_height_drag() {
+                        cx.notify();
+                    }
                     this.dragging_fader = None;
                 }),
             )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.finish_pane_height_drag() {
+                        cx.notify();
+                    }
+                    this.dragging_fader = None;
+                }),
+            )
+            .child(bounds_tracker(Rc::clone(&self.window_root_bounds)))
             .child(self.render_top_bar(cx))
             .child(
                 div()
                     .flex_1()
+                    .min_h(px(0.0))
                     .w_full()
                     .flex()
                     .flex_row()
@@ -7657,6 +7937,11 @@ impl Render for VoxidApp {
                     .child(self.render_center_pane(cx))
                     .child(self.render_right_pane(cx)),
             )
+            .child(self.render_pane_height_divider(
+                "deck-height-divider",
+                PaneHeightDragTarget::BottomDeckHeight,
+                cx,
+            ))
             .child(self.render_bottom_bgm_se_deck(cx));
 
         if self.show_settings_panel {
@@ -8273,9 +8558,23 @@ impl VoxidApp {
             .child(left_filter_region)
             .child(right_control_region);
 
+        let desired_h = clamp_deck_height(self.deck_height_px);
+        let effective_h = match *self.window_root_bounds.borrow() {
+            Some(b) => effective_panel_height(
+                desired_h,
+                DECK_HEIGHT_MIN_PX,
+                (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0),
+                MAIN_PANE_MIN_HEIGHT_PX,
+            ),
+            None => desired_h,
+        };
+
         let mut se_container = div()
             .id("bottom-bgm-se-deck")
             .w_full()
+            .h(px(effective_h))
+            .flex_shrink_0()
+            .overflow_hidden()
             .bg(rgb(BG_PANEL))
             .border_t_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -8291,6 +8590,7 @@ impl VoxidApp {
             if !self.se_panel_collapsed {
                 let mut pad_list = if compact_mode {
                     div()
+                        .id("se-pad-list")
                         .w_full()
                         .flex()
                         .flex_wrap()
@@ -8298,7 +8598,15 @@ impl VoxidApp {
                         .max_h(px(72.0))
                         .overflow_hidden()
                 } else {
-                    div().w_full().flex().flex_wrap().gap_1()
+                    div()
+                        .id("se-pad-list")
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
                 };
                 for btn in visible_buttons {
                     let bid = btn.id.clone();
@@ -8544,6 +8852,9 @@ impl VoxidApp {
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    if this.pane_height_drag.is_some() {
+                        return;
+                    }
                     if event.click_count >= 2 {
                         this.dragging_fader = None;
                         this.apply_channel_gain_db(cid, 0.0);

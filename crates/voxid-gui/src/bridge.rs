@@ -16,8 +16,8 @@ use voxid::config::{
     BgmTransitionMode, ChannelGroup, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
     GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputDevice, InputSoloMode,
     InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget,
-    SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline, VoiceProfileConfig,
-    VoiceTuningMode, VoxidConfig,
+    SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig,
+    VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -2433,6 +2433,22 @@ impl GuiEngineBridge {
         let mut next = self.config.clone();
         next.window_bounds = Some(bounds);
         self.persist_metadata_only(next)
+    }
+
+    /// Updates `config.ui_layout` (clamped) and schedules async persistence via `pending_save` (ADR 0060).
+    pub fn set_ui_layout(&mut self, layout: UiLayoutConfig) {
+        let clamped = layout.clamped();
+        if self.config.ui_layout == clamped {
+            return;
+        }
+        self.config.ui_layout = clamped;
+        self.mark_dirty();
+    }
+
+    /// Returns whether there are unsaved configuration changes queued in `pending_save`.
+    #[must_use]
+    pub const fn has_pending_save(&self) -> bool {
+        self.pending_save
     }
 
     /// Updates a graph node's `enabled` state with a lightweight audio command.
