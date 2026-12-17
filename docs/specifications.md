@@ -283,6 +283,7 @@ macOS CoreAudio では、有効な物理入力とマスター物理出力が同�
 中央ペインでは `gpui::canvas` を用いて縦並び 2D 波形ビューを描画し、表示対象（`EnabledOnly`、`All`、`SelectedOnly`）、時間軸（`500 ms`、`2 s`、`10 s`）、および更新を一時停止するフリーズトグルを切り替えられる。
 各トラックには dBFS グリッド、ステレオ L と R に分離した Peak と RMS 波形、True Peak（dBTP）、瞬間ラウドネス（LUFS）、およびクリックで手動リセットできる CLIP ラッチ表示を備える。
 `WaveformRing` はオーディオスレッドから動的メモリ確保とロックなしで `WaveformBucket` を供給し、UI 側はチャンネルあたり最大 1000 バケット（10 s 分）を保持する。
+中央ペイン下部のパラメトリック EQ パネルでは、`20 Hz`〜`20 kHz` の対数横軸に対して `eq_freq_to_norm_x` と `eq_norm_x_to_freq` でカーブ・ハンドル・ドラッグ座標を共通写像し、カーブキャンバス（`eq-curve-box`）内に 1-2-5 系列の 8 本の内部周波数グリッド線（主目盛り `100` / `1k` / `10k` Hz、補助目盛り `50` / `200` / `500` / `2k` / `5k` Hz）を描画するとともに、キャンバス外側の専用横軸帯 `eq-freq-axis` に `20`〜`20k` の周波数ラベルを狭幅時の優先度間引きと最小余白 `8.0` px の規則で配置して `eq_curve_bounds` の操作座標系を維持する（[ADR 0068](adr/0068-eq-panel-frequency-axis-labels.md)）。
 
 中央ペインの表示モードは `Waveform2D`、`NodeEditor`、および `Split` を切り替えられる（[ADR 0011](adr/0011-node-editor-audio-graph.md)）。
 ノードエディタでは `Input`・`Output` 端点と中間処理ノード（`GainPan`、`Delay`、`VoiceConversion`、`NoiseGate`、`NoiseSuppressor`、`Equalizer`、`Compressor`、`Limiter`、`Splitter`、`Mixer`）をキャンバス上で配置・移動・配線・削除でき、サイドバーの入出力チャンネル（`DraggedChannel`）およびアセット（`DraggedAsset`）をキャンバスへ直接ドロップしてドロップ位置の座標へノードを配置・移動でき、選択したノードおよびエッジは左サイドバー下部のインスペクタと連動する（[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)）。
