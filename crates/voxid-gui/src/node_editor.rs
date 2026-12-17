@@ -1,0 +1,871 @@
+//! GPUI node editor canvas and inspector controls
+//! (docs/adr/0011-node-editor-audio-graph.md).
+
+use std::collections::BTreeMap;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder,
+    StatefulInteractiveElement, Styled, canvas, div, point, px, quad, rgb, size,
+};
+use voxid::config::{
+    AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, NodePosition,
+};
+use voxid::ui_state::GraphSelectionTarget;
+
+use crate::app::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
+    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, VoxidApp, pill_button, small_toggle,
+};
+
+const NODE_WIDTH: f32 = 176.0;
+const NODE_HEADER_HEIGHT: f32 = 26.0;
+const PORT_ROW_HEIGHT: f32 = 22.0;
+
+impl VoxidApp {
+    pub(crate) fn ensure_graph_initialized(&mut self) {
+        if let Some(bridge) = &mut self.bridge
+            && bridge.config().graph.is_none()
+            && let Err(err) = bridge.ensure_graph()
+        {
+            self.last_error = Some(err.to_string());
+        }
+    }
+
+    pub(crate) fn add_intermediate_node(&mut self, kind: GraphNodeKind) {
+        self.ensure_graph_initialized();
+        let seq = self.next_node_seq;
+        self.next_node_seq = self.next_node_seq.saturating_add(1);
+        let id = format!("node-{}-{seq}", kind_slug(kind));
+        let offset = (seq as f32 % 5.0) * 32.0;
+        let mut params = BTreeMap::new();
+        match kind {
+            GraphNodeKind::GainPan => {
+                params.insert("gain_db".to_string(), toml::Value::Float(0.0));
+                params.insert("pan".to_string(), toml::Value::Float(0.0));
+            }
+            GraphNodeKind::Delay => {
+                params.insert("delay_ms".to_string(), toml::Value::Float(0.0));
+            }
+            GraphNodeKind::NoiseGate | GraphNodeKind::Compressor | GraphNodeKind::Limiter => {
+                params.insert("threshold_db".to_string(), toml::Value::Float(-40.0));
+            }
+            _ => {}
+        }
+        let node = GraphNodeConfig {
+            id: id.clone(),
+            kind,
+            label: Some(format!("{} {seq}", kind.display_name())),
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: NodePosition {
+                x: 260.0 + offset,
+                y: 120.0 + offset,
+            },
+            params,
+        };
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.add_graph_node(node) {
+                Ok(()) => {
+                    self.last_error = None;
+                    self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(id));
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    pub(crate) fn delete_selected_graph_target(&mut self) {
+        let Some(target) = self.state.graph_selection.clone() else {
+            return;
+        };
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let res = match target {
+            GraphSelectionTarget::GraphNode(id) => bridge.remove_graph_node(&id),
+            GraphSelectionTarget::GraphEdge { from, to } => bridge.remove_graph_edge(&from, &to),
+            _ => return,
+        };
+        match res {
+            Ok(()) => {
+                self.last_error = None;
+                self.state.graph_selection = None;
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
+        }
+    }
+
+    pub(crate) fn complete_wire_to(&mut self, to: GraphPortRef) {
+        let Some(from) = self.pending_wire_from.take() else {
+            return;
+        };
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.add_graph_edge(GraphEdgeConfig {
+                from: from.clone(),
+                to: to.clone(),
+                enabled: true,
+            }) {
+                Ok(()) => {
+                    self.last_error = None;
+                    self.state.graph_selection = Some(GraphSelectionTarget::GraphEdge { from, to });
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    pub(crate) fn render_node_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let graph: AudioGraphConfig = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.config().graph.clone())
+            .unwrap_or_default();
+
+        let zoom = self.graph_zoom;
+        let pan = self.graph_pan;
+        let selected = self.state.graph_selection.clone();
+        let pending_from = self.pending_wire_from.clone();
+
+        // Build toolbar for adding intermediate nodes, zoom/pan, and deleting selection.
+        let mut add_bar = div().flex().items_center().gap_1().flex_wrap();
+        for kind in [
+            GraphNodeKind::GainPan,
+            GraphNodeKind::Delay,
+            GraphNodeKind::NoiseGate,
+            GraphNodeKind::Equalizer,
+            GraphNodeKind::Compressor,
+            GraphNodeKind::Limiter,
+            GraphNodeKind::Splitter,
+            GraphNodeKind::Mixer,
+        ] {
+            add_bar = add_bar.child(
+                pill_button(
+                    format!("add-node-{}", kind_slug(kind)),
+                    format!("+ {}", kind.display_name()),
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_intermediate_node(kind);
+                    cx.notify();
+                })),
+            );
+        }
+
+        let has_graph_sel = matches!(
+            selected,
+            Some(GraphSelectionTarget::GraphNode(_)) | Some(GraphSelectionTarget::GraphEdge { .. })
+        );
+
+        let sub_toolbar = div()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_PANEL))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(add_bar)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(pending_from.is_some(), |d| {
+                        d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.pending_wire_from = None;
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when(has_graph_sel, |d| {
+                        d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.delete_selected_graph_target();
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(pill_button("zoom-out", "-", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        pill_button("zoom-reset", format!("{:.0}%", zoom * 100.0), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.graph_zoom = 1.0;
+                                this.graph_pan = (0.0, 0.0);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(pill_button("zoom-in", "+", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
+                            cx.notify();
+                        },
+                    ))),
+            );
+
+        // Precompute node screen rects for edge rendering.
+        let node_positions: BTreeMap<String, (f32, f32, usize, usize)> = graph
+            .nodes
+            .iter()
+            .map(|n| {
+                let (ins, outs) = n.kind.ports();
+                (
+                    n.id.clone(),
+                    (
+                        (n.position.x + pan.0) * zoom,
+                        (n.position.y + pan.1) * zoom,
+                        ins.len(),
+                        outs.len(),
+                    ),
+                )
+            })
+            .collect();
+
+        let edges_for_canvas = graph.edges.clone();
+        let selected_for_canvas = selected.clone();
+
+        let bg_and_edges_canvas = canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _, window, _cx| {
+                // Draw subtle grid dots/lines
+                let ox: f32 = bounds.origin.x.into();
+                let oy: f32 = bounds.origin.y.into();
+                let bw: f32 = bounds.size.width.into();
+                let bh: f32 = bounds.size.height.into();
+                let step = (32.0 * zoom).max(12.0);
+                let mut gx = ox;
+                while gx < ox + bw {
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(px(gx), bounds.origin.y),
+                            size: size(px(1.0), bounds.size.height),
+                        },
+                        px(0.0),
+                        rgb(0x1a1e27),
+                        px(0.0),
+                        rgb(0x1a1e27),
+                        gpui::BorderStyle::Solid,
+                    ));
+                    gx += step;
+                }
+                let mut gy = oy;
+                while gy < oy + bh {
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(bounds.origin.x, px(gy)),
+                            size: size(bounds.size.width, px(1.0)),
+                        },
+                        px(0.0),
+                        rgb(0x1a1e27),
+                        px(0.0),
+                        rgb(0x1a1e27),
+                        gpui::BorderStyle::Solid,
+                    ));
+                    gy += step;
+                }
+
+                // Draw directed edges as cubic bezier curves
+                for edge in &edges_for_canvas {
+                    let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
+                        node_positions.get(&edge.from.node_id),
+                        node_positions.get(&edge.to.node_id),
+                    ) else {
+                        continue;
+                    };
+                    let start = point(
+                        bounds.origin.x + px(fx + NODE_WIDTH * zoom),
+                        bounds.origin.y + px(fy + (NODE_HEADER_HEIGHT + 12.0) * zoom),
+                    );
+                    let end = point(
+                        bounds.origin.x + px(tx),
+                        bounds.origin.y + px(ty + (NODE_HEADER_HEIGHT + 12.0) * zoom),
+                    );
+                    let sx: f32 = start.x.into();
+                    let ex: f32 = end.x.into();
+                    let dx = ((ex - sx).abs() * 0.5).max(40.0 * zoom);
+                    let ctrl1 = point(px(sx + dx), start.y);
+                    let ctrl2 = point(px(ex - dx), end.y);
+
+                    let is_sel = matches!(
+                        &selected_for_canvas,
+                        Some(GraphSelectionTarget::GraphEdge { from, to })
+                            if from == &edge.from && to == &edge.to
+                    );
+                    let color = if is_sel {
+                        ACCENT_AMBER
+                    } else if edge.enabled {
+                        ACCENT_BLUE
+                    } else {
+                        TEXT_MUTED
+                    };
+
+                    let mut pb = PathBuilder::stroke(px(if is_sel { 3.0 } else { 2.0 }));
+                    pb.move_to(start);
+                    pb.cubic_bezier_to(end, ctrl1, ctrl2);
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, rgb(color));
+                    }
+                }
+            },
+        )
+        .size_full();
+
+        let mut canvas_area = div()
+            .id("node-editor-canvas")
+            .relative()
+            .flex_1()
+            .overflow_hidden()
+            .bg(rgb(BG_WINDOW))
+            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if let Some((node_id, last_x, last_y)) = this.dragging_node.clone() {
+                    let cur_x: f32 = ev.position.x.into();
+                    let cur_y: f32 = ev.position.y.into();
+                    let dx = (cur_x - last_x) / this.graph_zoom;
+                    let dy = (cur_y - last_y) / this.graph_zoom;
+                    if let Some(bridge) = &mut this.bridge
+                        && let Some(pos) = bridge
+                            .config()
+                            .graph
+                            .as_ref()
+                            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id))
+                            .map(|n| n.position)
+                    {
+                        let next_pos = NodePosition {
+                            x: pos.x + dx,
+                            y: pos.y + dy,
+                        };
+                        let _ = bridge.move_graph_node(&node_id, next_pos);
+                    }
+                    this.dragging_node = Some((node_id, cur_x, cur_y));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.dragging_node = None;
+                    cx.notify();
+                }),
+            )
+            .child(bg_and_edges_canvas);
+
+        // Render interactive node cards on top of the canvas
+        for node in &graph.nodes {
+            let nx = (node.position.x + pan.0) * zoom;
+            let ny = (node.position.y + pan.1) * zoom;
+            let is_selected = matches!(
+                &selected,
+                Some(GraphSelectionTarget::GraphNode(id)) if id == &node.id
+            );
+            let (in_ports, out_ports) = node.kind.ports();
+            let node_id = node.id.clone();
+            let node_id_drag = node.id.clone();
+            let title = node
+                .label
+                .clone()
+                .unwrap_or_else(|| node.kind.display_name().to_string());
+
+            let mut ports_row = div().flex().justify_between().p_1().gap_1();
+
+            let mut in_col = div().flex().flex_col().gap_1();
+            for &port_name in in_ports {
+                let target_ref = GraphPortRef {
+                    node_id: node.id.clone(),
+                    port: port_name.to_string(),
+                };
+                let can_connect = pending_from.is_some();
+                in_col = in_col.child(
+                    div()
+                        .id(format!("port-in-{}-{port_name}", node.id))
+                        .px_1()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .bg(rgb(if can_connect { ACCENT_GREEN } else { BG_TRACK }))
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(format!("o {port_name}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.complete_wire_to(target_ref.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+
+            let mut out_col = div().flex().flex_col().items_end().gap_1();
+            for &port_name in out_ports {
+                let src_ref = GraphPortRef {
+                    node_id: node.id.clone(),
+                    port: port_name.to_string(),
+                };
+                let is_pending = pending_from.as_ref() == Some(&src_ref);
+                out_col = out_col.child(
+                    div()
+                        .id(format!("port-out-{}-{port_name}", node.id))
+                        .px_1()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .bg(rgb(if is_pending { ACCENT_AMBER } else { BG_TRACK }))
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(format!("{port_name} o"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pending_wire_from = Some(src_ref.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+
+            ports_row = ports_row.child(in_col).child(out_col);
+
+            let card = div()
+                .id(format!("graph-node-{}", node.id))
+                .absolute()
+                .left(px(nx))
+                .top(px(ny))
+                .w(px(NODE_WIDTH * zoom))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if is_selected {
+                    ACCENT_BLUE
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .bg(rgb(BG_CARD))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        let px_x: f32 = ev.position.x.into();
+                        let px_y: f32 = ev.position.y.into();
+                        this.dragging_node = Some((node_id_drag.clone(), px_x, px_y));
+                        this.state.graph_selection =
+                            Some(GraphSelectionTarget::GraphNode(node_id.clone()));
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if node.enabled {
+                                    TEXT_PRIMARY
+                                } else {
+                                    TEXT_MUTED
+                                }))
+                                .child(title),
+                        )
+                        .when(node.bypass, |d| {
+                            d.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child("BYP"))
+                        }),
+                )
+                .child(ports_row);
+
+            canvas_area = canvas_area.child(card);
+        }
+
+        // Edge selector strip at the bottom for easy inspection/deletion
+        let mut edge_strip = div()
+            .px_3()
+            .py_1()
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_PANEL))
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Edges:"));
+        for (idx, edge) in graph.edges.iter().enumerate() {
+            let from = edge.from.clone();
+            let to = edge.to.clone();
+            let is_sel = matches!(
+                &selected,
+                Some(GraphSelectionTarget::GraphEdge { from: f, to: t })
+                    if f == &from && t == &to
+            );
+            edge_strip = edge_strip.child(
+                pill_button(
+                    format!("edge-chip-{idx}"),
+                    format!(
+                        "{}.{} -> {}.{}",
+                        from.node_id, from.port, to.node_id, to.port
+                    ),
+                    is_sel,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                        from: from.clone(),
+                        to: to.clone(),
+                    });
+                    cx.notify();
+                })),
+            );
+        }
+
+        let _ = PORT_ROW_HEIGHT;
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(sub_toolbar)
+            .child(canvas_area)
+            .child(edge_strip)
+    }
+
+    pub(crate) fn render_graph_inspector(
+        &self,
+        target: &GraphSelectionTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut content = div().flex().flex_col().gap_2();
+        match target {
+            GraphSelectionTarget::GraphNode(node_id) => {
+                let node = self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.config().graph.as_ref())
+                    .and_then(|g| g.nodes.iter().find(|n| &n.id == node_id))
+                    .cloned();
+                if let Some(node) = node {
+                    let nid_en = node.id.clone();
+                    let nid_byp = node.id.clone();
+                    let enabled = node.enabled;
+                    let bypass = node.bypass;
+
+                    content = content
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(format!(
+                                        "{}: {}",
+                                        node.kind.display_name(),
+                                        node.id
+                                    )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(small_toggle("node-en", "EN", enabled).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(bridge) = &mut this.bridge {
+                                                    let _ = bridge
+                                                        .set_graph_node_enabled(&nid_en, !enabled);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(small_toggle("node-byp", "BYP", bypass).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(bridge) = &mut this.bridge {
+                                                    let _ = bridge
+                                                        .set_graph_node_bypass(&nid_byp, !bypass);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(self.render_node_params_controls(&node, cx))
+                        .child(pill_button("insp-del-node", "Delete Node", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.delete_selected_graph_target();
+                                cx.notify();
+                            }),
+                        ));
+                } else {
+                    content = content.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Node not found"),
+                    );
+                }
+            }
+            GraphSelectionTarget::GraphEdge { from, to } => {
+                content = content
+                    .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(format!(
+                        "Edge: {}.{} -> {}.{}",
+                        from.node_id, from.port, to.node_id, to.port
+                    )))
+                    .child(
+                        pill_button("insp-del-edge", "Disconnect Edge", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.delete_selected_graph_target();
+                                cx.notify();
+                            }),
+                        ),
+                    );
+            }
+            _ => {}
+        }
+
+        let _ = ACCENT_RED;
+        content
+    }
+
+    fn render_node_params_controls(
+        &self,
+        node: &GraphNodeConfig,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut box_el = div().flex().flex_col().gap_1();
+        match node.kind {
+            GraphNodeKind::GainPan => {
+                let gain_db = node
+                    .params
+                    .get("gain_db")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(0.0);
+                let pan = node
+                    .params
+                    .get("pan")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(0.0);
+                let nid_g1 = node.id.clone();
+                let nid_g2 = node.id.clone();
+                let nid_p1 = node.id.clone();
+                let nid_p2 = node.id.clone();
+
+                box_el = box_el
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(format!("Gain: {gain_db:.1} dB")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(pill_button("gn-minus", "-3 dB", false).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(b) = &mut this.bridge {
+                                                let _ = b.set_graph_node_param(
+                                                    &nid_g1,
+                                                    "gain_db",
+                                                    toml::Value::Float(
+                                                        (gain_db - 3.0).clamp(-120.0, 24.0),
+                                                    ),
+                                                );
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(pill_button("gn-plus", "+3 dB", false).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(b) = &mut this.bridge {
+                                                let _ = b.set_graph_node_param(
+                                                    &nid_g2,
+                                                    "gain_db",
+                                                    toml::Value::Float(
+                                                        (gain_db + 3.0).clamp(-120.0, 24.0),
+                                                    ),
+                                                );
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(format!("Pan: {pan:.2}")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(pill_button("pn-l", "L", false).on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(b) = &mut this.bridge {
+                                                let _ = b.set_graph_node_param(
+                                                    &nid_p1,
+                                                    "pan",
+                                                    toml::Value::Float(
+                                                        (pan - 0.25).clamp(-1.0, 1.0),
+                                                    ),
+                                                );
+                                            }
+                                            cx.notify();
+                                        },
+                                    )))
+                                    .child(pill_button("pn-r", "R", false).on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(b) = &mut this.bridge {
+                                                let _ = b.set_graph_node_param(
+                                                    &nid_p2,
+                                                    "pan",
+                                                    toml::Value::Float(
+                                                        (pan + 0.25).clamp(-1.0, 1.0),
+                                                    ),
+                                                );
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))),
+                            ),
+                    );
+            }
+            GraphNodeKind::Delay => {
+                let delay_ms = node
+                    .params
+                    .get("delay_ms")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(0.0);
+                let nid_d1 = node.id.clone();
+                let nid_d2 = node.id.clone();
+                box_el = box_el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("Delay: {delay_ms:.0} ms")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(pill_button("dl-minus", "-10 ms", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(b) = &mut this.bridge {
+                                            let _ = b.set_graph_node_param(
+                                                &nid_d1,
+                                                "delay_ms",
+                                                toml::Value::Float(
+                                                    (delay_ms - 10.0).clamp(0.0, 500.0),
+                                                ),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(pill_button("dl-plus", "+10 ms", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(b) = &mut this.bridge {
+                                            let _ = b.set_graph_node_param(
+                                                &nid_d2,
+                                                "delay_ms",
+                                                toml::Value::Float(
+                                                    (delay_ms + 10.0).clamp(0.0, 500.0),
+                                                ),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                );
+            }
+            _ => {
+                let threshold = node
+                    .params
+                    .get("threshold_db")
+                    .and_then(|v| v.as_float())
+                    .unwrap_or(-40.0);
+                let nid_t1 = node.id.clone();
+                let nid_t2 = node.id.clone();
+                box_el = box_el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("Threshold: {threshold:.0} dB")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(pill_button("th-minus", "-5 dB", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(b) = &mut this.bridge {
+                                            let _ = b.set_graph_node_param(
+                                                &nid_t1,
+                                                "threshold_db",
+                                                toml::Value::Float(
+                                                    (threshold - 5.0).clamp(-90.0, 0.0),
+                                                ),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(pill_button("th-plus", "+5 dB", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(b) = &mut this.bridge {
+                                            let _ = b.set_graph_node_param(
+                                                &nid_t2,
+                                                "threshold_db",
+                                                toml::Value::Float(
+                                                    (threshold + 5.0).clamp(-90.0, 0.0),
+                                                ),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                );
+            }
+        }
+        box_el
+    }
+}
+
+fn kind_slug(kind: GraphNodeKind) -> &'static str {
+    match kind {
+        GraphNodeKind::Input => "input",
+        GraphNodeKind::Output => "output",
+        GraphNodeKind::GainPan => "gain",
+        GraphNodeKind::Delay => "delay",
+        GraphNodeKind::VoiceConversion => "vc",
+        GraphNodeKind::NoiseGate => "gate",
+        GraphNodeKind::NoiseSuppressor => "ns",
+        GraphNodeKind::Equalizer => "eq",
+        GraphNodeKind::Compressor => "comp",
+        GraphNodeKind::Limiter => "lim",
+        GraphNodeKind::Splitter => "split",
+        GraphNodeKind::Mixer => "mix",
+    }
+}

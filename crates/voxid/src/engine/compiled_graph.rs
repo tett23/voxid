@@ -1,0 +1,454 @@
+//! Pre-compiled DAG audio graph and lock-free SPSC return queue for
+//! zero-allocation audio-thread graph swapping
+//! (docs/adr/0011-node-editor-audio-graph.md).
+
+use std::cell::UnsafeCell;
+use std::collections::BTreeMap;
+use std::mem::MaybeUninit;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::config::{AudioGraphConfig, GraphNodeKind, VoxidConfig};
+use crate::mixer::{StereoFrame, db_to_linear, pan_gains};
+
+use super::EngineError;
+
+/// Default capacity of the SPSC queue returning replaced graphs to the control thread.
+pub const DEFAULT_GRAPH_RETURN_CAPACITY: usize = 32;
+
+#[inline]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CompiledNode {
+    id: String,
+    kind: GraphNodeKind,
+    enabled: bool,
+    bypass: bool,
+    device_index: Option<usize>,
+    input_sources: Vec<usize>,
+    output_buffer: Vec<StereoFrame>,
+    gain_db: f32,
+    pan: f32,
+    delay_samples: usize,
+    delay_ring: Vec<StereoFrame>,
+    delay_write_pos: usize,
+}
+
+/// Preallocated, topologically sorted audio graph executed on the audio thread
+/// with zero heap allocations, zero deallocations, and zero locks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledAudioGraph {
+    sample_rate_hz: u32,
+    max_block_frames: usize,
+    nodes: Vec<CompiledNode>,
+    scratch: Vec<StereoFrame>,
+}
+
+impl CompiledAudioGraph {
+    /// Compiles a validated [`VoxidConfig`] into a preallocated [`CompiledAudioGraph`].
+    pub fn compile(
+        config: &VoxidConfig,
+        max_block_frames: usize,
+    ) -> Result<Box<Self>, EngineError> {
+        config
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let norm = config.normalized();
+        let graph_cfg = norm
+            .graph
+            .clone()
+            .unwrap_or_else(|| AudioGraphConfig::from_legacy_sends(&norm));
+
+        let sorted_ids = graph_cfg
+            .validate_and_sort(&norm.inputs, &norm.outputs)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        let max_block_frames = max_block_frames.max(128);
+        let sample_rate_hz = norm.audio.sample_rate.max(1);
+        let max_delay_samples = ((500.0_f32 * sample_rate_hz as f32) / 1000.0).round() as usize;
+
+        let input_dev_map: BTreeMap<&str, usize> = norm
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.id.as_str(), i))
+            .collect();
+        let output_dev_map: BTreeMap<&str, usize> = norm
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.id.as_str(), i))
+            .collect();
+
+        let node_cfg_map: BTreeMap<&str, _> =
+            graph_cfg.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let topo_index: BTreeMap<&str, usize> = sorted_ids
+            .iter()
+            .enumerate()
+            .map(|(idx, id)| (id.as_str(), idx))
+            .collect();
+
+        let mut incoming_by_idx: Vec<Vec<usize>> = vec![Vec::new(); sorted_ids.len()];
+        for edge in graph_cfg.edges.iter().filter(|e| e.enabled) {
+            if let (Some(&from_idx), Some(&to_idx)) = (
+                topo_index.get(edge.from.node_id.as_str()),
+                topo_index.get(edge.to.node_id.as_str()),
+            ) {
+                incoming_by_idx[to_idx].push(from_idx);
+            }
+        }
+
+        let mut nodes = Vec::with_capacity(sorted_ids.len());
+        for (idx, id) in sorted_ids.iter().enumerate() {
+            let cfg = node_cfg_map[id.as_str()];
+            let device_index = match cfg.kind {
+                GraphNodeKind::Input => cfg
+                    .device_id
+                    .as_deref()
+                    .and_then(|d| input_dev_map.get(d).copied()),
+                GraphNodeKind::Output => cfg
+                    .device_id
+                    .as_deref()
+                    .and_then(|d| output_dev_map.get(d).copied()),
+                _ => None,
+            };
+
+            let gain_db = cfg.params.get("gain_db").and_then(param_f32).unwrap_or(0.0);
+            let pan = cfg
+                .params
+                .get("pan")
+                .and_then(param_f32)
+                .unwrap_or(0.0)
+                .clamp(-1.0, 1.0);
+            let delay_ms = cfg
+                .params
+                .get("delay_ms")
+                .and_then(param_f32)
+                .unwrap_or(0.0)
+                .clamp(0.0, 500.0);
+            let delay_samples = ((delay_ms * sample_rate_hz as f32) / 1000.0)
+                .round()
+                .clamp(0.0, max_delay_samples as f32) as usize;
+            let delay_ring = if cfg.kind == GraphNodeKind::Delay {
+                vec![[0.0, 0.0]; max_delay_samples + 1]
+            } else {
+                Vec::new()
+            };
+
+            nodes.push(CompiledNode {
+                id: cfg.id.clone(),
+                kind: cfg.kind,
+                enabled: cfg.enabled,
+                bypass: cfg.bypass,
+                device_index,
+                input_sources: std::mem::take(&mut incoming_by_idx[idx]),
+                output_buffer: vec![[0.0, 0.0]; max_block_frames],
+                gain_db,
+                pan,
+                delay_samples,
+                delay_ring,
+                delay_write_pos: 0,
+            });
+        }
+
+        Ok(Box::new(Self {
+            sample_rate_hz,
+            max_block_frames,
+            nodes,
+            scratch: vec![[0.0, 0.0]; max_block_frames],
+        }))
+    }
+
+    /// Returns the topological index of `node_id` for zero-alloc parameter commands.
+    #[must_use]
+    pub fn node_index(&self, node_id: &str) -> Option<usize> {
+        self.nodes.iter().position(|n| n.id == node_id)
+    }
+
+    /// Updates `enabled` on node `node_index` without allocating.
+    pub fn set_node_enabled(&mut self, node_index: usize, enabled: bool) {
+        if let Some(node) = self.nodes.get_mut(node_index) {
+            node.enabled = enabled;
+        }
+    }
+
+    /// Updates `bypass` on node `node_index` without allocating.
+    pub fn set_node_bypass(&mut self, node_index: usize, bypass: bool) {
+        if let Some(node) = self.nodes.get_mut(node_index) {
+            node.bypass = bypass;
+        }
+    }
+
+    /// Updates `gain_db` and `pan` on node `node_index` without allocating.
+    pub fn set_node_gain_pan(&mut self, node_index: usize, gain_db: f32, pan: f32) {
+        if let Some(node) = self.nodes.get_mut(node_index) {
+            if gain_db.is_finite() {
+                node.gain_db = gain_db.clamp(-120.0, 24.0);
+            }
+            if pan.is_finite() {
+                node.pan = pan.clamp(-1.0, 1.0);
+            }
+        }
+    }
+
+    /// Updates `delay_ms` on node `node_index` without allocating.
+    pub fn set_node_delay_ms(&mut self, node_index: usize, delay_ms: f32) {
+        if let Some(node) = self.nodes.get_mut(node_index)
+            && delay_ms.is_finite()
+            && !node.delay_ring.is_empty()
+        {
+            let max_delay = node.delay_ring.len() - 1;
+            let clamped = delay_ms.clamp(0.0, 500.0);
+            node.delay_samples = ((clamped * self.sample_rate_hz as f32) / 1000.0)
+                .round()
+                .clamp(0.0, max_delay as f32) as usize;
+        }
+    }
+
+    /// Executes one audio block in topological order with zero heap allocations.
+    pub fn process_block(
+        &mut self,
+        inputs: &[&[StereoFrame]],
+        outputs: &mut [&mut [StereoFrame]],
+        frames: usize,
+    ) -> usize {
+        let n = frames.min(self.max_block_frames);
+        for out in outputs.iter_mut() {
+            let out_n = n.min(out.len());
+            out[..out_n].fill([0.0, 0.0]);
+        }
+        if n == 0 {
+            return 0;
+        }
+
+        for idx in 0..self.nodes.len() {
+            // Sum all incoming edges into scratch[..n].
+            self.scratch[..n].fill([0.0, 0.0]);
+            let src_len = self.nodes[idx].input_sources.len();
+            for s_i in 0..src_len {
+                let src_idx = self.nodes[idx].input_sources[s_i];
+                let src_buf = &self.nodes[src_idx].output_buffer[..n];
+                for (dst, src) in self.scratch[..n].iter_mut().zip(src_buf.iter()) {
+                    dst[0] += sanitize_sample(src[0]);
+                    dst[1] += sanitize_sample(src[1]);
+                }
+            }
+
+            let node = &mut self.nodes[idx];
+            match node.kind {
+                GraphNodeKind::Input => {
+                    if node.enabled
+                        && let Some(dev_idx) = node.device_index
+                        && let Some(in_buf) = inputs.get(dev_idx)
+                    {
+                        let copy_n = n.min(in_buf.len());
+                        for i in 0..copy_n {
+                            node.output_buffer[i] =
+                                [sanitize_sample(in_buf[i][0]), sanitize_sample(in_buf[i][1])];
+                        }
+                        if copy_n < n {
+                            node.output_buffer[copy_n..n].fill([0.0, 0.0]);
+                        }
+                    } else {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    }
+                }
+                GraphNodeKind::Output => {
+                    if node.enabled
+                        && let Some(dev_idx) = node.device_index
+                        && let Some(out_buf) = outputs.get_mut(dev_idx)
+                    {
+                        let out_n = n.min(out_buf.len());
+                        for i in 0..out_n {
+                            out_buf[i][0] += sanitize_sample(self.scratch[i][0]);
+                            out_buf[i][1] += sanitize_sample(self.scratch[i][1]);
+                        }
+                    }
+                    node.output_buffer[..n].fill([0.0, 0.0]);
+                }
+                GraphNodeKind::GainPan => {
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else if node.bypass {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    } else {
+                        let gain = db_to_linear(node.gain_db);
+                        let (pl, pr) = pan_gains(node.pan * 100.0);
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0] * gain * pl),
+                                sanitize_sample(self.scratch[i][1] * gain * pr),
+                            ];
+                        }
+                    }
+                }
+                GraphNodeKind::Delay => {
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else if node.bypass || node.delay_ring.is_empty() || node.delay_samples == 0 {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    } else {
+                        let ring_len = node.delay_ring.len();
+                        for i in 0..n {
+                            let sample = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                            let read_pos =
+                                (node.delay_write_pos + ring_len - node.delay_samples) % ring_len;
+                            let delayed = node.delay_ring[read_pos];
+                            node.delay_ring[node.delay_write_pos] = sample;
+                            node.delay_write_pos = (node.delay_write_pos + 1) % ring_len;
+                            node.output_buffer[i] = delayed;
+                        }
+                    }
+                }
+                GraphNodeKind::VoiceConversion
+                | GraphNodeKind::NoiseGate
+                | GraphNodeKind::NoiseSuppressor
+                | GraphNodeKind::Equalizer
+                | GraphNodeKind::Compressor
+                | GraphNodeKind::Limiter
+                | GraphNodeKind::Splitter
+                | GraphNodeKind::Mixer => {
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+        n
+    }
+}
+
+fn param_f32(val: &toml::Value) -> Option<f32> {
+    match val {
+        toml::Value::Float(f) if f.is_finite() => Some(*f as f32),
+        toml::Value::Integer(i) => Some(*i as f32),
+        _ => None,
+    }
+}
+
+struct ReturnQueueInner {
+    buffer: Box<[UnsafeCell<MaybeUninit<Box<CompiledAudioGraph>>>]>,
+    capacity: usize,
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+
+unsafe impl Sync for ReturnQueueInner {}
+unsafe impl Send for ReturnQueueInner {}
+
+impl Drop for ReturnQueueInner {
+    fn drop(&mut self) {
+        let mut head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Relaxed);
+        while head != tail {
+            unsafe {
+                (*self.buffer[head].get()).assume_init_drop();
+            }
+            head = (head + 1) % self.capacity;
+        }
+    }
+}
+
+/// Lock-free SPSC queue returning replaced [`CompiledAudioGraph`]s from the audio thread
+/// to the control thread for deallocation.
+pub struct GraphReturnQueue;
+
+impl GraphReturnQueue {
+    /// Allocates a fixed-capacity SPSC return queue.
+    #[must_use]
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(requested_capacity: usize) -> (GraphReturnProducer, GraphReturnConsumer) {
+        let capacity = requested_capacity.max(1) + 1;
+        let mut vec = Vec::with_capacity(capacity);
+        for _ in 0..capacity {
+            vec.push(UnsafeCell::new(MaybeUninit::uninit()));
+        }
+        let inner = Arc::new(ReturnQueueInner {
+            buffer: vec.into_boxed_slice(),
+            capacity,
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        });
+        (
+            GraphReturnProducer {
+                inner: Arc::clone(&inner),
+            },
+            GraphReturnConsumer { inner },
+        )
+    }
+}
+
+/// Audio-thread producer half of [`GraphReturnQueue`].
+pub struct GraphReturnProducer {
+    inner: Arc<ReturnQueueInner>,
+}
+
+impl GraphReturnProducer {
+    /// Pushes a retired graph without allocating, deallocating, or locking.
+    pub fn push(&mut self, graph: Box<CompiledAudioGraph>) -> Result<(), Box<CompiledAudioGraph>> {
+        let tail = self.inner.tail.load(Ordering::Relaxed);
+        let next_tail = (tail + 1) % self.inner.capacity;
+        let head = self.inner.head.load(Ordering::Acquire);
+        if next_tail == head {
+            return Err(graph);
+        }
+        unsafe {
+            (*self.inner.buffer[tail].get()).write(graph);
+        }
+        self.inner.tail.store(next_tail, Ordering::Release);
+        Ok(())
+    }
+}
+
+/// Control-thread consumer half of [`GraphReturnQueue`].
+pub struct GraphReturnConsumer {
+    inner: Arc<ReturnQueueInner>,
+}
+
+impl GraphReturnConsumer {
+    /// Pops a retired graph for deallocation on the control thread.
+    pub fn pop(&mut self) -> Option<Box<CompiledAudioGraph>> {
+        let head = self.inner.head.load(Ordering::Relaxed);
+        let tail = self.inner.tail.load(Ordering::Acquire);
+        if head == tail {
+            return None;
+        }
+        let graph = unsafe { (*self.inner.buffer[head].get()).assume_init_read() };
+        let next_head = (head + 1) % self.inner.capacity;
+        self.inner.head.store(next_head, Ordering::Release);
+        Some(graph)
+    }
+
+    /// Drains and drops all retired graphs, returning how many were reclaimed.
+    pub fn drain_drop(&mut self) -> usize {
+        let mut count = 0;
+        while let Some(graph) = self.pop() {
+            drop(graph);
+            count += 1;
+        }
+        count
+    }
+}

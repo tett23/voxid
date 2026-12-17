@@ -24,6 +24,7 @@ fn empty_config() -> VoxidConfig {
         outputs: vec![],
         groups: vec![],
         sends: vec![],
+        graph: None,
     }
 }
 

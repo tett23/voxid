@@ -5,6 +5,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::graph::{
+    AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
+    GraphValidationError, NodePosition, PortDirection,
+};
+
 /// The only supported value of `schema_version`.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -27,6 +32,8 @@ pub struct VoxidConfig {
     pub groups: Vec<ChannelGroup>,
     #[serde(default)]
     pub sends: Vec<MixerSend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<AudioGraphConfig>,
 }
 
 /// Basic audio processing settings.
@@ -218,6 +225,7 @@ pub enum ValidationError {
     InvalidDelayMs { id: String },
     NonFiniteGain { collection: Collection, id: String },
     NonFiniteSendLevel { input_id: String, output_id: String },
+    InvalidGraph(GraphValidationError),
 }
 
 impl fmt::Display for ValidationError {
@@ -268,6 +276,7 @@ impl fmt::Display for ValidationError {
                     "send `{input_id}` -> `{output_id}` level_db must be finite"
                 )
             }
+            ValidationError::InvalidGraph(err) => write!(f, "invalid audio graph: {err}"),
         }
     }
 }
@@ -359,6 +368,7 @@ impl Default for VoxidConfig {
             outputs: Vec::new(),
             groups: Vec::new(),
             sends: Vec::new(),
+            graph: None,
         }
     }
 }
@@ -384,6 +394,7 @@ impl VoxidConfig {
             outputs: sorted_by_key(&self.outputs, |d| d.id.clone()),
             groups: normalize_groups(&self.groups),
             sends: normalize_sends(&self.sends),
+            graph: self.graph.as_ref().map(AudioGraphConfig::normalized),
             ..self.clone()
         }
     }
@@ -391,7 +402,13 @@ impl VoxidConfig {
     /// Checks `schema_version` and the invariants I3, I4, and I5 of ADR 0001.
     pub fn validate(&self) -> Result<(), ValidationError> {
         check_schema_version(self.schema_version)?;
-        check_mixer_state(&self.inputs, &self.outputs, &self.groups, &self.sends)
+        check_mixer_state(&self.inputs, &self.outputs, &self.groups, &self.sends)?;
+        if let Some(ref graph) = self.graph {
+            graph
+                .validate_and_sort(&self.inputs, &self.outputs)
+                .map_err(ValidationError::InvalidGraph)?;
+        }
+        Ok(())
     }
 }
 

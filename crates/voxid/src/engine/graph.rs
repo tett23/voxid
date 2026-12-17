@@ -10,6 +10,7 @@ use crate::mixer::{
 };
 use crate::ui_state::{ChannelId, WaveformBucket, WaveformProducer};
 
+use super::compiled_graph::{CompiledAudioGraph, GraphReturnProducer};
 use super::queue::EngineCommandConsumer;
 use super::smoothing::{SmoothedParam, smoothing_samples_for_rate};
 use super::{AudioGraphStats, EngineCommand, EngineError};
@@ -263,6 +264,8 @@ pub struct AudioGraph {
     waveform_tx: WaveformProducer,
     conversion_stage: Option<Box<dyn ConversionStage + Send>>,
     metering_tap: Box<dyn MeteringTap>,
+    compiled_graph: Option<Box<CompiledAudioGraph>>,
+    graph_return_tx: Option<GraphReturnProducer>,
     stats: AudioGraphStats,
 }
 
@@ -277,13 +280,20 @@ impl AudioGraph {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let snapshot = super::runtime::config_to_snapshot(config)?;
-        Self::from_snapshot(
+        let mut graph = Self::from_snapshot(
             &snapshot,
             config.audio.sample_rate,
             config.audio.buffer_frames.max(1) as usize,
             cmd_rx,
             waveform_tx,
-        )
+        )?;
+        if config.graph.is_some() {
+            graph.compiled_graph = Some(CompiledAudioGraph::compile(
+                config,
+                config.audio.buffer_frames.max(1) as usize,
+            )?);
+        }
+        Ok(graph)
     }
 
     /// Builds a preallocated [`AudioGraph`] from a validated [`MixerSnapshot`].
@@ -400,8 +410,16 @@ impl AudioGraph {
             waveform_tx,
             conversion_stage: None,
             metering_tap: Box::new(Bs1770MeteringTap::new(total_meter_channels)),
+            compiled_graph: None,
+            graph_return_tx: None,
             stats: AudioGraphStats::default(),
         })
+    }
+
+    /// Installs the SPSC return producer used to send replaced [`CompiledAudioGraph`]s
+    /// back to the control thread for deallocation.
+    pub fn set_graph_return_producer(&mut self, tx: GraphReturnProducer) {
+        self.graph_return_tx = Some(tx);
     }
 
     /// Installs or clears the voice conversion stage hook (must be called off the audio thread).
@@ -442,6 +460,33 @@ impl AudioGraph {
 
         // Stage 1: Drain SPSC command queue non-blockingly at block boundary.
         self.drain_commands();
+
+        if let Some(ref mut cg) = self.compiled_graph {
+            let processed = cg.process_block(inputs, outputs, n);
+            for (i, input_buf) in inputs.iter().enumerate().take(self.inputs.len()) {
+                let len = processed.min(input_buf.len());
+                self.metering_tap.process_channel(
+                    i,
+                    ChannelId(self.inputs[i].id.0),
+                    &input_buf[..len],
+                    self.sample_rate_hz,
+                    &mut self.waveform_tx,
+                );
+            }
+            for (i, out_buf) in outputs.iter().enumerate().take(self.buses.len()) {
+                let len = processed.min(out_buf.len());
+                self.metering_tap.process_channel(
+                    self.inputs.len() + i,
+                    ChannelId(10_000 + self.buses[i].id.0),
+                    &out_buf[..len],
+                    self.sample_rate_hz,
+                    &mut self.waveform_tx,
+                );
+            }
+            self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
+            self.stats.last_block_frames = processed as u32;
+            return processed;
+        }
 
         for bus in &mut self.buses {
             bus.buffer[..n].fill([0.0, 0.0]);
@@ -750,6 +795,50 @@ impl AudioGraph {
                             };
                             bus.master_gain.set_target(target, ramp);
                         }
+                    }
+                }
+                EngineCommand::SwapCompiledGraph(new_graph) => {
+                    if let Some(old_graph) = self.compiled_graph.replace(new_graph)
+                        && let Some(tx) = &mut self.graph_return_tx
+                    {
+                        let _ = tx.push(old_graph);
+                    }
+                }
+                EngineCommand::ClearCompiledGraph => {
+                    if let Some(old_graph) = self.compiled_graph.take()
+                        && let Some(tx) = &mut self.graph_return_tx
+                    {
+                        let _ = tx.push(old_graph);
+                    }
+                }
+                EngineCommand::SetGraphNodeEnabled {
+                    node_index,
+                    enabled,
+                } => {
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_node_enabled(node_index, enabled);
+                    }
+                }
+                EngineCommand::SetGraphNodeBypass { node_index, bypass } => {
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_node_bypass(node_index, bypass);
+                    }
+                }
+                EngineCommand::SetGraphNodeGainPan {
+                    node_index,
+                    gain_db,
+                    pan,
+                } => {
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_node_gain_pan(node_index, gain_db, pan);
+                    }
+                }
+                EngineCommand::SetGraphNodeDelayMs {
+                    node_index,
+                    delay_ms,
+                } => {
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_node_delay_ms(node_index, delay_ms);
                     }
                 }
             }

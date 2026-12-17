@@ -3,10 +3,12 @@
 //! Every operation returns a new, validated configuration and leaves the
 //! input untouched, so callers write the result only on success.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::config::{
-    ChannelGroup, GroupKind, InputDevice, InputSoloMode, MixerSend, MixerSnapshot, OutputDevice,
+    AudioGraphConfig, ChannelGroup, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
+    GroupKind, InputDevice, InputSoloMode, MixerSend, MixerSnapshot, NodePosition, OutputDevice,
     SendTap, ValidationError, VoxidConfig,
 };
 
@@ -53,6 +55,13 @@ pub enum EditError {
     SendNotFound {
         input_id: String,
         output_id: String,
+    },
+    GraphNodeNotFound {
+        id: String,
+    },
+    GraphEdgeNotFound {
+        from: GraphPortRef,
+        to: GraphPortRef,
     },
     Invalid(ValidationError),
 }
@@ -117,6 +126,12 @@ impl fmt::Display for EditError {
                 input_id,
                 output_id,
             } => write!(f, "no send from `{input_id}` to `{output_id}`"),
+            EditError::GraphNodeNotFound { id } => write!(f, "no graph node with id `{id}`"),
+            EditError::GraphEdgeNotFound { from, to } => write!(
+                f,
+                "no graph edge from `{}.{}` to `{}.{}`",
+                from.node_id, from.port, to.node_id, to.port
+            ),
             EditError::Invalid(error) => write!(f, "invalid configuration: {error}"),
         }
     }
@@ -140,8 +155,44 @@ pub fn add_device(
 ) -> Result<VoxidConfig, EditError> {
     let mut next = config.clone();
     match kind {
-        DeviceKind::Input => next.inputs.push(InputDevice::new(id, name)),
-        DeviceKind::Output => next.outputs.push(OutputDevice::new(id, name)),
+        DeviceKind::Input => {
+            next.inputs.push(InputDevice::new(id, name));
+            if let Some(ref mut g) = next.graph {
+                let node_id = format!("in-{id}");
+                if !g.nodes.iter().any(|n| n.id == node_id) {
+                    let y = 80.0 + (g.nodes.len() as f32) * 40.0;
+                    g.nodes.push(GraphNodeConfig {
+                        id: node_id,
+                        kind: GraphNodeKind::Input,
+                        label: Some(name.to_string()),
+                        device_id: Some(id.to_string()),
+                        enabled: true,
+                        bypass: false,
+                        position: NodePosition { x: 80.0, y },
+                        params: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+        DeviceKind::Output => {
+            next.outputs.push(OutputDevice::new(id, name));
+            if let Some(ref mut g) = next.graph {
+                let node_id = format!("out-{id}");
+                if !g.nodes.iter().any(|n| n.id == node_id) {
+                    let y = 80.0 + (g.nodes.len() as f32) * 40.0;
+                    g.nodes.push(GraphNodeConfig {
+                        id: node_id,
+                        kind: GraphNodeKind::Output,
+                        label: Some(name.to_string()),
+                        device_id: Some(id.to_string()),
+                        enabled: true,
+                        bypass: false,
+                        position: NodePosition { x: 560.0, y },
+                        params: BTreeMap::new(),
+                    });
+                }
+            }
+        }
     }
     validated(next)
 }
@@ -158,10 +209,16 @@ pub fn remove_device(
         DeviceKind::Input => {
             next.inputs.retain(|d| d.id != id);
             next.sends.retain(|s| s.input_id != id);
+            if let Some(ref mut g) = next.graph {
+                remove_endpoint_nodes_for_device(g, GraphNodeKind::Input, id);
+            }
         }
         DeviceKind::Output => {
             next.outputs.retain(|d| d.id != id);
             next.sends.retain(|s| s.output_id != id);
+            if let Some(ref mut g) = next.graph {
+                remove_endpoint_nodes_for_device(g, GraphNodeKind::Output, id);
+            }
         }
     }
     let still_referenced =
@@ -559,5 +616,153 @@ fn update_group(
         .find(|g| g.id == id)
         .ok_or_else(|| EditError::GroupNotFound { id: id.to_string() })?;
     on_group(group);
+    validated(next)
+}
+
+fn remove_endpoint_nodes_for_device(
+    graph: &mut AudioGraphConfig,
+    kind: GraphNodeKind,
+    device_id: &str,
+) {
+    let removed_ids: Vec<String> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == kind && n.device_id.as_deref() == Some(device_id))
+        .map(|n| n.id.clone())
+        .collect();
+    if removed_ids.is_empty() {
+        return;
+    }
+    graph.nodes.retain(|n| !removed_ids.contains(&n.id));
+    graph
+        .edges
+        .retain(|e| !removed_ids.contains(&e.from.node_id) && !removed_ids.contains(&e.to.node_id));
+}
+
+/// Returns a mutable-ready `AudioGraphConfig`, materializing from legacy `sends` if `None`.
+fn materialize_graph(config: &VoxidConfig) -> AudioGraphConfig {
+    config
+        .graph
+        .clone()
+        .unwrap_or_else(|| AudioGraphConfig::from_legacy_sends(config))
+}
+
+/// Adds a node to `config.graph` (materializing from legacy `sends` if `None`) and validates.
+pub fn add_graph_node(
+    config: &VoxidConfig,
+    node: GraphNodeConfig,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let mut graph = materialize_graph(&next);
+    graph.nodes.push(node);
+    next.graph = Some(graph);
+    validated(next)
+}
+
+/// Removes a node and all incident edges from `config.graph`.
+pub fn remove_graph_node(config: &VoxidConfig, node_id: &str) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let mut graph = materialize_graph(&next);
+    let before = graph.nodes.len();
+    graph.nodes.retain(|n| n.id != node_id);
+    if graph.nodes.len() == before {
+        return Err(EditError::GraphNodeNotFound {
+            id: node_id.to_string(),
+        });
+    }
+    graph
+        .edges
+        .retain(|e| e.from.node_id != node_id && e.to.node_id != node_id);
+    next.graph = Some(graph);
+    validated(next)
+}
+
+/// Adds a directed edge to `config.graph` (materializing from legacy `sends` if `None`) and validates.
+pub fn add_graph_edge(
+    config: &VoxidConfig,
+    edge: GraphEdgeConfig,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let mut graph = materialize_graph(&next);
+    graph.edges.push(edge);
+    next.graph = Some(graph);
+    validated(next)
+}
+
+/// Removes a directed edge from `config.graph`.
+pub fn remove_graph_edge(
+    config: &VoxidConfig,
+    from: &GraphPortRef,
+    to: &GraphPortRef,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let mut graph = materialize_graph(&next);
+    let before = graph.edges.len();
+    graph.edges.retain(|e| &e.from != from || &e.to != to);
+    if graph.edges.len() == before {
+        return Err(EditError::GraphEdgeNotFound {
+            from: from.clone(),
+            to: to.clone(),
+        });
+    }
+    next.graph = Some(graph);
+    validated(next)
+}
+
+/// Updates a node's 2D canvas position.
+pub fn move_graph_node(
+    config: &VoxidConfig,
+    node_id: &str,
+    position: NodePosition,
+) -> Result<VoxidConfig, EditError> {
+    update_graph_node(config, node_id, |n| n.position = position)
+}
+
+/// Updates a node's `enabled` state.
+pub fn set_graph_node_enabled(
+    config: &VoxidConfig,
+    node_id: &str,
+    enabled: bool,
+) -> Result<VoxidConfig, EditError> {
+    update_graph_node(config, node_id, |n| n.enabled = enabled)
+}
+
+/// Updates a node's `bypass` state.
+pub fn set_graph_node_bypass(
+    config: &VoxidConfig,
+    node_id: &str,
+    bypass: bool,
+) -> Result<VoxidConfig, EditError> {
+    update_graph_node(config, node_id, |n| n.bypass = bypass)
+}
+
+/// Updates or inserts a parameter in a node's `params` map and validates.
+pub fn set_graph_node_param(
+    config: &VoxidConfig,
+    node_id: &str,
+    key: &str,
+    value: toml::Value,
+) -> Result<VoxidConfig, EditError> {
+    update_graph_node(config, node_id, |n| {
+        n.params.insert(key.to_string(), value.clone());
+    })
+}
+
+fn update_graph_node(
+    config: &VoxidConfig,
+    node_id: &str,
+    on_node: impl Fn(&mut GraphNodeConfig),
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let mut graph = materialize_graph(&next);
+    let node = graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == node_id)
+        .ok_or_else(|| EditError::GraphNodeNotFound {
+            id: node_id.to_string(),
+        })?;
+    on_node(node);
+    next.graph = Some(graph);
     validated(next)
 }

@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use voxid::config::{
-    ChannelGroup, GroupKind, InputDevice, InputSoloMode, MixerSend, OutputDevice,
+    AudioGraphConfig, ChannelGroup, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
+    GroupKind, InputDevice, InputSoloMode, MixerSend, NodePosition, OutputDevice,
     SendTap as ConfigSendTap, VoxidConfig,
 };
 use voxid::edit::{self, DeviceKind};
@@ -322,6 +323,20 @@ impl GuiEngineBridge {
                 && let Some(dirty_at) = self.last_dirty_at
                 && dirty_at.elapsed() >= SAVE_DEBOUNCE
             {
+                vfs::save_config(&self.config_path, &self.config)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                self.pending_save = false;
+                self.last_dirty_at = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Immediately flushes any pending debounced save to `config.toml`.
+    pub fn flush_pending_save(&mut self) -> Result<(), EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if self.pending_save {
                 vfs::save_config(&self.config_path, &self.config)
                     .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
                 self.pending_save = false;
@@ -883,6 +898,154 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    /// Materializes `config.graph` from legacy `sends` if it is currently `None`.
+    pub fn ensure_graph(&mut self) -> Result<(), EngineError> {
+        if self.config.graph.is_some() {
+            return Ok(());
+        }
+        let mut next = self.config.clone();
+        next.graph = Some(AudioGraphConfig::from_legacy_sends(&next));
+        self.apply_structural_config(next)
+    }
+
+    /// Adds a node to the audio graph, validating and recompiling on success.
+    pub fn add_graph_node(&mut self, node: GraphNodeConfig) -> Result<(), EngineError> {
+        let next = edit::add_graph_node(&self.config, node)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Removes a node and its incident edges from the audio graph.
+    pub fn remove_graph_node(&mut self, node_id: &str) -> Result<(), EngineError> {
+        let next = edit::remove_graph_node(&self.config, node_id)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Adds a directed edge to the audio graph, rejecting cycles or invalid ports.
+    pub fn add_graph_edge(&mut self, edge: GraphEdgeConfig) -> Result<(), EngineError> {
+        let next = edit::add_graph_edge(&self.config, edge)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Removes a directed edge from the audio graph.
+    pub fn remove_graph_edge(
+        &mut self,
+        from: &GraphPortRef,
+        to: &GraphPortRef,
+    ) -> Result<(), EngineError> {
+        let next = edit::remove_graph_edge(&self.config, from, to)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Updates a node's 2D canvas position without recompiling or sending audio commands.
+    pub fn move_graph_node(
+        &mut self,
+        node_id: &str,
+        position: NodePosition,
+    ) -> Result<(), EngineError> {
+        let next = edit::move_graph_node(&self.config, node_id, position)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.config = next;
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Updates a graph node's `enabled` state with a lightweight audio command.
+    pub fn set_graph_node_enabled(
+        &mut self,
+        node_id: &str,
+        enabled: bool,
+    ) -> Result<(), EngineError> {
+        let next = edit::set_graph_node_enabled(&self.config, node_id, enabled)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.config = next;
+        self.mark_dirty();
+        if let Some(node_index) = self
+            .runtime
+            .as_ref()
+            .and_then(|rt| rt.graph_node_index(node_id))
+        {
+            self.dispatch_command(EngineCommand::SetGraphNodeEnabled {
+                node_index,
+                enabled,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Updates a graph node's `bypass` state with a lightweight audio command.
+    pub fn set_graph_node_bypass(
+        &mut self,
+        node_id: &str,
+        bypass: bool,
+    ) -> Result<(), EngineError> {
+        let next = edit::set_graph_node_bypass(&self.config, node_id, bypass)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.config = next;
+        self.mark_dirty();
+        if let Some(node_index) = self
+            .runtime
+            .as_ref()
+            .and_then(|rt| rt.graph_node_index(node_id))
+        {
+            self.dispatch_command(EngineCommand::SetGraphNodeBypass { node_index, bypass })?;
+        }
+        Ok(())
+    }
+
+    /// Updates a graph node parameter with a lightweight audio command when possible.
+    pub fn set_graph_node_param(
+        &mut self,
+        node_id: &str,
+        key: &str,
+        value: toml::Value,
+    ) -> Result<(), EngineError> {
+        let next = edit::set_graph_node_param(&self.config, node_id, key, value)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let node = next
+            .graph
+            .as_ref()
+            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id))
+            .cloned();
+        self.config = next;
+        self.mark_dirty();
+
+        if let Some(node) = node
+            && let Some(node_index) = self
+                .runtime
+                .as_ref()
+                .and_then(|rt| rt.graph_node_index(node_id))
+        {
+            match node.kind {
+                GraphNodeKind::GainPan => {
+                    let gain_db = node.params.get("gain_db").and_then(toml_f32).unwrap_or(0.0);
+                    let pan = node.params.get("pan").and_then(toml_f32).unwrap_or(0.0);
+                    self.dispatch_command(EngineCommand::SetGraphNodeGainPan {
+                        node_index,
+                        gain_db,
+                        pan,
+                    })?;
+                }
+                GraphNodeKind::Delay => {
+                    let delay_ms = node
+                        .params
+                        .get("delay_ms")
+                        .and_then(toml_f32)
+                        .unwrap_or(0.0);
+                    self.dispatch_command(EngineCommand::SetGraphNodeDelayMs {
+                        node_index,
+                        delay_ms,
+                    })?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn apply_structural_config(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -953,6 +1116,14 @@ fn fs_remove_if_exists(path: &Path) -> std::io::Result<()> {
         std::fs::remove_file(path)?;
     }
     Ok(())
+}
+
+fn toml_f32(val: &toml::Value) -> Option<f32> {
+    match val {
+        toml::Value::Float(f) if f.is_finite() => Some(*f as f32),
+        toml::Value::Integer(i) => Some(*i as f32),
+        _ => None,
+    }
 }
 
 // Keep unused imports silenced when building wasm32

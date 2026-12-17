@@ -11,12 +11,14 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb,
     size,
 };
+use voxid::config::GraphPortRef;
 #[cfg(target_family = "wasm")]
 use voxid::config::VoxidConfig;
 use voxid::ui_state::{
-    AudioEngineStatus, BusId, BusSend, ChannelId, ChannelMixerState, GroupId, IoDirection, IoGroup,
-    PrePostMode, SelectionTarget, SnapshotId, Timebase, TrackWaveformHistory, VoxidShellState,
-    WaveformBucket, WaveformConsumer, WaveformProducer, WaveformRing, WaveformScope,
+    AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, GroupId,
+    IoDirection, IoGroup, PrePostMode, SelectionTarget, SnapshotId, Timebase, TrackWaveformHistory,
+    VoxidShellState, WaveformBucket, WaveformConsumer, WaveformProducer, WaveformRing,
+    WaveformScope,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -24,17 +26,17 @@ use voxid::web_trial::{
 
 use crate::bridge::GuiEngineBridge;
 
-const BG_WINDOW: u32 = 0x111318;
-const BG_PANEL: u32 = 0x181b22;
-const BG_CARD: u32 = 0x20242e;
-const BG_TRACK: u32 = 0x14171d;
-const BORDER_SUBTLE: u32 = 0x2c3240;
-const TEXT_PRIMARY: u32 = 0xe6eaf2;
-const TEXT_MUTED: u32 = 0x8b93a7;
-const ACCENT_BLUE: u32 = 0x3b82f6;
-const ACCENT_GREEN: u32 = 0x22c55e;
-const ACCENT_AMBER: u32 = 0xf59e0b;
-const ACCENT_RED: u32 = 0xef4444;
+pub(crate) const BG_WINDOW: u32 = 0x111318;
+pub(crate) const BG_PANEL: u32 = 0x181b22;
+pub(crate) const BG_CARD: u32 = 0x20242e;
+pub(crate) const BG_TRACK: u32 = 0x14171d;
+pub(crate) const BORDER_SUBTLE: u32 = 0x2c3240;
+pub(crate) const TEXT_PRIMARY: u32 = 0xe6eaf2;
+pub(crate) const TEXT_MUTED: u32 = 0x8b93a7;
+pub(crate) const ACCENT_BLUE: u32 = 0x3b82f6;
+pub(crate) const ACCENT_GREEN: u32 = 0x22c55e;
+pub(crate) const ACCENT_AMBER: u32 = 0xf59e0b;
+pub(crate) const ACCENT_RED: u32 = 0xef4444;
 const WAVE_PEAK_L: u32 = 0x38bdf8;
 const WAVE_RMS_L: u32 = 0x0284c7;
 const WAVE_PEAK_R: u32 = 0x34d399;
@@ -52,8 +54,13 @@ pub struct VoxidApp {
     sim_seq: u64,
     producer: WaveformProducer,
     consumer: WaveformConsumer,
-    bridge: Option<GuiEngineBridge>,
-    last_error: Option<String>,
+    pub(crate) bridge: Option<GuiEngineBridge>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) graph_pan: (f32, f32),
+    pub(crate) graph_zoom: f32,
+    pub(crate) dragging_node: Option<(String, f32, f32)>,
+    pub(crate) pending_wire_from: Option<GraphPortRef>,
+    pub(crate) next_node_seq: u32,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -159,6 +166,11 @@ impl VoxidApp {
             consumer,
             bridge,
             last_error,
+            graph_pan: (0.0, 0.0),
+            graph_zoom: 1.0,
+            dragging_node: None,
+            pending_wire_from: None,
+            next_node_seq: 1,
         }
     }
 
@@ -988,6 +1000,18 @@ impl VoxidApp {
     }
 
     fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(ref graph_target) = self.state.graph_selection {
+            return div()
+                .id("inspector-scroll")
+                .h(px(280.0))
+                .p_2()
+                .border_t_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_CARD))
+                .overflow_y_scroll()
+                .child(self.render_graph_inspector(graph_target, cx));
+        }
+
         let mut content = div().flex().flex_col().gap_2();
 
         match self.state.selected_target {
@@ -1488,6 +1512,7 @@ impl VoxidApp {
     }
 
     fn render_center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = self.state.center_pane_mode;
         let scope = self.state.waveform_scope;
         let timebase = self.state.timebase;
         let frozen = self.state.frozen;
@@ -1500,110 +1525,162 @@ impl VoxidApp {
             tracks = tracks.child(self.render_waveform_track(ch, history, timebase, cx));
         }
 
+        let toolbar = div()
+            .h(px(40.0))
+            .px_3()
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_PANEL))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        pill_button("mode-wf", "Waveform", mode == CenterPaneMode::Waveform2D)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.center_pane_mode = CenterPaneMode::Waveform2D;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("mode-ne", "Node Editor", mode == CenterPaneMode::NodeEditor)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ensure_graph_initialized();
+                                this.state.center_pane_mode = CenterPaneMode::NodeEditor;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("mode-split", "Split", mode == CenterPaneMode::Split).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.ensure_graph_initialized();
+                                this.state.center_pane_mode = CenterPaneMode::Split;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(div().w(px(8.0)))
+                    .child(
+                        pill_button(
+                            "scope-enabled",
+                            "Enabled",
+                            scope == WaveformScope::EnabledOnly,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.waveform_scope = WaveformScope::EnabledOnly;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button("scope-all", "All", scope == WaveformScope::All).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.waveform_scope = WaveformScope::All;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        pill_button(
+                            "scope-selected",
+                            "Selected",
+                            scope == WaveformScope::SelectedOnly,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.waveform_scope = WaveformScope::SelectedOnly;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Ms500;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        pill_button("tb-2s", "2 s", timebase == Timebase::Sec2).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Sec2;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        pill_button("tb-10s", "10 s", timebase == Timebase::Sec10).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Sec10;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        pill_button(
+                            "freeze-toggle",
+                            if frozen { "FROZEN" } else { "Freeze" },
+                            frozen,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.toggle_freeze();
+                            cx.notify();
+                        })),
+                    ),
+            );
+
+        let body = match mode {
+            CenterPaneMode::Waveform2D => div()
+                .id("waveform-scroll")
+                .flex_1()
+                .overflow_y_scroll()
+                .child(tracks)
+                .into_any_element(),
+            CenterPaneMode::NodeEditor => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(self.render_node_editor(cx))
+                .into_any_element(),
+            CenterPaneMode::Split => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .border_b_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .child(self.render_node_editor(cx)),
+                )
+                .child(
+                    div()
+                        .id("waveform-scroll-split")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(tracks),
+                )
+                .into_any_element(),
+        };
+
         div()
             .flex_1()
             .h_full()
             .flex()
             .flex_col()
             .bg(rgb(BG_WINDOW))
-            .child(
-                div()
-                    .h(px(40.0))
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(BG_PANEL))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                pill_button(
-                                    "scope-enabled",
-                                    "Enabled",
-                                    scope == WaveformScope::EnabledOnly,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.state.waveform_scope = WaveformScope::EnabledOnly;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                pill_button("scope-all", "All", scope == WaveformScope::All)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.waveform_scope = WaveformScope::All;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button(
-                                    "scope-selected",
-                                    "Selected",
-                                    scope == WaveformScope::SelectedOnly,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.state.waveform_scope = WaveformScope::SelectedOnly;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.timebase = Timebase::Ms500;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button("tb-2s", "2 s", timebase == Timebase::Sec2).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.state.timebase = Timebase::Sec2;
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(
-                                pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.timebase = Timebase::Sec10;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button(
-                                    "freeze-toggle",
-                                    if frozen { "FROZEN" } else { "Freeze" },
-                                    frozen,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.state.toggle_freeze();
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("waveform-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(tracks),
-            )
+            .child(toolbar)
+            .child(body)
     }
 
     fn render_waveform_track(
@@ -1848,7 +1925,7 @@ impl Render for VoxidApp {
     }
 }
 
-fn pill_button(
+pub(crate) fn pill_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     active: bool,
@@ -1866,7 +1943,7 @@ fn pill_button(
         .child(label.into())
 }
 
-fn small_toggle(
+pub(crate) fn small_toggle(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     active: bool,

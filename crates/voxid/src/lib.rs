@@ -16,6 +16,7 @@ pub mod edit;
 pub mod engine;
 #[cfg(feature = "fs")]
 pub mod fs;
+pub mod graph;
 pub mod metering;
 pub mod mixer;
 pub mod ui_state;
