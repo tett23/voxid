@@ -302,12 +302,60 @@ impl ParametricEqSnapshot {
     }
 }
 
-/// Zero-allocation stereo parametric EQ processor with up to [`MAX_EQ_BANDS`] biquad stages (ADR 0040).
+/// Maximum biquad cascade stages per EQ band (12 / 24 / 48 dB/oct -> 1 / 2 / 4 stages) (ADR 0057).
+pub const MAX_EQ_SLOPE_STAGES: usize = 4;
+
+const BUTTERWORTH_2_QS: [f32; 1] = [std::f32::consts::FRAC_1_SQRT_2];
+const BUTTERWORTH_4_QS: [f32; 2] = [0.541_196_1, 1.306_563];
+const BUTTERWORTH_8_QS: [f32; 4] = [0.509_795_6, 0.601_344_9, 0.899_976_2, 2.562_915_4];
+
+fn configure_eq_band_stages(
+    band: EqBandConfig,
+    sr: f32,
+    stages: &mut [BiquadState; MAX_EQ_SLOPE_STAGES],
+) -> usize {
+    let b = band.clamped();
+    let kind = BiquadKind::from(b.filter_type);
+    if matches!(
+        b.filter_type,
+        EqFilterType::LowPass | EqFilterType::HighPass
+    ) {
+        let base_qs: &[f32] = match b.slope_db_oct {
+            48 => &BUTTERWORTH_8_QS,
+            24 => &BUTTERWORTH_4_QS,
+            _ => &BUTTERWORTH_2_QS,
+        };
+        let stage_count = base_qs.len();
+        let q_scale = b.q / std::f32::consts::FRAC_1_SQRT_2;
+        for (idx, &base_q) in base_qs.iter().enumerate() {
+            let stage_q = if idx + 1 == stage_count {
+                (base_q * q_scale).clamp(EQ_MIN_Q, EQ_MAX_Q)
+            } else {
+                base_q
+            };
+            stages[idx].set_coefficients(kind, b.freq_hz, stage_q, b.gain_db, sr);
+        }
+        for stage in stages.iter_mut().skip(stage_count) {
+            *stage = BiquadState::default();
+        }
+        stage_count
+    } else {
+        stages[0].set_coefficients(kind, b.freq_hz, b.q, b.gain_db, sr);
+        for stage in stages.iter_mut().skip(1) {
+            *stage = BiquadState::default();
+        }
+        1
+    }
+}
+
+/// Zero-allocation stereo parametric EQ processor with up to [`MAX_EQ_BANDS`] bands
+/// and up to [`MAX_EQ_SLOPE_STAGES`] biquad cascade stages per band (ADR 0040, ADR 0057).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParametricEqProcessor {
     bypass: bool,
     band_count: usize,
-    bands: [BiquadState; MAX_EQ_BANDS],
+    stages: [[BiquadState; MAX_EQ_SLOPE_STAGES]; MAX_EQ_BANDS],
+    stage_counts: [u8; MAX_EQ_BANDS],
     band_enabled: [bool; MAX_EQ_BANDS],
 }
 
@@ -316,7 +364,8 @@ impl Default for ParametricEqProcessor {
         Self {
             bypass: false,
             band_count: 0,
-            bands: [BiquadState::default(); MAX_EQ_BANDS],
+            stages: [[BiquadState::default(); MAX_EQ_SLOPE_STAGES]; MAX_EQ_BANDS],
+            stage_counts: [0; MAX_EQ_BANDS],
             band_enabled: [false; MAX_EQ_BANDS],
         }
     }
@@ -346,16 +395,12 @@ impl ParametricEqProcessor {
             if i < self.band_count {
                 let band = snap.bands[i].clamped();
                 self.band_enabled[i] = band.enabled;
-                self.bands[i].set_coefficients(
-                    BiquadKind::from(band.filter_type),
-                    band.freq_hz,
-                    band.q,
-                    band.gain_db,
-                    sr,
-                );
+                self.stage_counts[i] =
+                    configure_eq_band_stages(band, sr, &mut self.stages[i]) as u8;
             } else {
                 self.band_enabled[i] = false;
-                self.bands[i] = BiquadState::default();
+                self.stage_counts[i] = 0;
+                self.stages[i] = [BiquadState::default(); MAX_EQ_SLOPE_STAGES];
             }
         }
     }
@@ -370,7 +415,10 @@ impl ParametricEqProcessor {
         let count = self.band_count.min(MAX_EQ_BANDS);
         for i in 0..count {
             if self.band_enabled[i] {
-                out = self.bands[i].process_frame(out);
+                let stage_count = (self.stage_counts[i] as usize).min(MAX_EQ_SLOPE_STAGES);
+                for stage in self.stages[i].iter_mut().take(stage_count) {
+                    out = stage.process_frame(out);
+                }
             }
         }
         [sanitize_sample(out[0]), sanitize_sample(out[1])]
@@ -393,7 +441,7 @@ impl ParametricEqProcessor {
     }
 }
 
-/// Computes the combined magnitude response `H(f)` in dB for an EQ band slice (ADR 0040).
+/// Computes the combined magnitude response `H(f)` in dB for an EQ band slice (ADR 0040, ADR 0057).
 #[must_use]
 pub fn eq_magnitude_db(
     bands: &[EqBandConfig],
@@ -416,20 +464,15 @@ pub fn eq_magnitude_db(
     };
     let w = TAU * f / sr;
     let mut total_mag_sq = 1.0_f32;
-    let mut state = BiquadState::default();
+    let mut stages = [BiquadState::default(); MAX_EQ_SLOPE_STAGES];
     for band in bands.iter().take(MAX_EQ_BANDS) {
         if !band.enabled {
             continue;
         }
-        let b = band.clamped();
-        state.set_coefficients(
-            BiquadKind::from(b.filter_type),
-            b.freq_hz,
-            b.q,
-            b.gain_db,
-            sr,
-        );
-        total_mag_sq *= state.magnitude_sq(w);
+        let stage_count = configure_eq_band_stages(*band, sr, &mut stages);
+        for stage in stages.iter().take(stage_count) {
+            total_mag_sq *= stage.magnitude_sq(w);
+        }
     }
     let db = 10.0 * total_mag_sq.max(1e-12).log10();
     if db.is_finite() { db } else { 0.0 }

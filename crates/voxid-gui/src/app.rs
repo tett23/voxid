@@ -24,7 +24,7 @@ use voxid::config::{
     DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ,
     EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType,
     GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
-    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, VoxidConfig,
+    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, VoxidConfig, normalize_eq_slope,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -491,6 +491,7 @@ pub struct VoxidApp {
     pub eq_target_tab: EqTargetTab,
     pub eq_selected_band: usize,
     pub eq_dragging_band: Option<usize>,
+    pub eq_freq_input: Option<(usize, String, gpui::FocusHandle)>,
     eq_curve_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub show_eq_panel: bool,
     pub pipeline_add_kind: GraphNodeKind,
@@ -759,6 +760,7 @@ impl VoxidApp {
             eq_target_tab: EqTargetTab::SelectedDevice,
             eq_selected_band: 0,
             eq_dragging_band: None,
+            eq_freq_input: None,
             eq_curve_bounds: Rc::new(RefCell::new(None)),
             show_eq_panel: true,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
@@ -2051,7 +2053,7 @@ impl VoxidApp {
         }
     }
 
-    fn eq_curve_freq_gain_from_pos(
+    fn eq_curve_norm_from_pos(
         bounds: Bounds<Pixels>,
         pos: gpui::Point<Pixels>,
     ) -> Option<(f32, f32)> {
@@ -2066,14 +2068,86 @@ impl VoxidApp {
         let my: f32 = pos.y.into();
         let tx = ((mx - x0) / w).clamp(0.0, 1.0);
         let ty = ((my - y0) / h).clamp(0.0, 1.0);
-        let min_log = EQ_MIN_FREQ_HZ.ln();
-        let max_log = EQ_MAX_FREQ_HZ.ln();
-        let freq = (min_log + tx * (max_log - min_log)).exp();
-        let gain_db = EQ_MAX_GAIN_DB - ty * (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB);
-        Some((
-            freq.clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ),
-            gain_db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB),
-        ))
+        Some((tx, ty))
+    }
+
+    pub fn set_active_eq_band_type(&mut self, band_idx: usize, filter_type: EqFilterType) {
+        self.update_active_eq_band(band_idx, |b| {
+            b.filter_type = filter_type;
+        });
+    }
+
+    pub fn set_active_eq_band_slope(&mut self, band_idx: usize, slope_db_oct: u8) {
+        let normalized = normalize_eq_slope(slope_db_oct);
+        self.update_active_eq_band(band_idx, |b| {
+            b.slope_db_oct = normalized;
+        });
+    }
+
+    pub fn set_active_eq_band_freq(&mut self, band_idx: usize, freq_hz: f32) {
+        let clamped = if freq_hz.is_finite() {
+            freq_hz.clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ)
+        } else {
+            1000.0
+        };
+        self.update_active_eq_band(band_idx, |b| {
+            b.freq_hz = clamped;
+        });
+    }
+
+    pub fn begin_eq_freq_input(
+        &mut self,
+        band_idx: usize,
+        current_freq_hz: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.eq_freq_input = Some((band_idx, format!("{:.0}", current_freq_hz), focus));
+    }
+
+    pub fn commit_eq_freq_input(&mut self) {
+        if let Some((band_idx, buf, _)) = self.eq_freq_input.take()
+            && let Some(freq) = parse_eq_freq_input(&buf)
+        {
+            self.set_active_eq_band_freq(band_idx, freq);
+        }
+    }
+
+    pub fn cancel_eq_freq_input(&mut self) {
+        self.eq_freq_input = None;
+    }
+
+    fn handle_eq_freq_input_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some((_, buf, _)) = self.eq_freq_input.as_mut() else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                self.commit_eq_freq_input();
+                cx.notify();
+            }
+            "escape" => {
+                self.cancel_eq_freq_input();
+                cx.notify();
+            }
+            "backspace" => {
+                buf.pop();
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && ch.chars().all(|c| c.is_ascii_digit() || c == '.')
+                {
+                    buf.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
     }
 
     fn create_next_voice_profile(&mut self) {
@@ -6812,18 +6886,12 @@ impl VoxidApp {
                     let y0: f32 = bounds.origin.y.into();
                     let mx: f32 = event.position.x.into();
                     let my: f32 = event.position.y.into();
-                    let min_log = EQ_MIN_FREQ_HZ.ln();
-                    let max_log = EQ_MAX_FREQ_HZ.ln();
-
                     let mut best_idx = this.eq_selected_band.min(eq_now.bands.len() - 1);
                     let mut best_dist = f32::MAX;
                     for (idx, b) in eq_now.bands.iter().enumerate() {
-                        let t = ((b.freq_hz.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0);
-                        let bx = x0 + t * w;
-                        let norm = (EQ_MAX_GAIN_DB
-                            - b.gain_db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB))
-                            / (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB);
-                        let by = y0 + norm * h;
+                        let (ntx, nty) = eq_band_handle_norm_pos(*b);
+                        let bx = x0 + ntx * w;
+                        let by = y0 + nty * h;
                         let d2 = (mx - bx) * (mx - bx) + (my - by) * (my - by);
                         if d2 < best_dist {
                             best_dist = d2;
@@ -6832,12 +6900,18 @@ impl VoxidApp {
                     }
                     this.eq_selected_band = best_idx;
                     this.eq_dragging_band = Some(best_idx);
-                    if let Some((freq, gain)) =
-                        Self::eq_curve_freq_gain_from_pos(bounds, event.position)
-                    {
+                    if let Some((tx, ty)) = Self::eq_curve_norm_from_pos(bounds, event.position) {
                         this.update_active_eq_band(best_idx, |b| {
+                            let (freq, gain, q) = eq_curve_drag_params_from_norm(
+                                b.filter_type,
+                                tx,
+                                ty,
+                                b.gain_db,
+                                b.q,
+                            );
                             b.freq_hz = freq;
                             b.gain_db = gain;
+                            b.q = q;
                         });
                     }
                     cx.notify();
@@ -6855,12 +6929,18 @@ impl VoxidApp {
                     let Some(bounds) = *this.eq_curve_bounds.borrow() else {
                         return;
                     };
-                    if let Some((freq, gain)) =
-                        Self::eq_curve_freq_gain_from_pos(bounds, event.position)
-                    {
+                    if let Some((tx, ty)) = Self::eq_curve_norm_from_pos(bounds, event.position) {
                         this.update_active_eq_band(band_idx, |b| {
+                            let (freq, gain, q) = eq_curve_drag_params_from_norm(
+                                b.filter_type,
+                                tx,
+                                ty,
+                                b.gain_db,
+                                b.q,
+                            );
                             b.freq_hz = freq;
                             b.gain_db = gain;
+                            b.q = q;
                         });
                         cx.notify();
                     }
@@ -6918,11 +6998,97 @@ impl VoxidApp {
 
         let band_controls =
             if let Some(band) = eq.bands.get(selected_band).copied() {
-                let next_filter = {
-                    let all = EqFilterType::all();
-                    let pos = all.iter().position(|f| *f == band.filter_type).unwrap_or(0);
-                    all[(pos + 1) % all.len()]
+                let mut type_buttons = div().flex().items_center().gap_1();
+                for (id, label, ft) in [
+                    ("eq-type-hpf", "HPF", EqFilterType::HighPass),
+                    ("eq-type-low", "Low", EqFilterType::LowShelf),
+                    ("eq-type-peak", "Peak", EqFilterType::Peaking),
+                    ("eq-type-high", "High", EqFilterType::HighShelf),
+                    ("eq-type-lpf", "LPF", EqFilterType::LowPass),
+                ] {
+                    type_buttons = type_buttons.child(
+                        pill_button(id, label, band.filter_type == ft).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.set_active_eq_band_type(selected_band, ft);
+                                cx.notify();
+                            },
+                        )),
+                    );
+                }
+
+                let slope_controls = if eq_band_uses_q_vertical_axis(band.filter_type) {
+                    let active_slope = normalize_eq_slope(band.slope_db_oct);
+                    let mut slope_row = div().flex().items_center().gap_1();
+                    for (id, label, slope) in [
+                        ("eq-slope-12", "12dB", 12_u8),
+                        ("eq-slope-24", "24dB", 24_u8),
+                        ("eq-slope-48", "48dB", 48_u8),
+                    ] {
+                        slope_row = slope_row.child(
+                            pill_button(id, label, active_slope == slope).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.set_active_eq_band_slope(selected_band, slope);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    Some(slope_row)
+                } else {
+                    None
                 };
+
+                let freq_value_widget = if let Some((edit_idx, ref buf, ref focus_handle)) =
+                    self.eq_freq_input
+                    && edit_idx == selected_band
+                {
+                    div()
+                        .id("eq-freq-input")
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(ACCENT_BLUE))
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .track_focus(focus_handle)
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            this.handle_eq_freq_input_key_down(event, cx);
+                        }))
+                        .child(format!("{buf}|"))
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("eq-freq-edit-btn")
+                        .px_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_eq_freq_input(selected_band, band.freq_hz, window, cx);
+                            cx.notify();
+                        }))
+                        .child(format!("{:.0} Hz", band.freq_hz))
+                        .into_any_element()
+                };
+
+                let mut freq_presets = div().flex().items_center().gap_1();
+                for (id, label, preset_hz) in [
+                    ("eq-freq-preset-80", "80Hz", 80.0_f32),
+                    ("eq-freq-preset-120", "120Hz", 120.0_f32),
+                    ("eq-freq-preset-200", "200Hz", 200.0_f32),
+                ] {
+                    let active = (band.freq_hz - preset_hz).abs() < 0.5;
+                    freq_presets = freq_presets.child(pill_button(id, label, active).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_active_eq_band_freq(selected_band, preset_hz);
+                            cx.notify();
+                        }),
+                    ));
+                }
+
                 div()
                     .flex()
                     .items_center()
@@ -6939,16 +7105,8 @@ impl VoxidApp {
                             cx.notify();
                         })),
                     )
-                    .child(
-                        small_toggle("eq-band-type", band.filter_type.label(), false).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.update_active_eq_band(selected_band, |b| {
-                                    b.filter_type = next_filter;
-                                });
-                                cx.notify();
-                            }),
-                        ),
-                    )
+                    .child(type_buttons)
+                    .children(slope_controls)
                     .child(
                         div()
                             .flex()
@@ -6963,12 +7121,7 @@ impl VoxidApp {
                                     cx.notify();
                                 }),
                             ))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(format!("{:.0} Hz", band.freq_hz)),
-                            )
+                            .child(freq_value_widget)
                             .child(small_toggle("eq-freq-up", "Freq+", false).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
@@ -6977,7 +7130,8 @@ impl VoxidApp {
                                     });
                                     cx.notify();
                                 }),
-                            )),
+                            ))
+                            .child(freq_presets),
                     )
                     .child(
                         div()
@@ -9104,6 +9258,73 @@ pub fn decimate_waveform_buckets(
     out
 }
 
+/// Returns `true` when the EQ curve canvas maps vertical drag/handle position to `q` instead of `gain_db` (ADR 0057).
+#[must_use]
+pub const fn eq_band_uses_q_vertical_axis(filter_type: EqFilterType) -> bool {
+    matches!(filter_type, EqFilterType::HighPass | EqFilterType::LowPass)
+}
+
+/// Maps normalized canvas coordinates `(tx, ty)` in `0.0..=1.0` to `(freq_hz, gain_db, q)` (ADR 0057).
+#[must_use]
+pub fn eq_curve_drag_params_from_norm(
+    filter_type: EqFilterType,
+    tx: f32,
+    ty: f32,
+    current_gain_db: f32,
+    current_q: f32,
+) -> (f32, f32, f32) {
+    let tx = tx.clamp(0.0, 1.0);
+    let ty = ty.clamp(0.0, 1.0);
+    let min_log = EQ_MIN_FREQ_HZ.ln();
+    let max_log = EQ_MAX_FREQ_HZ.ln();
+    let freq_hz = (min_log + tx * (max_log - min_log))
+        .exp()
+        .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
+    if eq_band_uses_q_vertical_axis(filter_type) {
+        let min_q_log = EQ_MIN_Q.ln();
+        let max_q_log = EQ_MAX_Q.ln();
+        let q = (max_q_log - ty * (max_q_log - min_q_log))
+            .exp()
+            .clamp(EQ_MIN_Q, EQ_MAX_Q);
+        (freq_hz, current_gain_db, q)
+    } else {
+        let gain_db = (EQ_MAX_GAIN_DB - ty * (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB))
+            .clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+        (freq_hz, gain_db, current_q)
+    }
+}
+
+/// Computes normalized `(tx, ty)` handle coordinates in `0.0..=1.0` for an EQ band (ADR 0057).
+#[must_use]
+pub fn eq_band_handle_norm_pos(band: EqBandConfig) -> (f32, f32) {
+    let b = band.clamped();
+    let min_log = EQ_MIN_FREQ_HZ.ln();
+    let max_log = EQ_MAX_FREQ_HZ.ln();
+    let tx = ((b.freq_hz.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0);
+    let ty = if eq_band_uses_q_vertical_axis(b.filter_type) {
+        let min_q_log = EQ_MIN_Q.ln();
+        let max_q_log = EQ_MAX_Q.ln();
+        ((max_q_log - b.q.ln()) / (max_q_log - min_q_log)).clamp(0.0, 1.0)
+    } else {
+        ((EQ_MAX_GAIN_DB - b.gain_db) / (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB)).clamp(0.0, 1.0)
+    };
+    (tx, ty)
+}
+
+/// Parses a user-entered EQ frequency string (e.g. `"200"` or `"120.5"`) into a clamped Hz value (ADR 0057).
+#[must_use]
+pub fn parse_eq_freq_input(text: &str) -> Option<f32> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val: f32 = trimmed.parse().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    Some(val.clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ))
+}
+
 fn paint_eq_curve_canvas(
     bounds: Bounds<Pixels>,
     eq: &ParametricEqConfig,
@@ -9205,10 +9426,9 @@ fn paint_eq_curve_canvas(
         if !band.enabled {
             continue;
         }
-        let b = band.clamped();
-        let t = ((b.freq_hz.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0);
-        let hx = (x0 + t * w - 4.0).clamp(x0, x0 + w - 8.0);
-        let hy = (db_to_y(b.gain_db) - 4.0).clamp(y0, y0 + h - 8.0);
+        let (ntx, nty) = eq_band_handle_norm_pos(*band);
+        let hx = (x0 + ntx * w - 4.0).clamp(x0, x0 + w - 8.0);
+        let hy = (y0 + nty * h - 4.0).clamp(y0, y0 + h - 8.0);
         let handle_color = if idx == selected_band {
             0xf59e0b
         } else {

@@ -235,6 +235,25 @@ pub const EQ_MAX_GAIN_DB: f32 = 24.0;
 pub const EQ_MIN_Q: f32 = 0.1;
 /// Maximum EQ band Q factor (ADR 0040).
 pub const EQ_MAX_Q: f32 = 18.0;
+/// Default EQ filter slope in dB/octave for HPF/LPF bands (ADR 0057).
+pub const EQ_DEFAULT_SLOPE_DB_OCT: u8 = 12;
+
+/// Returns the default EQ slope in dB/octave for serde deserialization (ADR 0057).
+#[must_use]
+pub const fn default_eq_slope() -> u8 {
+    EQ_DEFAULT_SLOPE_DB_OCT
+}
+
+/// Normalizes an arbitrary EQ slope value to `{12, 24, 48}` dB/octave (ADR 0057).
+#[must_use]
+pub const fn normalize_eq_slope(slope: u8) -> u8 {
+    match slope {
+        12 | 24 | 48 => slope,
+        0..=18 => 12,
+        19..=36 => 24,
+        _ => 48,
+    }
+}
 
 /// Filter topology for a parametric EQ band (ADR 0040).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,7 +292,7 @@ impl EqFilterType {
     }
 }
 
-/// Single band configuration in a parametric EQ (ADR 0040).
+/// Single band configuration in a parametric EQ (ADR 0040, ADR 0057).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EqBandConfig {
     pub enabled: bool,
@@ -281,6 +300,8 @@ pub struct EqBandConfig {
     pub freq_hz: f32,
     pub gain_db: f32,
     pub q: f32,
+    #[serde(default = "default_eq_slope")]
+    pub slope_db_oct: u8,
 }
 
 impl Default for EqBandConfig {
@@ -291,12 +312,13 @@ impl Default for EqBandConfig {
             freq_hz: 1000.0,
             gain_db: 0.0,
             q: 1.0,
+            slope_db_oct: EQ_DEFAULT_SLOPE_DB_OCT,
         }
     }
 }
 
 impl EqBandConfig {
-    /// Returns a copy with `freq_hz`, `gain_db`, and `q` sanitized and clamped to ADR 0040 bounds.
+    /// Returns a copy with `freq_hz`, `gain_db`, `q`, and `slope_db_oct` sanitized and clamped (ADR 0040, ADR 0057).
     #[must_use]
     pub fn clamped(self) -> Self {
         let freq_hz = if self.freq_hz.is_finite() {
@@ -320,6 +342,7 @@ impl EqBandConfig {
             freq_hz,
             gain_db,
             q,
+            slope_db_oct: normalize_eq_slope(self.slope_db_oct),
         }
     }
 }
@@ -352,6 +375,7 @@ impl ParametricEqConfig {
                     freq_hz: 100.0,
                     gain_db: 0.0,
                     q: 0.707,
+                    slope_db_oct: EQ_DEFAULT_SLOPE_DB_OCT,
                 },
                 EqBandConfig {
                     enabled: true,
@@ -359,6 +383,7 @@ impl ParametricEqConfig {
                     freq_hz: 500.0,
                     gain_db: 0.0,
                     q: 1.0,
+                    slope_db_oct: EQ_DEFAULT_SLOPE_DB_OCT,
                 },
                 EqBandConfig {
                     enabled: true,
@@ -366,6 +391,7 @@ impl ParametricEqConfig {
                     freq_hz: 2500.0,
                     gain_db: 0.0,
                     q: 1.0,
+                    slope_db_oct: EQ_DEFAULT_SLOPE_DB_OCT,
                 },
                 EqBandConfig {
                     enabled: true,
@@ -373,6 +399,7 @@ impl ParametricEqConfig {
                     freq_hz: 8000.0,
                     gain_db: 0.0,
                     q: 0.707,
+                    slope_db_oct: EQ_DEFAULT_SLOPE_DB_OCT,
                 },
             ],
         }

@@ -74,6 +74,7 @@ fn adr0040_i3_a3_gui_device_master_eq_switch_and_pipeline_reorder(cx: &mut gpui:
             freq_hz: 1000.0,
             gain_db: 8.0,
             q: 1.0,
+            ..EqBandConfig::default()
         }],
     };
     let mut cols: [EqCurveSample; MAX_EQ_CURVE_COLUMNS] =
