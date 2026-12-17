@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::backend::{AudioBackend, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec};
 use crate::config::{
-    BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind, RecordingTarget,
-    SendTap as ConfigSendTap, VoxidConfig,
+    BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind, OutputTargetKind,
+    RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
 };
 use crate::file_source::{
     AudioFileDecoder, DEFAULT_FILE_RETURN_CAPACITY, FileClipReturnConsumer, FileClipReturnQueue,
@@ -188,6 +189,9 @@ pub struct AudioEngineRuntime {
     recording_writer: Option<RecordingWriter>,
     recording_output_path: Option<String>,
     profiler_aggregator: ProfilerAggregator,
+    virtual_backend: Option<Box<dyn AudioBackend>>,
+    virtual_backend_devices: BTreeMap<(DeviceDirection, String), DeviceId>,
+    backend_warnings: Vec<String>,
 }
 
 impl AudioEngineRuntime {
@@ -243,6 +247,9 @@ impl AudioEngineRuntime {
             recording_writer: None,
             recording_output_path: None,
             profiler_aggregator,
+            virtual_backend: None,
+            virtual_backend_devices: BTreeMap::new(),
+            backend_warnings: Vec::new(),
         })
     }
 
@@ -545,8 +552,130 @@ impl AudioEngineRuntime {
         self.se_queue_index_map = se_queue_index_map;
         self.se_button_clip_map = se_button_clip_map;
         self.graph_node_index_map = next_node_map;
+        self.sync_virtual_device_names_to_backend(&norm);
         self.config = norm;
         Ok(())
+    }
+
+    /// Attaches an OS virtual device backend on a non-audio control thread and syncs
+    /// configured `Virtual` devices to it. Failures are recorded as non-fatal warnings.
+    pub fn attach_virtual_backend(&mut self, backend: Box<dyn AudioBackend>) {
+        self.virtual_backend = Some(backend);
+        self.virtual_backend_devices.clear();
+        let cfg = self.config.clone();
+        self.sync_virtual_device_names_to_backend(&cfg);
+    }
+
+    /// Drains non-fatal OS virtual device synchronization warnings.
+    pub fn take_backend_warnings(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.backend_warnings)
+    }
+
+    /// Returns the devices currently registered in the attached virtual backend, if any.
+    #[must_use]
+    pub fn virtual_backend_devices(&self) -> Vec<VirtualDeviceSpec> {
+        self.virtual_backend
+            .as_ref()
+            .map(|b| b.list_devices())
+            .unwrap_or_default()
+    }
+
+    fn allocate_virtual_device_id(&self, _direction: DeviceDirection) -> DeviceId {
+        let mut candidate: u32 = 0;
+        loop {
+            let in_use = self
+                .virtual_backend_devices
+                .values()
+                .any(|id| id.0 == candidate);
+            if !in_use {
+                return DeviceId(candidate);
+            }
+            candidate = candidate.saturating_add(1);
+        }
+    }
+
+    fn sync_virtual_device_names_to_backend(&mut self, norm: &VoxidConfig) {
+        if self.virtual_backend.is_none() {
+            return;
+        }
+        let mut desired: Vec<(DeviceDirection, String, String, bool)> = Vec::new();
+        for input in &norm.inputs {
+            if input.source_kind == InputSourceKind::Virtual {
+                desired.push((
+                    DeviceDirection::Input,
+                    input.id.clone(),
+                    input.name.clone(),
+                    input.enabled,
+                ));
+            }
+        }
+        for output in &norm.outputs {
+            if output.target_kind == OutputTargetKind::Virtual {
+                desired.push((
+                    DeviceDirection::Output,
+                    output.id.clone(),
+                    output.name.clone(),
+                    output.enabled,
+                ));
+            }
+        }
+
+        let stale: Vec<(DeviceDirection, String, DeviceId)> = self
+            .virtual_backend_devices
+            .iter()
+            .filter(|((dir, cfg_id), _)| {
+                !desired
+                    .iter()
+                    .any(|(d_dir, d_id, _, _)| d_dir == dir && d_id == cfg_id)
+            })
+            .map(|((dir, cfg_id), dev_id)| (*dir, cfg_id.clone(), *dev_id))
+            .collect();
+
+        for (dir, cfg_id, dev_id) in stale {
+            if let Some(backend) = self.virtual_backend.as_mut()
+                && let Err(err) = backend.remove_device(dev_id)
+            {
+                self.backend_warnings.push(format!(
+                    "virtual device `{cfg_id}` OS removal failed: {err}"
+                ));
+            }
+            self.virtual_backend_devices.remove(&(dir, cfg_id));
+        }
+
+        let buffer_frames = (norm.audio.buffer_frames as usize).max(64);
+        for (dir, cfg_id, name, enabled) in desired {
+            let key = (dir, cfg_id.clone());
+            if let Some(&dev_id) = self.virtual_backend_devices.get(&key) {
+                if let Some(backend) = self.virtual_backend.as_mut()
+                    && let Err(err) = backend.rename_device(dev_id, &name)
+                {
+                    self.backend_warnings.push(format!(
+                        "virtual device `{cfg_id}` OS name sync failed: {err}"
+                    ));
+                }
+            } else {
+                let dev_id = self.allocate_virtual_device_id(dir);
+                let spec = VirtualDeviceSpec {
+                    id: dev_id,
+                    name,
+                    direction: dir,
+                    format: AudioFormat::stereo_48khz(buffer_frames),
+                    enabled,
+                };
+                if let Some(backend) = self.virtual_backend.as_mut() {
+                    match backend.add_device(spec) {
+                        Ok(()) => {
+                            self.virtual_backend_devices.insert(key, dev_id);
+                        }
+                        Err(err) => {
+                            self.backend_warnings.push(format!(
+                                "virtual device `{cfg_id}` OS registration failed: {err}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Marks the runtime as stopped.

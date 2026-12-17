@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use crate::backend::{DeviceLifecycleState, SharedRing};
 use crate::config::{InputSourceKind, VoxidConfig};
 
-/// Shared-memory protocol version written into `SharedRingHeader::version` (ADR 0002).
-pub const SHM_PROTOCOL_VERSION: u32 = 1;
+/// Shared-memory protocol version written into `ShmArenaHeader::protocol_version` (ADR 0002 / ADR 0050).
+pub const SHM_PROTOCOL_VERSION: u32 = 2;
 
 /// Expected `CFBundleIdentifier` for the macOS HAL driver bundle.
 pub const DRIVER_BUNDLE_ID: &str = "com.github.tett23.voxid.driver";
@@ -541,7 +541,9 @@ pub fn attach_shared_ring_or_fault(
     out_samples: &mut [f32],
 ) -> DeviceLifecycleState {
     match SharedRing::attach_bytes(buf, capacity_frames) {
-        Ok(ring) if ring.header().version == SHM_PROTOCOL_VERSION => DeviceLifecycleState::Enabled,
+        Ok(ring) if ring.header().version == crate::backend::SHARED_RING_VERSION => {
+            DeviceLifecycleState::Enabled
+        }
         _ => {
             out_samples.fill(0.0_f32);
             DeviceLifecycleState::Faulted

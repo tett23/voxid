@@ -96,6 +96,13 @@ impl MemoryAudioBackend {
             .find(|slot| slot.spec.as_ref().is_some_and(|s| s.id == id))
     }
 
+    /// Returns the direction of a registered device, if present.
+    #[must_use]
+    pub fn device_direction(&self, id: DeviceId) -> Option<DeviceDirection> {
+        self.find_slot(id)
+            .and_then(|slot| slot.spec.as_ref().map(|s| s.direction))
+    }
+
     /// Writes interleaved stereo `f32` frames into a device's ring buffer.
     pub fn write_ring_frames(
         &self,
@@ -210,6 +217,23 @@ impl AudioBackend for MemoryAudioBackend {
         slot.spec = None;
         slot.store_state(DeviceLifecycleState::Disabled);
         slot.ring.reset(false);
+        Ok(())
+    }
+
+    fn rename_device(&mut self, id: DeviceId, new_name: &str) -> Result<(), AudioBackendError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(AudioBackendError::IpcError(
+                "device name must not be empty".to_string(),
+            ));
+        }
+        let truncated = super::truncate_utf8_bytes(trimmed, super::SHM_DEVICE_NAME_MAX_BYTES);
+        let slot = self
+            .find_slot_mut(id)
+            .ok_or(AudioBackendError::DeviceNotFound(id))?;
+        if let Some(spec) = slot.spec.as_mut() {
+            spec.name = truncated.to_string();
+        }
         Ok(())
     }
 

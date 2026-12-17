@@ -7,9 +7,11 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux {
+    use std::collections::HashMap;
     use voxid::backend::{
         AudioBackend, AudioBackendError, BackendCapabilities, DeviceDirection, DeviceId,
-        DeviceLifecycleState, MemoryAudioBackend, RealtimeAudioSlice, VirtualDeviceSpec,
+        DeviceLifecycleState, MemoryAudioBackend, RealtimeAudioSlice, SHM_DEVICE_NAME_MAX_BYTES,
+        VirtualDeviceSpec, truncate_utf8_bytes,
     };
 
     /// PipeWire `media.class` value for a virtual device direction.
@@ -21,9 +23,22 @@ pub mod linux {
         }
     }
 
-    /// PipeWire virtual audio device backend (stubbed node lifecycle over [`MemoryAudioBackend`]).
+    /// Tracked PipeWire virtual node metadata for a registered device.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PipeWireNodeProperties {
+        pub stable_node_id: u64,
+        pub media_class: &'static str,
+        pub node_description: String,
+        pub node_nick: String,
+        pub reregister_count: u64,
+    }
+
+    /// PipeWire virtual audio device backend over [`MemoryAudioBackend`].
     pub struct PipeWireBackend {
         inner: MemoryAudioBackend,
+        nodes: HashMap<DeviceId, PipeWireNodeProperties>,
+        next_stable_node_id: u64,
+        dynamic_property_update_supported: bool,
     }
 
     impl Default for PipeWireBackend {
@@ -38,7 +53,22 @@ pub mod linux {
         pub fn new() -> Self {
             Self {
                 inner: MemoryAudioBackend::new(),
+                nodes: HashMap::new(),
+                next_stable_node_id: 1,
+                dynamic_property_update_supported: true,
             }
+        }
+
+        /// Configures whether dynamic PipeWire node property updates are supported
+        /// or whether re-registration with a preserved stable node ID is required.
+        pub fn set_dynamic_property_update_supported(&mut self, supported: bool) {
+            self.dynamic_property_update_supported = supported;
+        }
+
+        /// Returns tracked PipeWire node properties for `id`, if registered.
+        #[must_use]
+        pub fn node_properties(&self, id: DeviceId) -> Option<&PipeWireNodeProperties> {
+            self.nodes.get(&id)
         }
 
         /// Processes one PipeWire audio callback block without heap allocation or locking.
@@ -53,11 +83,45 @@ pub mod linux {
         }
 
         fn add_device(&mut self, spec: VirtualDeviceSpec) -> Result<(), AudioBackendError> {
-            self.inner.add_device(spec)
+            let id = spec.id;
+            let direction = spec.direction;
+            let safe_name =
+                truncate_utf8_bytes(spec.name.trim(), SHM_DEVICE_NAME_MAX_BYTES).to_string();
+            self.inner.add_device(spec)?;
+            let stable_node_id = self.next_stable_node_id;
+            self.next_stable_node_id = self.next_stable_node_id.saturating_add(1);
+            self.nodes.insert(
+                id,
+                PipeWireNodeProperties {
+                    stable_node_id,
+                    media_class: media_class(direction),
+                    node_description: safe_name.clone(),
+                    node_nick: safe_name,
+                    reregister_count: 0,
+                },
+            );
+            Ok(())
         }
 
         fn remove_device(&mut self, id: DeviceId) -> Result<(), AudioBackendError> {
-            self.inner.remove_device(id)
+            self.inner.remove_device(id)?;
+            self.nodes.remove(&id);
+            Ok(())
+        }
+
+        fn rename_device(&mut self, id: DeviceId, new_name: &str) -> Result<(), AudioBackendError> {
+            self.inner.rename_device(id, new_name)?;
+            let safe_name =
+                truncate_utf8_bytes(new_name.trim(), SHM_DEVICE_NAME_MAX_BYTES).to_string();
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.node_description = safe_name.clone();
+                node.node_nick = safe_name;
+                if !self.dynamic_property_update_supported {
+                    // Preserve `stable_node_id` across safe non-audio-thread re-registration.
+                    node.reregister_count = node.reregister_count.saturating_add(1);
+                }
+            }
+            Ok(())
         }
 
         fn set_device_enabled(

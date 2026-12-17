@@ -18,7 +18,8 @@ pub use ring::{
 pub use shm::ShmArena;
 pub use shm::{
     SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_OUTPUT_SLOTS, SHM_ARENA_TOTAL_SLOTS,
-    SHM_SLOT_FRAMES, ShmArenaHeader, ShmArenaLayout, ShmSlotRegion, shm_name_for_uid,
+    SHM_DEVICE_NAME_MAX_BYTES, SHM_SLOT_FRAMES, ShmArenaHeader, ShmArenaLayout, ShmDeviceNameSlot,
+    ShmSlotRegion, shm_name_for_uid, shm_slot_index, truncate_utf8_bytes,
 };
 
 /// Required sample rate in Hz (48 kHz).
@@ -39,7 +40,7 @@ pub const DEFAULT_MAX_OUTPUTS: usize = 32;
 pub struct DeviceId(pub u32);
 
 /// Direction of a virtual audio device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DeviceDirection {
     /// Input device feeding audio into the application.
     Input,
@@ -145,6 +146,7 @@ pub trait AudioBackend: Send {
     fn capabilities(&self) -> BackendCapabilities;
     fn add_device(&mut self, spec: VirtualDeviceSpec) -> Result<(), AudioBackendError>;
     fn remove_device(&mut self, id: DeviceId) -> Result<(), AudioBackendError>;
+    fn rename_device(&mut self, id: DeviceId, new_name: &str) -> Result<(), AudioBackendError>;
     fn set_device_enabled(&mut self, id: DeviceId, enabled: bool) -> Result<(), AudioBackendError>;
     fn device_state(&self, id: DeviceId) -> Result<DeviceLifecycleState, AudioBackendError>;
     fn list_devices(&self) -> Vec<VirtualDeviceSpec>;

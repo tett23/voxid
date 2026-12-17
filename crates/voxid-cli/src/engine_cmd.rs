@@ -635,6 +635,9 @@ fn engine_err_response(err: EngineError) -> IpcResponse {
 fn reload_from_disk(path: &Path, runtime: &mut AudioEngineRuntime) -> CliResult<()> {
     let text = fs::read_to_string(path)?;
     runtime.reload_config_str(&text)?;
+    for warning in runtime.take_backend_warnings() {
+        eprintln!("voxid: warning: {warning}");
+    }
     for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
         eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
     }
