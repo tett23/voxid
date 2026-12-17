@@ -218,7 +218,12 @@ async fn adr0046_i1_a1_right_pane_layout_and_add_vc(cx: &mut gpui::TestAppContex
         })
         .unwrap();
 
-    // Calibrate 3s from right pane.
+    // Calibrate 3s from right pane (use sync fallback for deterministic test completion).
+    window
+        .update(&mut vcx, |this, _, _| {
+            this.set_sync_voice_calibration_for_test(true);
+        })
+        .unwrap();
     click_selector(&mut vcx, "vc-calibrate-sample");
     window
         .read_with(&vcx, |this, _| {

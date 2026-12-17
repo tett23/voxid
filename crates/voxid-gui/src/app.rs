@@ -23,11 +23,11 @@ use voxid::config::{
     BUILT_IN_VOICE_PRESETS, DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
     DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
     DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
-    DUCKING_THRESHOLD_DB_MAX,
-    DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
-    EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType, GraphNodeKind,
-    GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
-    RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig, normalize_eq_slope,
+    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
+    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
+    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
+    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig,
+    normalize_eq_slope,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -745,6 +745,13 @@ pub enum PickerKind {
     MonitorDevice,
 }
 
+/// バックグラウンドスレッドで実行した声質キャリブレーションの結果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceCalibrationOutcome {
+    pub node_id: String,
+    pub result: Result<voxid::config::SpeakerBaseline, String>,
+}
+
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
 pub struct VoxidApp {
     pub state: VoxidShellState,
@@ -783,6 +790,12 @@ pub struct VoxidApp {
     pub driver_install_op_id: Option<OperationId>,
     #[cfg(not(target_family = "wasm"))]
     pub driver_install_rx: Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>>,
+    pub voice_calibration_op_id: Option<OperationId>,
+    pub voice_calibration_node_id: Option<String>,
+    #[cfg(not(target_family = "wasm"))]
+    pub voice_calibration_rx: Option<std::sync::mpsc::Receiver<VoiceCalibrationOutcome>>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    sync_voice_calibration: bool,
     pub file_loop_playing: HashMap<String, bool>,
     pub sidebar_tab: SidebarTab,
     pub asset_catalog: AudioAssetCatalog,
@@ -1082,6 +1095,11 @@ impl VoxidApp {
             driver_install_op_id: None,
             #[cfg(not(target_family = "wasm"))]
             driver_install_rx: None,
+            voice_calibration_op_id: None,
+            voice_calibration_node_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            voice_calibration_rx: None,
+            sync_voice_calibration: false,
             file_loop_playing: HashMap::new(),
             sidebar_tab: SidebarTab::default(),
             asset_catalog,
@@ -1170,6 +1188,7 @@ impl VoxidApp {
         let mut dirty = self.poll_asset_scan();
         dirty |= self.poll_external_asset_import();
         dirty |= self.poll_driver_install();
+        dirty |= self.poll_voice_calibration();
         #[cfg(target_family = "wasm")]
         {
             self.loading_tick_ms = self.loading_tick_ms.saturating_add(UI_TICK_INTERVAL_MS);
@@ -1324,6 +1343,126 @@ impl VoxidApp {
         } else {
             self.state.loading_tracker.finish(op_id);
         }
+    }
+
+    /// 声質キャリブレーションが進行中であるとき `true` を返す。
+    #[must_use]
+    pub fn is_voice_calibration_in_progress(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.voice_calibration_op_id.is_some() || self.voice_calibration_rx.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.voice_calibration_op_id.is_some()
+        }
+    }
+
+    /// `node_id` を対象に声質キャリブレーションを開始する（非同期、またはフォールバック時は同期）。
+    pub fn start_voice_calibration(&mut self, node_id: String) {
+        if self.is_voice_calibration_in_progress() || self.bridge.is_none() {
+            return;
+        }
+        let sr = self
+            .bridge
+            .as_ref()
+            .map_or(48_000, |b| b.config().audio.sample_rate.max(8_000));
+        let now_ms = self.now_ms();
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Calibrating voice baseline", now_ms, false);
+        self.voice_calibration_op_id = Some(op_id);
+        self.voice_calibration_node_id = Some(node_id.clone());
+
+        #[cfg(not(target_family = "wasm"))]
+        if !self.sync_voice_calibration {
+            let (tx, rx) = std::sync::mpsc::channel::<VoiceCalibrationOutcome>();
+            self.voice_calibration_rx = Some(rx);
+            std::thread::spawn(move || {
+                let sample = Self::synthesize_calibration_sample(sr);
+                let result = voxid::engine::calibrate_speaker_baseline(&sample, sr)
+                    .ok_or_else(|| "failed to extract voiced F0 baseline".to_string());
+                let _ = tx.send(VoiceCalibrationOutcome { node_id, result });
+            });
+            return;
+        }
+
+        let sample = Self::synthesize_calibration_sample(sr);
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.calibrate_voice_conversion_node(&node_id, &sample, sr) {
+                Ok(_) => self.last_error = None,
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+        self.voice_calibration_node_id = None;
+        if let Some(op_id) = self.voice_calibration_op_id.take() {
+            self.state.loading_tracker.finish(op_id);
+        }
+    }
+
+    /// 完了した非同期声質キャリブレーションの結果を回収し、UI 更新が必要なら `true` を返す。
+    pub(crate) fn poll_voice_calibration(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(rx) = &self.voice_calibration_rx else {
+                return false;
+            };
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.voice_calibration_rx = None;
+                    self.voice_calibration_node_id = None;
+                    if let Some(op_id) = self.voice_calibration_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    match outcome.result {
+                        Ok(baseline) => {
+                            if let Some(bridge) = &mut self.bridge {
+                                match bridge
+                                    .apply_voice_conversion_calibration(&outcome.node_id, baseline)
+                                {
+                                    Ok(_) => self.last_error = None,
+                                    Err(err) => self.last_error = Some(err.to_string()),
+                                }
+                            } else {
+                                self.last_error = Some("Engine bridge is unavailable.".to_string());
+                            }
+                        }
+                        Err(msg) => {
+                            self.last_error = Some(msg);
+                        }
+                    }
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.voice_calibration_rx = None;
+                    self.voice_calibration_node_id = None;
+                    if let Some(op_id) = self.voice_calibration_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    self.last_error = Some(
+                        "Voice calibration failed: background worker disconnected.".to_string(),
+                    );
+                    true
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
+    /// 3 秒分のキャリブレーション用正弦波サンプルを生成する。
+    pub(crate) fn synthesize_calibration_sample(sample_rate_hz: u32) -> Vec<f32> {
+        let n = (sample_rate_hz as usize) * 3;
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / sample_rate_hz as f32;
+                0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
+            })
+            .collect()
     }
 
     pub fn handle_request_microphone_access(&mut self) {
@@ -1520,6 +1659,31 @@ impl VoxidApp {
     #[doc(hidden)]
     pub fn detach_bridge_for_test(&mut self) {
         self.bridge = None;
+    }
+
+    /// テスト向けに同期フォールバック実行を切り替える。
+    pub fn set_sync_voice_calibration_for_test(&mut self, enabled: bool) {
+        self.sync_voice_calibration = enabled;
+    }
+
+    /// テスト向けに非同期キャリブレーションの開始状態と受信チャネルを注入する。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn inject_voice_calibration_rx_for_test(
+        &mut self,
+        node_id: String,
+        rx: std::sync::mpsc::Receiver<VoiceCalibrationOutcome>,
+    ) {
+        let now_ms = self.now_ms();
+        if let Some(old_op_id) = self.voice_calibration_op_id.take() {
+            self.state.loading_tracker.finish(old_op_id);
+        }
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Calibrating voice baseline", now_ms, false);
+        self.voice_calibration_op_id = Some(op_id);
+        self.voice_calibration_node_id = Some(node_id);
+        self.voice_calibration_rx = Some(rx);
     }
 
     pub fn graph_node_param_for_test(&self, node_id: &str, key: &str) -> Option<f64> {

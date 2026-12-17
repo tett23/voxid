@@ -2509,6 +2509,16 @@ impl GuiEngineBridge {
             .ok_or_else(|| {
                 EngineError::InvalidConfig("failed to extract voiced F0 baseline".to_string())
             })?;
+        self.apply_voice_conversion_calibration(node_id, baseline)
+    }
+
+    /// 抽出済みの `SpeakerBaseline` を対象ノード（`SetGraphNodeParam` 経由）と
+    /// アクティブプロファイルへ適用して保存する。
+    pub fn apply_voice_conversion_calibration(
+        &mut self,
+        node_id: &str,
+        baseline: SpeakerBaseline,
+    ) -> Result<SpeakerBaseline, EngineError> {
         self.set_graph_node_param(
             node_id,
             "baseline_f0_hz",
@@ -2726,10 +2736,7 @@ impl GuiEngineBridge {
         self.mark_dirty();
 
         if let Some(node) = node
-            && let Some(node_index) = self
-                .runtime
-                .as_ref()
-                .and_then(|rt| rt.graph_node_index(node_id))
+            && let Some(node_index) = self.resolve_graph_node_index(node_id)
         {
             match node.kind {
                 GraphNodeKind::GainPan => {
