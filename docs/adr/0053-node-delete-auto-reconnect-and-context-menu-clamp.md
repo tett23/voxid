@@ -1,6 +1,6 @@
 # ADR 0053: 中間ノード削除時の自動エッジ再接続とコンテキストメニュー座標クランプ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
