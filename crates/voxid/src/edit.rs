@@ -63,6 +63,7 @@ pub enum EditError {
         from: GraphPortRef,
         to: GraphPortRef,
     },
+    EmptyName,
     Invalid(ValidationError),
 }
 
@@ -132,6 +133,7 @@ impl fmt::Display for EditError {
                 "no graph edge from `{}.{}` to `{}.{}`",
                 from.node_id, from.port, to.node_id, to.port
             ),
+            EditError::EmptyName => write!(f, "name must not be empty"),
             EditError::Invalid(error) => write!(f, "invalid configuration: {error}"),
         }
     }
@@ -227,6 +229,47 @@ pub fn remove_device(
         next.groups
             .iter_mut()
             .for_each(|g| g.member_ids.retain(|m| m != id));
+    }
+    validated(next)
+}
+
+/// Renames an input or output device, trimming leading and trailing whitespace.
+/// Returns `EditError::EmptyName` if the trimmed name is empty.
+/// When `config.graph` is `Some`, updates the `label` of matching endpoint nodes.
+pub fn rename_device(
+    config: &VoxidConfig,
+    kind: Option<DeviceKind>,
+    id: &str,
+    new_name: &str,
+) -> Result<VoxidConfig, EditError> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err(EditError::EmptyName);
+    }
+    let kind = resolve_kind(config, kind, id)?;
+    let mut next = config.clone();
+    let endpoint_kind = match kind {
+        DeviceKind::Input => {
+            next.inputs
+                .iter_mut()
+                .filter(|d| d.id == id)
+                .for_each(|d| d.name = trimmed.to_string());
+            GraphNodeKind::Input
+        }
+        DeviceKind::Output => {
+            next.outputs
+                .iter_mut()
+                .filter(|d| d.id == id)
+                .for_each(|d| d.name = trimmed.to_string());
+            GraphNodeKind::Output
+        }
+    };
+    if let Some(ref mut g) = next.graph {
+        for node in &mut g.nodes {
+            if node.kind == endpoint_kind && node.device_id.as_deref() == Some(id) {
+                node.label = Some(trimmed.to_string());
+            }
+        }
     }
     validated(next)
 }
@@ -385,6 +428,48 @@ pub fn remove_group_member(
             group_id: group_id.to_string(),
             member_id: member_id.to_string(),
         });
+    }
+    validated(next)
+}
+
+/// Renames a channel group, trimming leading and trailing whitespace.
+/// Returns `EditError::EmptyName` if the trimmed name is empty.
+pub fn rename_group(
+    config: &VoxidConfig,
+    id: &str,
+    new_name: &str,
+) -> Result<VoxidConfig, EditError> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err(EditError::EmptyName);
+    }
+    update_group(config, id, |g| g.name = trimmed.to_string())
+}
+
+/// Assigns a device to the specified group, or removes it from all groups when `group_id` is `None`.
+/// Moving from another group removes the previous membership atomically.
+pub fn assign_device_group(
+    config: &VoxidConfig,
+    kind: Option<DeviceKind>,
+    device_id: &str,
+    group_id: Option<&str>,
+) -> Result<VoxidConfig, EditError> {
+    let _kind = resolve_kind(config, kind, device_id)?;
+    if let Some(gid) = group_id
+        && !config.groups.iter().any(|g| g.id == gid)
+    {
+        return Err(EditError::GroupNotFound {
+            id: gid.to_string(),
+        });
+    }
+    let mut next = config.clone();
+    for group in &mut next.groups {
+        group.member_ids.retain(|m| m != device_id);
+    }
+    if let Some(gid) = group_id
+        && let Some(group) = next.groups.iter_mut().find(|g| g.id == gid)
+    {
+        group.member_ids.push(device_id.to_string());
     }
     validated(next)
 }

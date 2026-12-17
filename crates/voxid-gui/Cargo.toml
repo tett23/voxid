@@ -27,3 +27,6 @@ voxid = { workspace = true, features = ["fs", "ipc"] }
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_platform = { version = "0.3.0", default-features = false }
 wasm-bindgen = "0.2"
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }

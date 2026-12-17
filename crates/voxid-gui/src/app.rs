@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb,
-    size,
+    App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, px, quad, rgb, size,
 };
 use voxid::config::GraphPortRef;
 #[cfg(target_family = "wasm")]
@@ -42,6 +42,66 @@ const WAVE_RMS_L: u32 = 0x0284c7;
 const WAVE_PEAK_R: u32 = 0x34d399;
 const WAVE_RMS_R: u32 = 0x059669;
 
+/// サイドバーのドラッグ＆ドロップで受け渡すチャンネル識別子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DraggedChannel {
+    pub channel_id: ChannelId,
+}
+
+/// サイドバーのドロップ先種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarDropTarget {
+    Group(GroupId),
+    Unassigned,
+}
+
+/// インスペクタでのインライン名前編集状態。
+#[derive(Debug, Clone)]
+pub struct InlineRenameState {
+    pub target: SelectionTarget,
+    pub buffer: String,
+    pub focus_handle: gpui::FocusHandle,
+}
+
+impl InlineRenameState {
+    /// Returns the trimmed buffer when non-empty, or `None` if empty/whitespace.
+    pub fn trimmed_name(&self) -> Option<&str> {
+        let trimmed = self.buffer.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+
+    pub fn push_str(&mut self, text: &str) {
+        self.buffer.push_str(text);
+    }
+
+    pub fn pop_char(&mut self) {
+        self.buffer.pop();
+    }
+}
+
+struct DragChannelGhost {
+    label: String,
+}
+
+impl Render for DragChannelGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(rgb(0x263248))
+            .border_1()
+            .border_color(rgb(ACCENT_BLUE))
+            .text_xs()
+            .text_color(rgb(TEXT_PRIMARY))
+            .child(self.label.clone())
+    }
+}
+
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
 pub struct VoxidApp {
     pub state: VoxidShellState,
@@ -55,12 +115,13 @@ pub struct VoxidApp {
     producer: WaveformProducer,
     consumer: WaveformConsumer,
     pub(crate) bridge: Option<GuiEngineBridge>,
-    pub(crate) last_error: Option<String>,
+    pub last_error: Option<String>,
     pub(crate) graph_pan: (f32, f32),
     pub(crate) graph_zoom: f32,
     pub(crate) dragging_node: Option<(String, f32, f32)>,
     pub(crate) pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
+    pub inline_rename: Option<InlineRenameState>,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -171,6 +232,7 @@ impl VoxidApp {
             dragging_node: None,
             pending_wire_from: None,
             next_node_seq: 1,
+            inline_rename: None,
         }
     }
 
@@ -376,6 +438,131 @@ impl VoxidApp {
             .channels
             .first()
             .map(|c| SelectionTarget::Channel(c.id));
+    }
+
+    pub fn select_target(&mut self, target: SelectionTarget) {
+        if self
+            .inline_rename
+            .as_ref()
+            .is_some_and(|rename| rename.target != target)
+        {
+            self.inline_rename = None;
+        }
+        self.state.selected_target = Some(target);
+    }
+
+    pub fn assign_channel_group(&mut self, cid: ChannelId, gid: Option<GroupId>) {
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.assign_device_group(cid, gid) {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            self.last_error = None;
+            return;
+        }
+        self.state.assign_channel_group(cid, gid);
+        self.last_error = None;
+    }
+
+    pub fn begin_inline_rename(
+        &mut self,
+        target: SelectionTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_name = match target {
+            SelectionTarget::Channel(cid) => self.state.channel(cid).map(|c| c.name.clone()),
+            SelectionTarget::Group(gid) => self.state.group(gid).map(|g| g.name.clone()),
+        };
+        let Some(name) = current_name else {
+            return;
+        };
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        self.inline_rename = Some(InlineRenameState {
+            target,
+            buffer: name,
+            focus_handle,
+        });
+    }
+
+    pub fn commit_inline_rename(&mut self) {
+        let Some(rename) = self.inline_rename.as_ref() else {
+            return;
+        };
+        let target = rename.target;
+        let Some(trimmed) = rename.trimmed_name().map(str::to_string) else {
+            self.last_error = Some("Name must not be empty.".to_string());
+            return;
+        };
+
+        if let Some(bridge) = &mut self.bridge {
+            let res = match target {
+                SelectionTarget::Channel(cid) => bridge.rename_device(cid, &trimmed),
+                SelectionTarget::Group(gid) => bridge.rename_group(gid, &trimmed),
+            };
+            if let Err(err) = res {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+        } else {
+            match target {
+                SelectionTarget::Channel(cid) => {
+                    if let Some(ch) = self.state.channel_mut(cid) {
+                        ch.name = trimmed;
+                    }
+                }
+                SelectionTarget::Group(gid) => {
+                    if let Some(grp) = self.state.group_mut(gid) {
+                        grp.name = trimmed;
+                    }
+                }
+            }
+        }
+        self.inline_rename = None;
+        self.last_error = None;
+    }
+
+    pub fn cancel_inline_rename(&mut self) {
+        self.inline_rename = None;
+    }
+
+    fn handle_inline_rename_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(rename) = self.inline_rename.as_mut() else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        match key {
+            "enter" => {
+                self.commit_inline_rename();
+                cx.notify();
+            }
+            "escape" => {
+                self.cancel_inline_rename();
+                cx.notify();
+            }
+            "backspace" => {
+                rename.pop_char();
+                cx.notify();
+            }
+            "space" => {
+                rename.push_str(" ");
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(char::is_control)
+                {
+                    rename.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
     }
 
     fn apply_send_update(
@@ -684,95 +871,144 @@ impl VoxidApp {
             let gid = group.id;
             let is_selected = self.state.selected_target == Some(SelectionTarget::Group(gid));
             let arrow = if group.collapsed { ">" } else { "v" };
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("group-row-{}", gid.0)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgb(if is_selected { 0x263248 } else { BG_CARD }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.selected_target = Some(SelectionTarget::Group(gid));
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                small_toggle(
-                                    format!("grp-collapse-{}", gid.0),
-                                    arrow,
-                                    !group.collapsed,
+            let mut group_box = div()
+                .id(SharedString::from(format!("group-drop-{}", gid.0)))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(BG_PANEL))
+                .drag_over::<DraggedChannel>(|style, _, _, _| {
+                    style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedChannel, _, cx| {
+                    this.assign_channel_group(dragged.channel_id, Some(gid));
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("group-row-{}", gid.0)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(if is_selected { 0x263248 } else { BG_CARD }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_target(SelectionTarget::Group(gid));
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    small_toggle(
+                                        format!("grp-collapse-{}", gid.0),
+                                        arrow,
+                                        !group.collapsed,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.state.toggle_group_collapsed(gid);
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.state.toggle_group_collapsed(gid);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(group.name.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                small_toggle(format!("grp-en-{}", gid.0), "ON", group.enabled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let cur = this.state.group(gid).is_some_and(|g| g.enabled);
-                                        this.apply_group_enabled(gid, !cur);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                small_toggle(format!("grp-solo-{}", gid.0), "S", group.solo)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let cur = this.state.group(gid).is_some_and(|g| g.solo);
-                                        this.apply_group_solo(gid, !cur);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                small_toggle(format!("grp-del-{}", gid.0), "x", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.state.remove_group(gid);
-                                        cx.notify();
-                                    }),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(group.name.clone()),
                                 ),
-                            ),
-                    ),
-            );
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    small_toggle(format!("grp-en-{}", gid.0), "ON", group.enabled)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let cur =
+                                                this.state.group(gid).is_some_and(|g| g.enabled);
+                                            this.apply_group_enabled(gid, !cur);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    small_toggle(format!("grp-solo-{}", gid.0), "S", group.solo)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let cur = this.state.group(gid).is_some_and(|g| g.solo);
+                                            this.apply_group_solo(gid, !cur);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    small_toggle(format!("grp-del-{}", gid.0), "x", false)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_group(gid);
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                );
 
             if !group.collapsed {
                 for ch in channels
                     .iter()
                     .filter(|c| c.group_id == Some(gid) && filtered_ids.contains(&c.id))
                 {
-                    list = list.child(self.render_channel_row(ch, true, cx));
+                    group_box = group_box.child(self.render_channel_row(ch, true, cx));
                 }
             }
+            list = list.child(group_box);
         }
 
-        // Ungrouped inputs
-        for ch in channels.iter().filter(|c| {
-            c.direction == IoDirection::Input
-                && c.group_id.is_none()
-                && filtered_ids.contains(&c.id)
-        }) {
-            list = list.child(self.render_channel_row(ch, false, cx));
+        // Ungrouped inputs (also serves as drop zone to unassign from a group)
+        let ungrouped_inputs: Vec<&ChannelMixerState> = channels
+            .iter()
+            .filter(|c| {
+                c.direction == IoDirection::Input
+                    && c.group_id.is_none()
+                    && filtered_ids.contains(&c.id)
+            })
+            .collect();
+        let mut unassigned_zone = div()
+            .id("unassigned-drop-zone")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h(px(26.0))
+            .p_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BG_PANEL))
+            .drag_over::<DraggedChannel>(|style, _, _, _| {
+                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedChannel, _, cx| {
+                this.assign_channel_group(dragged.channel_id, None);
+                cx.notify();
+            }));
+        if ungrouped_inputs.is_empty() && !groups.is_empty() {
+            unassigned_zone = unassigned_zone.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Drop input here to unassign"),
+            );
+        } else {
+            for ch in ungrouped_inputs {
+                unassigned_zone = unassigned_zone.child(self.render_channel_row(ch, false, cx));
+            }
         }
+        list = list.child(unassigned_zone);
 
         // Output monitor device selector & output channels
         let native_only_disabled = self.trial_banner.is_native_only_disabled();
@@ -917,6 +1153,7 @@ impl VoxidApp {
             .get(&cid)
             .copied()
             .unwrap_or(false);
+        let drag_label = ch.name.clone();
 
         div()
             .id(SharedString::from(format!("ch-row-{}", cid.0)))
@@ -929,9 +1166,16 @@ impl VoxidApp {
             .items_center()
             .justify_between()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.selected_target = Some(SelectionTarget::Channel(cid));
+                this.select_target(SelectionTarget::Channel(cid));
                 cx.notify();
             }))
+            .when(ch.direction == IoDirection::Input, |row| {
+                row.on_drag(DraggedChannel { channel_id: cid }, move |_, _, _, cx| {
+                    cx.new(|_| DragChannelGhost {
+                        label: drag_label.clone(),
+                    })
+                })
+            })
             .child(
                 div()
                     .flex()
@@ -999,6 +1243,58 @@ impl VoxidApp {
             )
     }
 
+    fn render_inline_rename_row(
+        &self,
+        rename: &InlineRenameState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(
+                div()
+                    .id("insp-rename-input")
+                    .flex_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(BG_TRACK))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .track_focus(&rename.focus_handle)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        this.handle_inline_rename_key_down(event, cx);
+                    }))
+                    .child(format!("{}|", rename.buffer)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        small_toggle("insp-rename-save", "Save", true).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.commit_inline_rename();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        small_toggle("insp-rename-cancel", "Cancel", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.cancel_inline_rename();
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+    }
+
     fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(ref graph_target) = self.state.graph_selection {
             return div()
@@ -1019,61 +1315,90 @@ impl VoxidApp {
                 if let Some(ch) = self.state.channel(cid) {
                     let is_output = ch.direction == IoDirection::Output;
                     let role_tag = if is_output { "Virtual Output" } else { "Input" };
-                    content = content
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child(format!("{role_tag}: {}", ch.name)),
-                                )
-                                .child(small_toggle("insp-remove-dev", "Remove", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.remove_channel(cid);
-                                        cx.notify();
-                                    }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child(format!("Gain: {:+.1} dB", ch.gain_db)),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_1()
-                                        .child(small_toggle("insp-gain-m", "-3", false).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.state.channel(cid) {
-                                                    let v = c.gain_db - 3.0;
-                                                    this.apply_channel_gain_db(cid, v);
-                                                    cx.notify();
-                                                }
+                    let target = SelectionTarget::Channel(cid);
+                    let editing = self.inline_rename.as_ref().filter(|r| r.target == target);
+                    let header = if let Some(rename) = editing {
+                        self.render_inline_rename_row(rename, cx).into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("insp-title-dev")
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, window, cx| {
+                                            if event.click_count() >= 2 {
+                                                this.begin_inline_rename(target, window, cx);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .child(format!("{role_tag}: {}", ch.name)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        small_toggle("insp-rename-dev", "Rename", false).on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.begin_inline_rename(target, window, cx);
+                                                cx.notify();
                                             }),
-                                        ))
-                                        .child(small_toggle("insp-gain-p", "+3", false).on_click(
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle("insp-remove-dev", "Remove", false).on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.state.channel(cid) {
-                                                    let v = c.gain_db + 3.0;
-                                                    this.apply_channel_gain_db(cid, v);
-                                                    cx.notify();
-                                                }
+                                                this.remove_channel(cid);
+                                                cx.notify();
                                             }),
-                                        )),
-                                ),
-                        );
+                                        ),
+                                    ),
+                            )
+                            .into_any_element()
+                    };
+                    content = content.child(header).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(format!("Gain: {:+.1} dB", ch.gain_db)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(small_toggle("insp-gain-m", "-3", false).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(c) = this.state.channel(cid) {
+                                                let v = c.gain_db - 3.0;
+                                                this.apply_channel_gain_db(cid, v);
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ))
+                                    .child(small_toggle("insp-gain-p", "+3", false).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(c) = this.state.channel(cid) {
+                                                let v = c.gain_db + 3.0;
+                                                this.apply_channel_gain_db(cid, v);
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )),
+                            ),
+                    );
 
                     if !is_output {
                         content = content
@@ -1439,26 +1764,57 @@ impl VoxidApp {
             }
             Some(SelectionTarget::Group(gid)) => {
                 if let Some(grp) = self.state.group(gid) {
+                    let target = SelectionTarget::Group(gid);
+                    let editing = self.inline_rename.as_ref().filter(|r| r.target == target);
+                    let header = if let Some(rename) = editing {
+                        self.render_inline_rename_row(rename, cx).into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("insp-title-grp")
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, window, cx| {
+                                            if event.click_count() >= 2 {
+                                                this.begin_inline_rename(target, window, cx);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .child(format!("Group Inspector: {}", grp.name)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        small_toggle("insp-rename-grp", "Rename", false).on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.begin_inline_rename(target, window, cx);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle("insp-remove-grp", "Remove", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.remove_group(gid);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .into_any_element()
+                    };
                     content = content
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child(format!("Group Inspector: {}", grp.name)),
-                                )
-                                .child(small_toggle("insp-remove-grp", "Remove", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.remove_group(gid);
-                                        cx.notify();
-                                    }),
-                                )),
-                        )
+                        .child(header)
                         .child(
                             div()
                                 .text_xs()
