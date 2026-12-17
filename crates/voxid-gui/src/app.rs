@@ -190,10 +190,15 @@ pub struct VoxidApp {
     pub(crate) graph_zoom: f32,
     pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
     pub(crate) dragging_node: Option<(String, f32, f32)>,
+    pub(crate) dragging_node_raw: Option<voxid::config::NodePosition>,
+    pub(crate) panning_canvas: Option<(f32, f32)>,
+    pub(crate) active_snap_guides: (Option<f32>, Option<f32>),
     pub(crate) pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
     pub active_picker: Option<PickerKind>,
+    pub picker_search_query: String,
+    pub picker_focus: gpui::FocusHandle,
     pub catalog_snapshot: CatalogSnapshot,
     pub preflight_report: PreflightReport,
     pub preflight_status_message: Option<String>,
@@ -377,10 +382,15 @@ impl VoxidApp {
             graph_zoom: 1.0,
             graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             dragging_node: None,
+            dragging_node_raw: None,
+            panning_canvas: None,
+            active_snap_guides: (None, None),
             pending_wire_from: None,
             next_node_seq: 1,
             inline_rename: None,
             active_picker: None,
+            picker_search_query: String::new(),
+            picker_focus: cx.focus_handle(),
             catalog_snapshot,
             preflight_report,
             preflight_status_message: None,
@@ -717,12 +727,46 @@ impl VoxidApp {
         {
             self.catalog_snapshot = snap;
         }
+        self.picker_search_query.clear();
         self.active_picker = Some(kind);
+    }
+
+    pub(crate) fn handle_picker_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.active_picker.is_none() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.active_picker = None;
+                self.picker_search_query.clear();
+                cx.notify();
+            }
+            "backspace" => {
+                self.picker_search_query.pop();
+                cx.notify();
+            }
+            "space" => {
+                self.picker_search_query.push(' ');
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(char::is_control)
+                {
+                    self.picker_search_query.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
     }
 
     fn toggle_picker(&mut self, kind: PickerKind) {
         if self.active_picker == Some(kind) {
             self.active_picker = None;
+            self.picker_search_query.clear();
             return;
         }
         self.open_picker(kind);
@@ -743,8 +787,12 @@ impl VoxidApp {
                     "+ Input",
                     self.active_picker == Some(PickerKind::InputSource),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.open_picker(PickerKind::InputSource);
+                    window.focus(&this.picker_focus, cx);
                     cx.notify();
                 })),
             )
@@ -754,8 +802,12 @@ impl VoxidApp {
                     "+ Output",
                     self.active_picker == Some(PickerKind::OutputTarget),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.open_picker(PickerKind::OutputTarget);
+                    window.focus(&this.picker_focus, cx);
                     cx.notify();
                 })),
             )
@@ -1952,7 +2004,6 @@ impl VoxidApp {
                     let gid = group.id;
                     let is_selected =
                         self.state.selected_target == Some(SelectionTarget::Group(gid));
-                    let arrow = if group.collapsed { ">" } else { "v" };
                     let mut group_box =
                         div()
                             .id(SharedString::from(format!("group-drop-{}", gid.0)))
@@ -2009,9 +2060,16 @@ impl VoxidApp {
                                             .items_center()
                                             .gap_2()
                                             .child(
-                                                small_toggle(
+                                                small_icon_toggle(
                                                     format!("grp-collapse-{}", gid.0),
-                                                    arrow,
+                                                    render_chevron_icon(
+                                                        group.collapsed,
+                                                        if !group.collapsed {
+                                                            0xffffff
+                                                        } else {
+                                                            TEXT_MUTED
+                                                        },
+                                                    ),
                                                     !group.collapsed,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2062,9 +2120,9 @@ impl VoxidApp {
                                                 })),
                                             )
                                             .child(
-                                                small_toggle(
+                                                small_icon_toggle(
                                                     format!("grp-del-{}", gid.0),
-                                                    "x",
+                                                    render_close_icon(TEXT_MUTED),
                                                     false,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2171,8 +2229,14 @@ impl VoxidApp {
                 monitor_name,
                 self.active_picker == Some(PickerKind::MonitorDevice),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_picker(PickerKind::MonitorDevice);
+                if this.active_picker.is_some() {
+                    window.focus(&this.picker_focus, cx);
+                }
                 cx.notify();
             }))
             .into_any_element()
@@ -2274,10 +2338,18 @@ impl VoxidApp {
                                 "+ Input",
                                 self.active_picker == Some(PickerKind::InputSource),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_picker(PickerKind::InputSource);
-                                cx.notify();
-                            })),
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_picker(PickerKind::InputSource);
+                                    if this.active_picker.is_some() {
+                                        window.focus(&this.picker_focus, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
                             pill_button(
@@ -2285,10 +2357,18 @@ impl VoxidApp {
                                 "+ Output",
                                 self.active_picker == Some(PickerKind::OutputTarget),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_picker(PickerKind::OutputTarget);
-                                cx.notify();
-                            })),
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_picker(PickerKind::OutputTarget);
+                                    if this.active_picker.is_some() {
+                                        window.focus(&this.picker_focus, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
                             pill_button("add-grp", "+ Group", false).on_click(cx.listener(
@@ -2550,12 +2630,22 @@ impl VoxidApp {
                             .child(status.clone()),
                     )
                     .child(
-                        pill_button("asset-import-status-dismiss", "x", false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        div()
+                            .id("asset-import-status-dismiss")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .bg(rgb(BG_CARD))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(render_close_icon(TEXT_PRIMARY))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.asset_import_status = None;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     ),
             );
         }
@@ -2891,7 +2981,413 @@ impl VoxidApp {
     fn render_picker_panel(&self, kind: PickerKind, cx: &mut Context<Self>) -> impl IntoElement {
         let caps = self.catalog_snapshot.capabilities;
         let is_browser = self.trial_banner.is_native_only_disabled();
-        let mut panel = div()
+        let query = self.picker_search_query.trim().to_ascii_lowercase();
+        let matches_query = |label: &str| -> bool {
+            query.is_empty() || label.to_ascii_lowercase().contains(&query)
+        };
+
+        let search_bar = div()
+            .id("picker-search-bar")
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(rgb(BG_WINDOW))
+            .border_1()
+            .border_color(rgb(ACCENT_BLUE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .track_focus(&self.picker_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.handle_picker_key_down(event, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.picker_focus, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(rgb(if self.picker_search_query.is_empty() {
+                        TEXT_MUTED
+                    } else {
+                        TEXT_PRIMARY
+                    }))
+                    .child(if self.picker_search_query.is_empty() {
+                        "Search...".to_string()
+                    } else {
+                        format!("{}|", self.picker_search_query)
+                    }),
+            )
+            .when(!self.picker_search_query.is_empty(), |d| {
+                d.child(
+                    small_icon_toggle("picker-search-clear", render_close_icon(TEXT_MUTED), false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.picker_search_query.clear();
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let mut list_body = div()
+            .id("picker-scroll-list")
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+
+        match kind {
+            PickerKind::InputSource => {
+                if matches_query("Virtual Input") {
+                    list_body = list_body.child(
+                        pill_button("pick-in-virtual", "Virtual Input", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.add_picked_input(
+                                    "Virtual In",
+                                    InputSourceKind::Virtual,
+                                    None,
+                                    None,
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+
+                list_body = list_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Physical Input"),
+                );
+                match picker_category_state(
+                    !is_browser && caps.supports_physical_inputs,
+                    self.catalog_snapshot.physical_inputs.len(),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("No physical input devices found"),
+                        );
+                    }
+                    PickerCategoryState::Available(_) => {
+                        for (idx, dev) in self.catalog_snapshot.physical_inputs.iter().enumerate() {
+                            let label = format!("{} ({} Hz)", dev.name, dev.sample_rate_hz);
+                            if !matches_query(&label) {
+                                continue;
+                            }
+                            let uid = dev.uid.clone();
+                            let name = dev.name.clone();
+                            list_body = list_body.child(
+                                pill_button(format!("pick-phys-in-{idx}"), label, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.add_picked_input(
+                                            &name,
+                                            InputSourceKind::PhysicalDevice,
+                                            Some(uid.clone()),
+                                            None,
+                                        );
+                                        cx.notify();
+                                    }),
+                                ),
+                            );
+                        }
+                    }
+                }
+
+                list_body = list_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Application Audio"),
+                );
+                match picker_category_state(
+                    !is_browser && caps.supports_application_audio,
+                    self.catalog_snapshot.applications.len(),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("No playing or enumerable applications found"),
+                        );
+                    }
+                    PickerCategoryState::Available(_) => {
+                        for (idx, app) in self.catalog_snapshot.applications.iter().enumerate() {
+                            let label = format!("{} (PID {})", app.name, app.pid);
+                            if !matches_query(&label) {
+                                continue;
+                            }
+                            let name = app.name.clone();
+                            let selector = AppAudioSelector {
+                                bundle_id: app.bundle_id.clone(),
+                                process_name: Some(app.name.clone()),
+                                pid: Some(app.pid),
+                            };
+                            list_body = list_body.child(
+                                pill_button(format!("pick-app-{idx}"), label, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.add_picked_input(
+                                            &name,
+                                            InputSourceKind::Application,
+                                            None,
+                                            Some(selector.clone()),
+                                        );
+                                        cx.notify();
+                                    }),
+                                ),
+                            );
+                        }
+                    }
+                }
+
+                list_body = list_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("System Audio"),
+                );
+                match picker_category_state(
+                    !is_browser && caps.supports_system_audio,
+                    usize::from(self.catalog_snapshot.system_audio_available),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                            "System audio capture unavailable (check permissions or OS version)",
+                        ));
+                    }
+                    PickerCategoryState::Available(_) => {
+                        if matches_query("System Audio (Loopback)") {
+                            list_body = list_body.child(
+                                pill_button("pick-sys-audio", "System Audio (Loopback)", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.add_picked_input(
+                                            "System Audio",
+                                            InputSourceKind::SystemAudio,
+                                            None,
+                                            None,
+                                        );
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                    }
+                }
+
+                if matches_query("Loop Audio (BGM)") {
+                    list_body = list_body
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Loop Audio (BGM)"),
+                        )
+                        .child(
+                            pill_button("pick-loop-audio", "Loop Audio (BGM)", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.add_picked_file_input(
+                                        "BGM Loop",
+                                        InputSourceKind::LoopAudio,
+                                        "assets/bgm_loop.wav",
+                                        true,
+                                    );
+                                    cx.notify();
+                                }),
+                            ),
+                        );
+                }
+
+                if matches_query("One-Shot Audio (SFX)") {
+                    list_body = list_body
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("One-Shot Audio (SFX)"),
+                        )
+                        .child(
+                            pill_button("pick-oneshot-audio", "One-Shot Audio (SFX)", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.add_picked_file_input(
+                                        "SFX One-Shot",
+                                        InputSourceKind::OneShotAudio,
+                                        "assets/sfx.wav",
+                                        false,
+                                    );
+                                    cx.notify();
+                                })),
+                        );
+                }
+            }
+            PickerKind::OutputTarget => {
+                if matches_query("Virtual Output") {
+                    list_body = list_body.child(
+                        pill_button("pick-out-virtual", "Virtual Output", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.add_picked_output(
+                                    "Virtual Out",
+                                    OutputTargetKind::Virtual,
+                                    None,
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                list_body = list_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Physical Output"),
+                );
+                match picker_category_state(
+                    !is_browser && caps.supports_physical_outputs,
+                    self.catalog_snapshot.physical_outputs.len(),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("No physical output devices found"),
+                        );
+                    }
+                    PickerCategoryState::Available(_) => {
+                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
+                        {
+                            let label = format!("{} ({} Hz)", dev.name, dev.sample_rate_hz);
+                            if !matches_query(&label) {
+                                continue;
+                            }
+                            let uid = dev.uid.clone();
+                            let name = dev.name.clone();
+                            list_body = list_body.child(
+                                pill_button(format!("pick-phys-out-{idx}"), label, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.add_picked_output(
+                                            &name,
+                                            OutputTargetKind::PhysicalDevice,
+                                            Some(uid.clone()),
+                                        );
+                                        cx.notify();
+                                    }),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            PickerKind::MonitorDevice => {
+                if matches_query("System Default") {
+                    list_body = list_body.child(
+                        pill_button("pick-mon-default", "System Default", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.select_monitor_device(
+                                    "System Default".to_string(),
+                                    Some("System Default".to_string()),
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                if matches_query("None") {
+                    list_body =
+                        list_body.child(pill_button("pick-mon-none", "None", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.select_monitor_device("None".to_string(), None);
+                                cx.notify();
+                            }),
+                        ));
+                }
+                match picker_category_state(
+                    !is_browser && caps.supports_physical_outputs,
+                    self.catalog_snapshot.physical_outputs.len(),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("No physical output devices found"),
+                        );
+                    }
+                    PickerCategoryState::Available(_) => {
+                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
+                        {
+                            let label = dev.name.clone();
+                            if !matches_query(&label) {
+                                continue;
+                            }
+                            let uid = dev.uid.clone();
+                            list_body = list_body.child(
+                                pill_button(format!("pick-mon-{idx}"), label.clone(), false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_monitor_device(
+                                            label.clone(),
+                                            Some(uid.clone()),
+                                        );
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        div()
+            .id("picker-panel-container")
             .p_2()
             .rounded_sm()
             .bg(rgb(BG_CARD))
@@ -2900,6 +3396,9 @@ impl VoxidApp {
             .flex()
             .flex_col()
             .gap_1()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex()
@@ -2916,341 +3415,16 @@ impl VoxidApp {
                             }),
                     )
                     .child(
-                        small_toggle("picker-close", "x", false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        small_icon_toggle("picker-close", render_close_icon(TEXT_MUTED), false)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_picker = None;
+                                this.picker_search_query.clear();
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
-            );
-
-        match kind {
-            PickerKind::InputSource => {
-                panel = panel.child(
-                    pill_button("pick-in-virtual", "Virtual Input", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.add_picked_input(
-                                "Virtual In",
-                                InputSourceKind::Virtual,
-                                None,
-                                None,
-                            );
-                            cx.notify();
-                        },
-                    )),
-                );
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Physical Input"),
-                );
-                match picker_category_state(
-                    !is_browser && caps.supports_physical_inputs,
-                    self.catalog_snapshot.physical_inputs.len(),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No physical input devices found"),
-                        );
-                    }
-                    PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_inputs.iter().enumerate() {
-                            let uid = dev.uid.clone();
-                            let name = dev.name.clone();
-                            panel = panel.child(
-                                pill_button(
-                                    format!("pick-phys-in-{idx}"),
-                                    format!("{} ({} Hz)", dev.name, dev.sample_rate_hz),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.add_picked_input(
-                                            &name,
-                                            InputSourceKind::PhysicalDevice,
-                                            Some(uid.clone()),
-                                            None,
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                }
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Application Audio"),
-                );
-                match picker_category_state(
-                    !is_browser && caps.supports_application_audio,
-                    self.catalog_snapshot.applications.len(),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No playing or enumerable applications found"),
-                        );
-                    }
-                    PickerCategoryState::Available(_) => {
-                        for (idx, app) in self.catalog_snapshot.applications.iter().enumerate() {
-                            let name = app.name.clone();
-                            let selector = AppAudioSelector {
-                                bundle_id: app.bundle_id.clone(),
-                                process_name: Some(app.name.clone()),
-                                pid: Some(app.pid),
-                            };
-                            panel = panel.child(
-                                pill_button(
-                                    format!("pick-app-{idx}"),
-                                    format!("{} (PID {})", app.name, app.pid),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.add_picked_input(
-                                            &name,
-                                            InputSourceKind::Application,
-                                            None,
-                                            Some(selector.clone()),
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                }
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("System Audio"),
-                );
-                match picker_category_state(
-                    !is_browser && caps.supports_system_audio,
-                    usize::from(self.catalog_snapshot.system_audio_available),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                            "System audio capture unavailable (check permissions or OS version)",
-                        ));
-                    }
-                    PickerCategoryState::Available(_) => {
-                        panel = panel.child(
-                            pill_button("pick-sys-audio", "System Audio (Loopback)", false)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.add_picked_input(
-                                        "System Audio",
-                                        InputSourceKind::SystemAudio,
-                                        None,
-                                        None,
-                                    );
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                }
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Loop Audio (BGM)"),
-                );
-                panel = panel.child(
-                    pill_button("pick-loop-audio", "Loop Audio (BGM)", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.add_picked_file_input(
-                                "BGM Loop",
-                                InputSourceKind::LoopAudio,
-                                "assets/bgm_loop.wav",
-                                true,
-                            );
-                            cx.notify();
-                        }),
-                    ),
-                );
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("One-Shot Audio (SFX)"),
-                );
-                panel = panel.child(
-                    pill_button("pick-oneshot-audio", "One-Shot Audio (SFX)", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.add_picked_file_input(
-                                "SFX One-Shot",
-                                InputSourceKind::OneShotAudio,
-                                "assets/sfx.wav",
-                                false,
-                            );
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            PickerKind::OutputTarget => {
-                panel = panel.child(
-                    pill_button("pick-out-virtual", "Virtual Output", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.add_picked_output("Virtual Out", OutputTargetKind::Virtual, None);
-                            cx.notify();
-                        },
-                    )),
-                );
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Physical Output"),
-                );
-                match picker_category_state(
-                    !is_browser && caps.supports_physical_outputs,
-                    self.catalog_snapshot.physical_outputs.len(),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No physical output devices found"),
-                        );
-                    }
-                    PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
-                        {
-                            let uid = dev.uid.clone();
-                            let name = dev.name.clone();
-                            panel = panel.child(
-                                pill_button(
-                                    format!("pick-phys-out-{idx}"),
-                                    format!("{} ({} Hz)", dev.name, dev.sample_rate_hz),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.add_picked_output(
-                                            &name,
-                                            OutputTargetKind::PhysicalDevice,
-                                            Some(uid.clone()),
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                }
-            }
-            PickerKind::MonitorDevice => {
-                panel = panel
-                    .child(
-                        pill_button("pick-mon-default", "System Default", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.select_monitor_device(
-                                    "System Default".to_string(),
-                                    Some("System Default".to_string()),
-                                );
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        pill_button("pick-mon-none", "None", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.select_monitor_device("None".to_string(), None);
-                                cx.notify();
-                            },
-                        )),
-                    );
-                match picker_category_state(
-                    !is_browser && caps.supports_physical_outputs,
-                    self.catalog_snapshot.physical_outputs.len(),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No physical output devices found"),
-                        );
-                    }
-                    PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
-                        {
-                            let uid = dev.uid.clone();
-                            let label = dev.name.clone();
-                            panel = panel.child(
-                                pill_button(format!("pick-mon-{idx}"), dev.name.clone(), false)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_monitor_device(
-                                            label.clone(),
-                                            Some(uid.clone()),
-                                        );
-                                        cx.notify();
-                                    })),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        panel
+            )
+            .child(search_bar)
+            .child(list_body)
     }
 
     fn render_channel_row(
@@ -3383,12 +3557,17 @@ impl VoxidApp {
                                 }
                             })
                             .child(
-                                small_toggle(format!("ch-del-{}", cid.0), "x", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                small_icon_toggle(
+                                    format!("ch-del-{}", cid.0),
+                                    render_close_icon(TEXT_MUTED),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         this.request_delete_channel_consent(cid);
                                         cx.notify();
-                                    }),
-                                ),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -3411,7 +3590,14 @@ impl VoxidApp {
                             .w(px(46.0))
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
-                            .child(format!("{:+.1}dB", ch.gain_db)),
+                            .child(format!(
+                                "{:+.1}dB",
+                                if ch.gain_db.abs() < 0.05 {
+                                    0.0
+                                } else {
+                                    ch.gain_db
+                                }
+                            )),
                     ),
             )
     }
@@ -4691,6 +4877,22 @@ impl Render for VoxidApp {
                 }
             })
             .detach();
+            cx.observe_window_bounds(window, |this, window, _cx| {
+                let b = window.bounds();
+                let wb = voxid::config::WindowBoundsConfig {
+                    x: b.origin.x.into(),
+                    y: b.origin.y.into(),
+                    width: b.size.width.into(),
+                    height: b.size.height.into(),
+                };
+                if wb.width >= 320.0
+                    && wb.height >= 240.0
+                    && let Some(bridge) = &mut this.bridge
+                {
+                    let _ = bridge.set_window_bounds(wb);
+                }
+            })
+            .detach();
         }
         let mut root = div()
             .relative()
@@ -4699,6 +4901,23 @@ impl Render for VoxidApp {
             .flex_col()
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(TEXT_PRIMARY))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.active_picker.is_some() {
+                        this.active_picker = None;
+                        this.picker_search_query.clear();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.active_picker.is_some() && event.keystroke.key.as_str() == "escape" {
+                    this.active_picker = None;
+                    this.picker_search_query.clear();
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 if let Some((cid, left_x, width)) = this.dragging_fader {
                     let pos_x: f32 = event.position.x.into();
@@ -5114,6 +5333,75 @@ pub(crate) fn pill_button(
         .child(label.into())
 }
 
+pub(crate) fn small_icon_toggle(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .px_1()
+        .py(px(3.0))
+        .rounded_sm()
+        .bg(rgb(if active { ACCENT_BLUE } else { BG_CARD }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon)
+}
+
+pub(crate) fn render_close_icon(color: u32) -> impl IntoElement {
+    div().size(px(10.0)).flex_shrink_0().child(
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _, window, _cx| {
+                let x0: f32 = bounds.origin.x.into();
+                let y0: f32 = bounds.origin.y.into();
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                let pad = (w.min(h)) * 0.22;
+                let mut pb = gpui::PathBuilder::stroke(px(1.5));
+                pb.move_to(point(px(x0 + pad), px(y0 + pad)));
+                pb.line_to(point(px(x0 + w - pad), px(y0 + h - pad)));
+                pb.move_to(point(px(x0 + w - pad), px(y0 + pad)));
+                pb.line_to(point(px(x0 + pad), px(y0 + h - pad)));
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+pub(crate) fn render_chevron_icon(collapsed: bool, color: u32) -> impl IntoElement {
+    div().size(px(10.0)).flex_shrink_0().child(
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _, window, _cx| {
+                let x0: f32 = bounds.origin.x.into();
+                let y0: f32 = bounds.origin.y.into();
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                let mut pb = gpui::PathBuilder::stroke(px(1.5));
+                if collapsed {
+                    pb.move_to(point(px(x0 + w * 0.32), px(y0 + h * 0.2)));
+                    pb.line_to(point(px(x0 + w * 0.72), px(y0 + h * 0.5)));
+                    pb.line_to(point(px(x0 + w * 0.32), px(y0 + h * 0.8)));
+                } else {
+                    pb.move_to(point(px(x0 + w * 0.2), px(y0 + h * 0.32)));
+                    pb.line_to(point(px(x0 + w * 0.5), px(y0 + h * 0.72)));
+                    pb.line_to(point(px(x0 + w * 0.8), px(y0 + h * 0.32)));
+                }
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 pub(crate) fn small_toggle(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -5186,8 +5474,12 @@ fn gain_db_from_bar_x(x_rel: f32, width: f32) -> f32 {
     }
     let ratio = (x_rel / width).clamp(0.0, 1.0);
     let raw = MIN_GAIN_DB + ratio * (MAX_GAIN_DB - MIN_GAIN_DB);
+    if raw.abs() <= 1.5 {
+        return 0.0;
+    }
     // Round to 0.5 dB steps for clean, predictable adjustment.
-    ((raw * 2.0).round() * 0.5).clamp(MIN_GAIN_DB, MAX_GAIN_DB)
+    let snapped = ((raw * 2.0).round() * 0.5).clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+    if snapped == 0.0 { 0.0 } else { snapped }
 }
 
 #[cfg(test)]
@@ -5209,6 +5501,11 @@ mod tests {
         assert!((gain_db_from_bar_x(0.0, 120.0) - MIN_GAIN_DB).abs() < 1e-5);
         assert!((gain_db_from_bar_x(120.0, 120.0) - MAX_GAIN_DB).abs() < 1e-5);
         let unity_x = gain_bar_ratio(0.0) * 120.0;
-        assert!((gain_db_from_bar_x(unity_x, 120.0) - 0.0).abs() <= 0.5);
+        assert_eq!(gain_db_from_bar_x(unity_x, 120.0), 0.0);
+        // Near unity (+/-1.5 dB) snaps cleanly to 0.0 dB without -0.0 sign bit.
+        let near_unity_x = gain_bar_ratio(-1.0) * 120.0;
+        let snapped = gain_db_from_bar_x(near_unity_x, 120.0);
+        assert_eq!(snapped, 0.0);
+        assert!(!snapped.is_sign_negative());
     }
 }

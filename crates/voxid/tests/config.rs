@@ -27,6 +27,7 @@ fn empty_config() -> VoxidConfig {
         graph: None,
         assets: Default::default(),
         howling_guard: Default::default(),
+        window_bounds: None,
     }
 }
 
@@ -279,4 +280,45 @@ fn adr0001_a1_a2_core_library_without_gui_dependencies() {
             "`voxid` must not depend on {forbidden}:\n{tree}"
         );
     }
+}
+
+#[test]
+fn window_bounds_visibility_checks_displays() {
+    let displays = vec![(0.0, 0.0, 1920.0, 1080.0)];
+
+    // Valid on-screen bounds
+    let visible = voxid::config::WindowBoundsConfig {
+        x: 100.0,
+        y: 80.0,
+        width: 1200.0,
+        height: 800.0,
+    };
+    assert!(visible.is_visible_within_displays(&displays));
+
+    // Completely off-screen to the right
+    let off_right = voxid::config::WindowBoundsConfig {
+        x: 2400.0,
+        y: 100.0,
+        width: 1200.0,
+        height: 800.0,
+    };
+    assert!(!off_right.is_visible_within_displays(&displays));
+
+    // Titlebar above display top edge
+    let off_top = voxid::config::WindowBoundsConfig {
+        x: 100.0,
+        y: -50.0,
+        width: 1200.0,
+        height: 800.0,
+    };
+    assert!(!off_top.is_visible_within_displays(&displays));
+
+    // Too small
+    let too_small = voxid::config::WindowBoundsConfig {
+        x: 100.0,
+        y: 100.0,
+        width: 200.0,
+        height: 150.0,
+    };
+    assert!(!too_small.is_visible_within_displays(&displays));
 }

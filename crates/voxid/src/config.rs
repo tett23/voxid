@@ -38,6 +38,44 @@ pub struct VoxidConfig {
     pub assets: AudioAssetLibraryConfig,
     #[serde(default)]
     pub howling_guard: HowlingGuardConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<WindowBoundsConfig>,
+}
+
+/// Persisted desktop window position and size in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowBoundsConfig {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl WindowBoundsConfig {
+    /// Returns `true` when the window has a valid minimum size and overlaps at least one
+    /// connected display (`(x, y, width, height)`) with its title bar reachable on screen.
+    #[must_use]
+    pub fn is_visible_within_displays(&self, displays: &[(f32, f32, f32, f32)]) -> bool {
+        if !self.x.is_finite()
+            || !self.y.is_finite()
+            || !self.width.is_finite()
+            || !self.height.is_finite()
+            || self.width < 320.0
+            || self.height < 240.0
+        {
+            return false;
+        }
+        let wx2 = self.x + self.width;
+        let wy2 = self.y + self.height;
+        displays.iter().any(|&(dx, dy, dw, dh)| {
+            if dw <= 0.0 || dh <= 0.0 {
+                return false;
+            }
+            let overlap_w = wx2.min(dx + dw) - self.x.max(dx);
+            let overlap_h = wy2.min(dy + dh) - self.y.max(dy);
+            overlap_w >= 64.0 && overlap_h >= 48.0 && self.y >= dy && self.y < dy + dh - 32.0
+        })
+    }
 }
 
 /// Automatic protection mode against howling and sustained overload (ADR 0021).
@@ -625,6 +663,7 @@ impl Default for VoxidConfig {
             graph: None,
             assets: AudioAssetLibraryConfig::default(),
             howling_guard: HowlingGuardConfig::default(),
+            window_bounds: None,
         }
     }
 }

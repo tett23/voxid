@@ -67,6 +67,7 @@ fn sample_trial_config() -> VoxidConfig {
         graph: None,
         assets: Default::default(),
         howling_guard: Default::default(),
+        window_bounds: None,
     }
 }
 

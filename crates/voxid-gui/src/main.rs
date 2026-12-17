@@ -46,8 +46,42 @@ pub fn wasm_main() {
 }
 
 #[cfg(all(not(target_family = "wasm"), feature = "native-window"))]
+fn resolve_initial_window_bounds(
+    config_path: &std::path::Path,
+    cx: &gpui::App,
+) -> gpui::Bounds<gpui::Pixels> {
+    use gpui::{Bounds, point, px, size};
+
+    let displays: Vec<(f32, f32, f32, f32)> = cx
+        .displays()
+        .into_iter()
+        .map(|d| {
+            let b = d.bounds();
+            (
+                b.origin.x.into(),
+                b.origin.y.into(),
+                b.size.width.into(),
+                b.size.height.into(),
+            )
+        })
+        .collect();
+
+    if let Ok(text) = std::fs::read_to_string(config_path)
+        && let Ok(cfg) = voxid::config::VoxidConfig::from_toml_str(&text)
+        && let Some(wb) = cfg.window_bounds
+        && wb.is_visible_within_displays(&displays)
+    {
+        return Bounds {
+            origin: point(px(wb.x), px(wb.y)),
+            size: size(px(wb.width), px(wb.height)),
+        };
+    }
+    Bounds::centered(None, size(px(1360.0), px(860.0)), cx)
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "native-window"))]
 fn main() {
-    use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+    use gpui::{AppContext, WindowBounds, WindowOptions};
     use gpui_platform::application;
     use voxid_gui::app::VoxidApp;
 
@@ -56,7 +90,7 @@ fn main() {
         cx.activate(true);
         #[cfg(target_os = "macos")]
         set_macos_dock_icon();
-        let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+        let bounds = resolve_initial_window_bounds(&config_path, cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

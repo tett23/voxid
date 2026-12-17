@@ -27,6 +27,50 @@ use crate::bridge::GuiEngineBridge;
 const NODE_WIDTH: f32 = 176.0;
 const NODE_HEADER_HEIGHT: f32 = 26.0;
 const PORT_ROW_HEIGHT: f32 = 22.0;
+const NODE_GRID_SNAP_PX: f32 = 16.0;
+const NODE_ALIGN_THRESHOLD_PX: f32 = 10.0;
+
+/// Snaps a node canvas position to nearby node X/Y alignments first,
+/// falling back to the 16px background grid, and returns active guide coordinates.
+pub fn snap_node_position(
+    raw: NodePosition,
+    moving_node_id: Option<&str>,
+    nodes: &[GraphNodeConfig],
+) -> (NodePosition, Option<f32>, Option<f32>) {
+    let mut snap_x = (raw.x / NODE_GRID_SNAP_PX).round() * NODE_GRID_SNAP_PX;
+    let mut snap_y = (raw.y / NODE_GRID_SNAP_PX).round() * NODE_GRID_SNAP_PX;
+    let mut guide_x = None;
+    let mut guide_y = None;
+    let mut best_dx = NODE_ALIGN_THRESHOLD_PX;
+    let mut best_dy = NODE_ALIGN_THRESHOLD_PX;
+
+    for other in nodes {
+        if moving_node_id.is_some_and(|id| id == other.id) {
+            continue;
+        }
+        let dx = (raw.x - other.position.x).abs();
+        if dx <= best_dx {
+            best_dx = dx;
+            snap_x = other.position.x;
+            guide_x = Some(other.position.x);
+        }
+        let dy = (raw.y - other.position.y).abs();
+        if dy <= best_dy {
+            best_dy = dy;
+            snap_y = other.position.y;
+            guide_y = Some(other.position.y);
+        }
+    }
+
+    (
+        NodePosition {
+            x: snap_x,
+            y: snap_y,
+        },
+        guide_x,
+        guide_y,
+    )
+}
 
 /// Places or moves an input or output channel's graph node at the given canvas coordinates
 /// and marks the configuration dirty for persistence (ADR 0019).
@@ -206,7 +250,13 @@ impl VoxidApp {
         else {
             return;
         };
-        match place_or_move_channel_node_at(bridge, &device_id, is_input, position) {
+        let snapped = bridge
+            .config()
+            .graph
+            .as_ref()
+            .map(|g| snap_node_position(position, None, &g.nodes).0)
+            .unwrap_or(position);
+        match place_or_move_channel_node_at(bridge, &device_id, is_input, snapped) {
             Ok(node_id) => {
                 self.last_error = None;
                 self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
@@ -230,9 +280,15 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
+        let snapped = bridge
+            .config()
+            .graph
+            .as_ref()
+            .map(|g| snap_node_position(position, None, &g.nodes).0)
+            .unwrap_or(position);
         match bridge.add_file_audio_input_from_asset(&entry, None, None) {
             Ok(input_id) => {
-                let node_res = place_or_move_channel_node_at(bridge, &input_id, true, position);
+                let node_res = place_or_move_channel_node_at(bridge, &input_id, true, snapped);
                 if entry.category == voxid::config::AudioAssetCategory::Bgm {
                     self.file_loop_playing.insert(input_id.clone(), true);
                 }
@@ -367,6 +423,7 @@ impl VoxidApp {
         let edges_for_canvas = graph.edges.clone();
         let selected_for_canvas = selected.clone();
         let canvas_origin_cell = self.graph_canvas_origin.clone();
+        let snap_guides = self.active_snap_guides;
 
         let bg_and_edges_canvas = canvas(
             |_bounds, _window, _cx| {},
@@ -408,6 +465,36 @@ impl VoxidApp {
                         gpui::BorderStyle::Solid,
                     ));
                     gy += step;
+                }
+
+                // Draw alignment snap guide lines when dragging a node
+                if let Some(gx_world) = snap_guides.0 {
+                    let gx_screen = ox + (gx_world + pan.0) * zoom;
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(px(gx_screen), bounds.origin.y),
+                            size: size(px(1.0), bounds.size.height),
+                        },
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+                if let Some(gy_world) = snap_guides.1 {
+                    let gy_screen = oy + (gy_world + pan.1) * zoom;
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(bounds.origin.x, px(gy_screen)),
+                            size: size(bounds.size.width, px(1.0)),
+                        },
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        gpui::BorderStyle::Solid,
+                    ));
                 }
 
                 // Draw directed edges as cubic bezier curves
@@ -478,27 +565,82 @@ impl VoxidApp {
                 this.drop_asset_on_node_editor(dragged, pos);
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if this.dragging_node.is_none() {
+                        let px_x: f32 = ev.position.x.into();
+                        let px_y: f32 = ev.position.y.into();
+                        this.panning_canvas = Some((px_x, px_y));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    let px_x: f32 = ev.position.x.into();
+                    let px_y: f32 = ev.position.y.into();
+                    this.panning_canvas = Some((px_x, px_y));
+                    cx.notify();
+                }),
+            )
+            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+                if delta_y.abs() < 0.01 {
+                    return;
+                }
+                let old_zoom = this.graph_zoom;
+                let factor = if delta_y > 0.0 { 1.08 } else { 1.0 / 1.08 };
+                let new_zoom = (old_zoom * factor).clamp(0.5, 2.0);
+                if (new_zoom - old_zoom).abs() < 1e-4 {
+                    return;
+                }
+                let (ox, oy) = this.graph_canvas_origin.get();
+                let cursor_x: f32 = ev.position.x.into();
+                let cursor_y: f32 = ev.position.y.into();
+                let world_x = (cursor_x - ox) / old_zoom - this.graph_pan.0;
+                let world_y = (cursor_y - oy) / old_zoom - this.graph_pan.1;
+                this.graph_zoom = new_zoom;
+                this.graph_pan = (
+                    (cursor_x - ox) / new_zoom - world_x,
+                    (cursor_y - oy) / new_zoom - world_y,
+                );
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                let cur_x: f32 = ev.position.x.into();
+                let cur_y: f32 = ev.position.y.into();
                 if let Some((node_id, last_x, last_y)) = this.dragging_node.clone() {
-                    let cur_x: f32 = ev.position.x.into();
-                    let cur_y: f32 = ev.position.y.into();
                     let dx = (cur_x - last_x) / this.graph_zoom;
                     let dy = (cur_y - last_y) / this.graph_zoom;
                     if let Some(bridge) = &mut this.bridge
-                        && let Some(pos) = bridge
-                            .config()
-                            .graph
-                            .as_ref()
-                            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id))
-                            .map(|n| n.position)
+                        && let Some(graph) = bridge.config().graph.as_ref()
                     {
-                        let next_pos = NodePosition {
-                            x: pos.x + dx,
-                            y: pos.y + dy,
+                        let base = this.dragging_node_raw.unwrap_or_else(|| {
+                            graph
+                                .nodes
+                                .iter()
+                                .find(|n| n.id == node_id)
+                                .map(|n| n.position)
+                                .unwrap_or(NodePosition { x: 0.0, y: 0.0 })
+                        });
+                        let raw = NodePosition {
+                            x: base.x + dx,
+                            y: base.y + dy,
                         };
-                        let _ = bridge.move_graph_node(&node_id, next_pos);
+                        this.dragging_node_raw = Some(raw);
+                        let (snapped, gx, gy) =
+                            snap_node_position(raw, Some(&node_id), &graph.nodes);
+                        this.active_snap_guides = (gx, gy);
+                        let _ = bridge.move_graph_node(&node_id, snapped);
                     }
                     this.dragging_node = Some((node_id, cur_x, cur_y));
+                    cx.notify();
+                } else if let Some((last_x, last_y)) = this.panning_canvas {
+                    this.graph_pan.0 += (cur_x - last_x) / this.graph_zoom;
+                    this.graph_pan.1 += (cur_y - last_y) / this.graph_zoom;
+                    this.panning_canvas = Some((cur_x, cur_y));
                     cx.notify();
                 }
             }))
@@ -506,6 +648,16 @@ impl VoxidApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.dragging_node = None;
+                    this.dragging_node_raw = None;
+                    this.panning_canvas = None;
+                    this.active_snap_guides = (None, None);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.panning_canvas = None;
                     cx.notify();
                 }),
             )
@@ -596,9 +748,16 @@ impl VoxidApp {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         this.dragging_node = Some((node_id_drag.clone(), px_x, px_y));
+                        this.dragging_node_raw = this
+                            .bridge
+                            .as_ref()
+                            .and_then(|b| b.config().graph.as_ref())
+                            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id_drag))
+                            .map(|n| n.position);
                         this.state.graph_selection =
                             Some(GraphSelectionTarget::GraphNode(node_id.clone()));
                         cx.notify();
@@ -1038,5 +1197,44 @@ fn kind_slug(kind: GraphNodeKind) -> &'static str {
         GraphNodeKind::Limiter => "lim",
         GraphNodeKind::Splitter => "split",
         GraphNodeKind::Mixer => "mix",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_node(id: &str, x: f32, y: f32) -> GraphNodeConfig {
+        GraphNodeConfig {
+            id: id.to_string(),
+            kind: GraphNodeKind::GainPan,
+            label: None,
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x, y },
+            params: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn snap_node_position_aligns_to_existing_nodes_and_grid() {
+        let nodes = vec![test_node("a", 105.0, 203.0), test_node("b", 300.0, 400.0)];
+
+        // Near node "a" X and Y -> snaps to (105.0, 203.0) with guides
+        let (snapped, gx, gy) =
+            snap_node_position(NodePosition { x: 112.0, y: 196.0 }, Some("b"), &nodes);
+        assert_eq!(snapped.x, 105.0);
+        assert_eq!(snapped.y, 203.0);
+        assert_eq!(gx, Some(105.0));
+        assert_eq!(gy, Some(203.0));
+
+        // Far from other nodes -> snaps to 16px grid without guides
+        let (grid_snapped, gx2, gy2) =
+            snap_node_position(NodePosition { x: 53.0, y: 74.0 }, Some("b"), &nodes);
+        assert_eq!(grid_snapped.x, 48.0);
+        assert_eq!(grid_snapped.y, 80.0);
+        assert_eq!(gx2, None);
+        assert_eq!(gy2, None);
     }
 }

@@ -1670,6 +1670,19 @@ impl GuiEngineBridge {
         self.persist_metadata_only(next)
     }
 
+    /// Persists updated desktop window bounds in `config.toml`.
+    pub fn set_window_bounds(
+        &mut self,
+        bounds: voxid::config::WindowBoundsConfig,
+    ) -> Result<(), EngineError> {
+        if self.config.window_bounds == Some(bounds) {
+            return Ok(());
+        }
+        let mut next = self.config.clone();
+        next.window_bounds = Some(bounds);
+        self.persist_metadata_only(next)
+    }
+
     /// Updates a graph node's `enabled` state with a lightweight audio command.
     pub fn set_graph_node_enabled(
         &mut self,
