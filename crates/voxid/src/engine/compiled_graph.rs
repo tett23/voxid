@@ -9,7 +9,9 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::config::{AudioGraphConfig, GraphNodeKind, VoxidConfig};
+use crate::config::{
+    AudioGraphConfig, DuckingTarget, GraphNodeKind, SidechainDuckingConfig, VoxidConfig,
+};
 use crate::mixer::{StereoFrame, db_to_linear, pan_gains};
 use crate::profile_scope;
 use crate::profiler::span::{
@@ -259,6 +261,203 @@ fn time_coeff_ms(ms: f32, sample_rate_hz: u32) -> f32 {
     (-1.0 / samples).exp()
 }
 
+/// Maximum number of sidechain ducking rules supported in real-time processing.
+pub const MAX_DUCKING_RULES: usize = 64;
+
+/// Target index for a compiled sidechain ducking rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompiledDuckingTarget {
+    Input(usize),
+    OutputBus(usize),
+}
+
+/// Precomputed, zero-allocation runtime state for one sidechain ducking rule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompiledDuckingRule {
+    pub trigger_input_index: usize,
+    pub target_kind: CompiledDuckingTarget,
+    pub enabled: bool,
+    pub threshold_linear: f32,
+    pub min_gain_linear: f32,
+    pub ratio: f32,
+    pub attack_coeff: f32,
+    pub release_coeff: f32,
+    pub hold_samples: u32,
+    pub envelope: f32,
+    pub hold_remaining: u32,
+    pub current_gain: f32,
+}
+
+impl CompiledDuckingRule {
+    /// Precomputes runtime coefficients from a validated [`SidechainDuckingConfig`].
+    #[must_use]
+    pub fn from_config(
+        cfg: &SidechainDuckingConfig,
+        trigger_input_index: usize,
+        target_kind: CompiledDuckingTarget,
+        sample_rate_hz: u32,
+    ) -> Self {
+        let sr = sample_rate_hz.max(1);
+        let hold_samples = ((cfg.hold_ms.max(0.0) * 0.001) * sr as f32)
+            .round()
+            .max(0.0) as u32;
+        Self {
+            trigger_input_index,
+            target_kind,
+            enabled: cfg.enabled,
+            threshold_linear: db_to_linear(cfg.threshold_db),
+            min_gain_linear: db_to_linear(cfg.range_db.clamp(-60.0, 0.0)),
+            ratio: cfg.ratio.clamp(1.0, 20.0),
+            attack_coeff: time_coeff_ms(cfg.attack_ms, sr),
+            release_coeff: time_coeff_ms(cfg.release_ms, sr),
+            hold_samples,
+            envelope: 0.0,
+            hold_remaining: 0,
+            current_gain: 1.0,
+        }
+    }
+
+    /// Advances the envelope follower and returns the smoothed linear gain in `[min_gain_linear, 1.0]`.
+    pub fn process_sample(&mut self, trigger: StereoFrame) -> f32 {
+        if !self.enabled {
+            self.current_gain = 1.0;
+            self.envelope = 0.0;
+            self.hold_remaining = 0;
+            return 1.0;
+        }
+        let l = sanitize_sample(trigger[0]);
+        let r = sanitize_sample(trigger[1]);
+        let level = l.abs().max(r.abs());
+
+        if level > self.threshold_linear {
+            self.hold_remaining = self.hold_samples;
+            let env_coeff = if level > self.envelope {
+                self.attack_coeff
+            } else {
+                self.release_coeff
+            };
+            self.envelope = env_coeff * self.envelope + (1.0 - env_coeff) * level;
+            let target_gain = self.target_gain_for_envelope();
+            let gain_coeff = if target_gain < self.current_gain {
+                self.attack_coeff
+            } else {
+                self.release_coeff
+            };
+            self.current_gain = gain_coeff * self.current_gain + (1.0 - gain_coeff) * target_gain;
+        } else if self.hold_remaining > 0 {
+            self.hold_remaining -= 1;
+            // Maintain current attenuation during hold; only duck deeper if envelope still demands it.
+            let target_gain = self.target_gain_for_envelope();
+            if target_gain < self.current_gain {
+                self.current_gain =
+                    self.attack_coeff * self.current_gain + (1.0 - self.attack_coeff) * target_gain;
+            }
+        } else {
+            self.envelope = self.release_coeff * self.envelope + (1.0 - self.release_coeff) * level;
+            let target_gain = self.target_gain_for_envelope();
+            let gain_coeff = if target_gain < self.current_gain {
+                self.attack_coeff
+            } else {
+                self.release_coeff
+            };
+            self.current_gain = gain_coeff * self.current_gain + (1.0 - gain_coeff) * target_gain;
+        }
+
+        self.current_gain = sanitize_sample(self.current_gain).clamp(self.min_gain_linear, 1.0);
+        self.current_gain
+    }
+
+    #[inline]
+    fn target_gain_for_envelope(&self) -> f32 {
+        if self.envelope > self.threshold_linear
+            && self.threshold_linear > 1e-12
+            && self.ratio > 1.0
+        {
+            let over_ratio = (self.envelope / self.threshold_linear).max(1.0);
+            let slope = 1.0 - 1.0 / self.ratio;
+            over_ratio.powf(-slope).clamp(self.min_gain_linear, 1.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Compiles all ducking rules from a normalized [`VoxidConfig`].
+#[must_use]
+pub fn compile_ducking_rules(norm: &VoxidConfig) -> Vec<CompiledDuckingRule> {
+    let input_dev_map: BTreeMap<&str, usize> = norm
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.id.as_str(), i))
+        .collect();
+    let output_dev_map: BTreeMap<&str, usize> = norm
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.id.as_str(), i))
+        .collect();
+    let sample_rate_hz = norm.audio.sample_rate.max(1);
+
+    norm.ducking
+        .iter()
+        .take(MAX_DUCKING_RULES)
+        .filter_map(|rule| {
+            let trigger_idx = *input_dev_map.get(rule.trigger_source_id.as_str())?;
+            let target_kind = match &rule.target_id {
+                DuckingTarget::Input(id) => {
+                    CompiledDuckingTarget::Input(*input_dev_map.get(id.as_str())?)
+                }
+                DuckingTarget::OutputBus(id) => {
+                    CompiledDuckingTarget::OutputBus(*output_dev_map.get(id.as_str())?)
+                }
+            };
+            Some(CompiledDuckingRule::from_config(
+                rule,
+                trigger_idx,
+                target_kind,
+                sample_rate_hz,
+            ))
+        })
+        .collect()
+}
+
+/// Computes per-sample ducking gain multipliers for inputs and output buses with zero allocations.
+pub(crate) fn compute_ducking_gains(
+    rules: &mut [CompiledDuckingRule],
+    inputs: &[&[StereoFrame]],
+    input_gains: &mut [Vec<f32>],
+    output_gains: &mut [Vec<f32>],
+    frames: usize,
+) {
+    for g in input_gains.iter_mut() {
+        let len = frames.min(g.len());
+        g[..len].fill(1.0);
+    }
+    for g in output_gains.iter_mut() {
+        let len = frames.min(g.len());
+        g[..len].fill(1.0);
+    }
+    for rule in rules.iter_mut() {
+        if !rule.enabled {
+            continue;
+        }
+        let trig_buf = inputs.get(rule.trigger_input_index).copied().unwrap_or(&[]);
+        let target_buf = match rule.target_kind {
+            CompiledDuckingTarget::Input(idx) => input_gains.get_mut(idx),
+            CompiledDuckingTarget::OutputBus(idx) => output_gains.get_mut(idx),
+        };
+        let Some(tg) = target_buf else {
+            continue;
+        };
+        let len = frames.min(tg.len());
+        for (f, dst) in tg[..len].iter_mut().enumerate() {
+            let trig_frame = trig_buf.get(f).copied().unwrap_or([0.0, 0.0]);
+            *dst *= rule.process_sample(trig_frame);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct CompiledNode {
     id: String,
@@ -284,6 +483,9 @@ pub struct CompiledAudioGraph {
     max_block_frames: usize,
     nodes: Vec<CompiledNode>,
     scratch: Vec<StereoFrame>,
+    ducking_rules: Vec<CompiledDuckingRule>,
+    input_duck_gains: Vec<Vec<f32>>,
+    output_duck_gains: Vec<Vec<f32>>,
 }
 
 impl CompiledAudioGraph {
@@ -396,11 +598,18 @@ impl CompiledAudioGraph {
             });
         }
 
+        let ducking_rules = compile_ducking_rules(&norm);
+        let input_duck_gains = vec![vec![1.0_f32; max_block_frames]; norm.inputs.len()];
+        let output_duck_gains = vec![vec![1.0_f32; max_block_frames]; norm.outputs.len()];
+
         Ok(Box::new(Self {
             sample_rate_hz,
             max_block_frames,
             nodes,
             scratch: vec![[0.0, 0.0]; max_block_frames],
+            ducking_rules,
+            input_duck_gains,
+            output_duck_gains,
         }))
     }
 
@@ -414,6 +623,16 @@ impl CompiledAudioGraph {
         for node in &mut self.nodes {
             if node.output_buffer.len() < max_block_frames {
                 node.output_buffer.resize(max_block_frames, [0.0, 0.0]);
+            }
+        }
+        for g in &mut self.input_duck_gains {
+            if g.len() < max_block_frames {
+                g.resize(max_block_frames, 1.0);
+            }
+        }
+        for g in &mut self.output_duck_gains {
+            if g.len() < max_block_frames {
+                g.resize(max_block_frames, 1.0);
             }
         }
     }
@@ -553,6 +772,14 @@ impl CompiledAudioGraph {
             return 0;
         }
 
+        compute_ducking_gains(
+            &mut self.ducking_rules,
+            inputs,
+            &mut self.input_duck_gains,
+            &mut self.output_duck_gains,
+            n,
+        );
+
         for idx in 0..self.nodes.len() {
             // Sum all incoming edges into scratch[..n].
             self.scratch[..n].fill([0.0, 0.0]);
@@ -575,9 +802,13 @@ impl CompiledAudioGraph {
                         && let Some(in_buf) = inputs.get(dev_idx)
                     {
                         let copy_n = n.min(in_buf.len());
+                        let duck = self.input_duck_gains.get(dev_idx);
                         for i in 0..copy_n {
-                            node.output_buffer[i] =
-                                [sanitize_sample(in_buf[i][0]), sanitize_sample(in_buf[i][1])];
+                            let dg = duck.map_or(1.0, |v| v[i]);
+                            node.output_buffer[i] = [
+                                sanitize_sample(in_buf[i][0] * dg),
+                                sanitize_sample(in_buf[i][1] * dg),
+                            ];
                         }
                         if copy_n < n {
                             node.output_buffer[copy_n..n].fill([0.0, 0.0]);
@@ -826,6 +1057,15 @@ impl CompiledAudioGraph {
                             ];
                         }
                     }
+                }
+            }
+        }
+        for (bus_idx, out_buf) in outputs.iter_mut().enumerate() {
+            if let Some(dg) = self.output_duck_gains.get(bus_idx) {
+                let out_n = n.min(out_buf.len()).min(dg.len());
+                for i in 0..out_n {
+                    out_buf[i][0] = sanitize_sample(out_buf[i][0] * dg[i]);
+                    out_buf[i][1] = sanitize_sample(out_buf[i][1] * dg[i]);
                 }
             }
         }

@@ -487,6 +487,11 @@ impl AudioEngineRuntime {
             self.cmd_tx.push(EngineCommand::ClearCompiledGraph)?;
         }
         self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
+        self.cmd_tx.push(EngineCommand::ClearDuckingRules)?;
+        for (index, rule) in super::compile_ducking_rules(&norm).into_iter().enumerate() {
+            self.cmd_tx
+                .push(EngineCommand::SetDuckingRule { index, rule })?;
+        }
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         self.input_id_map = input_id_map;
         self.bus_id_map = bus_id_map;

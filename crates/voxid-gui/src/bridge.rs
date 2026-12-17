@@ -13,9 +13,10 @@ use voxid::catalog::{
 };
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, ChannelGroup,
-    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
+    DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
     HowlingProtectionMode, InputDevice, InputSoloMode, InputSourceKind, MixerSend, NodePosition,
-    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
+    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap,
+    SidechainDuckingConfig, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -29,7 +30,7 @@ use voxid::driver::{
     MicrophonePermissionProvider, Platform, PreflightReport, SystemAudioPermission,
     SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane, evaluate_preflight,
 };
-use voxid::edit::{self, DeviceKind};
+use voxid::edit::{self, DeviceKind, DuckingRuleUpdate};
 use voxid::engine::{AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode};
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::engine::{
@@ -1279,6 +1280,97 @@ impl GuiEngineBridge {
             id: EngineGroupId(id.0),
             gain_db: clamped,
         })
+    }
+
+    #[must_use]
+    pub fn ducking_rules(&self) -> &[SidechainDuckingConfig] {
+        &self.config.ducking
+    }
+
+    #[must_use]
+    pub fn channel_ducking_target(&self, cid: ChannelId) -> Option<DuckingTarget> {
+        if let Some(bus_idx) = cid.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) {
+            self.config
+                .outputs
+                .get(bus_idx as usize)
+                .map(|o| DuckingTarget::OutputBus(o.id.clone()))
+        } else {
+            self.config
+                .inputs
+                .get(cid.0 as usize)
+                .map(|i| DuckingTarget::Input(i.id.clone()))
+        }
+    }
+
+    #[must_use]
+    pub fn ducking_rules_for_channel(&self, cid: ChannelId) -> Vec<SidechainDuckingConfig> {
+        let Some(target) = self.channel_ducking_target(cid) else {
+            return Vec::new();
+        };
+        self.config
+            .ducking
+            .iter()
+            .filter(|r| r.target_id == target)
+            .cloned()
+            .collect()
+    }
+
+    #[must_use]
+    pub fn eligible_ducking_triggers(&self, cid: ChannelId) -> Vec<(String, String)> {
+        let self_input_id = if cid.0 < OUTPUT_CHANNEL_ID_OFFSET {
+            self.config
+                .inputs
+                .get(cid.0 as usize)
+                .map(|i| i.id.as_str())
+        } else {
+            None
+        };
+        self.config
+            .inputs
+            .iter()
+            .filter(|i| Some(i.id.as_str()) != self_input_id)
+            .map(|i| (i.id.clone(), i.name.clone()))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn next_unique_ducking_id(&self, prefix: &str) -> String {
+        let mut idx = 1usize;
+        loop {
+            let candidate = format!("{prefix}-{idx}");
+            if !self.config.ducking.iter().any(|r| r.id == candidate) {
+                return candidate;
+            }
+            idx += 1;
+        }
+    }
+
+    pub fn add_ducking_rule(&mut self, rule: SidechainDuckingConfig) -> Result<(), EngineError> {
+        let next = edit::add_ducking_rule(&self.config, rule)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn update_ducking_rule(
+        &mut self,
+        id: &str,
+        update: DuckingRuleUpdate,
+    ) -> Result<(), EngineError> {
+        let next = edit::set_ducking_rule(&self.config, id, update)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn set_ducking_rule_enabled(&mut self, id: &str, enabled: bool) -> Result<(), EngineError> {
+        let next = edit::set_ducking_rule_enabled(&self.config, id, enabled)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn remove_ducking_rule(&mut self, id: &str) -> Result<(), EngineError> {
+        let next = edit::remove_ducking_rule(&self.config, id)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
     }
 
     pub fn set_monitor_device(&mut self, device: Option<String>) -> Result<(), EngineError> {

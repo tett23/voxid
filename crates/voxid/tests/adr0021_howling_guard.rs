@@ -73,6 +73,7 @@ fn sample_config(mode: HowlingProtectionMode) -> VoxidConfig {
         },
         window_bounds: None,
         recording: Default::default(),
+        ducking: Vec::new(),
     }
 }
 

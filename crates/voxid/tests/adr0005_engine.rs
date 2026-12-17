@@ -81,6 +81,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
         howling_guard: Default::default(),
         window_bounds: None,
         recording: Default::default(),
+        ducking: Vec::new(),
     }
 }
 

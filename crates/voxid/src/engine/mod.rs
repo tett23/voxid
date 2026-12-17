@@ -28,8 +28,9 @@ use crate::recording::RecordingTap;
 use crate::ui_state::AudioEngineStatus;
 
 pub use compiled_graph::{
-    CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphNodeParamKey, GraphReturnConsumer,
-    GraphReturnProducer, GraphReturnQueue,
+    CompiledAudioGraph, CompiledDuckingRule, CompiledDuckingTarget, DEFAULT_GRAPH_RETURN_CAPACITY,
+    GraphNodeParamKey, GraphReturnConsumer, GraphReturnProducer, GraphReturnQueue,
+    MAX_DUCKING_RULES, compile_ducking_rules,
 };
 pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
@@ -207,6 +208,13 @@ pub enum EngineCommand {
         tap: RecordingTap,
     },
     StopRecording,
+    #[serde(skip)]
+    ClearDuckingRules,
+    #[serde(skip)]
+    SetDuckingRule {
+        index: usize,
+        rule: CompiledDuckingRule,
+    },
 }
 
 /// Execution counters of the real-time audio graph.

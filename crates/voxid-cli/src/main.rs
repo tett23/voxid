@@ -11,7 +11,8 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use engine_cmd::{BusCommand, CliResult, MonitorCommand, ToggleState};
 use mixer_cmd::{
-    GroupCommand, SendCommand, SnapshotCommand, SoloArg, modify_and_sync, reject_output_kind,
+    DuckingCommand, GroupCommand, SendCommand, SnapshotCommand, SoloArg, modify_and_sync,
+    reject_output_kind,
 };
 use voxid::config::{InputSourceKind, RecordingTarget, VoxidConfig};
 use voxid::edit::{self, DeviceKind};
@@ -103,6 +104,11 @@ enum Command {
     Record {
         #[command(subcommand)]
         command: RecordCommand,
+    },
+    #[command(about = "Manage sidechain ducking rules")]
+    Ducking {
+        #[command(subcommand)]
+        command: DuckingCommand,
     },
 }
 
@@ -320,6 +326,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
         Command::Perf { command } => perf_cmd::run_perf(command),
         Command::Record { command } => run_record(path, command),
+        Command::Ducking { command } => mixer_cmd::run_ducking(path, command),
         Command::Driver { .. } | Command::Service { .. } => unreachable!(),
     }
 }

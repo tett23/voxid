@@ -20,13 +20,17 @@ use voxid::catalog::CatalogSnapshot;
 #[cfg(target_family = "wasm")]
 use voxid::config::VoxidConfig;
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, GraphPortRef, InputSourceKind, OutputTargetKind,
-    RecordingTarget,
+    AppAudioSelector, AudioAssetCategory, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
+    DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
+    DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
+    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, GraphPortRef, InputSourceKind,
+    OutputTargetKind, RecordingTarget, SidechainDuckingConfig,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
     PreflightWarning, SystemAudioPermission, format_preflight_warning,
 };
+use voxid::edit::DuckingRuleUpdate;
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
     ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, MAX_GAIN_DB,
@@ -1820,6 +1824,84 @@ impl VoxidApp {
         self.output_monitor_enabled.insert(cid, monitor);
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.set_bus_monitor(cid, monitor);
+        }
+    }
+
+    pub fn channel_ducking_rules(&self, cid: ChannelId) -> Vec<SidechainDuckingConfig> {
+        self.bridge
+            .as_ref()
+            .map_or_else(Vec::new, |b| b.ducking_rules_for_channel(cid))
+    }
+
+    pub fn add_ducking_rule_for_channel(&mut self, cid: ChannelId) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let Some(target_id) = bridge.channel_ducking_target(cid) else {
+            return;
+        };
+        let triggers = bridge.eligible_ducking_triggers(cid);
+        let Some((trigger_id, _)) = triggers.first() else {
+            return;
+        };
+        let rule_id = bridge.next_unique_ducking_id("duck");
+        let rule = SidechainDuckingConfig::new(rule_id, trigger_id.clone(), target_id);
+        let _ = bridge.add_ducking_rule(rule);
+    }
+
+    pub fn toggle_ducking_rule_enabled(&mut self, rule_id: &str, enabled: bool) {
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_ducking_rule_enabled(rule_id, enabled);
+        }
+    }
+
+    pub fn cycle_ducking_trigger(&mut self, cid: ChannelId, rule_id: &str) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let triggers = bridge.eligible_ducking_triggers(cid);
+        if triggers.is_empty() {
+            return;
+        }
+        let current = bridge
+            .ducking_rules()
+            .iter()
+            .find(|r| r.id == rule_id)
+            .map(|r| r.trigger_source_id.as_str());
+        let next_idx = current
+            .and_then(|cur| triggers.iter().position(|(id, _)| id == cur))
+            .map_or(0, |i| (i + 1) % triggers.len());
+        let next_trigger = triggers[next_idx].0.clone();
+        let _ = bridge.update_ducking_rule(
+            rule_id,
+            DuckingRuleUpdate {
+                trigger_source_id: Some(next_trigger),
+                ..Default::default()
+            },
+        );
+    }
+
+    pub fn update_ducking_rule_param(&mut self, rule_id: &str, update: DuckingRuleUpdate) {
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.update_ducking_rule(rule_id, update);
+        }
+    }
+
+    pub fn remove_ducking_rule(&mut self, rule_id: &str) {
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.remove_ducking_rule(rule_id);
+        }
+    }
+
+    pub fn toggle_channel_ducking_strip(&mut self, cid: ChannelId) {
+        let rules = self.channel_ducking_rules(cid);
+        if rules.is_empty() {
+            self.add_ducking_rule_for_channel(cid);
+        } else {
+            let any_enabled = rules.iter().any(|r| r.enabled);
+            for rule in rules {
+                self.toggle_ducking_rule_enabled(&rule.id, !any_enabled);
+            }
         }
     }
 
@@ -3920,6 +4002,15 @@ impl VoxidApp {
                                         }))
                                 }
                             })
+                            .child({
+                                let duck_rules = self.channel_ducking_rules(cid);
+                                let duck_active = duck_rules.iter().any(|r| r.enabled);
+                                small_toggle(format!("ch-duck-{}", cid.0), "D", duck_active)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_channel_ducking_strip(cid);
+                                        cx.notify();
+                                    }))
+                            })
                             .child(
                                 small_icon_toggle(
                                     format!("ch-del-{}", cid.0),
@@ -4797,6 +4888,430 @@ impl VoxidApp {
                                 );
                             }
                         }
+                    }
+
+                    // Sidechain Ducking section for selected Input or OutputBus
+                    let duck_rules = self.channel_ducking_rules(cid);
+                    let has_eligible_trigger = self
+                        .bridge
+                        .as_ref()
+                        .is_some_and(|b| !b.eligible_ducking_triggers(cid).is_empty());
+                    content = content.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Sidechain Ducking:"),
+                            )
+                            .when(has_eligible_trigger, |row| {
+                                row.child(
+                                    small_toggle(
+                                        format!("insp-duck-add-{}", cid.0),
+                                        "+ Duck",
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.add_ducking_rule_for_channel(cid);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            }),
+                    );
+                    for rule in duck_rules {
+                        let rule_id = rule.id.clone();
+                        let r_toggle = rule_id.clone();
+                        let r_cycle = rule_id.clone();
+                        let r_del = rule_id.clone();
+                        let r_th_m = rule_id.clone();
+                        let r_th_p = rule_id.clone();
+                        let r_rg_m = rule_id.clone();
+                        let r_rg_p = rule_id.clone();
+                        let r_rt_m = rule_id.clone();
+                        let r_rt_p = rule_id.clone();
+                        let r_at_m = rule_id.clone();
+                        let r_at_p = rule_id.clone();
+                        let r_hd_m = rule_id.clone();
+                        let r_hd_p = rule_id.clone();
+                        let r_rl_m = rule_id.clone();
+                        let r_rl_p = rule_id.clone();
+                        let enabled = rule.enabled;
+                        let thresh = rule.threshold_db;
+                        let range = rule.range_db;
+                        let ratio = rule.ratio;
+                        let attack = rule.attack_ms;
+                        let hold = rule.hold_ms;
+                        let release = rule.release_ms;
+
+                        content = content.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .p_1()
+                                .rounded_sm()
+                                .bg(rgb(BG_PANEL))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            small_toggle(
+                                                format!("insp-duck-trig-{rule_id}"),
+                                                format!("Trig: {}", rule.trigger_source_id),
+                                                false,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.cycle_ducking_trigger(cid, &r_cycle);
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-en-{rule_id}"),
+                                                        if enabled { "ON" } else { "OFF" },
+                                                        enabled,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.toggle_ducking_rule_enabled(
+                                                            &r_toggle, !enabled,
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-rm-{rule_id}"),
+                                                        "×",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.remove_ducking_rule(&r_del);
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child(format!("Thresh {thresh:+.0}dB")),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-thm-{rule_id}"),
+                                                        "-",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_th_m,
+                                                            DuckingRuleUpdate {
+                                                                threshold_db: Some(
+                                                                    (thresh - 3.0).clamp(
+                                                                        DUCKING_THRESHOLD_DB_MIN,
+                                                                        DUCKING_THRESHOLD_DB_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-thp-{rule_id}"),
+                                                        "+",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_th_p,
+                                                            DuckingRuleUpdate {
+                                                                threshold_db: Some(
+                                                                    (thresh + 3.0).clamp(
+                                                                        DUCKING_THRESHOLD_DB_MIN,
+                                                                        DUCKING_THRESHOLD_DB_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                                format!("Range {range:+.0}dB | {ratio:.1}:1"),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-rgm-{rule_id}"),
+                                                        "-R",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rg_m,
+                                                            DuckingRuleUpdate {
+                                                                range_db: Some(
+                                                                    (range - 3.0).clamp(
+                                                                        DUCKING_RANGE_DB_MIN,
+                                                                        DUCKING_RANGE_DB_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-rgp-{rule_id}"),
+                                                        "+R",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rg_p,
+                                                            DuckingRuleUpdate {
+                                                                range_db: Some(
+                                                                    (range + 3.0).clamp(
+                                                                        DUCKING_RANGE_DB_MIN,
+                                                                        DUCKING_RANGE_DB_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-rtm-{rule_id}"),
+                                                        "-:",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rt_m,
+                                                            DuckingRuleUpdate {
+                                                                ratio: Some((ratio - 1.0).clamp(
+                                                                    DUCKING_RATIO_MIN,
+                                                                    DUCKING_RATIO_MAX,
+                                                                )),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-rtp-{rule_id}"),
+                                                        "+:",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rt_p,
+                                                            DuckingRuleUpdate {
+                                                                ratio: Some((ratio + 1.0).clamp(
+                                                                    DUCKING_RATIO_MIN,
+                                                                    DUCKING_RATIO_MAX,
+                                                                )),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                            format!("A:{attack:.0} H:{hold:.0} R:{release:.0}ms"),
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-atm-{rule_id}"),
+                                                        "-A",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_at_m,
+                                                            DuckingRuleUpdate {
+                                                                attack_ms: Some(
+                                                                    (attack - 5.0).clamp(
+                                                                        DUCKING_ATTACK_MS_MIN,
+                                                                        DUCKING_ATTACK_MS_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-atp-{rule_id}"),
+                                                        "+A",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_at_p,
+                                                            DuckingRuleUpdate {
+                                                                attack_ms: Some(
+                                                                    (attack + 5.0).clamp(
+                                                                        DUCKING_ATTACK_MS_MIN,
+                                                                        DUCKING_ATTACK_MS_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-hdm-{rule_id}"),
+                                                        "-H",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_hd_m,
+                                                            DuckingRuleUpdate {
+                                                                hold_ms: Some((hold - 25.0).clamp(
+                                                                    DUCKING_HOLD_MS_MIN,
+                                                                    DUCKING_HOLD_MS_MAX,
+                                                                )),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-hdp-{rule_id}"),
+                                                        "+H",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_hd_p,
+                                                            DuckingRuleUpdate {
+                                                                hold_ms: Some((hold + 25.0).clamp(
+                                                                    DUCKING_HOLD_MS_MIN,
+                                                                    DUCKING_HOLD_MS_MAX,
+                                                                )),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-rlm-{rule_id}"),
+                                                        "-R",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rl_m,
+                                                            DuckingRuleUpdate {
+                                                                release_ms: Some(
+                                                                    (release - 50.0).clamp(
+                                                                        DUCKING_RELEASE_MS_MIN,
+                                                                        DUCKING_RELEASE_MS_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-rlp-{rule_id}"),
+                                                        "+R",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rl_p,
+                                                            DuckingRuleUpdate {
+                                                                release_ms: Some(
+                                                                    (release + 50.0).clamp(
+                                                                        DUCKING_RELEASE_MS_MIN,
+                                                                        DUCKING_RELEASE_MS_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        ),
+                                ),
+                        );
                     }
                 }
             }
