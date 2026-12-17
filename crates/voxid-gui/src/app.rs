@@ -203,6 +203,15 @@ pub struct VoxidApp {
     pub asset_scan_op_id: Option<OperationId>,
     #[cfg(not(target_family = "wasm"))]
     pub asset_scan_rx: Option<std::sync::mpsc::Receiver<AudioAssetCatalog>>,
+    pub asset_import_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub asset_import_rx: Option<
+        std::sync::mpsc::Receiver<(
+            Result<voxid::fs::AssetImportReport, String>,
+            AudioAssetCatalog,
+        )>,
+    >,
+    pub asset_import_status: Option<String>,
     pub show_manual_asset_form: bool,
     pub manual_asset_name: String,
     pub manual_asset_path: String,
@@ -371,6 +380,10 @@ impl VoxidApp {
             asset_scan_op_id: None,
             #[cfg(not(target_family = "wasm"))]
             asset_scan_rx: None,
+            asset_import_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            asset_import_rx: None,
+            asset_import_status: None,
             show_manual_asset_form: false,
             manual_asset_name: String::new(),
             manual_asset_path: String::new(),
@@ -399,6 +412,7 @@ impl VoxidApp {
 
     pub(crate) fn tick_loading(&mut self) {
         self.poll_asset_scan();
+        self.poll_external_asset_import();
         #[cfg(target_family = "wasm")]
         {
             self.loading_tick_ms = self.loading_tick_ms.saturating_add(16);
@@ -922,6 +936,84 @@ impl VoxidApp {
                 self.state.loading_tracker.finish(op_id);
             }
             self.asset_scan_rx = None;
+        }
+    }
+
+    pub(crate) fn start_external_asset_import(
+        &mut self,
+        explicit_category: Option<AudioAssetCategory>,
+        paths: Vec<PathBuf>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let category = crate::bridge::resolve_external_drop_category(
+            explicit_category,
+            self.asset_filter.category,
+        );
+        let now_ms = self.now_ms();
+        if let Some(prev_op) = self.asset_import_op_id.take() {
+            self.state.loading_tracker.finish(prev_op);
+        }
+        let op_id =
+            self.state
+                .loading_tracker
+                .start("Importing dropped audio assets...", now_ms, false);
+        self.asset_import_op_id = Some(op_id);
+        self.asset_import_status = None;
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(bridge) = &self.bridge else {
+                self.state.loading_tracker.finish(op_id);
+                self.asset_import_op_id = None;
+                return;
+            };
+            let config_path = bridge.config_path().to_path_buf();
+            let library = bridge.config().assets.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.asset_import_rx = Some(rx);
+            std::thread::spawn(move || {
+                let result = voxid::fs::import_external_assets(
+                    &config_path,
+                    &library.asset_dirs,
+                    category,
+                    &paths,
+                )
+                .map_err(|e| e.to_string());
+                let catalog = AudioAssetCatalog::scan(&library);
+                let _ = tx.send((result, catalog));
+            });
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = category;
+            self.state.loading_tracker.finish(op_id);
+            self.asset_import_op_id = None;
+            self.asset_import_status =
+                Some("External file drop import is not supported in browser demo.".to_string());
+        }
+    }
+
+    pub(crate) fn poll_external_asset_import(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(rx) = &self.asset_import_rx
+            && let Ok((result, catalog)) = rx.try_recv()
+        {
+            self.asset_catalog = catalog;
+            if let Some(op_id) = self.asset_import_op_id.take() {
+                self.state.loading_tracker.finish(op_id);
+            }
+            self.asset_import_rx = None;
+            match result {
+                Ok(report) => {
+                    self.asset_import_status = format_import_skip_summary(&report);
+                    self.last_error = None;
+                }
+                Err(err) => {
+                    self.asset_import_status = Some(format!("Asset import failed: {err}"));
+                }
+            }
         }
     }
 
@@ -2145,16 +2237,27 @@ impl VoxidApp {
 
     fn render_assets_sidebar_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut panel = div()
+            .id("assets-panel-drop-target")
             .flex()
             .flex_col()
             .gap_2()
             .p_2()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BG_PANEL))
             .track_focus(&self.asset_text_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.handle_asset_text_key_down(event, cx);
+            }))
+            .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
+                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+            })
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                this.start_external_asset_import(None, paths.paths().to_vec());
+                cx.notify();
             }));
 
-        // Category filter pills
+        // Category filter pills (also act as category-specific external drop targets)
         let cat_bar = div()
             .flex()
             .items_center()
@@ -2177,7 +2280,19 @@ impl VoxidApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.asset_filter.category = Some(AudioAssetCategory::Bgm);
                     cx.notify();
-                })),
+                }))
+                .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                })
+                .on_drop(cx.listener(
+                    |this, paths: &gpui::ExternalPaths, _, cx| {
+                        this.start_external_asset_import(
+                            Some(AudioAssetCategory::Bgm),
+                            paths.paths().to_vec(),
+                        );
+                        cx.notify();
+                    },
+                )),
             )
             .child(
                 pill_button(
@@ -2188,7 +2303,19 @@ impl VoxidApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.asset_filter.category = Some(AudioAssetCategory::Sfx);
                     cx.notify();
-                })),
+                }))
+                .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                })
+                .on_drop(cx.listener(
+                    |this, paths: &gpui::ExternalPaths, _, cx| {
+                        this.start_external_asset_import(
+                            Some(AudioAssetCategory::Sfx),
+                            paths.paths().to_vec(),
+                        );
+                        cx.notify();
+                    },
+                )),
             )
             .child(
                 pill_button(
@@ -2199,7 +2326,19 @@ impl VoxidApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.asset_filter.category = Some(AudioAssetCategory::Recorded);
                     cx.notify();
-                })),
+                }))
+                .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                })
+                .on_drop(cx.listener(
+                    |this, paths: &gpui::ExternalPaths, _, cx| {
+                        this.start_external_asset_import(
+                            Some(AudioAssetCategory::Recorded),
+                            paths.paths().to_vec(),
+                        );
+                        cx.notify();
+                    },
+                )),
             );
         panel = panel.child(cat_bar);
 
@@ -2263,10 +2402,18 @@ impl VoxidApp {
                 ),
         );
 
-        // Non-blocking loading indicator when scan >= 500ms
+        // Non-blocking loading indicator when scan or import >= 500ms
         let now_ms = self.now_ms();
-        if self.asset_scan_op_id.is_some() && self.state.loading_tracker.is_spinner_visible(now_ms)
-        {
+        let scan_loading = self.asset_scan_op_id.is_some()
+            && self.state.loading_tracker.is_spinner_visible(now_ms);
+        let import_loading = self.asset_import_op_id.is_some()
+            && self.state.loading_tracker.is_spinner_visible(now_ms);
+        if scan_loading || import_loading {
+            let msg = if import_loading {
+                "Importing dropped audio assets..."
+            } else {
+                "Scanning audio assets..."
+            };
             panel = panel.child(
                 div()
                     .px_2()
@@ -2277,7 +2424,39 @@ impl VoxidApp {
                     .border_color(rgb(ACCENT_BLUE))
                     .text_xs()
                     .text_color(rgb(TEXT_PRIMARY))
-                    .child("Scanning audio assets..."),
+                    .child(msg),
+            );
+        }
+
+        // Non-blocking status notification for skipped/failed external drop items (ADR 0020)
+        if let Some(status) = &self.asset_import_status {
+            panel = panel.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x2a1f1d))
+                    .border_1()
+                    .border_color(rgb(ACCENT_AMBER))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(status.clone()),
+                    )
+                    .child(
+                        pill_button("asset-import-status-dismiss", "x", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.asset_import_status = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
             );
         }
 
@@ -4679,6 +4858,48 @@ pub(crate) fn small_toggle(
         .text_xs()
         .text_color(rgb(if active { 0xffffff } else { TEXT_MUTED }))
         .child(label.into())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn format_import_skip_summary(report: &voxid::fs::AssetImportReport) -> Option<String> {
+    if report.skipped.is_empty() {
+        return None;
+    }
+    let details: Vec<String> = report
+        .skipped
+        .iter()
+        .take(3)
+        .map(|item| {
+            let name = item
+                .source_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| item.source_path.display().to_string());
+            let reason = match &item.reason {
+                voxid::fs::AssetImportSkipReason::NotFound => "not found",
+                voxid::fs::AssetImportSkipReason::IsDirectory => "directory",
+                voxid::fs::AssetImportSkipReason::UnsupportedExtension => "non-.wav file",
+                voxid::fs::AssetImportSkipReason::InvalidFileName => "invalid filename",
+                voxid::fs::AssetImportSkipReason::CopyFailed(msg) => msg.as_str(),
+            };
+            format!("{name} ({reason})")
+        })
+        .collect();
+    let extra = report.skipped.len().saturating_sub(3);
+    if extra > 0 {
+        Some(format!(
+            "Skipped {} item(s): {}, +{extra} more",
+            report.skipped.len(),
+            details.join(", ")
+        ))
+    } else {
+        Some(format!(
+            "Skipped {} item(s): {}",
+            report.skipped.len(),
+            details.join(", ")
+        ))
+    }
 }
 
 #[cfg(test)]

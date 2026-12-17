@@ -9,7 +9,10 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::config::{MixerSnapshot, TomlError, ValidationError, VoxidConfig};
+use crate::config::{
+    AudioAssetCategory, AudioAssetDirsConfig, MixerSnapshot, TomlError, ValidationError,
+    VoxidConfig,
+};
 
 /// Failure while reading or writing configuration files.
 #[derive(Debug)]
@@ -223,6 +226,205 @@ fn base_dir(config_path: &Path) -> &Path {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     }
+}
+
+/// Reason an externally dropped item was skipped during asset import (ADR 0020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetImportSkipReason {
+    NotFound,
+    IsDirectory,
+    UnsupportedExtension,
+    InvalidFileName,
+    CopyFailed(String),
+}
+
+/// Metadata for a single externally dropped asset that was copied successfully (ADR 0020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedAssetItem {
+    pub source_path: PathBuf,
+    pub dest_path: PathBuf,
+    pub category: AudioAssetCategory,
+    pub renamed_on_collision: bool,
+}
+
+/// Metadata for a single externally dropped item that was skipped (ADR 0020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedAssetItem {
+    pub source_path: PathBuf,
+    pub reason: AssetImportSkipReason,
+}
+
+/// Summary report of an external asset drop import operation (ADR 0020).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssetImportReport {
+    pub imported: Vec<ImportedAssetItem>,
+    pub skipped: Vec<SkippedAssetItem>,
+}
+
+/// Resolves the target directory for importing external assets into `category` (ADR 0020).
+fn resolve_import_dest_dir(
+    config_path: &Path,
+    asset_dirs: &AudioAssetDirsConfig,
+    category: AudioAssetCategory,
+) -> PathBuf {
+    let configured = match category {
+        AudioAssetCategory::Bgm => asset_dirs.bgm.first().map(String::as_str),
+        AudioAssetCategory::Sfx => asset_dirs.sfx.first().map(String::as_str),
+        AudioAssetCategory::Recorded => asset_dirs.recorded.first().map(String::as_str),
+    };
+    let default_dir = match category {
+        AudioAssetCategory::Bgm => "assets/bgm",
+        AudioAssetCategory::Sfx => "assets/sfx",
+        AudioAssetCategory::Recorded => "recordings",
+    };
+    let dir_str = configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_dir);
+    let raw = Path::new(dir_str);
+    if raw.is_relative() {
+        base_dir(config_path).join(raw)
+    } else {
+        raw.to_path_buf()
+    }
+}
+
+/// Validates an external source path's file name and ensures it has no traversal components.
+fn validate_external_file_name(src: &Path, dest_dir: &Path) -> Option<String> {
+    if src
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let name_str = src.file_name()?.to_str()?;
+    if name_str.is_empty()
+        || name_str == "."
+        || name_str == ".."
+        || name_str.contains('/')
+        || name_str.contains('\\')
+    {
+        return None;
+    }
+    let joined = dest_dir.join(name_str);
+    if joined.parent() != Some(dest_dir) {
+        return None;
+    }
+    Some(name_str.to_string())
+}
+
+/// Generates a non-colliding destination path inside `dest_dir` using `-1`, `-2`, ... suffixes.
+fn unique_dest_path(dest_dir: &Path, file_name: &str) -> (PathBuf, bool) {
+    let initial = dest_dir.join(file_name);
+    if !initial.exists() {
+        return (initial, false);
+    }
+    let file_path = Path::new(file_name);
+    let stem = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_name);
+    let ext = file_path.extension().and_then(|e| e.to_str());
+    let mut index: u64 = 1;
+    loop {
+        let candidate_name = match ext {
+            Some(e) => format!("{stem}-{index}.{e}"),
+            None => format!("{stem}-{index}"),
+        };
+        let candidate = dest_dir.join(candidate_name);
+        if !candidate.exists() {
+            return (candidate, true);
+        }
+        index = index.saturating_add(1);
+    }
+}
+
+/// Non-destructively copies externally dropped `.wav` files into the target asset category directory (ADR 0020).
+pub fn import_external_assets(
+    config_path: &Path,
+    asset_dirs: &AudioAssetDirsConfig,
+    category: AudioAssetCategory,
+    source_paths: &[PathBuf],
+) -> Result<AssetImportReport, FsError> {
+    let mut report = AssetImportReport::default();
+    if source_paths.is_empty() {
+        return Ok(report);
+    }
+
+    let dest_dir = resolve_import_dest_dir(config_path, asset_dirs, category);
+
+    for src in source_paths {
+        let Some(file_name) = validate_external_file_name(src, &dest_dir) else {
+            report.skipped.push(SkippedAssetItem {
+                source_path: src.clone(),
+                reason: AssetImportSkipReason::InvalidFileName,
+            });
+            continue;
+        };
+
+        let meta = match fs::metadata(src) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                report.skipped.push(SkippedAssetItem {
+                    source_path: src.clone(),
+                    reason: AssetImportSkipReason::NotFound,
+                });
+                continue;
+            }
+            Err(e) => {
+                report.skipped.push(SkippedAssetItem {
+                    source_path: src.clone(),
+                    reason: AssetImportSkipReason::CopyFailed(e.to_string()),
+                });
+                continue;
+            }
+        };
+
+        if meta.is_dir() {
+            report.skipped.push(SkippedAssetItem {
+                source_path: src.clone(),
+                reason: AssetImportSkipReason::IsDirectory,
+            });
+            continue;
+        }
+
+        let is_wav = Path::new(&file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        if !meta.is_file() || !is_wav {
+            report.skipped.push(SkippedAssetItem {
+                source_path: src.clone(),
+                reason: AssetImportSkipReason::UnsupportedExtension,
+            });
+            continue;
+        }
+
+        fs::create_dir_all(&dest_dir).map_err(|source| FsError::Io {
+            path: dest_dir.clone(),
+            source,
+        })?;
+
+        let (dest_path, renamed_on_collision) = unique_dest_path(&dest_dir, &file_name);
+        match fs::copy(src, &dest_path) {
+            Ok(_) => {
+                report.imported.push(ImportedAssetItem {
+                    source_path: src.clone(),
+                    dest_path,
+                    category,
+                    renamed_on_collision,
+                });
+            }
+            Err(err) => {
+                report.skipped.push(SkippedAssetItem {
+                    source_path: src.clone(),
+                    reason: AssetImportSkipReason::CopyFailed(err.to_string()),
+                });
+            }
+        }
+    }
+
+    Ok(report)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
