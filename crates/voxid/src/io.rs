@@ -233,6 +233,109 @@ impl PlatformAudioIoDriver {
             thread: None,
         }
     }
+
+    /// Starts real-time audio I/O with OS capture and monitor output streams configured from `config`.
+    pub fn start_with_config(
+        &mut self,
+        mut graph: AudioGraph,
+        config: &crate::config::VoxidConfig,
+    ) -> Result<(), EngineError> {
+        if self.thread.is_some() {
+            return Err(EngineError::AlreadyRunning);
+        }
+        self.stop_flag.store(false, Ordering::Release);
+        let stop = Arc::clone(&self.stop_flag);
+        let callbacks = Arc::clone(&self.callbacks_processed);
+        let n = self.block_frames;
+        let period = std::time::Duration::from_nanos(
+            ((n as u64) * 1_000_000_000) / u64::from(crate::backend::SAMPLE_RATE_HZ),
+        );
+
+        let slot_configs: Vec<crate::capture::CaptureSlotConfig> = config
+            .inputs
+            .iter()
+            .map(|inp| {
+                crate::capture::CaptureSlotConfig::new(
+                    inp.id.clone(),
+                    crate::backend::SAMPLE_RATE_HZ,
+                    n * 16,
+                )
+            })
+            .collect();
+        let mut pool = crate::capture::CaptureBridgePool::new(&slot_configs, n);
+
+        #[cfg(target_os = "macos")]
+        let mut input_streams = Vec::new();
+        #[cfg(target_os = "macos")]
+        for (idx, inp) in config.inputs.iter().enumerate() {
+            if inp.source_kind == crate::config::InputSourceKind::PhysicalDevice
+                && let Some(producer) = pool.producer(idx)
+            {
+                let uid_opt = inp.driver_device.as_deref().filter(|s| !s.is_empty());
+                if let Ok(stream) = crate::io_macos::MacOsInputStream::open(uid_opt, producer) {
+                    input_streams.push(stream);
+                }
+            }
+        }
+
+        let monitor_ring = Arc::new(OwnedSharedRing::new(n * 16));
+        monitor_ring.reset(true);
+        #[cfg(target_os = "macos")]
+        let _output_stream = {
+            let mon_uid = config
+                .monitor_device
+                .as_deref()
+                .filter(|s| !s.is_empty() && *s != "System Default");
+            crate::io_macos::MacOsOutputStream::open(mon_uid, Arc::clone(&monitor_ring)).ok()
+        };
+
+        let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
+        let handle = std::thread::Builder::new()
+            .name("voxid-audio-io".to_string())
+            .spawn(move || {
+                #[cfg(target_os = "macos")]
+                let _keep_inputs = input_streams;
+                #[cfg(target_os = "macos")]
+                let _keep_output = _output_stream;
+
+                let mut monitor = vec![[0.0_f32, 0.0_f32]; n];
+                let mut monitor_interleaved = vec![0.0_f32; n * 2];
+                let mut out_bufs = vec![vec![[0.0_f32, 0.0_f32]; n]; out_count];
+                let mut next_tick = std::time::Instant::now();
+                while !stop.load(Ordering::Acquire) {
+                    let mut out_slices: [&mut [StereoFrame]; MAX_IO_SLOTS] =
+                        [(); MAX_IO_SLOTS].map(|()| &mut [][..]);
+                    for (dst, buf) in out_slices[..out_count].iter_mut().zip(out_bufs.iter_mut()) {
+                        *dst = &mut buf[..n];
+                    }
+                    let _ = pool.process_graph_block(
+                        &mut graph,
+                        &mut out_slices[..out_count],
+                        &mut monitor[..n],
+                        n,
+                    );
+                    for (f, &[l, r]) in monitor[..n].iter().enumerate() {
+                        monitor_interleaved[f * 2] = if l.is_finite() { l } else { 0.0 };
+                        monitor_interleaved[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+                    }
+                    let _ = monitor_ring.as_view().write_frames(&monitor_interleaved);
+
+                    callbacks.fetch_add(1, Ordering::Relaxed);
+                    next_tick += period;
+                    let now = std::time::Instant::now();
+                    if next_tick > now {
+                        std::thread::sleep(next_tick - now);
+                    } else {
+                        next_tick = now;
+                    }
+                }
+                graph
+            })
+            .map_err(|e| EngineError::Ipc(format!("spawn audio thread: {e}")))?;
+
+        self.thread = Some(handle);
+        Ok(())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

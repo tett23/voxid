@@ -21,6 +21,8 @@ pub mod file_source;
 pub mod fs;
 pub mod graph;
 pub mod io;
+#[cfg(all(target_os = "macos", not(target_family = "wasm")))]
+pub mod io_macos;
 pub mod metering;
 pub mod mixer;
 pub mod profiler;

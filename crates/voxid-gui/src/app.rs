@@ -545,6 +545,10 @@ impl VoxidApp {
             }
         }
 
+        if self.trial_banner.target != RuntimeTarget::BrowserDemo {
+            return;
+        }
+
         self.sim_seq = self.sim_seq.wrapping_add(1);
         let t = self.sim_seq as f32 * 0.12;
         for ch in &self.state.channels {
@@ -3719,6 +3723,7 @@ fn vox_monogram_color_at(x: f32, y: f32) -> u32 {
 fn render_vox_monogram_icon(size_px: f32) -> impl IntoElement {
     div()
         .size(px(size_px))
+        .flex_shrink_0()
         .rounded(px(size_px * 14.0 / 64.0))
         .bg(rgb(0x090D16))
         .overflow_hidden()

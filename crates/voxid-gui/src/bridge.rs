@@ -103,6 +103,8 @@ pub struct GuiEngineBridge {
     ipc_server: Option<IpcServer>,
     runtime: Option<AudioEngineRuntime>,
     #[cfg(all(unix, not(target_family = "wasm")))]
+    io_driver: Option<voxid::io::PlatformAudioIoDriver>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
     attached_wf_tx: Option<WaveformProducer>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     attached_wf_rx: Option<WaveformConsumer>,
@@ -151,6 +153,7 @@ impl GuiEngineBridge {
                 _lock: None,
                 ipc_server: None,
                 runtime: None,
+                io_driver: None,
                 attached_wf_tx: Some(wf_tx),
                 attached_wf_rx: Some(wf_rx),
                 catalog: Box::new(NativeAudioSourceCatalog::new()),
@@ -166,8 +169,14 @@ impl GuiEngineBridge {
 
         let lock = RuntimeLock::acquire(&runtime_dir)?;
         let ipc_server = IpcServer::bind(&socket_path)?;
-        let runtime =
+        let mut runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::EmbeddedInGui)?;
+        let mut io_driver = voxid::io::PlatformAudioIoDriver::new(128);
+        if let Some(graph) = runtime.take_graph()
+            && let Err(_err) = io_driver.start_with_config(graph, &config)
+        {
+            // Keep embedded runtime usable if audio device start fails.
+        }
 
         Ok(Self {
             mode: RuntimeMode::EmbeddedInGui,
@@ -179,6 +188,7 @@ impl GuiEngineBridge {
             _lock: Some(lock),
             ipc_server: Some(ipc_server),
             runtime: Some(runtime),
+            io_driver: Some(io_driver),
             attached_wf_tx: None,
             attached_wf_rx: None,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
@@ -214,6 +224,8 @@ impl GuiEngineBridge {
             #[cfg(all(unix, not(target_family = "wasm")))]
             ipc_server: None,
             runtime: Some(runtime),
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            io_driver: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             attached_wf_tx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -575,6 +587,12 @@ impl GuiEngineBridge {
         #[cfg(all(unix, not(target_family = "wasm")))]
         match self.mode {
             RuntimeMode::EmbeddedInGui => {
+                if let Some(driver) = &mut self.io_driver
+                    && let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(driver)
+                    && let Some(rt) = &mut self.runtime
+                {
+                    rt.restore_graph(graph);
+                }
                 if let Some(rt) = &mut self.runtime {
                     rt.stop();
                 }
@@ -1051,7 +1069,17 @@ impl GuiEngineBridge {
     pub fn set_monitor_device(&mut self, device: Option<String>) -> Result<(), EngineError> {
         self.config.monitor_device = device.clone();
         self.mark_dirty();
-        self.dispatch_command(EngineCommand::SetMonitorDevice(device))
+        let res = self.dispatch_command(EngineCommand::SetMonitorDevice(device));
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if let (Some(rt), Some(driver)) = (&mut self.runtime, &mut self.io_driver)
+            && let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(driver)
+        {
+            rt.restore_graph(graph);
+            if let Some(graph) = rt.take_graph() {
+                let _ = driver.start_with_config(graph, &self.config);
+            }
+        }
+        res
     }
 
     /// Replaces the [`AudioSourceCatalog`] implementation (useful for mock testing).
@@ -1482,10 +1510,21 @@ impl GuiEngineBridge {
         }
 
         if let Some(rt) = &mut self.runtime {
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            if let Some(driver) = &mut self.io_driver
+                && let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(driver)
+            {
+                rt.restore_graph(graph);
+            }
             rt.reload_config(norm.clone())?;
             #[cfg(all(unix, not(target_family = "wasm")))]
             {
                 let _ = rt.load_file_sources(&WavFileDecoder);
+                if let Some(driver) = &mut self.io_driver
+                    && let Some(graph) = rt.take_graph()
+                {
+                    let _ = driver.start_with_config(graph, &norm);
+                }
             }
         } else {
             #[cfg(all(unix, not(target_family = "wasm")))]

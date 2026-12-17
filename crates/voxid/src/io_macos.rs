@@ -1,0 +1,652 @@
+//! macOS CoreAudio AUHAL input capture and monitor output streams (ADR 0013 / ADR 0015).
+
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::ptr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::backend::SAMPLE_RATE_HZ;
+use crate::backend::ring::OwnedSharedRing;
+use crate::capture::{CaptureProducer, MAX_CAPTURE_FRAMES};
+use crate::engine::EngineError;
+use crate::mixer::StereoFrame;
+
+type AudioObjectID = u32;
+type AudioUnit = *mut c_void;
+type OSStatus = i32;
+
+const K_AUDIO_OBJECT_SYSTEM_OBJECT: AudioObjectID = 1;
+const K_AUDIO_HARDWARE_PROPERTY_DEVICES: u32 = u32::from_be_bytes(*b"dev#");
+const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE: u32 = u32::from_be_bytes(*b"dIn ");
+const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE: u32 = u32::from_be_bytes(*b"dOut");
+const K_AUDIO_DEVICE_PROPERTY_DEVICE_UID: u32 = u32::from_be_bytes(*b"uid ");
+const K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE: u32 = u32::from_be_bytes(*b"nsrt");
+const K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL: u32 = u32::from_be_bytes(*b"glob");
+const K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN: u32 = 0;
+
+const K_AUDIO_UNIT_TYPE_OUTPUT: u32 = u32::from_be_bytes(*b"auou");
+const K_AUDIO_UNIT_SUBTYPE_HAL_OUTPUT: u32 = u32::from_be_bytes(*b"ahal");
+const K_AUDIO_UNIT_MANUFACTURER_APPLE: u32 = u32::from_be_bytes(*b"appl");
+
+const K_AUDIO_UNIT_SCOPE_INPUT: u32 = 1;
+const K_AUDIO_UNIT_SCOPE_OUTPUT: u32 = 2;
+const K_AUDIO_UNIT_SCOPE_GLOBAL: u32 = 0;
+
+const K_AUDIO_OUTPUT_UNIT_PROPERTY_CURRENT_DEVICE: u32 = 2000;
+const K_AUDIO_OUTPUT_UNIT_PROPERTY_ENABLE_IO: u32 = 2003;
+const K_AUDIO_OUTPUT_UNIT_PROPERTY_SET_INPUT_CALLBACK: u32 = 2005;
+const K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT: u32 = 8;
+const K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK: u32 = 23;
+
+const K_AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
+const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1;
+const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 8;
+
+#[repr(C)]
+struct AudioObjectPropertyAddress {
+    selector: u32,
+    scope: u32,
+    element: u32,
+}
+
+#[repr(C)]
+struct AudioComponentDescription {
+    component_type: u32,
+    component_sub_type: u32,
+    component_manufacturer: u32,
+    component_flags: u32,
+    component_flags_mask: u32,
+}
+
+#[repr(C)]
+struct AudioStreamBasicDescription {
+    sample_rate: f64,
+    format_id: u32,
+    format_flags: u32,
+    bytes_per_packet: u32,
+    frames_per_packet: u32,
+    bytes_per_frame: u32,
+    channels_per_frame: u32,
+    bits_per_channel: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+struct AudioBuffer {
+    number_channels: u32,
+    data_byte_size: u32,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct AudioBufferList {
+    number_buffers: u32,
+    buffers: [AudioBuffer; 1],
+}
+
+#[repr(C)]
+struct AURenderCallbackStruct {
+    input_proc: Option<
+        unsafe extern "C" fn(
+            in_ref_con: *mut c_void,
+            io_action_flags: *mut u32,
+            in_time_stamp: *const c_void,
+            in_bus_number: u32,
+            in_number_frames: u32,
+            io_data: *mut AudioBufferList,
+        ) -> OSStatus,
+    >,
+    input_proc_ref_con: *mut c_void,
+}
+
+#[link(name = "CoreAudio", kind = "framework")]
+unsafe extern "C" {
+    fn AudioObjectGetPropertyDataSize(
+        object_id: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_data_size: u32,
+        qualifier_data: *const c_void,
+        out_data_size: *mut u32,
+    ) -> OSStatus;
+    fn AudioObjectGetPropertyData(
+        object_id: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_data_size: u32,
+        qualifier_data: *const c_void,
+        io_data_size: *mut u32,
+        out_data: *mut c_void,
+    ) -> OSStatus;
+}
+
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    fn AudioComponentFindNext(
+        in_component: *mut c_void,
+        in_desc: *const AudioComponentDescription,
+    ) -> *mut c_void;
+    fn AudioComponentInstanceNew(
+        in_component: *mut c_void,
+        out_instance: *mut AudioUnit,
+    ) -> OSStatus;
+    fn AudioComponentInstanceDispose(in_instance: AudioUnit) -> OSStatus;
+    fn AudioUnitSetProperty(
+        in_unit: AudioUnit,
+        in_id: u32,
+        in_scope: u32,
+        in_element: u32,
+        in_data: *const c_void,
+        in_data_size: u32,
+    ) -> OSStatus;
+    fn AudioUnitInitialize(in_unit: AudioUnit) -> OSStatus;
+    fn AudioUnitUninitialize(in_unit: AudioUnit) -> OSStatus;
+    fn AudioOutputUnitStart(in_ci: AudioUnit) -> OSStatus;
+    fn AudioOutputUnitStop(in_ci: AudioUnit) -> OSStatus;
+    fn AudioUnitRender(
+        in_unit: AudioUnit,
+        io_action_flags: *mut u32,
+        in_time_stamp: *const c_void,
+        in_output_bus_number: u32,
+        in_number_frames: u32,
+        io_data: *mut AudioBufferList,
+    ) -> OSStatus;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(cf: *const c_void);
+    fn CFStringGetLength(the_string: *const c_void) -> isize;
+    fn CFStringGetCString(
+        the_string: *const c_void,
+        buffer: *mut i8,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> bool;
+}
+
+const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+fn cfstring_to_string(cf: *const c_void) -> Option<String> {
+    if cf.is_null() {
+        return None;
+    }
+    let len = unsafe { CFStringGetLength(cf) };
+    let cap = (len.max(0) as usize) * 4 + 1;
+    let mut buf = vec![0_i8; cap];
+    let ok = unsafe {
+        CFStringGetCString(
+            cf,
+            buf.as_mut_ptr(),
+            cap as isize,
+            K_CF_STRING_ENCODING_UTF8,
+        )
+    };
+    if !ok {
+        return None;
+    }
+    let cstr = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+    Some(cstr.to_string_lossy().into_owned())
+}
+
+fn device_uid(dev: AudioObjectID) -> Option<String> {
+    let addr = AudioObjectPropertyAddress {
+        selector: K_AUDIO_DEVICE_PROPERTY_DEVICE_UID,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut cf: *const c_void = ptr::null();
+    let mut size = size_of::<*const c_void>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            dev,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+            (&raw mut cf).cast::<c_void>(),
+        )
+    };
+    if status != 0 || cf.is_null() {
+        return None;
+    }
+    let s = cfstring_to_string(cf);
+    unsafe { CFRelease(cf) };
+    s
+}
+
+fn device_sample_rate(dev: AudioObjectID) -> u32 {
+    let addr = AudioObjectPropertyAddress {
+        selector: K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut rate = f64::from(SAMPLE_RATE_HZ);
+    let mut size = size_of::<f64>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            dev,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+            (&raw mut rate).cast::<c_void>(),
+        )
+    };
+    if status == 0 && rate.is_finite() && rate > 0.0 {
+        rate.round() as u32
+    } else {
+        SAMPLE_RATE_HZ
+    }
+}
+
+fn resolve_audio_object_id(uid: Option<&str>, is_input: bool) -> Option<AudioObjectID> {
+    if let Some(target_uid) = uid {
+        let addr = AudioObjectPropertyAddress {
+            selector: K_AUDIO_HARDWARE_PROPERTY_DEVICES,
+            scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+            element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        };
+        let mut size: u32 = 0;
+        let status = unsafe {
+            AudioObjectGetPropertyDataSize(
+                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                &addr,
+                0,
+                ptr::null(),
+                &mut size,
+            )
+        };
+        if status == 0 && size > 0 {
+            let count = (size as usize) / size_of::<AudioObjectID>();
+            let mut ids = vec![0_u32; count];
+            let status = unsafe {
+                AudioObjectGetPropertyData(
+                    K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                    &addr,
+                    0,
+                    ptr::null(),
+                    &mut size,
+                    ids.as_mut_ptr().cast::<c_void>(),
+                )
+            };
+            if status == 0 {
+                for id in ids {
+                    if device_uid(id).as_deref() == Some(target_uid) {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+    }
+
+    let selector = if is_input {
+        K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE
+    } else {
+        K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE
+    };
+    let addr = AudioObjectPropertyAddress {
+        selector,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut id: AudioObjectID = 0;
+    let mut size = size_of::<AudioObjectID>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+            (&raw mut id).cast::<c_void>(),
+        )
+    };
+    if status == 0 && id != 0 {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+fn new_hal_unit() -> Result<AudioUnit, EngineError> {
+    let desc = AudioComponentDescription {
+        component_type: K_AUDIO_UNIT_TYPE_OUTPUT,
+        component_sub_type: K_AUDIO_UNIT_SUBTYPE_HAL_OUTPUT,
+        component_manufacturer: K_AUDIO_UNIT_MANUFACTURER_APPLE,
+        component_flags: 0,
+        component_flags_mask: 0,
+    };
+    let comp = unsafe { AudioComponentFindNext(ptr::null_mut(), &desc) };
+    if comp.is_null() {
+        return Err(EngineError::Ipc(
+            "CoreAudio HAL Output AudioComponent not found".to_string(),
+        ));
+    }
+    let mut unit: AudioUnit = ptr::null_mut();
+    let status = unsafe { AudioComponentInstanceNew(comp, &mut unit) };
+    if status != 0 || unit.is_null() {
+        return Err(EngineError::Ipc(format!(
+            "AudioComponentInstanceNew failed: OSStatus {status}"
+        )));
+    }
+    Ok(unit)
+}
+
+fn stereo_f32_asbd(sample_rate_hz: u32) -> AudioStreamBasicDescription {
+    AudioStreamBasicDescription {
+        sample_rate: f64::from(sample_rate_hz),
+        format_id: K_AUDIO_FORMAT_LINEAR_PCM,
+        format_flags: K_AUDIO_FORMAT_FLAG_IS_FLOAT | K_AUDIO_FORMAT_FLAG_IS_PACKED,
+        bytes_per_packet: 8,
+        frames_per_packet: 1,
+        bytes_per_frame: 8,
+        channels_per_frame: 2,
+        bits_per_channel: 32,
+        reserved: 0,
+    }
+}
+
+struct InputCallbackState {
+    unit: AudioUnit,
+    producer: CaptureProducer,
+    stop: Arc<AtomicBool>,
+    scratch: [StereoFrame; MAX_CAPTURE_FRAMES],
+}
+
+unsafe extern "C" fn input_callback(
+    in_ref_con: *mut c_void,
+    io_action_flags: *mut u32,
+    in_time_stamp: *const c_void,
+    in_bus_number: u32,
+    in_number_frames: u32,
+    _io_data: *mut AudioBufferList,
+) -> OSStatus {
+    let state = unsafe { &mut *(in_ref_con.cast::<InputCallbackState>()) };
+    if state.stop.load(Ordering::Acquire) {
+        return 0;
+    }
+    let frames = (in_number_frames as usize).min(MAX_CAPTURE_FRAMES);
+    if frames == 0 {
+        return 0;
+    }
+
+    let mut abl = AudioBufferList {
+        number_buffers: 1,
+        buffers: [AudioBuffer {
+            number_channels: 2,
+            data_byte_size: (frames * size_of::<StereoFrame>()) as u32,
+            data: state.scratch.as_mut_ptr().cast::<c_void>(),
+        }],
+    };
+    let status = unsafe {
+        AudioUnitRender(
+            state.unit,
+            io_action_flags,
+            in_time_stamp,
+            in_bus_number,
+            frames as u32,
+            &mut abl,
+        )
+    };
+    if status == 0 {
+        let _ = state.producer.push_stereo_frames(&state.scratch[..frames]);
+    }
+    status
+}
+
+/// Active CoreAudio AUHAL input capture stream feeding a preallocated SPSC capture ring.
+pub struct MacOsInputStream {
+    unit: AudioUnit,
+    state: Box<InputCallbackState>,
+}
+
+// AudioUnit handle is owned exclusively and stopped/disposed on drop.
+unsafe impl Send for MacOsInputStream {}
+
+impl MacOsInputStream {
+    /// Opens a CoreAudio AUHAL input stream for `uid` (or the default input device).
+    pub fn open(uid: Option<&str>, mut producer: CaptureProducer) -> Result<Self, EngineError> {
+        let dev_id = resolve_audio_object_id(uid, true).ok_or_else(|| {
+            EngineError::Ipc(format!(
+                "no macOS input device found for {}",
+                uid.unwrap_or("default")
+            ))
+        })?;
+        let dev_rate = device_sample_rate(dev_id);
+        producer.set_source_sample_rate_hz(dev_rate);
+
+        let unit = new_hal_unit()?;
+        let enable_one: u32 = 1;
+        let disable_zero: u32 = 0;
+        unsafe {
+            let s1 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_ENABLE_IO,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                1,
+                (&raw const enable_one).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            let s2 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_ENABLE_IO,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&raw const disable_zero).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            let s3 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_CURRENT_DEVICE,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&raw const dev_id).cast::<c_void>(),
+                size_of::<AudioObjectID>() as u32,
+            );
+            let asbd = stereo_f32_asbd(dev_rate);
+            let s4 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                1,
+                (&raw const asbd).cast::<c_void>(),
+                size_of::<AudioStreamBasicDescription>() as u32,
+            );
+            if s1 != 0 || s2 != 0 || s3 != 0 || s4 != 0 {
+                AudioComponentInstanceDispose(unit);
+                return Err(EngineError::Ipc(format!(
+                    "CoreAudio AUHAL input setup failed ({s1}, {s2}, {s3}, {s4})"
+                )));
+            }
+        }
+
+        let mut state = Box::new(InputCallbackState {
+            unit,
+            producer,
+            stop: Arc::new(AtomicBool::new(false)),
+            scratch: [[0.0, 0.0]; MAX_CAPTURE_FRAMES],
+        });
+
+        let cb = AURenderCallbackStruct {
+            input_proc: Some(input_callback),
+            input_proc_ref_con: (&raw mut *state).cast::<c_void>(),
+        };
+        unsafe {
+            let s_cb = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_SET_INPUT_CALLBACK,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&raw const cb).cast::<c_void>(),
+                size_of::<AURenderCallbackStruct>() as u32,
+            );
+            let s_init = AudioUnitInitialize(unit);
+            let s_start = AudioOutputUnitStart(unit);
+            if s_cb != 0 || s_init != 0 || s_start != 0 {
+                AudioUnitUninitialize(unit);
+                AudioComponentInstanceDispose(unit);
+                return Err(EngineError::Ipc(format!(
+                    "CoreAudio AUHAL input start failed ({s_cb}, {s_init}, {s_start})"
+                )));
+            }
+        }
+
+        Ok(Self { unit, state })
+    }
+}
+
+impl Drop for MacOsInputStream {
+    fn drop(&mut self) {
+        self.state.stop.store(true, Ordering::Release);
+        unsafe {
+            AudioOutputUnitStop(self.unit);
+            AudioUnitUninitialize(self.unit);
+            AudioComponentInstanceDispose(self.unit);
+        }
+    }
+}
+
+struct OutputCallbackState {
+    ring: Arc<OwnedSharedRing>,
+    stop: Arc<AtomicBool>,
+}
+
+unsafe extern "C" fn output_render_callback(
+    in_ref_con: *mut c_void,
+    _io_action_flags: *mut u32,
+    _in_time_stamp: *const c_void,
+    _in_bus_number: u32,
+    in_number_frames: u32,
+    io_data: *mut AudioBufferList,
+) -> OSStatus {
+    if io_data.is_null() {
+        return 0;
+    }
+    let state = unsafe { &*(in_ref_con.cast::<OutputCallbackState>()) };
+    let abl = unsafe { &mut *io_data };
+    if abl.number_buffers == 0 {
+        return 0;
+    }
+    let buf = &mut abl.buffers[0];
+    if buf.data.is_null() {
+        return 0;
+    }
+    let frames = in_number_frames as usize;
+    let total_samples = frames * 2;
+    let dst = unsafe { std::slice::from_raw_parts_mut(buf.data.cast::<f32>(), total_samples) };
+    if state.stop.load(Ordering::Acquire) {
+        dst.fill(0.0);
+        return 0;
+    }
+    let read_frames = state.ring.as_view().read_frames(dst);
+    let read_samples = (read_frames * 2).min(total_samples);
+    if read_samples < total_samples {
+        dst[read_samples..].fill(0.0);
+    }
+    0
+}
+
+/// Active CoreAudio AUHAL monitor output stream reading 48 kHz stereo from a ring buffer.
+pub struct MacOsOutputStream {
+    unit: AudioUnit,
+    state: Box<OutputCallbackState>,
+}
+
+unsafe impl Send for MacOsOutputStream {}
+
+impl MacOsOutputStream {
+    /// Opens a CoreAudio AUHAL output stream for `uid` (or the default output device).
+    pub fn open(uid: Option<&str>, ring: Arc<OwnedSharedRing>) -> Result<Self, EngineError> {
+        let dev_id = resolve_audio_object_id(uid, false).ok_or_else(|| {
+            EngineError::Ipc(format!(
+                "no macOS output device found for {}",
+                uid.unwrap_or("default")
+            ))
+        })?;
+        let unit = new_hal_unit()?;
+        let enable_one: u32 = 1;
+        let disable_zero: u32 = 0;
+        unsafe {
+            let s1 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_ENABLE_IO,
+                K_AUDIO_UNIT_SCOPE_OUTPUT,
+                0,
+                (&raw const enable_one).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            let s2 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_ENABLE_IO,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                1,
+                (&raw const disable_zero).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            let s3 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_CURRENT_DEVICE,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&raw const dev_id).cast::<c_void>(),
+                size_of::<AudioObjectID>() as u32,
+            );
+            let asbd = stereo_f32_asbd(SAMPLE_RATE_HZ);
+            let s4 = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&raw const asbd).cast::<c_void>(),
+                size_of::<AudioStreamBasicDescription>() as u32,
+            );
+            if s1 != 0 || s2 != 0 || s3 != 0 || s4 != 0 {
+                AudioComponentInstanceDispose(unit);
+                return Err(EngineError::Ipc(format!(
+                    "CoreAudio AUHAL output setup failed ({s1}, {s2}, {s3}, {s4})"
+                )));
+            }
+        }
+
+        let mut state = Box::new(OutputCallbackState {
+            ring,
+            stop: Arc::new(AtomicBool::new(false)),
+        });
+        let cb = AURenderCallbackStruct {
+            input_proc: Some(output_render_callback),
+            input_proc_ref_con: (&raw mut *state).cast::<c_void>(),
+        };
+        unsafe {
+            let s_cb = AudioUnitSetProperty(
+                unit,
+                K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK,
+                K_AUDIO_UNIT_SCOPE_INPUT,
+                0,
+                (&raw const cb).cast::<c_void>(),
+                size_of::<AURenderCallbackStruct>() as u32,
+            );
+            let s_init = AudioUnitInitialize(unit);
+            let s_start = AudioOutputUnitStart(unit);
+            if s_cb != 0 || s_init != 0 || s_start != 0 {
+                AudioUnitUninitialize(unit);
+                AudioComponentInstanceDispose(unit);
+                return Err(EngineError::Ipc(format!(
+                    "CoreAudio AUHAL output start failed ({s_cb}, {s_init}, {s_start})"
+                )));
+            }
+        }
+
+        Ok(Self { unit, state })
+    }
+}
+
+impl Drop for MacOsOutputStream {
+    fn drop(&mut self) {
+        self.state.stop.store(true, Ordering::Release);
+        unsafe {
+            AudioOutputUnitStop(self.unit);
+            AudioUnitUninitialize(self.unit);
+            AudioComponentInstanceDispose(self.unit);
+        }
+    }
+}

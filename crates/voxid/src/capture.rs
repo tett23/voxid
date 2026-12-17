@@ -17,6 +17,9 @@ use crate::mixer::StereoFrame;
 /// Maximum number of input slots supported without dynamic slice-table allocation.
 const MAX_CAPTURE_SLOTS: usize = 32;
 
+/// Maximum number of frames handled per OS audio callback without heap allocation.
+pub const MAX_CAPTURE_FRAMES: usize = 4096;
+
 /// Configuration for a single preallocated capture slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureSlotConfig {
@@ -50,6 +53,11 @@ pub struct CaptureProducer {
 }
 
 impl CaptureProducer {
+    /// Updates the expected source sample rate before the OS callback starts.
+    pub fn set_source_sample_rate_hz(&mut self, rate_hz: u32) {
+        self.source_sample_rate_hz = rate_hz.max(1);
+    }
+
     /// Pushes interleaved stereo frames into the SPSC ring buffer.
     ///
     /// When `source_sample_rate_hz != 48_000`, performs linear resampling into a
@@ -227,6 +235,41 @@ impl CaptureBridgePool {
             .iter()
             .map(|s| s.ring.as_view().header().xrun_count.load(Ordering::Relaxed))
             .sum()
+    }
+
+    /// Consumes `frames` from all capture slots without allocating or locking,
+    /// then runs `graph.process_block`.
+    pub fn process_graph_block(
+        &mut self,
+        graph: &mut crate::engine::AudioGraph,
+        outputs: &mut [&mut [StereoFrame]],
+        monitor: &mut [StereoFrame],
+        frames: usize,
+    ) -> usize {
+        let n = frames.min(self.max_block_frames).min(monitor.len());
+        let sample_len = n * 2;
+
+        for slot in &mut self.slots {
+            let view = slot.ring.as_view();
+            if !view.header().peer_alive.load(Ordering::Acquire) {
+                slot.state = DeviceLifecycleState::Faulted;
+                slot.stereo_scratch[..n].fill([0.0, 0.0]);
+                continue;
+            }
+            let _read = view.read_frames(&mut slot.read_scratch[..sample_len]);
+            for f in 0..n {
+                slot.stereo_scratch[f] = [slot.read_scratch[f * 2], slot.read_scratch[f * 2 + 1]];
+            }
+            slot.state = DeviceLifecycleState::Enabled;
+        }
+
+        let mut slice_refs: [&[StereoFrame]; MAX_CAPTURE_SLOTS] = [&[]; MAX_CAPTURE_SLOTS];
+        let count = self.slots.len().min(MAX_CAPTURE_SLOTS);
+        for (i, slot) in self.slots.iter().take(count).enumerate() {
+            slice_refs[i] = &slot.stereo_scratch[..n];
+        }
+
+        graph.process_block(&slice_refs[..count], outputs, monitor, n)
     }
 
     /// Consumes `frames` from all capture slots without allocating or locking,
