@@ -55,6 +55,21 @@ pub const OUTPUT_CHANNEL_ID_OFFSET: u32 = 10_000;
 #[cfg(all(unix, not(target_family = "wasm")))]
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(50);
 
+/// Resolves the target category for an external file drop from UI state (ADR 0020).
+#[must_use]
+pub const fn resolve_external_drop_category(
+    explicit_category: Option<AudioAssetCategory>,
+    active_filter: Option<AudioAssetCategory>,
+) -> AudioAssetCategory {
+    if let Some(cat) = explicit_category {
+        return cat;
+    }
+    match active_filter {
+        Some(cat) => cat,
+        None => AudioAssetCategory::Sfx,
+    }
+}
+
 /// Converts UI `ChannelMixerState::pan` (`[-1.0, 1.0]`) to config/mixer pan (`[-100.0, 100.0]`).
 #[must_use]
 pub fn ui_pan_to_config_pan(ui_pan: f32) -> f32 {
@@ -251,6 +266,11 @@ impl GuiEngineBridge {
     #[must_use]
     pub const fn config(&self) -> &VoxidConfig {
         &self.config
+    }
+
+    #[must_use]
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
     }
 
     /// Replaces the preflight and driver-action providers (primarily for automated tests).
@@ -1198,6 +1218,22 @@ impl GuiEngineBridge {
     #[must_use]
     pub fn scan_audio_assets(&self) -> AudioAssetCatalog {
         AudioAssetCatalog::scan(&self.config.assets)
+    }
+
+    /// Non-destructively copies externally dropped `.wav` files into `category` (ADR 0020).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn import_external_assets(
+        &self,
+        category: AudioAssetCategory,
+        source_paths: &[PathBuf],
+    ) -> Result<vfs::AssetImportReport, EngineError> {
+        vfs::import_external_assets(
+            &self.config_path,
+            &self.config.assets.asset_dirs,
+            category,
+            source_paths,
+        )
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))
     }
 
     /// Registers a manual audio asset entry in `config.toml` without disturbing active audio (ADR 0019).
