@@ -513,6 +513,7 @@ impl VoxidApp {
     }
 
     pub(crate) fn render_node_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_NODE_EDITOR);
         let graph: AudioGraphConfig = self
             .bridge
             .as_ref()

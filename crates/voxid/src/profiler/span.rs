@@ -35,6 +35,20 @@ pub const SPAN_COMPILED_NODE_DELAY: SpanId = SpanId(13);
 pub const SPAN_COMPILED_NODE_SUM: SpanId = SpanId(14);
 pub const SPAN_COMPILED_NODE_SPLITTER: SpanId = SpanId(15);
 pub const SPAN_COMPILED_NODE_CONVERSION: SpanId = SpanId(16);
+pub const SPAN_GUI_RENDER_FRAME: SpanId = SpanId(17);
+pub const SPAN_GUI_TICK_WAVEFORM: SpanId = SpanId(18);
+pub const SPAN_GUI_RENDER_NODE_EDITOR: SpanId = SpanId(19);
+pub const SPAN_GUI_RENDER_WAVEFORM: SpanId = SpanId(20);
+pub const SPAN_GUI_RENDER_EQ_PANEL: SpanId = SpanId(21);
+pub const SPAN_GUI_RENDER_BGM_SE_DECK: SpanId = SpanId(22);
+pub const SPAN_DSP_PARAMETRIC_EQ: SpanId = SpanId(23);
+pub const SPAN_DSP_NOISE_SUPPRESSOR: SpanId = SpanId(24);
+pub const SPAN_DSP_DUCKING: SpanId = SpanId(25);
+pub const SPAN_DSP_VOICE_CONVERSION_STFT: SpanId = SpanId(26);
+pub const SPAN_DSP_BGM_SE_DECK: SpanId = SpanId(27);
+
+/// Total number of reserved + built-in span IDs (`SpanId(0)` ..= `SpanId(27)`).
+pub const SPAN_ID_COUNT: usize = 28;
 
 static PROFILING_ENABLED: AtomicBool = AtomicBool::new(false);
 static DROPPED_SAMPLES: AtomicU64 = AtomicU64::new(0);
@@ -121,6 +135,33 @@ const fn init_span_table() -> [SpanSlot; MAX_SPANS] {
         "CompiledNode::Conversion",
         "node",
     );
+    table[17] = SpanSlot::builtin(SPAN_GUI_RENDER_FRAME, "VoxidApp::render", "gui");
+    table[18] = SpanSlot::builtin(SPAN_GUI_TICK_WAVEFORM, "VoxidApp::tick_waveform", "gui");
+    table[19] = SpanSlot::builtin(
+        SPAN_GUI_RENDER_NODE_EDITOR,
+        "VoxidApp::render_node_editor",
+        "gui",
+    );
+    table[20] = SpanSlot::builtin(
+        SPAN_GUI_RENDER_WAVEFORM,
+        "VoxidApp::render_waveform_track",
+        "gui",
+    );
+    table[21] = SpanSlot::builtin(SPAN_GUI_RENDER_EQ_PANEL, "VoxidApp::render_eq_panel", "gui");
+    table[22] = SpanSlot::builtin(
+        SPAN_GUI_RENDER_BGM_SE_DECK,
+        "VoxidApp::render_bgm_se_deck",
+        "gui",
+    );
+    table[23] = SpanSlot::builtin(SPAN_DSP_PARAMETRIC_EQ, "DSP::ParametricEq", "dsp");
+    table[24] = SpanSlot::builtin(SPAN_DSP_NOISE_SUPPRESSOR, "DSP::NoiseSuppressor", "dsp");
+    table[25] = SpanSlot::builtin(SPAN_DSP_DUCKING, "DSP::SidechainDucking", "dsp");
+    table[26] = SpanSlot::builtin(
+        SPAN_DSP_VOICE_CONVERSION_STFT,
+        "DSP::VoiceConversionStft",
+        "dsp",
+    );
+    table[27] = SpanSlot::builtin(SPAN_DSP_BGM_SE_DECK, "DSP::BgmSeDeck", "dsp");
     table
 }
 
@@ -335,16 +376,18 @@ impl StaticSampleRing {
 }
 
 static GLOBAL_SAMPLE_RING: StaticSampleRing = StaticSampleRing::new();
+static UI_SAMPLE_RING: StaticSampleRing = StaticSampleRing::new();
 
-/// Pops one [`SpanSample`] from the global profiler sample ring.
+/// Pops one [`SpanSample`] from the global or UI profiler sample ring.
 #[must_use]
 pub fn pop_global_sample() -> Option<SpanSample> {
-    GLOBAL_SAMPLE_RING.pop()
+    GLOBAL_SAMPLE_RING.pop().or_else(|| UI_SAMPLE_RING.pop())
 }
 
-/// Clears all pending samples in the global sample ring and resets dropped counter.
+/// Clears all pending samples in the global and UI sample rings and resets dropped counter.
 pub fn clear_global_samples() {
     GLOBAL_SAMPLE_RING.clear();
+    UI_SAMPLE_RING.clear();
     reset_dropped_samples();
 }
 
@@ -476,16 +519,22 @@ impl Drop for ProfileScopeGuard {
 
         if let Some((frame, duration_ns)) = popped {
             let self_ns = duration_ns.saturating_sub(frame.child_ns);
+            let thread_kind = current_thread_kind();
             let sample = SpanSample {
                 span_id: frame.span_id,
-                thread_kind: current_thread_kind(),
+                thread_kind,
                 start_ns: frame.start_ns,
                 duration_ns,
                 self_ns,
                 alloc_count: end_alloc_count.saturating_sub(frame.start_alloc_count) as u32,
                 alloc_bytes: end_alloc_bytes.saturating_sub(frame.start_alloc_bytes),
             };
-            if !GLOBAL_SAMPLE_RING.push(sample) {
+            let pushed = if thread_kind == super::ThreadKind::Ui {
+                UI_SAMPLE_RING.push(sample)
+            } else {
+                GLOBAL_SAMPLE_RING.push(sample)
+            };
+            if !pushed {
                 DROPPED_SAMPLES.fetch_add(1, Ordering::Relaxed);
             }
         }

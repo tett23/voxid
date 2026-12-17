@@ -390,6 +390,7 @@ impl VoiceConversionProcessor {
     }
 
     fn process_hop(&mut self) {
+        crate::profile_scope!(crate::profiler::span::SPAN_DSP_VOICE_CONVERSION_STFT);
         let (f0_hz, voiced_prob) = estimate_yin_f0(
             &self.yin_ring,
             self.yin_pos,

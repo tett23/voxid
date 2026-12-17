@@ -536,6 +536,7 @@ impl VoxidApp {
         config_path: PathBuf,
         runtime_dir: PathBuf,
     ) -> Self {
+        voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         let mut state = VoxidShellState::new(
             SnapshotId("default".to_string()),
             vec![SnapshotId("default".to_string())],
@@ -1071,6 +1072,7 @@ impl VoxidApp {
     }
 
     pub fn tick_waveform(&mut self) -> bool {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_TICK_WAVEFORM);
         let waveforms_visible = matches!(
             self.state.center_pane_mode,
             CenterPaneMode::Waveform2D | CenterPaneMode::Split
@@ -6462,6 +6464,7 @@ impl VoxidApp {
         timebase: Timebase,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_WAVEFORM);
         let cid = ch.id;
         let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history.as_ref());
         let (true_peak, lufs, clip_latched, buckets) = match history {
@@ -6695,6 +6698,7 @@ impl VoxidApp {
     }
 
     fn render_eq_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_EQ_PANEL);
         let eq = self.active_eq_config();
         let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
         let selected_band = self.eq_selected_band.min(eq.bands.len().saturating_sub(1));
@@ -7330,6 +7334,7 @@ impl VoxidApp {
 
 impl Render for VoxidApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_FRAME);
         if !self.window_activation_observed {
             self.window_activation_observed = true;
             cx.observe_window_activation(window, |this, window, cx| {
@@ -7708,6 +7713,7 @@ impl VoxidApp {
     }
 
     fn render_bottom_bgm_se_deck(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_BGM_SE_DECK);
         let tracks = self.bgm_tracks();
         let active_track = self.bgm_selected_track_id.clone();
         let is_playing = self.bgm_playing;
