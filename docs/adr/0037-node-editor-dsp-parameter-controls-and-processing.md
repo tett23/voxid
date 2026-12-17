@@ -1,6 +1,6 @@
 # ADR 0037: ノードエディタの DSP パラメータ制御とリアルタイム DSP 処理
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
