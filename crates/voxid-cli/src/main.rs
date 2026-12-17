@@ -1,5 +1,7 @@
 //! `voxid` command line interface (docs/adr/0001-crate-layout-cli-and-plaintext-config.md).
 
+mod driver_cmd;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -49,6 +51,16 @@ enum Command {
     },
     #[command(about = "Run the headless audio routing daemon")]
     Run,
+    #[command(about = "Install, update, and remove the native virtual audio driver")]
+    Driver {
+        #[command(subcommand)]
+        command: driver_cmd::DriverCommand,
+    },
+    #[command(about = "Manage the systemd user unit for `voxid run` (Linux)")]
+    Service {
+        #[command(subcommand)]
+        command: driver_cmd::ServiceCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -126,12 +138,16 @@ fn main() -> ExitCode {
         .config
         .clone()
         .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
-    match run_command(&path, cli.command) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("voxid: error: {error}");
-            ExitCode::FAILURE
-        }
+    match cli.command {
+        Command::Driver { command } => driver_cmd::run_driver(command),
+        Command::Service { command } => driver_cmd::run_service(&path, command),
+        other => match run_command(&path, other) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("voxid: error: {error}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
@@ -150,6 +166,7 @@ fn run_command(path: &Path, command: Command) -> CliResult<()> {
             Ok(edit::apply_snapshot(config, &snapshot)?)
         }),
         Command::Run => run_daemon(path),
+        Command::Driver { .. } | Command::Service { .. } => unreachable!(),
     }
 }
 

@@ -42,6 +42,7 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
 `voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、および `MemoryAudioBackend` を提供する。
 `voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、SPSC ロックフリーリングバッファ `WaveformRing`、およびチャンネルごとの 2D 波形履歴 `TrackWaveformHistory` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。
+`voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクの権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)）。
 
 ## ミキサーとルーティング
 
@@ -143,6 +144,12 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid devices gain --id <ID> --db <DB> [--kind input\|output]` | デバイスのゲインを dB で設定する。有限の値だけを受けつける |
 | `voxid snapshot apply <ID>` | `snapshots/<ID>.toml` を読み、`inputs`、`outputs`、`groups`、`sends` を置き換えて `active_snapshot` を `<ID>` にする |
 | `voxid run` | 設定ファイルを読み込んで検証し、ヘッドレス実行ループを開始する。`SIGINT`、`SIGTERM`、`SIGHUP` を受けると終了コード 0 で終了する |
+| `voxid driver status [--format <text\|json>]` | ドライバの導入状態、共有メモリプロトコルの互換性、およびマイク権限の状態を読み取り専用で表示する |
+| `voxid driver install --bundle <PATH> [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを検証して配置し、プロトコル不一致時は終了コード 76、権限不足時は終了コード 77 で終了する |
+| `voxid driver uninstall [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを削除する。未導入のときは何も変更せず終了コード 0 で終了する |
+| `voxid service status` | Linux の systemd ユーザーユニットファイルの有無と内容の一致を表示する |
+| `voxid service install [--dry-run]` | Linux の systemd ユーザーユニットファイルを書き出して `systemctl --user daemon-reload` を実行する |
+| `voxid service uninstall [--dry-run]` | Linux の systemd ユーザーユニットファイルを削除して `systemctl --user daemon-reload` を実行する |
 
 設定ファイルが存在しないとき、`run` 以外のコマンドは既定の設定を使う。
 既定の設定は、`schema_version = 1`、`sample_rate = 48000`、`buffer_frames = 256` を持ち、デバイスを持たない。
@@ -156,6 +163,9 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 引数の誤りのときは、`clap` の規約に従い終了コード 2 で終了する。
 
 `voxid --help`、`voxid devices --help`、および `voxid snapshot --help` のヘルプの文面は、[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md) の定義と一致する。
+`voxid driver` と `voxid service` のサブコマンド群およびヘルプの文面は、[ADR 0008](adr/0008-native-driver-install-and-permissions.md) に従う。
+`voxid driver install` と `voxid driver uninstall` は自ら権限を昇格せず、実効ユーザー ID が 0 でないときは終了コード 77 で終了し、人が実行する `sudo` コマンドを標準エラー出力に示す。
+`--dry-run` を付けたときはファイルを変更せず、計画された手順を表示して終了コード 0 で終了する。
 
 ## GUI
 

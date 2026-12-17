@@ -118,6 +118,8 @@ Commands:
   devices   Manage input and output devices
   snapshot  Manage and apply mixer snapshots
   run       Run the headless audio routing daemon
+  driver    Install, update, and remove the native virtual audio driver
+  service   Manage the systemd user unit for `voxid run` (Linux)
   help      Print this message or the help of the given subcommand(s)
 
 Options:
