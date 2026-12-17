@@ -58,7 +58,7 @@ fn adr0035_i1_a1_column_decimation_bounds_and_peak_preservation() {
 
     // 2. Single bucket on valid width yields 1 column matching the input bucket.
     let max_cols = waveform_max_columns(750.0, WAVEFORM_COLUMN_STEP_PX);
-    assert_eq!(max_cols, 300);
+    assert_eq!(max_cols, 188);
     let cols_single = decimate_waveform_buckets(&single, max_cols);
     assert_eq!(cols_single.len(), 1);
     assert!((cols_single[0].peak_l_linear - 0.42).abs() < f32::EPSILON);

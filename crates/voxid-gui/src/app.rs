@@ -53,9 +53,7 @@ pub(crate) const ACCENT_GREEN: u32 = 0x22c55e;
 pub(crate) const ACCENT_AMBER: u32 = 0xf59e0b;
 pub(crate) const ACCENT_RED: u32 = 0xef4444;
 const WAVE_PEAK_L: u32 = 0x38bdf8;
-const WAVE_RMS_L: u32 = 0x0284c7;
 const WAVE_PEAK_R: u32 = 0x34d399;
-const WAVE_RMS_R: u32 = 0x059669;
 
 /// 左サイドバーの表示タブ (ADR 0019)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -6209,7 +6207,7 @@ impl TrackMeterLevels {
 }
 
 /// Default horizontal column step in pixels for waveform decimation (ADR 0035).
-pub const WAVEFORM_COLUMN_STEP_PX: f32 = 2.5;
+pub const WAVEFORM_COLUMN_STEP_PX: f32 = 4.0;
 
 /// Aggregated waveform column bin produced by [`decimate_waveform_buckets`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -6331,130 +6329,39 @@ fn paint_waveform_canvas(
 
     let total = timebase.visible_bucket_count().max(1);
     let step_w = w / total as f32;
-    let cap_h = 2.0_f32;
     let start_idx = total.saturating_sub(buckets.len());
-
-    let mut prev_top_l: Option<f32> = None;
-    let mut prev_bot_r: Option<f32> = None;
 
     for col in &cols {
         let bx = x0 + (start_idx + col.start_bucket) as f32 * step_w;
         let bar_w = ((col.end_bucket - col.start_bucket) as f32 * step_w).max(1.0);
-        let bridge_w = 1.8_f32.min(bar_w).max(1.0);
         let peak_l = shape_waveform_sample(col.peak_l_linear) * lane_h;
-        let rms_l = shape_waveform_sample(col.rms_l_linear) * lane_h;
         let peak_r = shape_waveform_sample(col.peak_r_linear) * lane_h;
-        let rms_r = shape_waveform_sample(col.rms_r_linear) * lane_h;
 
         let top_l = mid_y - peak_l;
-        let bot_r = mid_y + 1.0 + peak_r;
 
-        // Translucent peak envelope + brighter RMS core per bucket (GPU quads, zero CPU path rasterization)
+        // 1 quad per L/R channel per column to minimize GPUI BoundsTree::insert overhead.
         window.paint_quad(quad(
             Bounds {
                 origin: point(px(bx), px(top_l)),
                 size: size(px(bar_w), px(peak_l.max(1.0))),
             },
             gpui::Corners::default(),
-            rgba((WAVE_PEAK_L << 8) | 0x38),
+            rgba((WAVE_PEAK_L << 8) | 0xc8),
             gpui::Edges::default(),
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,
         ));
-        window.paint_quad(quad(
-            Bounds {
-                origin: point(px(bx), px(mid_y - rms_l)),
-                size: size(px(bar_w), px(rms_l.max(1.0))),
-            },
-            gpui::Corners::default(),
-            rgba((WAVE_RMS_L << 8) | 0xa8),
-            gpui::Edges::default(),
-            gpui::transparent_black(),
-            gpui::BorderStyle::Solid,
-        ));
-
         window.paint_quad(quad(
             Bounds {
                 origin: point(px(bx), px(mid_y + 1.0)),
                 size: size(px(bar_w), px(peak_r.max(1.0))),
             },
             gpui::Corners::default(),
-            rgba((WAVE_PEAK_R << 8) | 0x38),
+            rgba((WAVE_PEAK_R << 8) | 0xc8),
             gpui::Edges::default(),
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,
         ));
-        window.paint_quad(quad(
-            Bounds {
-                origin: point(px(bx), px(mid_y + 1.0)),
-                size: size(px(bar_w), px(rms_r.max(1.0))),
-            },
-            gpui::Corners::default(),
-            rgba((WAVE_RMS_R << 8) | 0xa8),
-            gpui::Edges::default(),
-            gpui::transparent_black(),
-            gpui::BorderStyle::Solid,
-        ));
-
-        // 2 px peak caps + vertical step bridges between adjacent buckets
-        window.paint_quad(quad(
-            Bounds {
-                origin: point(px(bx), px(top_l - 1.0)),
-                size: size(px(bar_w), px(cap_h)),
-            },
-            gpui::Corners::default(),
-            rgb(WAVE_PEAK_L),
-            gpui::Edges::default(),
-            gpui::transparent_black(),
-            gpui::BorderStyle::Solid,
-        ));
-        window.paint_quad(quad(
-            Bounds {
-                origin: point(px(bx), px(bot_r - 1.0)),
-                size: size(px(bar_w), px(cap_h)),
-            },
-            gpui::Corners::default(),
-            rgb(WAVE_PEAK_R),
-            gpui::Edges::default(),
-            gpui::transparent_black(),
-            gpui::BorderStyle::Solid,
-        ));
-
-        if let Some(prev_y) = prev_top_l {
-            let bridge_h = (prev_y - top_l).abs();
-            if bridge_h > 1.0 {
-                window.paint_quad(quad(
-                    Bounds {
-                        origin: point(px(bx), px(prev_y.min(top_l))),
-                        size: size(px(bridge_w), px(bridge_h)),
-                    },
-                    gpui::Corners::default(),
-                    rgb(WAVE_PEAK_L),
-                    gpui::Edges::default(),
-                    gpui::transparent_black(),
-                    gpui::BorderStyle::Solid,
-                ));
-            }
-        }
-        if let Some(prev_y) = prev_bot_r {
-            let bridge_h = (prev_y - bot_r).abs();
-            if bridge_h > 1.0 {
-                window.paint_quad(quad(
-                    Bounds {
-                        origin: point(px(bx), px(prev_y.min(bot_r))),
-                        size: size(px(bridge_w), px(bridge_h)),
-                    },
-                    gpui::Corners::default(),
-                    rgb(WAVE_PEAK_R),
-                    gpui::Edges::default(),
-                    gpui::transparent_black(),
-                    gpui::BorderStyle::Solid,
-                ));
-            }
-        }
-
-        prev_top_l = Some(top_l);
-        prev_bot_r = Some(bot_r);
     }
 }
 
