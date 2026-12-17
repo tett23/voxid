@@ -100,6 +100,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         voxid::driver::Platform::current(),
         &hal_dir,
         &voxid::driver::inspect::SystemMicrophonePermissionProvider,
+        &voxid::driver::inspect::SystemAudioPermissionDetector,
         voxid::driver::inspect::inspect_pipewire_status(),
     );
     let preflight = voxid::driver::evaluate_preflight(&driver_status, &config);

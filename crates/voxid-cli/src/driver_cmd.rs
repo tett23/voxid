@@ -15,8 +15,9 @@ use clap::{Subcommand, ValueEnum};
 use voxid::driver::EXIT_UNAVAILABLE;
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::driver::inspect::{
-    RealPrivilegedOps, SystemMicrophonePermissionProvider, collect_status, current_privilege,
-    inspect_bundle, inspect_installed_bundle, inspect_pipewire_status,
+    RealPrivilegedOps, SystemAudioPermissionDetector, SystemMicrophonePermissionProvider,
+    collect_status, current_privilege, inspect_bundle, inspect_installed_bundle,
+    inspect_pipewire_status,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::driver::{
@@ -135,8 +136,15 @@ pub fn run_driver(command: DriverCommand) -> ExitCode {
     match command {
         DriverCommand::Status { format } => {
             let mic_provider = SystemMicrophonePermissionProvider;
+            let sys_audio_provider = SystemAudioPermissionDetector;
             let pipewire = inspect_pipewire_status();
-            let status = collect_status(platform, &hal_dir, &mic_provider, pipewire);
+            let status = collect_status(
+                platform,
+                &hal_dir,
+                &mic_provider,
+                &sys_audio_provider,
+                pipewire,
+            );
             match format {
                 OutputFormat::Text => print!("{}", render_status_text(&status)),
                 OutputFormat::Json => print!("{}", render_status_json(&status)),

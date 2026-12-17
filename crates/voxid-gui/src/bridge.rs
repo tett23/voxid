@@ -15,6 +15,18 @@ use voxid::config::{
     GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode, InputSourceKind, MixerSend,
     NodePosition, OutputDevice, OutputTargetKind, SendTap as ConfigSendTap, VoxidConfig,
 };
+#[cfg(not(all(unix, not(target_family = "wasm"))))]
+use voxid::driver::Compatibility;
+#[cfg(all(unix, not(target_family = "wasm")))]
+use voxid::driver::inspect::{
+    MacOsSystemSettingsOpener, OsascriptDriverInstaller, SystemAudioPermissionDetector,
+    SystemMicrophonePermissionProvider, collect_status,
+};
+use voxid::driver::{
+    GuiDriverInstallOutcome, GuiDriverInstaller, HAL_PLUGIN_DIR, MicrophonePermission,
+    MicrophonePermissionProvider, Platform, PreflightReport, SystemAudioPermission,
+    SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane, evaluate_preflight,
+};
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::{AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode};
 #[cfg(all(unix, not(target_family = "wasm")))]
@@ -94,6 +106,13 @@ pub struct GuiEngineBridge {
     attached_wf_rx: Option<WaveformConsumer>,
     catalog: Box<dyn AudioSourceCatalog>,
     last_catalog: Option<CatalogSnapshot>,
+    platform: Platform,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    hal_dir: PathBuf,
+    mic_provider: Box<dyn MicrophonePermissionProvider>,
+    sys_audio_provider: Box<dyn SystemAudioPermissionProvider>,
+    driver_installer: Box<dyn GuiDriverInstaller>,
+    settings_opener: Box<dyn SystemSettingsOpener>,
 }
 
 impl GuiEngineBridge {
@@ -134,6 +153,12 @@ impl GuiEngineBridge {
                 attached_wf_rx: Some(wf_rx),
                 catalog: Box::new(NativeAudioSourceCatalog::new()),
                 last_catalog: None,
+                platform: Platform::current(),
+                hal_dir: PathBuf::from(HAL_PLUGIN_DIR),
+                mic_provider: Box::new(SystemMicrophonePermissionProvider),
+                sys_audio_provider: Box::new(SystemAudioPermissionDetector),
+                driver_installer: Box::new(OsascriptDriverInstaller),
+                settings_opener: Box::new(MacOsSystemSettingsOpener),
             });
         }
 
@@ -156,6 +181,12 @@ impl GuiEngineBridge {
             attached_wf_rx: None,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
             last_catalog: None,
+            platform: Platform::current(),
+            hal_dir: PathBuf::from(HAL_PLUGIN_DIR),
+            mic_provider: Box::new(SystemMicrophonePermissionProvider),
+            sys_audio_provider: Box::new(SystemAudioPermissionDetector),
+            driver_installer: Box::new(OsascriptDriverInstaller),
+            settings_opener: Box::new(MacOsSystemSettingsOpener),
         })
     }
 
@@ -187,6 +218,12 @@ impl GuiEngineBridge {
             attached_wf_rx: None,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
             last_catalog: None,
+            platform: Platform::Other,
+            hal_dir: PathBuf::from(HAL_PLUGIN_DIR),
+            mic_provider: Box::new(WasmNoopMicProvider),
+            sys_audio_provider: Box::new(WasmNoopSysAudioProvider),
+            driver_installer: Box::new(WasmNoopDriverInstaller),
+            settings_opener: Box::new(WasmNoopSettingsOpener),
         })
     }
 
@@ -198,6 +235,78 @@ impl GuiEngineBridge {
     #[must_use]
     pub const fn config(&self) -> &VoxidConfig {
         &self.config
+    }
+
+    /// Replaces the preflight and driver-action providers (primarily for automated tests).
+    pub fn set_preflight_environment(
+        &mut self,
+        platform: Platform,
+        hal_dir: PathBuf,
+        mic_provider: Box<dyn MicrophonePermissionProvider>,
+        sys_audio_provider: Box<dyn SystemAudioPermissionProvider>,
+        driver_installer: Box<dyn GuiDriverInstaller>,
+        settings_opener: Box<dyn SystemSettingsOpener>,
+    ) {
+        self.platform = platform;
+        self.hal_dir = hal_dir;
+        self.mic_provider = mic_provider;
+        self.sys_audio_provider = sys_audio_provider;
+        self.driver_installer = driver_installer;
+        self.settings_opener = settings_opener;
+    }
+
+    /// Evaluates current driver installation and OS TCC permission state without prompting.
+    #[must_use]
+    pub fn refresh_preflight(&self) -> PreflightReport {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let status = collect_status(
+                self.platform,
+                &self.hal_dir,
+                self.mic_provider.as_ref(),
+                self.sys_audio_provider.as_ref(),
+                None,
+            );
+            evaluate_preflight(&status, &self.config)
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            let _ = evaluate_preflight;
+            PreflightReport {
+                compatibility: Compatibility::NotApplicable,
+                microphone: MicrophonePermission::NotApplicable,
+                system_audio: SystemAudioPermission::NotApplicable,
+                warnings: Vec::new(),
+                virtual_routing_ready: true,
+            }
+        }
+    }
+
+    /// Triggers privileged `Voxid.driver` installation or update via the configured installer.
+    pub fn install_or_update_driver(&mut self) -> GuiDriverInstallOutcome {
+        self.driver_installer.install_driver()
+    }
+
+    /// Requests macOS microphone permission when `NotDetermined`.
+    pub fn request_microphone_access(&mut self) -> MicrophonePermission {
+        self.mic_provider.request_access()
+    }
+
+    /// Requests macOS system audio recording permission.
+    pub fn request_system_audio_access(&mut self) -> SystemAudioPermission {
+        self.sys_audio_provider.request_access()
+    }
+
+    /// Opens macOS System Settings to Privacy & Security -> Microphone.
+    pub fn open_microphone_settings(&mut self) -> Result<(), String> {
+        self.settings_opener
+            .open_pane(SystemSettingsPane::Microphone)
+    }
+
+    /// Opens macOS System Settings to Privacy & Security -> Screen & System Audio Recording.
+    pub fn open_system_audio_settings(&mut self) -> Result<(), String> {
+        self.settings_opener
+            .open_pane(SystemSettingsPane::ScreenAndSystemAudio)
     }
 
     #[must_use]
@@ -1287,4 +1396,44 @@ fn toml_f32(val: &toml::Value) -> Option<f32> {
 #[allow(dead_code)]
 fn _unused_markers() -> (Option<InputDevice>, Option<OutputDevice>) {
     (None, None)
+}
+
+struct WasmNoopMicProvider;
+
+impl MicrophonePermissionProvider for WasmNoopMicProvider {
+    fn authorization_status(&self) -> MicrophonePermission {
+        MicrophonePermission::NotApplicable
+    }
+
+    fn request_access(&mut self) -> MicrophonePermission {
+        MicrophonePermission::NotApplicable
+    }
+}
+
+struct WasmNoopSysAudioProvider;
+
+impl SystemAudioPermissionProvider for WasmNoopSysAudioProvider {
+    fn authorization_status(&self) -> SystemAudioPermission {
+        SystemAudioPermission::NotApplicable
+    }
+
+    fn request_access(&mut self) -> SystemAudioPermission {
+        SystemAudioPermission::NotApplicable
+    }
+}
+
+struct WasmNoopDriverInstaller;
+
+impl GuiDriverInstaller for WasmNoopDriverInstaller {
+    fn install_driver(&mut self) -> GuiDriverInstallOutcome {
+        GuiDriverInstallOutcome::Failed("unsupported in browser trial".to_string())
+    }
+}
+
+struct WasmNoopSettingsOpener;
+
+impl SystemSettingsOpener for WasmNoopSettingsOpener {
+    fn open_pane(&mut self, _pane: SystemSettingsPane) -> Result<(), String> {
+        Err("unsupported in browser trial".to_string())
+    }
 }

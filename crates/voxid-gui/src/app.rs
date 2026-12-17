@@ -15,10 +15,9 @@ use voxid::catalog::CatalogSnapshot;
 #[cfg(target_family = "wasm")]
 use voxid::config::VoxidConfig;
 use voxid::config::{AppAudioSelector, GraphPortRef, InputSourceKind, OutputTargetKind};
-#[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::driver::{
-    HAL_PLUGIN_DIR, Platform, evaluate_preflight, format_preflight_warning,
-    inspect::{SystemMicrophonePermissionProvider, collect_status},
+    Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
+    PreflightWarning, SystemAudioPermission, format_preflight_warning,
 };
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, GroupId,
@@ -138,7 +137,9 @@ pub struct VoxidApp {
     pub inline_rename: Option<InlineRenameState>,
     pub active_picker: Option<PickerKind>,
     pub catalog_snapshot: CatalogSnapshot,
-    pub preflight_warnings: Vec<String>,
+    pub preflight_report: PreflightReport,
+    pub preflight_status_message: Option<String>,
+    window_activation_observed: bool,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -227,27 +228,16 @@ impl VoxidApp {
                 }
             });
 
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        let preflight_warnings = {
-            let status = collect_status(
-                Platform::current(),
-                std::path::Path::new(HAL_PLUGIN_DIR),
-                &SystemMicrophonePermissionProvider,
-                None,
-            );
-            let cfg_ref = bridge.as_ref().map(|b| b.config());
-            if let Some(cfg) = cfg_ref {
-                evaluate_preflight(&status, cfg)
-                    .warnings
-                    .iter()
-                    .map(format_preflight_warning)
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        };
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
-        let preflight_warnings: Vec<String> = Vec::new();
+        let preflight_report = bridge
+            .as_ref()
+            .map(GuiEngineBridge::refresh_preflight)
+            .unwrap_or_else(|| PreflightReport {
+                compatibility: Compatibility::NotApplicable,
+                microphone: MicrophonePermission::NotApplicable,
+                system_audio: SystemAudioPermission::NotApplicable,
+                warnings: Vec::new(),
+                virtual_routing_ready: true,
+            });
 
         let mut monitor_devices = vec!["System Default".to_string(), "None".to_string()];
         for dev in &catalog_snapshot.physical_outputs {
@@ -290,8 +280,199 @@ impl VoxidApp {
             inline_rename: None,
             active_picker: None,
             catalog_snapshot,
-            preflight_warnings,
+            preflight_report,
+            preflight_status_message: None,
+            window_activation_observed: false,
         }
+    }
+
+    pub fn refresh_preflight(&mut self) {
+        if let Some(bridge) = &self.bridge {
+            self.preflight_report = bridge.refresh_preflight();
+        }
+    }
+
+    pub fn handle_install_or_update_driver(&mut self) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        match bridge.install_or_update_driver() {
+            GuiDriverInstallOutcome::Installed(_) => {
+                self.preflight_status_message = None;
+                self.last_error = None;
+            }
+            GuiDriverInstallOutcome::Cancelled => {
+                self.preflight_status_message = Some("Driver installation cancelled.".to_string());
+            }
+            GuiDriverInstallOutcome::BundleMissing { searched_paths } => {
+                let first = searched_paths
+                    .first()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "Voxid.driver".to_string());
+                self.preflight_status_message = Some(format!(
+                    "Voxid.driver bundle not found (checked {first} and {} other locations).",
+                    searched_paths.len().saturating_sub(1)
+                ));
+            }
+            GuiDriverInstallOutcome::Failed(err) => {
+                self.preflight_status_message = Some(format!("Driver install failed: {err}"));
+            }
+        }
+        self.refresh_preflight();
+    }
+
+    pub fn handle_request_microphone_access(&mut self) {
+        if let Some(bridge) = &mut self.bridge {
+            let perm = bridge.request_microphone_access();
+            if perm == MicrophonePermission::Authorized {
+                self.preflight_status_message = None;
+            }
+        }
+        self.refresh_preflight();
+    }
+
+    pub fn handle_request_system_audio_access(&mut self) {
+        if let Some(bridge) = &mut self.bridge {
+            let perm = bridge.request_system_audio_access();
+            if perm == SystemAudioPermission::Authorized {
+                self.preflight_status_message = None;
+            }
+        }
+        self.refresh_preflight();
+    }
+
+    pub fn handle_open_microphone_settings(&mut self) {
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.open_microphone_settings()
+        {
+            self.preflight_status_message = Some(err);
+        }
+    }
+
+    pub fn handle_open_system_audio_settings(&mut self) {
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.open_system_audio_settings()
+        {
+            self.preflight_status_message = Some(err);
+        }
+    }
+
+    fn render_preflight_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut warn_box = div()
+            .p_2()
+            .rounded_sm()
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(ACCENT_AMBER))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(ACCENT_AMBER))
+                            .child("Preflight Warnings"),
+                    )
+                    .child(pill_button("preflight-refresh", "Refresh", false).on_click(
+                        cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                            this.preflight_status_message = None;
+                            this.refresh_preflight();
+                            cx.notify();
+                        }),
+                    )),
+            );
+
+        for (idx, warning) in self.preflight_report.warnings.iter().enumerate() {
+            let action_btn = match warning {
+                PreflightWarning::DriverNotInstalled => Some(
+                    pill_button(format!("preflight-action-{idx}"), "Install Driver", true)
+                        .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                            this.handle_install_or_update_driver();
+                            cx.notify();
+                        })),
+                ),
+                PreflightWarning::DriverProtocolMismatch { .. } => Some(
+                    pill_button(format!("preflight-action-{idx}"), "Update Driver", true).on_click(
+                        cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                            this.handle_install_or_update_driver();
+                            cx.notify();
+                        }),
+                    ),
+                ),
+                PreflightWarning::MicrophonePermissionNotAuthorized(
+                    MicrophonePermission::NotDetermined,
+                ) => Some(
+                    pill_button(format!("preflight-action-{idx}"), "Request Access", true)
+                        .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                            this.handle_request_microphone_access();
+                            cx.notify();
+                        })),
+                ),
+                PreflightWarning::MicrophonePermissionNotAuthorized(_) => Some(
+                    pill_button(
+                        format!("preflight-action-{idx}"),
+                        "Open System Settings",
+                        false,
+                    )
+                    .on_click(cx.listener(
+                        |this, _ev: &ClickEvent, _window, cx| {
+                            this.handle_open_microphone_settings();
+                            cx.notify();
+                        },
+                    )),
+                ),
+                PreflightWarning::SystemAudioPermissionNotAuthorized(
+                    SystemAudioPermission::NotDetermined,
+                ) => Some(
+                    pill_button(format!("preflight-action-{idx}"), "Request Access", true)
+                        .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                            this.handle_request_system_audio_access();
+                            cx.notify();
+                        })),
+                ),
+                PreflightWarning::SystemAudioPermissionNotAuthorized(_) => Some(
+                    pill_button(
+                        format!("preflight-action-{idx}"),
+                        "Open System Settings",
+                        false,
+                    )
+                    .on_click(cx.listener(
+                        |this, _ev: &ClickEvent, _window, cx| {
+                            this.handle_open_system_audio_settings();
+                            cx.notify();
+                        },
+                    )),
+                ),
+            };
+
+            let mut item = div().flex().flex_col().gap_1().child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child(format_preflight_warning(warning)),
+            );
+            if let Some(btn) = action_btn {
+                item = item.child(div().flex().flex_row().child(btn));
+            }
+            warn_box = warn_box.child(item);
+        }
+
+        if let Some(status) = &self.preflight_status_message {
+            warn_box = warn_box.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(status.clone()),
+            );
+        }
+
+        warn_box
     }
 
     fn tick_waveform(&mut self) {
@@ -1009,25 +1190,8 @@ impl VoxidApp {
             .unwrap_or_else(|| "None".to_string());
 
         let mut list = div().flex().flex_col().gap_1().p_2();
-        if !self.preflight_warnings.is_empty() {
-            let mut warn_box = div()
-                .p_2()
-                .rounded_sm()
-                .bg(rgb(BG_CARD))
-                .border_1()
-                .border_color(rgb(ACCENT_AMBER))
-                .flex()
-                .flex_col()
-                .gap_1();
-            for msg in &self.preflight_warnings {
-                warn_box = warn_box.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(ACCENT_AMBER))
-                        .child(msg.clone()),
-                );
-            }
-            list = list.child(warn_box);
+        if !self.preflight_report.warnings.is_empty() || self.preflight_status_message.is_some() {
+            list = list.child(self.render_preflight_banner(cx));
         }
         if let Some(picker) = self.active_picker {
             list = list.child(self.render_picker_panel(picker, cx));
@@ -2699,7 +2863,17 @@ impl VoxidApp {
 }
 
 impl Render for VoxidApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.window_activation_observed {
+            self.window_activation_observed = true;
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.refresh_preflight();
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         div()
             .size_full()
             .flex()

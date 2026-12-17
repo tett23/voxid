@@ -395,3 +395,192 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
         "warning: microphone access is denied for this process.\nThese inputs are muted until access is granted: mic-main\nAllow access in System Settings > Privacy & Security > Microphone, then restart voxid."
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_dummy_bundle(root: &Path, version: &str, protocol_version: u32, valid: bool) -> PathBuf {
+    let bundle = root.join(DRIVER_BUNDLE_NAME);
+    std::fs::create_dir_all(bundle.join("Contents").join("MacOS")).unwrap();
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{DRIVER_BUNDLE_ID}</string>
+<key>CFBundleExecutable</key><string>Voxid</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+<key>VoxidShmProtocolVersion</key><integer>{protocol_version}</integer>
+</dict></plist>"#
+    );
+    std::fs::write(bundle.join("Contents").join("Info.plist"), plist).unwrap();
+    if valid {
+        std::fs::write(bundle.join("Contents").join("MacOS").join("Voxid"), b"bin").unwrap();
+    }
+    bundle
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0014_i1_bundle_resolver_respects_priority_and_skips_invalid() {
+    use super::inspect::{BundleSearchContext, DriverBundleResolution, resolve_driver_bundle_path};
+
+    let base = std::env::temp_dir().join(format!("voxid-adr0014-i1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+
+    let env_dir = base.join("env");
+    let exe_dir = base.join("MyApp.app").join("Contents").join("MacOS");
+    let res_dir = base.join("MyApp.app").join("Contents").join("Resources");
+    let cwd_dir = base.join("repo");
+    let target_release = cwd_dir.join("target").join("release");
+
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    std::fs::create_dir_all(&res_dir).unwrap();
+    std::fs::create_dir_all(&target_release).unwrap();
+
+    let env_bundle = create_dummy_bundle(&env_dir, "0.1.0", SHM_PROTOCOL_VERSION, true);
+    let _res_invalid = create_dummy_bundle(&res_dir, "0.1.0", SHM_PROTOCOL_VERSION, false);
+    let release_bundle = create_dummy_bundle(&target_release, "0.1.0", SHM_PROTOCOL_VERSION, true);
+
+    let exe_path = exe_dir.join("voxid-gui");
+
+    // 1. env_override wins over target/release
+    let ctx_env = BundleSearchContext {
+        env_override: Some(env_bundle.clone()),
+        exe_path: Some(exe_path.clone()),
+        cwd: Some(cwd_dir.clone()),
+    };
+    assert_eq!(
+        resolve_driver_bundle_path(&ctx_env),
+        DriverBundleResolution::Found(env_bundle)
+    );
+
+    // 2. Invalid .app/Contents/Resources/Voxid.driver is skipped, falling back to target/release
+    let ctx_fallback = BundleSearchContext {
+        env_override: None,
+        exe_path: Some(exe_path),
+        cwd: Some(cwd_dir),
+    };
+    assert_eq!(
+        resolve_driver_bundle_path(&ctx_fallback),
+        DriverBundleResolution::Found(release_bundle)
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0014_i2_a1_bundle_resolver_reports_searched_paths_when_missing() {
+    use super::inspect::{BundleSearchContext, DriverBundleResolution, resolve_driver_bundle_path};
+
+    let base = std::env::temp_dir().join(format!("voxid-adr0014-i2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let exe_dir = base.join("bin");
+    let cwd_dir = base.join("work");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    std::fs::create_dir_all(&cwd_dir).unwrap();
+
+    let ctx = BundleSearchContext {
+        env_override: Some(base.join("missing.driver")),
+        exe_path: Some(exe_dir.join("voxid-gui")),
+        cwd: Some(cwd_dir),
+    };
+    match resolve_driver_bundle_path(&ctx) {
+        DriverBundleResolution::NotFound { searched_paths } => {
+            assert!(!searched_paths.is_empty());
+            assert!(searched_paths.contains(&base.join("missing.driver")));
+        }
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0014_i4_osascript_command_builder_escapes_special_characters() {
+    use super::inspect::build_osascript_install_script;
+
+    let bin = Path::new("/Applications/Voxid App/voxid");
+    let bundle = Path::new("/tmp/it's a \"test\"\\dir/Voxid.driver");
+    let script = build_osascript_install_script(bin, bundle);
+
+    assert!(script.starts_with("do shell script \""));
+    assert!(script.ends_with("\" with administrator privileges"));
+    assert!(script.contains("'/Applications/Voxid App/voxid'"));
+    // Single quote inside POSIX single-quoted string is escaped as '\'' and then backslash-escaped for AppleScript as '\\''
+    assert!(script.contains("'\\\\''"));
+    // Double quote and backslash are escaped for AppleScript literal
+    assert!(script.contains("\\\"test\\\""));
+    assert!(script.contains("\\\\dir"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0014_i6_status_collection_never_requests_permissions() {
+    use super::inspect::collect_status;
+    use std::cell::Cell;
+
+    struct CountingMic {
+        requests: Cell<usize>,
+    }
+    impl MicrophonePermissionProvider for CountingMic {
+        fn authorization_status(&self) -> MicrophonePermission {
+            MicrophonePermission::NotDetermined
+        }
+        fn request_access(&mut self) -> MicrophonePermission {
+            self.requests.set(self.requests.get() + 1);
+            MicrophonePermission::Authorized
+        }
+    }
+
+    struct CountingSysAudio {
+        requests: Cell<usize>,
+    }
+    impl SystemAudioPermissionProvider for CountingSysAudio {
+        fn authorization_status(&self) -> SystemAudioPermission {
+            SystemAudioPermission::NotDetermined
+        }
+        fn request_access(&mut self) -> SystemAudioPermission {
+            self.requests.set(self.requests.get() + 1);
+            SystemAudioPermission::Authorized
+        }
+    }
+
+    let mic = CountingMic {
+        requests: Cell::new(0),
+    };
+    let sys_audio = CountingSysAudio {
+        requests: Cell::new(0),
+    };
+    let hal_dir = Path::new("/tmp/nonexistent-voxid-hal");
+    let status = collect_status(Platform::MacOs, hal_dir, &mic, &sys_audio, None);
+
+    assert_eq!(status.microphone, MicrophonePermission::NotDetermined);
+    assert_eq!(status.system_audio, SystemAudioPermission::NotDetermined);
+    assert_eq!(mic.requests.get(), 0);
+    assert_eq!(sys_audio.requests.get(), 0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0014_a3_no_osascript_or_sudo_in_automated_tests() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let sudo_call = ["Command::new(\"", "su", "do", "\")"].concat();
+    let osa_call = ["Command::new(\"", "osa", "script", "\")"].concat();
+
+    let test_files = [
+        workspace_root.join("crates/voxid/src/driver/tests.rs"),
+        workspace_root.join("crates/voxid-gui/tests/adr0014_gui_driver_actions.rs"),
+    ];
+    for path in test_files {
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !src.contains(&sudo_call),
+            "forbidden sudo execution in {}",
+            path.display()
+        );
+        assert!(
+            !src.contains(&osa_call),
+            "forbidden osascript execution in {}",
+            path.display()
+        );
+    }
+}

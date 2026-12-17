@@ -46,7 +46,8 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、SPSC ロックフリーリングバッファ `WaveformRing`、およびチャンネルごとの 2D 波形履歴 `TrackWaveformHistory` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。
 `voxid::metering` モジュールは、48 kHz ステレオ音声の Peak、RMS、True Peak、Momentary ラウドネス、および Short-term ラウドネスを計算する `LevelMeter` を提供する（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
 `voxid::engine` モジュールは、`AudioEngineRuntime`、6 段階のリアルタイム音声グラフ `AudioGraph`、SPSC 指令キュー `EngineCommandQueue`、サンプル単位平滑化 `SmoothedParam`、およびネイティブ向け単一インスタンスロックとローカル IPC を提供する（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)）。
-`voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクの権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)）。
+`voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクとシステム音声の権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)、[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)）。
+`resolve_driver_bundle_path` は環境変数 `VOXID_DRIVER_BUNDLE`、実行ファイル同階層、`.app/Contents/Resources`、および開発ビルド出力先（`target/driver-bundle`、`target/release`、`target/debug`）の順に有効な `Voxid.driver` を探索し、macOS では `SystemMicrophonePermissionProvider`（`AVCaptureDevice` FFI）と `SystemAudioPermissionDetector`（`CGPreflightScreenCaptureAccess`）で実 TCC 状態を読み取る。
 `voxid::web_trial` モジュールは、実行環境ごとの機能可否 `FeatureAvailability`、48 kHz かつ 128 フレーム専用の `WebAudioBridgeConfig`、ブラウザ試用バナー状態 `BrowserTrialBannerState`、およびゼロアロケーションで 128 フレームを処理する `WorkletMixerProcessor` を提供する（[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)）。
 
 ## オーディオエンジンランタイムと制御プレーン
@@ -254,6 +255,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 さらに `+ Input`、`+ Output`、および `Monitor Out:` のピッカー UI を備え、仮想デバイスに加えて `AudioSourceCatalog` から列挙した物理入出力デバイス、実行中アプリケーション音声、および OS システム音声を選択して追加できる（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)）。
 `InputSourceKind`（`Virtual`、`PhysicalDevice`、`Application`、`SystemAudio`）と `OutputTargetKind`（`Virtual`、`PhysicalDevice`）は省略時に `Virtual` として後方互換を保ち、`Application` は `AppAudioSelector`（非空の `bundle_id` または `process_name`）を必須とする。
 実デバイスおよびアプリ・システム音声の取り込みは事前確保済み SPSC ロックフリーリングバッファ経由で行い、抜線・アプリ終了時は該当チャンネルのみを `DeviceLifecycleState::Faulted` として無音縮退させ、`PreflightReport` はマイク権限に加えて `SystemAudioPermission` を報告する。
+左サイドバー上部の警告バナーは `PreflightReport` の項目ごとに `Install Driver`、`Update Driver`、`Request Access`、`Open System Settings`（`Privacy_Microphone` または `Privacy_ScreenCapture` へ遷移）、およびヘッダの `Refresh` ボタンを備え、ドライバ導入は `GuiDriverInstaller`（本番実装 `OsascriptDriverInstaller` は `osascript` の `with administrator privileges` で認証ダイアログを表示し、未生成の開発環境では `scripts/macos/build-driver-bundle.sh` 実行後に導入する）経由で行われ、操作完了後およびウィンドウ再アクティブ時に `PreflightReport` を自動再評価して解決済みの警告を消去する（[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)）。
 左サイドバー下部のミキサーインスペクタでは、選択中の入出力デバイスおよびグループの表示名のインライン編集（`Enter` 確定・`Escape` キャンセル・空白文字のみの名前拒否、[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、ゲイン（`-60.0` から `12.0` dB）、ステレオ定位（`-1.0` から `1.0`）、ディレイ補正（`0.0` から `500.0` ms）、位相反転、変換バイパス、および出力バスごとのセンド設定を編集でき、数値は許容範囲へクランプされる。
 
 中央ペインでは `gpui::canvas` を用いて縦並び 2D 波形ビューを描画し、表示対象（`EnabledOnly`、`All`、`SelectedOnly`）、時間軸（`500 ms`、`2 s`、`10 s`）、および更新を一時停止するフリーズトグルを切り替えられる。
