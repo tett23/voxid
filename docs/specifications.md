@@ -249,7 +249,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行い、`EmbeddedInGui` の終了時はエンジン停止、ロックとソケット解放、および保留中設定の保存を完了してから終了する。
 状態モデルとスレッド間データ境界は `voxid::ui_state` に分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` を含むプラットフォーム非依存環境で検証できる。
 
-ウィンドウ上部には上部バーを配置し、スナップショット切り替え、マスターバイパストグル、オーディオエンジン稼働状態表示、および右ペインの折りたたみ切り替えを提供する。
+ウィンドウ上部には上部バーを配置し、左端に `assets/icon.svg` 準拠の VOX Monogram アイコンとタイトルを置き、スナップショット切り替え、マスターバイパストグル、オーディオエンジン稼働状態表示、および右ペインの折りたたみ切り替えを提供する。
 右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
 
 左サイドバー上部には 10 個以上の入出力に対応する高密度一覧を配置し、検索フィルタ、有効のみフィルタ、OBS 風のグループ折りたたみ、グループおよびチャンネルの追加と削除、入力チャンネルのドラッグ＆ドロップによるグループ割り当てと移動・解除（[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、有効無効トグル、ソロトグル、モニター聴取切り替え、および物理モニター先選択を提供する。
@@ -268,6 +268,8 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 ノードエディタでは `Input`・`Output` 端点と中間処理ノード（`GainPan`、`Delay`、`VoiceConversion`、`NoiseGate`、`NoiseSuppressor`、`Equalizer`、`Compressor`、`Limiter`、`Splitter`、`Mixer`）をキャンバス上で配置・移動・配線・削除でき、選択したノードおよびエッジは左サイドバー下部のインスペクタと連動する。
 グラフ構成は `VoxidConfig` のオプショナルな `[graph]` セクション（`AudioGraphConfig`）として ID 昇順の決定論的 TOML で保存され、未指定時は従来の `sends` から等価なグラフへ変換される。
 トポロジ変更時は DAG 検証（自己ループ・閉路・未定義ノードやポート・逆接続・非有限座標の拒否）に通った場合のみ `CompiledAudioGraph` を制御スレッドでコンパイルし、オーディオスレッドでのヒープ確保・解放およびロックを発生させずに返却用 SPSC キュー経由で旧グラフを回収する。
+
+表示対象が 0 件、または検索・フィルタの結果が 0 件のときは空白領域を残さず、`SidebarEmptyState`、`WaveformEmptyState`、`NodeEditorEmptyState`、`InspectorEmptyState`、および `PickerCategoryState` を用いて、初期未設定・絞り込み結果 0 件・環境非対応を区別した Empty State（状況説明と `+ Input`、`+ Output`、`Clear Filter`、スコープ切り替えなどの次アクション導線）を表示する（[ADR 0016](adr/0016-ui-empty-state-design-principle.md)）。
 
 実ウィンドウの起動は `gpui_platform` 依存を `native-window` フィーチャーに分離しており、macOS 上で `native-window` を有効化してビルドするには `MetalToolchain` が必要である。
 

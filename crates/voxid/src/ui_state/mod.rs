@@ -6,7 +6,7 @@ pub mod ring;
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::config::GraphPortRef;
+use crate::config::{AudioGraphConfig, GraphPortRef};
 pub use ring::{WaveformConsumer, WaveformProducer, WaveformRing};
 
 /// Maximum number of 10 ms waveform buckets retained per track (10 s).
@@ -119,6 +119,83 @@ pub enum GraphSelectionTarget {
 pub struct SidebarFilter {
     pub query: String,
     pub enabled_only: bool,
+}
+
+/// Empty state kind for the left sidebar (ADR 0016).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarEmptyState {
+    /// At least one channel or group is visible.
+    None,
+    /// Neither channels nor groups are configured.
+    NoDevicesConfigured,
+    /// Devices exist, but current search query or filter matches none.
+    NoFilterMatches { has_query: bool, enabled_only: bool },
+}
+
+/// Empty state kind for the center 2D waveform pane (ADR 0016).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveformEmptyState {
+    /// At least one waveform track is visible.
+    None,
+    /// No channels are configured.
+    NoDevicesConfigured,
+    /// Channels exist, but none are enabled under `EnabledOnly`.
+    NoEnabledChannels,
+    /// `SelectedOnly` is active, but no displayable channel is selected.
+    NoSelectedChannel,
+}
+
+/// Empty state kind for the node editor canvas (ADR 0016).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeEditorEmptyState {
+    /// At least one node exists in the graph.
+    None,
+    /// No nodes exist in the graph.
+    NoNodes,
+}
+
+/// Empty state kind for the inspector pane when nothing is selected (ADR 0016).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorEmptyState {
+    /// A channel, group, graph node, or graph edge is selected.
+    Selected,
+    /// No channels or groups are configured and nothing is selected.
+    NoDevicesConfigured,
+    /// Channels or groups exist, but nothing is selected.
+    NothingSelected,
+}
+
+/// Candidate availability state for a catalog picker category (ADR 0016).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerCategoryState {
+    /// One or more candidates are available.
+    Available(usize),
+    /// Supported on this platform, but zero candidates were found.
+    Empty,
+    /// Unavailable due to platform or permission restrictions.
+    Unsupported,
+}
+
+/// Evaluates whether the node editor graph has any nodes (ADR 0016 I4).
+#[must_use]
+pub fn node_editor_empty_state(graph: &AudioGraphConfig) -> NodeEditorEmptyState {
+    if graph.nodes.is_empty() {
+        NodeEditorEmptyState::NoNodes
+    } else {
+        NodeEditorEmptyState::None
+    }
+}
+
+/// Evaluates a picker category's state from support flag and item count (ADR 0016 I6).
+#[must_use]
+pub fn picker_category_state(supported: bool, item_count: usize) -> PickerCategoryState {
+    if !supported {
+        PickerCategoryState::Unsupported
+    } else if item_count == 0 {
+        PickerCategoryState::Empty
+    } else {
+        PickerCategoryState::Available(item_count)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -575,5 +652,233 @@ impl VoxidShellState {
         if let Some(history) = self.histories.get_mut(&channel_id) {
             history.reset_clip();
         }
+    }
+
+    /// Evaluates the sidebar empty state (ADR 0016 I1, I2).
+    #[must_use]
+    pub fn sidebar_empty_state(&self) -> SidebarEmptyState {
+        if self.channels.is_empty() && self.groups.is_empty() {
+            SidebarEmptyState::NoDevicesConfigured
+        } else if self.filtered_channels().is_empty() && self.groups.is_empty() {
+            SidebarEmptyState::NoFilterMatches {
+                has_query: !self.sidebar_filter.query.is_empty(),
+                enabled_only: self.sidebar_filter.enabled_only,
+            }
+        } else {
+            SidebarEmptyState::None
+        }
+    }
+
+    /// Clears both search query and `enabled_only` sidebar filter (ADR 0016 I2).
+    pub fn clear_sidebar_filter(&mut self) {
+        self.sidebar_filter.query.clear();
+        self.sidebar_filter.enabled_only = false;
+    }
+
+    /// Evaluates the 2D waveform empty state (ADR 0016 I3).
+    #[must_use]
+    pub fn waveform_empty_state(&self) -> WaveformEmptyState {
+        if !self.visible_waveform_channels().is_empty() {
+            return WaveformEmptyState::None;
+        }
+        if self.channels.is_empty() {
+            return WaveformEmptyState::NoDevicesConfigured;
+        }
+        match self.waveform_scope {
+            WaveformScope::All => WaveformEmptyState::NoDevicesConfigured,
+            WaveformScope::EnabledOnly => WaveformEmptyState::NoEnabledChannels,
+            WaveformScope::SelectedOnly => WaveformEmptyState::NoSelectedChannel,
+        }
+    }
+
+    /// Evaluates the inspector empty state (ADR 0016 I5).
+    #[must_use]
+    pub fn inspector_empty_state(&self) -> InspectorEmptyState {
+        if self.selected_target.is_some() || self.graph_selection.is_some() {
+            InspectorEmptyState::Selected
+        } else if self.channels.is_empty() && self.groups.is_empty() {
+            InspectorEmptyState::NoDevicesConfigured
+        } else {
+            InspectorEmptyState::NothingSelected
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::config::{AudioGraphConfig, GraphNodeConfig, GraphNodeKind, NodePosition};
+
+    fn empty_shell() -> VoxidShellState {
+        VoxidShellState::new(
+            SnapshotId("default".to_string()),
+            vec![SnapshotId("default".to_string())],
+            AudioEngineStatus {
+                running: true,
+                sample_rate_hz: 48_000,
+                block_size_frames: 256,
+                estimated_latency_ms: 5.33,
+            },
+        )
+    }
+
+    fn make_channel(id: u32, name: &str, enabled: bool) -> ChannelMixerState {
+        ChannelMixerState {
+            id: ChannelId(id),
+            name: name.to_string(),
+            direction: IoDirection::Input,
+            group_id: None,
+            enabled,
+            solo: false,
+            gain_db: 0.0,
+            pan: 0.0,
+            delay_ms: 0.0,
+            phase_inverted: false,
+            conversion_bypass: false,
+            bus_sends: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn adr0016_i1_empty_shell_reports_no_devices_configured() {
+        let shell = empty_shell();
+        assert_eq!(
+            shell.sidebar_empty_state(),
+            SidebarEmptyState::NoDevicesConfigured
+        );
+    }
+
+    #[test]
+    fn adr0016_i2_filter_mismatch_distinguished_and_cleared() {
+        let mut shell = empty_shell();
+        shell.channels.push(make_channel(1, "Mic 1", false));
+
+        shell.sidebar_filter.enabled_only = true;
+        assert_eq!(
+            shell.sidebar_empty_state(),
+            SidebarEmptyState::NoFilterMatches {
+                has_query: false,
+                enabled_only: true,
+            }
+        );
+
+        shell.sidebar_filter.enabled_only = false;
+        shell.sidebar_filter.query = "nonexistent".to_string();
+        assert_eq!(
+            shell.sidebar_empty_state(),
+            SidebarEmptyState::NoFilterMatches {
+                has_query: true,
+                enabled_only: false,
+            }
+        );
+
+        shell.clear_sidebar_filter();
+        assert_eq!(shell.sidebar_filter.query, "");
+        assert!(!shell.sidebar_filter.enabled_only);
+        assert_eq!(shell.sidebar_empty_state(), SidebarEmptyState::None);
+    }
+
+    #[test]
+    fn adr0016_i3_waveform_empty_state_matches_scope_and_devices() {
+        let mut shell = empty_shell();
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoDevicesConfigured
+        );
+
+        shell.channels.push(make_channel(1, "Mic 1", false));
+        shell.waveform_scope = WaveformScope::All;
+        assert_eq!(shell.waveform_empty_state(), WaveformEmptyState::None);
+
+        shell.waveform_scope = WaveformScope::EnabledOnly;
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoEnabledChannels
+        );
+
+        shell.waveform_scope = WaveformScope::SelectedOnly;
+        shell.selected_target = None;
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoSelectedChannel
+        );
+
+        shell.channels[0].enabled = true;
+        shell.waveform_scope = WaveformScope::EnabledOnly;
+        assert_eq!(shell.waveform_empty_state(), WaveformEmptyState::None);
+
+        shell.waveform_scope = WaveformScope::SelectedOnly;
+        shell.selected_target = Some(SelectionTarget::Channel(ChannelId(1)));
+        assert_eq!(shell.waveform_empty_state(), WaveformEmptyState::None);
+    }
+
+    #[test]
+    fn adr0016_i4_node_editor_empty_state_checks_nodes() {
+        let empty_graph = AudioGraphConfig::default();
+        assert_eq!(
+            node_editor_empty_state(&empty_graph),
+            NodeEditorEmptyState::NoNodes
+        );
+
+        let mut non_empty_graph = AudioGraphConfig::default();
+        non_empty_graph.nodes.push(GraphNodeConfig {
+            id: "node-1".to_string(),
+            kind: GraphNodeKind::GainPan,
+            label: None,
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+            params: BTreeMap::new(),
+        });
+        assert_eq!(
+            node_editor_empty_state(&non_empty_graph),
+            NodeEditorEmptyState::None
+        );
+    }
+
+    #[test]
+    fn adr0016_i5_inspector_empty_state_checks_selection_and_devices() {
+        let mut shell = empty_shell();
+        assert_eq!(
+            shell.inspector_empty_state(),
+            InspectorEmptyState::NoDevicesConfigured
+        );
+
+        shell.channels.push(make_channel(1, "Mic 1", true));
+        assert_eq!(
+            shell.inspector_empty_state(),
+            InspectorEmptyState::NothingSelected
+        );
+
+        shell.selected_target = Some(SelectionTarget::Channel(ChannelId(1)));
+        assert_eq!(shell.inspector_empty_state(), InspectorEmptyState::Selected);
+
+        shell.selected_target = None;
+        shell.graph_selection = Some(GraphSelectionTarget::GraphNode("node-1".to_string()));
+        assert_eq!(shell.inspector_empty_state(), InspectorEmptyState::Selected);
+    }
+
+    #[test]
+    fn adr0016_i6_picker_category_state_distinguishes_unsupported_and_empty() {
+        assert_eq!(
+            picker_category_state(false, 0),
+            PickerCategoryState::Unsupported
+        );
+        assert_eq!(
+            picker_category_state(false, 3),
+            PickerCategoryState::Unsupported
+        );
+        assert_eq!(picker_category_state(true, 0), PickerCategoryState::Empty);
+        assert_eq!(
+            picker_category_state(true, 1),
+            PickerCategoryState::Available(1)
+        );
+        assert_eq!(
+            picker_category_state(true, 2),
+            PickerCategoryState::Available(2)
+        );
     }
 }
