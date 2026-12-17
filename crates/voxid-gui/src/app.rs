@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb,
@@ -66,11 +67,7 @@ impl VoxidApp {
     pub fn new_with_config(cx: &mut Context<Self>, config_path: PathBuf) -> Self {
         let mut state = VoxidShellState::new(
             SnapshotId("default".to_string()),
-            vec![
-                SnapshotId("default".to_string()),
-                SnapshotId("stream-live".to_string()),
-                SnapshotId("podcast-clean".to_string()),
-            ],
+            vec![SnapshotId("default".to_string())],
             AudioEngineStatus {
                 running: true,
                 sample_rate_hz: 48_000,
@@ -79,85 +76,7 @@ impl VoxidApp {
             },
         );
 
-        state.add_group(IoGroup {
-            id: GroupId(1),
-            name: "Voice Mics".to_string(),
-            collapsed: false,
-            enabled: true,
-            solo: false,
-            gain_db: 0.0,
-            member_ids: Vec::new(),
-        });
-        state.add_group(IoGroup {
-            id: GroupId(2),
-            name: "Game & Desktop".to_string(),
-            collapsed: false,
-            enabled: true,
-            solo: false,
-            gain_db: -3.0,
-            member_ids: Vec::new(),
-        });
-
         let mut output_monitor_enabled = HashMap::new();
-
-        // Populate 10 inputs and 10 outputs to match v1.0.0-rc.1 scale targets.
-        for i in 1..=10_u32 {
-            let gid = if i <= 5 {
-                Some(GroupId(1))
-            } else if i <= 8 {
-                Some(GroupId(2))
-            } else {
-                None
-            };
-            state.add_channel(ChannelMixerState {
-                id: ChannelId(i),
-                name: format!("Input {i:02}"),
-                direction: IoDirection::Input,
-                group_id: gid,
-                enabled: i <= 8,
-                solo: false,
-                gain_db: 0.0,
-                pan: 0.0,
-                delay_ms: 0.0,
-                phase_inverted: false,
-                conversion_bypass: false,
-                bus_sends: vec![
-                    BusSend {
-                        bus_id: BusId(1),
-                        level_db: 0.0,
-                        mode: PrePostMode::PostFader,
-                        enabled: true,
-                    },
-                    BusSend {
-                        bus_id: BusId(2),
-                        level_db: -6.0,
-                        mode: PrePostMode::PreFader,
-                        enabled: false,
-                    },
-                ],
-            });
-        }
-
-        for i in 11..=20_u32 {
-            let id = ChannelId(i);
-            output_monitor_enabled.insert(id, i == 11);
-            state.add_channel(ChannelMixerState {
-                id,
-                name: format!("Output Bus {:02}", i - 10),
-                direction: IoDirection::Output,
-                group_id: None,
-                enabled: i <= 14,
-                solo: false,
-                gain_db: 0.0,
-                pan: 0.0,
-                delay_ms: 0.0,
-                phase_inverted: false,
-                conversion_bypass: false,
-                bus_sends: Vec::new(),
-            });
-        }
-
-        state.selected_target = Some(SelectionTarget::Channel(ChannelId(1)));
         let (producer, consumer) = WaveformRing::new(4096);
 
         // Periodic 16 ms frame tick to feed demo telemetry and drain the SPSC ring.
@@ -189,9 +108,7 @@ impl VoxidApp {
         let bridge =
             match GuiEngineBridge::startup(config_path, voxid::engine::default_runtime_dir()) {
                 Ok(b) => {
-                    if !b.config().inputs.is_empty() || !b.config().outputs.is_empty() {
-                        b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
-                    }
+                    b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
                     Some(b)
                 }
                 Err(err) => {
@@ -203,7 +120,10 @@ impl VoxidApp {
         let bridge = {
             let _ = config_path;
             match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
-                Ok(b) => Some(b),
+                Ok(b) => {
+                    b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
+                    Some(b)
+                }
                 Err(err) => {
                     last_error = Some(err.to_string());
                     None
@@ -211,18 +131,29 @@ impl VoxidApp {
             }
         };
 
+        let mut monitor_devices = vec!["System Default".to_string()];
+        if let Some(b) = &bridge
+            && let Some(mon) = &b.config().monitor_device
+            && !monitor_devices.contains(mon)
+        {
+            monitor_devices.insert(0, mon.clone());
+        }
+
+        let next_channel_id = bridge
+            .as_ref()
+            .map_or(1, |b| b.config().inputs.len() as u32 + 1);
+        let next_group_id = bridge
+            .as_ref()
+            .map_or(1, |b| b.config().groups.len() as u32 + 1);
+
         Self {
             state,
             trial_banner,
-            monitor_devices: vec![
-                "Studio Headphones (48kHz)".to_string(),
-                "Built-in Speakers".to_string(),
-                "USB Audio Interface 1/2".to_string(),
-            ],
+            monitor_devices,
             selected_monitor_device_idx: 0,
             output_monitor_enabled,
-            next_channel_id: 21,
-            next_group_id: 3,
+            next_channel_id,
+            next_group_id,
             sim_seq: 0,
             producer,
             consumer,
@@ -296,14 +227,11 @@ impl VoxidApp {
     }
 
     fn add_new_channel(&mut self, direction: IoDirection) {
-        let id = ChannelId(self.next_channel_id);
-        self.next_channel_id += 1;
-        let label = match direction {
-            IoDirection::Input => format!("Input {:02}", id.0),
-            IoDirection::Output => format!("Output Bus {:02}", id.0),
-        };
-        let str_id = format!("ch-{}", id.0);
         if let Some(bridge) = &mut self.bridge {
+            let (str_id, label) = match direction {
+                IoDirection::Input => bridge.next_unique_input_id(),
+                IoDirection::Output => bridge.next_unique_output_id(),
+            };
             let res = match direction {
                 IoDirection::Input => bridge.add_input_device(&str_id, &label),
                 IoDirection::Output => bridge.add_output_device(&str_id, &label),
@@ -312,7 +240,34 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            let new_cid = match direction {
+                IoDirection::Input => bridge
+                    .config()
+                    .inputs
+                    .len()
+                    .checked_sub(1)
+                    .map(|idx| ChannelId(idx as u32)),
+                IoDirection::Output => bridge
+                    .config()
+                    .outputs
+                    .len()
+                    .checked_sub(1)
+                    .map(|idx| ChannelId(crate::bridge::OUTPUT_CHANNEL_ID_OFFSET + idx as u32)),
+            };
+            if let Some(cid) = new_cid {
+                self.state.selected_target = Some(SelectionTarget::Channel(cid));
+            }
+            self.last_error = None;
+            return;
         }
+
+        let id = ChannelId(self.next_channel_id);
+        self.next_channel_id += 1;
+        let label = match direction {
+            IoDirection::Input => format!("Input {:02}", id.0),
+            IoDirection::Output => format!("Virtual Out {:02}", id.0),
+        };
         if direction == IoDirection::Output {
             self.output_monitor_enabled.insert(id, false);
         }
@@ -333,16 +288,46 @@ impl VoxidApp {
         self.state.selected_target = Some(SelectionTarget::Channel(id));
     }
 
+    fn remove_channel(&mut self, cid: ChannelId) {
+        if let Some(bridge) = &mut self.bridge {
+            let Some(str_id) = bridge.channel_config_id(cid) else {
+                return;
+            };
+            if let Err(err) = bridge.remove_device(&str_id) {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            self.last_error = None;
+            return;
+        }
+        self.state.channels.retain(|c| c.id != cid);
+        self.output_monitor_enabled.remove(&cid);
+        self.state.selected_target = self
+            .state
+            .channels
+            .first()
+            .map(|c| SelectionTarget::Channel(c.id));
+    }
+
     fn add_new_group(&mut self) {
+        if let Some(bridge) = &mut self.bridge {
+            let (str_id, name) = bridge.next_unique_group_id();
+            if let Err(err) = bridge.add_group(&str_id, &name) {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            if let Some(idx) = bridge.config().groups.len().checked_sub(1) {
+                self.state.selected_target = Some(SelectionTarget::Group(GroupId(idx as u32)));
+            }
+            self.last_error = None;
+            return;
+        }
+
         let gid = GroupId(self.next_group_id);
         self.next_group_id += 1;
         let name = format!("Group {}", gid.0);
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.add_group(&format!("grp-{}", gid.0), &name)
-        {
-            self.last_error = Some(err.to_string());
-            return;
-        }
         self.state.add_group(IoGroup {
             id: gid,
             name,
@@ -353,6 +338,64 @@ impl VoxidApp {
             member_ids: Vec::new(),
         });
         self.state.selected_target = Some(SelectionTarget::Group(gid));
+    }
+
+    fn remove_group(&mut self, gid: GroupId) {
+        if let Some(bridge) = &mut self.bridge {
+            let Some(str_id) = bridge.group_config_id(gid) else {
+                return;
+            };
+            if let Err(err) = bridge.remove_group(&str_id) {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            self.last_error = None;
+            return;
+        }
+        self.state.groups.retain(|g| g.id != gid);
+        for ch in &mut self.state.channels {
+            if ch.group_id == Some(gid) {
+                ch.group_id = None;
+            }
+        }
+        self.state.selected_target = self
+            .state
+            .channels
+            .first()
+            .map(|c| SelectionTarget::Channel(c.id));
+    }
+
+    fn apply_send_update(
+        &mut self,
+        input_cid: ChannelId,
+        bus_id: BusId,
+        level_db: f32,
+        mode: PrePostMode,
+        enabled: bool,
+    ) {
+        let clamped = voxid::ui_state::clamp_gain_db(level_db);
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_send(input_cid, bus_id, clamped, mode, enabled)
+        {
+            self.last_error = Some(err.to_string());
+            return;
+        }
+        if let Some(ch) = self.state.channel_mut(input_cid) {
+            if let Some(existing) = ch.bus_sends.iter_mut().find(|s| s.bus_id == bus_id) {
+                existing.level_db = clamped;
+                existing.mode = mode;
+                existing.enabled = enabled;
+            } else {
+                ch.bus_sends.push(BusSend {
+                    bus_id,
+                    level_db: clamped,
+                    mode,
+                    enabled,
+                });
+            }
+        }
+        self.last_error = None;
     }
 
     fn apply_master_bypass(&mut self) {
@@ -610,6 +653,19 @@ impl VoxidApp {
             .unwrap_or_else(|| "None".to_string());
 
         let mut list = div().flex().flex_col().gap_1().p_2();
+        if channels.is_empty() && groups.is_empty() {
+            list = list.child(
+                div()
+                    .p_3()
+                    .rounded_sm()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("No devices configured.\nClick + Input or + Output above to create virtual audio devices."),
+            );
+        }
 
         // Grouped inputs
         for group in &groups {
@@ -932,25 +988,32 @@ impl VoxidApp {
     }
 
     fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut panel = div()
-            .h(px(230.0))
-            .p_2()
-            .border_t_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_CARD))
-            .flex()
-            .flex_col()
-            .gap_2();
+        let mut content = div().flex().flex_col().gap_2();
 
         match self.state.selected_target {
             Some(SelectionTarget::Channel(cid)) => {
                 if let Some(ch) = self.state.channel(cid) {
-                    panel = panel
+                    let is_output = ch.direction == IoDirection::Output;
+                    let role_tag = if is_output { "Virtual Output" } else { "Input" };
+                    content = content
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(format!("Inspector: {}", ch.name)),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(format!("{role_tag}: {}", ch.name)),
+                                )
+                                .child(small_toggle("insp-remove-dev", "Remove", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.remove_channel(cid);
+                                        cx.notify();
+                                    }),
+                                )),
                         )
                         .child(
                             div()
@@ -986,122 +1049,391 @@ impl VoxidApp {
                                             }),
                                         )),
                                 ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child(format!("Pan: {:+.2}", ch.pan)),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_1()
-                                        .child(small_toggle("insp-pan-l", "L", false).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.state.channel(cid) {
-                                                    let v = c.pan - 0.25;
-                                                    this.apply_channel_pan(cid, v);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ))
-                                        .child(small_toggle("insp-pan-r", "R", false).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.state.channel(cid) {
-                                                    let v = c.pan + 0.25;
-                                                    this.apply_channel_pan(cid, v);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child(format!("Delay: {:.1} ms", ch.delay_ms)),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_1()
-                                        .child(small_toggle("insp-del-m", "-5ms", false).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.state.channel(cid) {
-                                                    let v = c.delay_ms - 5.0;
-                                                    this.apply_channel_delay_ms(cid, v);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ))
-                                        .child(small_toggle("insp-del-p", "+5ms", false).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.state.channel(cid) {
-                                                    let v = c.delay_ms + 5.0;
-                                                    this.apply_channel_delay_ms(cid, v);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    pill_button("insp-phi", "Phase φ", ch.phase_inverted).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            let cur = this
-                                                .state
-                                                .channel(cid)
-                                                .is_some_and(|c| c.phase_inverted);
-                                            this.apply_channel_phase_inverted(cid, !cur);
-                                            cx.notify();
-                                        }),
+                        );
+
+                    if !is_output {
+                        content = content
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child(format!("Pan: {:+.2}", ch.pan)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_1()
+                                            .child(small_toggle("insp-pan-l", "L", false).on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if let Some(c) = this.state.channel(cid) {
+                                                        let v = c.pan - 0.25;
+                                                        this.apply_channel_pan(cid, v);
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ))
+                                            .child(
+                                                small_toggle("insp-pan-r", "R", false).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(c) = this.state.channel(cid) {
+                                                            let v = c.pan + 0.25;
+                                                            this.apply_channel_pan(cid, v);
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ),
+                                            ),
                                     ),
-                                )
-                                .child(
-                                    pill_button("insp-byp", "Bypass", ch.conversion_bypass)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let cur = this
-                                                .state
-                                                .channel(cid)
-                                                .is_some_and(|c| c.conversion_bypass);
-                                            this.apply_channel_conversion_bypass(cid, !cur);
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child(format!("Delay: {:.1} ms", ch.delay_ms)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_1()
+                                            .child(
+                                                small_toggle("insp-del-m", "-5ms", false).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(c) = this.state.channel(cid) {
+                                                            let v = c.delay_ms - 5.0;
+                                                            this.apply_channel_delay_ms(cid, v);
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ),
+                                            )
+                                            .child(
+                                                small_toggle("insp-del-p", "+5ms", false).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(c) = this.state.channel(cid) {
+                                                            let v = c.delay_ms + 5.0;
+                                                            this.apply_channel_delay_ms(cid, v);
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        pill_button("insp-phi", "Phase φ", ch.phase_inverted)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let cur = this
+                                                    .state
+                                                    .channel(cid)
+                                                    .is_some_and(|c| c.phase_inverted);
+                                                this.apply_channel_phase_inverted(cid, !cur);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        pill_button("insp-byp", "Bypass", ch.conversion_bypass)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let cur = this
+                                                    .state
+                                                    .channel(cid)
+                                                    .is_some_and(|c| c.conversion_bypass);
+                                                this.apply_channel_conversion_bypass(cid, !cur);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            );
+
+                        // Output Routing from this Input
+                        content = content.child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(TEXT_MUTED))
-                                .child(format!("Bus Sends: {}", ch.bus_sends.len())),
+                                .child("Route to Virtual Outputs:"),
                         );
+                        let outputs: Vec<(usize, ChannelId, String)> = self
+                            .state
+                            .channels
+                            .iter()
+                            .filter(|c| c.direction == IoDirection::Output)
+                            .enumerate()
+                            .map(|(idx, c)| (idx, c.id, c.name.clone()))
+                            .collect();
+                        if outputs.is_empty() {
+                            content = content.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("No virtual outputs. Click + Output above."),
+                            );
+                        } else {
+                            for (bus_idx, _out_cid, out_name) in outputs {
+                                let bus_id = BusId(bus_idx as u32);
+                                let existing = ch.bus_sends.iter().find(|s| s.bus_id == bus_id);
+                                let connected = existing.is_some_and(|s| s.enabled);
+                                let level_db = existing.map_or(0.0, |s| s.level_db);
+                                let mode = existing.map_or(PrePostMode::PostFader, |s| s.mode);
+                                let tap_label = match mode {
+                                    PrePostMode::PreFader => "Pre",
+                                    PrePostMode::PostFader => "Post",
+                                };
+                                content = content.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(if connected {
+                                                    TEXT_PRIMARY
+                                                } else {
+                                                    TEXT_MUTED
+                                                }))
+                                                .child(out_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("in-route-{}-{bus_idx}", cid.0),
+                                                        if connected { "ON" } else { "OFF" },
+                                                        connected,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.apply_send_update(
+                                                            cid, bus_id, level_db, mode, !connected,
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .when(connected, |row| {
+                                                    row.child(
+                                                        small_toggle(
+                                                            format!("in-tap-{}-{bus_idx}", cid.0),
+                                                            tap_label,
+                                                            mode == PrePostMode::PreFader,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                let next_mode = match mode {
+                                                                    PrePostMode::PreFader => {
+                                                                        PrePostMode::PostFader
+                                                                    }
+                                                                    PrePostMode::PostFader => {
+                                                                        PrePostMode::PreFader
+                                                                    }
+                                                                };
+                                                                this.apply_send_update(
+                                                                    cid, bus_id, level_db,
+                                                                    next_mode, true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            format!(
+                                                                "in-send-m-{}-{bus_idx}",
+                                                                cid.0
+                                                            ),
+                                                            "-3",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.apply_send_update(
+                                                                    cid,
+                                                                    bus_id,
+                                                                    level_db - 3.0,
+                                                                    mode,
+                                                                    true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            format!(
+                                                                "in-send-p-{}-{bus_idx}",
+                                                                cid.0
+                                                            ),
+                                                            "+3",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.apply_send_update(
+                                                                    cid,
+                                                                    bus_id,
+                                                                    level_db + 3.0,
+                                                                    mode,
+                                                                    true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                }),
+                                        ),
+                                );
+                            }
+                        }
+                    } else {
+                        // Virtual Output selected: choose which inputs connect to this output
+                        let bus_idx = self
+                            .state
+                            .channels
+                            .iter()
+                            .filter(|c| c.direction == IoDirection::Output)
+                            .position(|c| c.id == cid)
+                            .unwrap_or(0);
+                        let bus_id = BusId(bus_idx as u32);
+                        content = content.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Connected Inputs (Routing):"),
+                        );
+                        let inputs: Vec<(ChannelId, String, Option<BusSend>)> = self
+                            .state
+                            .channels
+                            .iter()
+                            .filter(|c| c.direction == IoDirection::Input)
+                            .map(|c| {
+                                let send = c.bus_sends.iter().find(|s| s.bus_id == bus_id).cloned();
+                                (c.id, c.name.clone(), send)
+                            })
+                            .collect();
+                        if inputs.is_empty() {
+                            content = content.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("No inputs yet. Click + Input above."),
+                            );
+                        } else {
+                            for (in_cid, in_name, existing) in inputs {
+                                let connected = existing.as_ref().is_some_and(|s| s.enabled);
+                                let level_db = existing.as_ref().map_or(0.0, |s| s.level_db);
+                                let mode =
+                                    existing.as_ref().map_or(PrePostMode::PostFader, |s| s.mode);
+                                let tap_label = match mode {
+                                    PrePostMode::PreFader => "Pre",
+                                    PrePostMode::PostFader => "Post",
+                                };
+                                content = content.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(if connected {
+                                                    TEXT_PRIMARY
+                                                } else {
+                                                    TEXT_MUTED
+                                                }))
+                                                .child(in_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("out-route-{bus_idx}-{}", in_cid.0),
+                                                        if connected { "ON" } else { "OFF" },
+                                                        connected,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.apply_send_update(
+                                                            in_cid, bus_id, level_db, mode,
+                                                            !connected,
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .when(connected, |row| {
+                                                    row.child(
+                                                        small_toggle(
+                                                            format!(
+                                                                "out-tap-{bus_idx}-{}",
+                                                                in_cid.0
+                                                            ),
+                                                            tap_label,
+                                                            mode == PrePostMode::PreFader,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                let next_mode = match mode {
+                                                                    PrePostMode::PreFader => {
+                                                                        PrePostMode::PostFader
+                                                                    }
+                                                                    PrePostMode::PostFader => {
+                                                                        PrePostMode::PreFader
+                                                                    }
+                                                                };
+                                                                this.apply_send_update(
+                                                                    in_cid, bus_id, level_db,
+                                                                    next_mode, true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                }),
+                                        ),
+                                );
+                            }
+                        }
+                    }
                 }
             }
             Some(SelectionTarget::Group(gid)) => {
                 if let Some(grp) = self.state.group(gid) {
-                    panel = panel
+                    content = content
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(format!("Group Inspector: {}", grp.name)),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(format!("Group Inspector: {}", grp.name)),
+                                )
+                                .child(small_toggle("insp-remove-grp", "Remove", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.remove_group(gid);
+                                        cx.notify();
+                                    }),
+                                )),
                         )
                         .child(
                             div()
@@ -1135,7 +1467,7 @@ impl VoxidApp {
                 }
             }
             None => {
-                panel = panel.child(
+                content = content.child(
                     div()
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED))
@@ -1143,7 +1475,16 @@ impl VoxidApp {
                 );
             }
         }
-        panel
+
+        div()
+            .id("inspector-scroll")
+            .h(px(280.0))
+            .p_2()
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_CARD))
+            .overflow_y_scroll()
+            .child(content)
     }
 
     fn render_center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {

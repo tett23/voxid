@@ -149,3 +149,105 @@ fn adr0009_i8_a1_graceful_shutdown_flushes_config_and_releases_lock() {
     assert!(!lock_file_path(&rt_dir).exists());
     assert!(!socket_file_path(&rt_dir).exists());
 }
+
+#[test]
+fn dynamic_io_management_multiple_virtual_outputs_and_routing() {
+    let dir = temp_dir("dynamic-io");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+
+    let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut state = voxid::ui_state::VoxidShellState::new(
+        voxid::ui_state::SnapshotId("default".to_string()),
+        vec![voxid::ui_state::SnapshotId("default".to_string())],
+        voxid::ui_state::AudioEngineStatus {
+            running: true,
+            sample_rate_hz: 48_000,
+            block_size_frames: 256,
+            estimated_latency_ms: 5.33,
+        },
+    );
+    let mut monitors = std::collections::HashMap::new();
+
+    // Empty config yields zero mock channels/groups.
+    bridge.sync_into_shell_state(&mut state, &mut monitors);
+    assert!(state.channels.is_empty());
+    assert!(state.groups.is_empty());
+
+    // Add 2 inputs and 4 virtual outputs dynamically.
+    for i in 1..=2 {
+        let (id, name) = bridge.next_unique_input_id();
+        assert!(!id.is_empty());
+        bridge.add_input_device(&id, &format!("Mic {i}")).unwrap();
+        let _ = name;
+    }
+    for i in 1..=4 {
+        let (id, name) = bridge.next_unique_output_id();
+        assert!(!id.is_empty());
+        bridge
+            .add_output_device(&id, &format!("Virtual Out {i}"))
+            .unwrap();
+        let _ = name;
+    }
+    bridge.sync_into_shell_state(&mut state, &mut monitors);
+    assert_eq!(bridge.config().inputs.len(), 2);
+    assert_eq!(bridge.config().outputs.len(), 4);
+    assert_eq!(state.channels.len(), 6);
+
+    // Route input 0 -> output 1, 3 and input 1 -> output 2, 3.
+    bridge
+        .set_send(
+            ChannelId(0),
+            voxid::ui_state::BusId(1),
+            0.0,
+            voxid::ui_state::PrePostMode::PostFader,
+            true,
+        )
+        .unwrap();
+    bridge
+        .set_send(
+            ChannelId(0),
+            voxid::ui_state::BusId(3),
+            -3.0,
+            voxid::ui_state::PrePostMode::PreFader,
+            true,
+        )
+        .unwrap();
+    bridge
+        .set_send(
+            ChannelId(1),
+            voxid::ui_state::BusId(2),
+            0.0,
+            voxid::ui_state::PrePostMode::PostFader,
+            true,
+        )
+        .unwrap();
+    bridge
+        .set_send(
+            ChannelId(1),
+            voxid::ui_state::BusId(3),
+            0.0,
+            voxid::ui_state::PrePostMode::PostFader,
+            true,
+        )
+        .unwrap();
+    bridge.sync_into_shell_state(&mut state, &mut monitors);
+
+    let ch0 = state.channel(ChannelId(0)).unwrap();
+    assert_eq!(ch0.bus_sends.len(), 2);
+    assert!(ch0.bus_sends.iter().any(|s| s.bus_id.0 == 1 && s.enabled));
+    assert!(ch0.bus_sends.iter().any(|s| s.bus_id.0 == 3 && s.enabled));
+
+    // Remove virtual output 1 via channel_config_id.
+    let out1_cid = ChannelId(voxid_gui::bridge::OUTPUT_CHANNEL_ID_OFFSET + 1);
+    let out1_id = bridge.channel_config_id(out1_cid).unwrap();
+    bridge.remove_device(&out1_id).unwrap();
+    bridge.sync_into_shell_state(&mut state, &mut monitors);
+
+    assert_eq!(bridge.config().outputs.len(), 3);
+    assert_eq!(state.channels.len(), 5);
+    let ch0_after = state.channel(ChannelId(0)).unwrap();
+    assert_eq!(ch0_after.bus_sends.len(), 1);
+
+    bridge.shutdown().unwrap();
+}

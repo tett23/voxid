@@ -483,13 +483,71 @@ impl GuiEngineBridge {
             });
         }
 
-        if let Some(first) = state.channels.first() {
-            state.selected_target = Some(voxid::ui_state::SelectionTarget::Channel(first.id));
-        }
+        state.selected_target = state
+            .channels
+            .first()
+            .map(|first| voxid::ui_state::SelectionTarget::Channel(first.id));
         if let Some(active) = &self.config.active_snapshot {
             state.active_snapshot = SnapshotId(active.clone());
         }
         state.audio_status = self.status();
+    }
+
+    /// Resolves a UI `ChannelId` back to its persistent config device ID.
+    pub fn channel_config_id(&self, cid: ChannelId) -> Option<String> {
+        if let Some(bus_idx) = cid.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) {
+            self.config
+                .outputs
+                .get(bus_idx as usize)
+                .map(|d| d.id.clone())
+        } else {
+            self.config.inputs.get(cid.0 as usize).map(|d| d.id.clone())
+        }
+    }
+
+    /// Resolves a UI `GroupId` back to its persistent config group ID.
+    pub fn group_config_id(&self, gid: GroupId) -> Option<String> {
+        self.config.groups.get(gid.0 as usize).map(|g| g.id.clone())
+    }
+
+    /// Generates an unused `(id, display_name)` pair for a new input device.
+    pub fn next_unique_input_id(&self) -> (String, String) {
+        let mut n = self.config.inputs.len() + 1;
+        loop {
+            let id = format!("in-{n}");
+            if !self.config.inputs.iter().any(|d| d.id == id)
+                && !self.config.outputs.iter().any(|d| d.id == id)
+            {
+                return (id, format!("Input {n:02}"));
+            }
+            n += 1;
+        }
+    }
+
+    /// Generates an unused `(id, display_name)` pair for a new virtual output device.
+    pub fn next_unique_output_id(&self) -> (String, String) {
+        let mut n = self.config.outputs.len() + 1;
+        loop {
+            let id = format!("out-{n}");
+            if !self.config.outputs.iter().any(|d| d.id == id)
+                && !self.config.inputs.iter().any(|d| d.id == id)
+            {
+                return (id, format!("Virtual Out {n:02}"));
+            }
+            n += 1;
+        }
+    }
+
+    /// Generates an unused `(id, display_name)` pair for a new DCA group.
+    pub fn next_unique_group_id(&self) -> (String, String) {
+        let mut n = self.config.groups.len() + 1;
+        loop {
+            let id = format!("grp-{n}");
+            if !self.config.groups.iter().any(|g| g.id == id) {
+                return (id, format!("Group {n}"));
+            }
+            n += 1;
+        }
     }
 
     pub fn set_master_bypass(&mut self, bypass: bool) -> Result<(), EngineError> {
