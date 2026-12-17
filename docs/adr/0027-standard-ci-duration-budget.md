@@ -1,6 +1,6 @@
 # ADR 0027: 通常 CI の実行時間予算（300 秒上限）と Nightly・Release の除外
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
