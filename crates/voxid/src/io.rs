@@ -614,9 +614,10 @@ fn open_macos_capture_stream(
             .ok()
             .map(crate::io_macos::MacOsCaptureStream::ProcessTap)
         }),
-        InputSourceKind::Virtual | InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio => {
-            None
-        }
+        InputSourceKind::Virtual
+        | InputSourceKind::LoopAudio
+        | InputSourceKind::OneShotAudio
+        | InputSourceKind::SeQueue => None,
     }
 }
 

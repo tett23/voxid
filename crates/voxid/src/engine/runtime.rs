@@ -1,12 +1,13 @@
 //! Audio engine runtime, config-to-snapshot mapping, and validated hot reload.
 
+use core::sync::atomic::Ordering;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::{
-    GroupKind, InputSoloMode, InputSourceKind, RecordingTarget, SendTap as ConfigSendTap,
-    VoxidConfig,
+    BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind, RecordingTarget,
+    SendTap as ConfigSendTap, VoxidConfig,
 };
 use crate::file_source::{
     AudioFileDecoder, DEFAULT_FILE_RETURN_CAPACITY, FileClipReturnConsumer, FileClipReturnQueue,
@@ -34,10 +35,13 @@ use crate::ui_state::{AudioEngineStatus, WaveformBucket, WaveformConsumer, Wavef
 use super::compiled_graph::{
     CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnQueue,
 };
-use super::graph::AudioGraph;
+use super::graph::{AudioGraph, SeQueueTelemetry};
 use super::howling_guard::HowlingGuardTelemetry;
 use super::queue::{DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandProducer, EngineCommandQueue};
-use super::{AudioGraphStats, EngineCommand, EngineError, RuntimeMode};
+use super::{
+    AudioGraphStats, EngineCommand, EngineError, IpcRequest, IpcResponse, RuntimeMode,
+    SeQueueStatusEntry,
+};
 
 /// Converts a validated [`VoxidConfig`] into a [`MixerSnapshot`] and index mappings.
 pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineError> {
@@ -167,6 +171,10 @@ pub struct AudioEngineRuntime {
     bus_id_map: BTreeMap<String, BusId>,
     group_id_map: BTreeMap<String, GroupId>,
     graph_node_index_map: BTreeMap<String, usize>,
+    bgm_track_index_map: BTreeMap<String, usize>,
+    se_queue_index_map: BTreeMap<String, usize>,
+    se_button_clip_map: BTreeMap<String, usize>,
+    se_queue_telemetry: Vec<Arc<SeQueueTelemetry>>,
     cmd_tx: EngineCommandProducer,
     graph_return_rx: GraphReturnConsumer,
     file_return_rx: FileClipReturnConsumer,
@@ -201,7 +209,10 @@ impl AudioEngineRuntime {
         graph.set_file_return_producer(file_return_tx);
         graph.set_recording_producer(rec_tx);
         let howling_telemetry = graph.howling_telemetry();
+        let se_queue_telemetry = graph.se_queue_telemetry().to_vec();
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
+        let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
+            build_bgm_se_maps(&norm);
         let graph_node_index_map = build_graph_node_index_map(&norm);
         let profiler_aggregator = ProfilerAggregator::for_audio(
             norm.audio.sample_rate.max(1),
@@ -216,6 +227,10 @@ impl AudioEngineRuntime {
             bus_id_map,
             group_id_map,
             graph_node_index_map,
+            bgm_track_index_map,
+            se_queue_index_map,
+            se_button_clip_map,
+            se_queue_telemetry,
             cmd_tx,
             graph_return_rx,
             file_return_rx,
@@ -381,6 +396,14 @@ impl AudioEngineRuntime {
             };
             match decoder.decode_stereo_48khz(Path::new(&file_cfg.path)) {
                 Ok(clip) => {
+                    if input.source_kind == InputSourceKind::LoopAudio
+                        && let Some(track_idx) = self.bgm_track_index(&input.id)
+                    {
+                        let _ = self.send_command(EngineCommand::BgmLoadClip {
+                            track_idx,
+                            clip: clip.clone(),
+                        });
+                    }
                     if let Err(err) = self.send_command(EngineCommand::LoadFileClip {
                         id: input_id,
                         mode,
@@ -392,6 +415,21 @@ impl AudioEngineRuntime {
                 }
                 Err(err) => {
                     failures.push((input.id, err));
+                }
+            }
+        }
+        let buttons = self.config.se_buttons.clone();
+        for (clip_idx, btn) in buttons.into_iter().enumerate() {
+            match decoder.decode_stereo_48khz(Path::new(&btn.asset_path)) {
+                Ok(clip) => {
+                    if let Err(err) =
+                        self.send_command(EngineCommand::SeLoadClip { clip_idx, clip })
+                    {
+                        failures.push((btn.id, err));
+                    }
+                }
+                Err(err) => {
+                    failures.push((btn.id, err));
                 }
             }
         }
@@ -480,6 +518,7 @@ impl AudioEngineRuntime {
         let next_node_map = build_graph_node_index_map(&norm);
         if let Some(ref mut g) = self.graph {
             g.rebuild_from_config(&norm)?;
+            self.se_queue_telemetry = g.se_queue_telemetry().to_vec();
         } else {
             if norm.graph.is_some() {
                 let compiled =
@@ -497,9 +536,14 @@ impl AudioEngineRuntime {
             }
         }
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
+        let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
+            build_bgm_se_maps(&norm);
         self.input_id_map = input_id_map;
         self.bus_id_map = bus_id_map;
         self.group_id_map = group_id_map;
+        self.bgm_track_index_map = bgm_track_index_map;
+        self.se_queue_index_map = se_queue_index_map;
+        self.se_button_clip_map = se_button_clip_map;
         self.graph_node_index_map = next_node_map;
         self.config = norm;
         Ok(())
@@ -704,4 +748,260 @@ fn build_graph_node_index_map(config: &VoxidConfig) -> BTreeMap<String, usize> {
         .enumerate()
         .map(|(idx, id)| (id, idx))
         .collect()
+}
+
+fn build_bgm_se_maps(
+    config: &VoxidConfig,
+) -> (
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+) {
+    let bgm_track_index_map = config
+        .inputs
+        .iter()
+        .filter(|d| d.source_kind == InputSourceKind::LoopAudio)
+        .enumerate()
+        .map(|(idx, d)| (d.id.clone(), idx))
+        .collect();
+    let se_queue_index_map = config
+        .se_queues
+        .iter()
+        .enumerate()
+        .map(|(idx, q)| (q.id.clone(), idx))
+        .collect();
+    let mut se_button_clip_map = BTreeMap::new();
+    for (idx, btn) in config.se_buttons.iter().enumerate() {
+        se_button_clip_map.insert(btn.id.clone(), idx);
+        se_button_clip_map
+            .entry(btn.asset_path.clone())
+            .or_insert(idx);
+    }
+    (bgm_track_index_map, se_queue_index_map, se_button_clip_map)
+}
+
+impl AudioEngineRuntime {
+    /// Looks up the BGM deck track index for a `LoopAudio` input id.
+    #[must_use]
+    pub fn bgm_track_index(&self, track_id: &str) -> Option<usize> {
+        self.bgm_track_index_map.get(track_id).copied()
+    }
+
+    /// Looks up the SE queue index for a configured queue id.
+    #[must_use]
+    pub fn se_queue_index(&self, queue_id: &str) -> Option<usize> {
+        self.se_queue_index_map.get(queue_id).copied()
+    }
+
+    /// Looks up the pre-decoded SE clip index for a button id or asset path.
+    #[must_use]
+    pub fn se_button_clip_index(&self, button_or_asset_id: &str) -> Option<usize> {
+        self.se_button_clip_map.get(button_or_asset_id).copied()
+    }
+
+    /// Starts or resumes BGM deck playback.
+    pub fn bgm_play(
+        &mut self,
+        track_id: Option<&str>,
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    ) -> Result<(), EngineError> {
+        let track_idx =
+            match track_id {
+                Some(id) => Some(self.bgm_track_index(id).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("unknown BGM track `{id}`"))
+                })?),
+                None => self
+                    .config
+                    .bgm_deck
+                    .active_track_id
+                    .as_deref()
+                    .and_then(|id| self.bgm_track_index(id)),
+            };
+        let mode = mode.unwrap_or(self.config.bgm_deck.transition_mode);
+        let fade = BgmDeckConfig::clamp_fade_seconds(
+            fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
+        );
+        if let Some(id) = track_id {
+            self.config.bgm_deck.active_track_id = Some(id.to_string());
+        }
+        self.config.bgm_deck.transition_mode = mode;
+        self.config.bgm_deck.fade_seconds = fade;
+        self.send_command(EngineCommand::BgmPlay {
+            track_idx,
+            mode,
+            fade_seconds: fade,
+        })
+    }
+
+    /// Stops BGM deck playback (instant or fade out).
+    pub fn bgm_stop(
+        &mut self,
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    ) -> Result<(), EngineError> {
+        let mode = mode.unwrap_or(self.config.bgm_deck.transition_mode);
+        let fade = BgmDeckConfig::clamp_fade_seconds(
+            fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
+        );
+        self.send_command(EngineCommand::BgmStop {
+            mode,
+            fade_seconds: fade,
+        })
+    }
+
+    /// Switches the active BGM track with instant or fade transition.
+    pub fn bgm_switch(
+        &mut self,
+        track_id: &str,
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    ) -> Result<(), EngineError> {
+        let track_idx = self
+            .bgm_track_index(track_id)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown BGM track `{track_id}`")))?;
+        let mode = mode.unwrap_or(self.config.bgm_deck.transition_mode);
+        let fade = BgmDeckConfig::clamp_fade_seconds(
+            fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
+        );
+        self.config.bgm_deck.active_track_id = Some(track_id.to_string());
+        self.config.bgm_deck.transition_mode = mode;
+        self.config.bgm_deck.fade_seconds = fade;
+        self.send_command(EngineCommand::BgmSwitch {
+            track_idx,
+            mode,
+            fade_seconds: fade,
+        })
+    }
+
+    /// Sets the default BGM fade duration in seconds (clamped to `0.1..=10.0`).
+    pub fn bgm_set_fade(&mut self, fade_seconds: f32) -> Result<(), EngineError> {
+        if !fade_seconds.is_finite() {
+            return Err(EngineError::InvalidConfig(format!(
+                "fade_seconds must be finite, got {fade_seconds}"
+            )));
+        }
+        let clamped = BgmDeckConfig::clamp_fade_seconds(fade_seconds);
+        self.config.bgm_deck.fade_seconds = clamped;
+        self.send_command(EngineCommand::BgmSetFade {
+            fade_seconds: clamped,
+        })
+    }
+
+    /// Enqueues an SE clip onto `queue_id` by button id or asset path.
+    pub fn se_enqueue(
+        &mut self,
+        queue_id: &str,
+        button_or_asset_id: &str,
+    ) -> Result<(), EngineError> {
+        let queue_idx = self
+            .se_queue_index(queue_id)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown SE queue `{queue_id}`")))?;
+        let clip_idx = self
+            .se_button_clip_index(button_or_asset_id)
+            .ok_or_else(|| {
+                EngineError::InvalidConfig(format!(
+                    "unknown SE button or asset `{button_or_asset_id}`"
+                ))
+            })?;
+        self.send_command(EngineCommand::SeEnqueue {
+            queue_idx,
+            clip_idx,
+        })
+    }
+
+    /// Clears all waiting SE clips in `queue_id`.
+    pub fn se_clear_queue(&mut self, queue_id: &str) -> Result<(), EngineError> {
+        let queue_idx = self
+            .se_queue_index(queue_id)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown SE queue `{queue_id}`")))?;
+        self.send_command(EngineCommand::SeClearQueue { queue_idx })
+    }
+
+    /// Returns lock-free status snapshots for all queues (or a specific `queue_id`).
+    pub fn se_queue_status(
+        &self,
+        queue_id: Option<&str>,
+    ) -> Result<Vec<SeQueueStatusEntry>, EngineError> {
+        if let Some(id) = queue_id {
+            let idx = self
+                .se_queue_index(id)
+                .ok_or_else(|| EngineError::InvalidConfig(format!("unknown SE queue `{id}`")))?;
+            let q = &self.config.se_queues[idx];
+            let tel = self.se_queue_telemetry.get(idx);
+            return Ok(vec![SeQueueStatusEntry {
+                queue_id: q.id.clone(),
+                name: q.name.clone(),
+                active: tel.map_or(0, |t| t.active.load(Ordering::Relaxed)),
+                queued: tel.map_or(0, |t| t.queued.load(Ordering::Relaxed)),
+                capacity: q.max_queue_len,
+                rejected: tel.map_or(0, |t| t.rejected.load(Ordering::Relaxed)),
+            }]);
+        }
+        Ok(self
+            .config
+            .se_queues
+            .iter()
+            .enumerate()
+            .map(|(idx, q)| {
+                let tel = self.se_queue_telemetry.get(idx);
+                SeQueueStatusEntry {
+                    queue_id: q.id.clone(),
+                    name: q.name.clone(),
+                    active: tel.map_or(0, |t| t.active.load(Ordering::Relaxed)),
+                    queued: tel.map_or(0, |t| t.queued.load(Ordering::Relaxed)),
+                    capacity: q.max_queue_len,
+                    rejected: tel.map_or(0, |t| t.rejected.load(Ordering::Relaxed)),
+                }
+            })
+            .collect())
+    }
+
+    /// Handles BGM/SE [`IpcRequest`] variants, returning `None` for unrelated requests.
+    pub fn handle_bgm_se_ipc_request(&mut self, req: &IpcRequest) -> Option<IpcResponse> {
+        let to_resp = |res: Result<(), EngineError>| match res {
+            Ok(()) => IpcResponse::Ok,
+            Err(err) => IpcResponse::Error {
+                code: "bgm_se_error".to_string(),
+                message: err.to_string(),
+            },
+        };
+        match req {
+            IpcRequest::BgmPlay {
+                track_id,
+                mode,
+                fade_seconds,
+            } => Some(to_resp(self.bgm_play(
+                track_id.as_deref(),
+                *mode,
+                *fade_seconds,
+            ))),
+            IpcRequest::BgmStop { mode, fade_seconds } => {
+                Some(to_resp(self.bgm_stop(*mode, *fade_seconds)))
+            }
+            IpcRequest::BgmSwitch {
+                track_id,
+                mode,
+                fade_seconds,
+            } => Some(to_resp(self.bgm_switch(track_id, *mode, *fade_seconds))),
+            IpcRequest::BgmSetFade { fade_seconds } => {
+                Some(to_resp(self.bgm_set_fade(*fade_seconds)))
+            }
+            IpcRequest::SeEnqueue {
+                queue_id,
+                button_or_asset_id,
+            } => Some(to_resp(self.se_enqueue(queue_id, button_or_asset_id))),
+            IpcRequest::SeClearQueue { queue_id } => Some(to_resp(self.se_clear_queue(queue_id))),
+            IpcRequest::SeQueueStatus { queue_id } => {
+                Some(match self.se_queue_status(queue_id.as_deref()) {
+                    Ok(entries) => IpcResponse::SeQueueStatus(entries),
+                    Err(err) => IpcResponse::Error {
+                        code: "se_queue_not_found".to_string(),
+                        message: err.to_string(),
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
 }

@@ -87,6 +87,11 @@ pub fn sample_eq_curve_columns(
     cols
 }
 
+/// Threshold of SE buttons above which the SE pad switches to compact list / paged mode (ADR 0041).
+pub const SE_COMPACT_LIST_THRESHOLD: usize = 32;
+/// Maximum number of SE buttons rendered per page in compact/paged mode (ADR 0041).
+pub const SE_PAGE_SIZE: usize = 24;
+
 pub(crate) const BG_WINDOW: u32 = 0x111318;
 pub(crate) const BG_PANEL: u32 = 0x181b22;
 pub(crate) const BG_CARD: u32 = 0x20242e;
@@ -292,6 +297,15 @@ pub struct VoxidApp {
     pub show_eq_panel: bool,
     pub pipeline_add_kind: GraphNodeKind,
     pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
+    pub bgm_playing: bool,
+    pub bgm_selected_track_id: Option<String>,
+    pub bgm_transition_mode: voxid::config::BgmTransitionMode,
+    pub bgm_fade_seconds: f32,
+    pub se_selected_queue_id: Option<String>,
+    pub se_search_query: String,
+    pub se_search_focused: bool,
+    pub se_page_index: usize,
+    pub se_panel_collapsed: bool,
     window_activation_observed: bool,
     last_recording_elapsed_sec: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
@@ -460,6 +474,26 @@ impl VoxidApp {
             None
         };
 
+        let bgm_selected_track_id = bridge.as_ref().and_then(|b| {
+            b.config().bgm_deck.active_track_id.clone().or_else(|| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .find(|d| d.source_kind == InputSourceKind::LoopAudio)
+                    .map(|d| d.id.clone())
+            })
+        });
+        let bgm_transition_mode = bridge
+            .as_ref()
+            .map_or(voxid::config::BgmTransitionMode::Fade, |b| {
+                b.config().bgm_deck.transition_mode
+            });
+        let bgm_fade_seconds = bridge
+            .as_ref()
+            .map_or(voxid::config::DEFAULT_BGM_FADE_SECONDS, |b| {
+                b.config().bgm_deck.fade_seconds
+            });
+
         Self {
             state,
             trial_banner,
@@ -525,6 +559,15 @@ impl VoxidApp {
             show_eq_panel: true,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
+            bgm_playing: false,
+            bgm_selected_track_id,
+            bgm_transition_mode,
+            bgm_fade_seconds,
+            se_selected_queue_id: None,
+            se_search_query: String::new(),
+            se_search_focused: false,
+            se_page_index: 0,
+            se_panel_collapsed: false,
             window_activation_observed: false,
             last_recording_elapsed_sec,
             #[cfg(not(target_family = "wasm"))]
@@ -5986,6 +6029,14 @@ impl VoxidApp {
             .unwrap_or_default()
     }
 
+    /// Flushes any pending debounced configuration save immediately (ADR 0041).
+    pub fn flush_pending_save(&mut self) -> Result<(), voxid::engine::EngineError> {
+        if let Some(ref mut bridge) = self.bridge {
+            bridge.flush_pending_save()?;
+        }
+        Ok(())
+    }
+
     /// Switches the active EQ panel target between Selected Device EQ and Master EQ (ADR 0040).
     pub fn set_eq_target_tab(&mut self, tab: EqTargetTab) {
         self.eq_target_tab = tab;
@@ -7206,7 +7257,8 @@ impl Render for VoxidApp {
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key.as_str() == "escape" {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
                     let mut changed = false;
                     if this.active_picker.is_some() {
                         this.active_picker = None;
@@ -7217,9 +7269,38 @@ impl Render for VoxidApp {
                         this.close_channel_context_menu();
                         changed = true;
                     }
+                    if this.se_search_focused {
+                        this.se_search_focused = false;
+                        changed = true;
+                    }
                     if changed {
                         cx.notify();
                     }
+                    return;
+                }
+                if this.se_search_focused {
+                    if key == "backspace" {
+                        this.se_search_query.pop();
+                        this.se_page_index = 0;
+                        cx.notify();
+                    } else if let Some(ch) = &event.keystroke.key_char
+                        && !ch.is_empty()
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.platform
+                    {
+                        this.se_search_query.push_str(ch);
+                        this.se_page_index = 0;
+                        cx.notify();
+                    }
+                    return;
+                }
+                if this.active_picker.is_none()
+                    && this.inline_rename.is_none()
+                    && this.active_asset_text_field.is_none()
+                    && this.profile_rename.is_none()
+                    && this.handle_se_shortcut(key)
+                {
+                    cx.notify();
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -7247,7 +7328,8 @@ impl Render for VoxidApp {
                     .child(self.render_sidebar(cx))
                     .child(self.render_center_pane(cx))
                     .child(self.render_right_pane(cx)),
-            );
+            )
+            .child(self.render_bottom_bgm_se_deck(cx));
 
         if self.show_settings_panel {
             root = root.child(self.render_settings_panel(cx));
@@ -7270,6 +7352,488 @@ impl Render for VoxidApp {
 }
 
 impl VoxidApp {
+    /// Returns configured `LoopAudio` tracks as `(id, display_name)` pairs (ADR 0041).
+    #[must_use]
+    pub fn bgm_tracks(&self) -> Vec<(String, String)> {
+        self.bridge
+            .as_ref()
+            .map(|b| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .filter(|d| d.source_kind == InputSourceKind::LoopAudio)
+                    .map(|d| (d.id.clone(), d.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Starts or resumes the bottom BGM deck playback (ADR 0041).
+    pub fn bgm_play(&mut self) {
+        let track_id = self.bgm_selected_track_id.clone();
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.bgm_play(track_id.as_deref(), mode, fade) {
+                Ok(()) => {
+                    self.bgm_playing = true;
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Stops the bottom BGM deck using the active transition mode and fade duration (ADR 0041).
+    pub fn bgm_stop(&mut self) {
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.bgm_stop(mode, fade) {
+                Ok(()) => {
+                    self.bgm_playing = false;
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Switches the active BGM track on the bottom BGM deck (ADR 0041).
+    pub fn bgm_switch_track(&mut self, track_id: &str) {
+        self.bgm_selected_track_id = Some(track_id.to_string());
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.bgm_switch(track_id, mode, fade) {
+                Ok(()) => {
+                    self.bgm_playing = true;
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Sets the BGM deck transition mode (`Instant` or `Fade`) (ADR 0041).
+    pub fn bgm_set_transition_mode(&mut self, mode: voxid::config::BgmTransitionMode) {
+        self.bgm_transition_mode = mode;
+        if let Some(ref mut bridge) = self.bridge
+            && let Err(err) = bridge.bgm_set_transition_mode(mode)
+        {
+            self.last_error = Some(err.to_string());
+        }
+    }
+
+    /// Sets the BGM deck fade duration in seconds (clamped to `0.1..=10.0`) (ADR 0041).
+    pub fn bgm_set_fade_seconds(&mut self, seconds: f32) {
+        let clamped = voxid::config::BgmDeckConfig::clamp_fade_seconds(seconds);
+        self.bgm_fade_seconds = clamped;
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.bgm_set_fade(clamped) {
+                Ok(()) => self.last_error = None,
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Triggers an SE pad button by `button_id` and enqueues it on its target FIFO queue (ADR 0041).
+    pub fn trigger_se_button(&mut self, button_id: &str) -> bool {
+        let Some(btn) = self.bridge.as_ref().and_then(|b| {
+            b.config()
+                .se_buttons
+                .iter()
+                .find(|entry| entry.id == button_id)
+                .cloned()
+        }) else {
+            return false;
+        };
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.se_enqueue(&btn.queue_id, &btn.id) {
+                Ok(()) => {
+                    self.last_error = None;
+                    return true;
+                }
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    /// Clears queued waiting items in the given SE queue (ADR 0041).
+    pub fn clear_se_queue(&mut self, queue_id: &str) {
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.se_clear_queue(queue_id) {
+                Ok(()) => self.last_error = None,
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Returns live SE queue status entries (ADR 0041).
+    #[must_use]
+    pub fn se_queue_statuses(&self) -> Vec<voxid::engine::SeQueueStatusEntry> {
+        self.bridge
+            .as_ref()
+            .and_then(|b| b.se_queue_status(None).ok())
+            .unwrap_or_default()
+    }
+
+    /// Handles a global keyboard shortcut matching `SeButtonConfig.shortcut` (ADR 0041).
+    pub fn handle_se_shortcut(&mut self, key: &str) -> bool {
+        let normalized = key.trim();
+        if normalized.is_empty() {
+            return false;
+        }
+        let matched_id = self.bridge.as_ref().and_then(|b| {
+            b.config()
+                .se_buttons
+                .iter()
+                .find(|btn| {
+                    btn.shortcut
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(normalized))
+                })
+                .map(|btn| btn.id.clone())
+        });
+        if let Some(btn_id) = matched_id {
+            return self.trigger_se_button(&btn_id);
+        }
+        false
+    }
+
+    /// Returns `true` when registered SE buttons exceed `SE_COMPACT_LIST_THRESHOLD` (32) (ADR 0041).
+    #[must_use]
+    pub fn is_se_compact_mode(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().se_buttons.len() > SE_COMPACT_LIST_THRESHOLD)
+    }
+
+    /// Returns filtered SE buttons bounded to at most `SE_PAGE_SIZE` when in compact/paged mode (ADR 0041).
+    #[must_use]
+    pub fn visible_se_buttons(&self) -> (Vec<voxid::config::SeButtonConfig>, usize, usize) {
+        let Some(ref bridge) = self.bridge else {
+            return (Vec::new(), 0, 1);
+        };
+        let query = self.se_search_query.trim().to_ascii_lowercase();
+        let filtered: Vec<voxid::config::SeButtonConfig> = bridge
+            .config()
+            .se_buttons
+            .iter()
+            .filter(|b| {
+                self.se_selected_queue_id
+                    .as_deref()
+                    .is_none_or(|qid| b.queue_id == qid)
+            })
+            .filter(|b| {
+                query.is_empty()
+                    || b.label.to_ascii_lowercase().contains(&query)
+                    || b.id.to_ascii_lowercase().contains(&query)
+                    || b.queue_id.to_ascii_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+
+        let total = filtered.len();
+        if !self.is_se_compact_mode() && total <= SE_COMPACT_LIST_THRESHOLD {
+            return (filtered, 0, 1);
+        }
+        let total_pages = total.div_ceil(SE_PAGE_SIZE).max(1);
+        let page = self.se_page_index.min(total_pages - 1);
+        let start = page * SE_PAGE_SIZE;
+        let end = (start + SE_PAGE_SIZE).min(total);
+        (filtered[start..end].to_vec(), page, total_pages)
+    }
+
+    fn render_bottom_bgm_se_deck(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tracks = self.bgm_tracks();
+        let active_track = self.bgm_selected_track_id.clone();
+        let is_playing = self.bgm_playing;
+        let mode = self.bgm_transition_mode;
+        let fade_sec = self.bgm_fade_seconds;
+        let queues = self.se_queue_statuses();
+        let total_se_count = self
+            .bridge
+            .as_ref()
+            .map_or(0, |b| b.config().se_buttons.len());
+        let compact_mode = self.is_se_compact_mode();
+        let (visible_buttons, page, total_pages) = self.visible_se_buttons();
+
+        let mut track_row = div().flex().items_center().gap_1();
+        for (tid, tname) in tracks {
+            let selected = active_track.as_deref() == Some(tid.as_str());
+            let tid_click = tid.clone();
+            track_row = track_row.child(
+                small_toggle(format!("bgm-track-{tid}"), tname, selected).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.bgm_switch_track(&tid_click);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+
+        let bgm_bar = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("BGM Deck"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if is_playing { ACCENT_BLUE } else { TEXT_MUTED }))
+                            .child(if is_playing { "PLAYING" } else { "STOPPED" }),
+                    )
+                    .child(track_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        small_toggle(
+                            "bgm-deck-play",
+                            if is_playing { "Stop" } else { "Play" },
+                            is_playing,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.bgm_playing {
+                                this.bgm_stop();
+                            } else {
+                                this.bgm_play();
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle(
+                            "bgm-mode-instant",
+                            "Instant",
+                            mode == voxid::config::BgmTransitionMode::Instant,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Instant);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle(
+                            "bgm-mode-fade",
+                            "Fade",
+                            mode == voxid::config::BgmTransitionMode::Fade,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Fade);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle("bgm-fade-dec", "-0.5s", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("{fade_sec:.1}s")),
+                    )
+                    .child(
+                        small_toggle("bgm-fade-inc", "+0.5s", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+
+        let mut queue_header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("SE Queues ({total_se_count})")),
+                    )
+                    .child(
+                        small_toggle("se-filter-all", "All", self.se_selected_queue_id.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.se_selected_queue_id = None;
+                                this.se_page_index = 0;
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        let mut queue_badges = div().flex().items_center().gap_1();
+        for q in queues {
+            let qid_sel = q.queue_id.clone();
+            let qid_clr = q.queue_id.clone();
+            let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
+            queue_badges = queue_badges
+                .child(
+                    small_toggle(
+                        format!("se-q-{}", q.queue_id),
+                        format!("{} [{}+{}]", q.name, q.active, q.queued),
+                        is_sel,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.se_selected_queue_id = Some(qid_sel.clone());
+                        this.se_page_index = 0;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.clear_se_queue(&qid_clr);
+                            cx.notify();
+                        }),
+                    ),
+                );
+        }
+        queue_header = queue_header.child(queue_badges);
+
+        if compact_mode {
+            let search_label = if self.se_search_query.is_empty() {
+                "Search SE...".to_string()
+            } else {
+                format!("Search: {}", self.se_search_query)
+            };
+            queue_header = queue_header.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        small_toggle("se-search-box", search_label, self.se_search_focused)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.se_search_focused = !this.se_search_focused;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        small_toggle("se-page-prev", "<", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.se_page_index = this.se_page_index.saturating_sub(1);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
+                        "{}/{}",
+                        page + 1,
+                        total_pages
+                    )))
+                    .child(
+                        small_toggle("se-page-next", ">", false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.se_page_index + 1 < total_pages {
+                                    this.se_page_index += 1;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+
+        queue_header = queue_header.child(
+            small_toggle(
+                "se-panel-collapse",
+                if self.se_panel_collapsed {
+                    "Expand"
+                } else {
+                    "Collapse"
+                },
+                self.se_panel_collapsed,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.se_panel_collapsed = !this.se_panel_collapsed;
+                cx.notify();
+            })),
+        );
+
+        let mut se_container = div()
+            .id("bottom-bgm-se-deck")
+            .w_full()
+            .bg(rgb(BG_PANEL))
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(bgm_bar);
+
+        if !visible_buttons.is_empty() || total_se_count > 0 {
+            se_container = se_container.child(queue_header);
+            if !self.se_panel_collapsed {
+                let mut pad_list = if compact_mode {
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .max_h(px(72.0))
+                        .overflow_hidden()
+                } else {
+                    div().w_full().flex().flex_wrap().gap_1()
+                };
+                for btn in visible_buttons {
+                    let bid = btn.id.clone();
+                    let label = match btn.shortcut {
+                        Some(ref k) => format!("[{k}] {}", btn.label),
+                        None => btn.label.clone(),
+                    };
+                    pad_list = pad_list.child(
+                        small_toggle(format!("se-pad-{}", btn.id), label, false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.trigger_se_button(&bid);
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                se_container = se_container.child(pad_list);
+            }
+        }
+        se_container
+    }
+
     fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let effective_dir = self.bridge.as_ref().map_or_else(
             || "recordings".to_string(),

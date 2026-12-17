@@ -7,6 +7,8 @@ pub mod graph;
 pub mod howling_guard;
 #[cfg(all(unix, feature = "ipc"))]
 pub mod ipc;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod local_bridge;
 #[cfg(all(unix, feature = "fs"))]
 pub mod lock;
 pub mod queue;
@@ -21,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use crate::backend::AudioBackendError;
 use crate::catalog::CatalogSnapshot;
 use crate::config::{
-    HowlingProtectionMode, InputSoloMode, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
+    BgmTransitionMode, HowlingProtectionMode, InputSoloMode, RecordingTarget,
+    SendTap as ConfigSendTap, VoxidConfig,
 };
 use crate::file_source::{DecodedAudioClip, FilePlaybackMode};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
@@ -37,6 +40,8 @@ pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 #[cfg(all(unix, feature = "ipc"))]
 pub use ipc::{IpcClient, IpcServer, send_ipc_request};
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub use local_bridge::LocalBridgeServer;
 #[cfg(all(unix, feature = "fs"))]
 pub use lock::{RuntimeLock, default_runtime_dir, lock_file_path, socket_file_path};
 pub use queue::{
@@ -228,6 +233,51 @@ pub enum EngineCommand {
     SetMasterEq {
         eq: compiled_graph::ParametricEqSnapshot,
     },
+    #[serde(skip)]
+    BgmLoadClip {
+        track_idx: usize,
+        clip: DecodedAudioClip,
+    },
+    BgmPlay {
+        track_idx: Option<usize>,
+        mode: BgmTransitionMode,
+        fade_seconds: f32,
+    },
+    BgmStop {
+        mode: BgmTransitionMode,
+        fade_seconds: f32,
+    },
+    BgmSwitch {
+        track_idx: usize,
+        mode: BgmTransitionMode,
+        fade_seconds: f32,
+    },
+    BgmSetFade {
+        fade_seconds: f32,
+    },
+    #[serde(skip)]
+    SeLoadClip {
+        clip_idx: usize,
+        clip: DecodedAudioClip,
+    },
+    SeEnqueue {
+        queue_idx: usize,
+        clip_idx: usize,
+    },
+    SeClearQueue {
+        queue_idx: usize,
+    },
+}
+
+/// Real-time status snapshot for a single SE FIFO queue (ADR 0041).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeQueueStatusEntry {
+    pub queue_id: String,
+    pub name: String,
+    pub active: usize,
+    pub queued: usize,
+    pub capacity: usize,
+    pub rejected: usize,
 }
 
 /// Execution counters of the real-time audio graph.
@@ -348,6 +398,33 @@ pub enum IpcRequest {
     SetRecordingOutputDir {
         output_dir: Option<String>,
     },
+    BgmPlay {
+        track_id: Option<String>,
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    },
+    BgmStop {
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    },
+    BgmSwitch {
+        track_id: String,
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    },
+    BgmSetFade {
+        fade_seconds: f32,
+    },
+    SeEnqueue {
+        queue_id: String,
+        button_or_asset_id: String,
+    },
+    SeClearQueue {
+        queue_id: String,
+    },
+    SeQueueStatus {
+        queue_id: Option<String>,
+    },
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.
@@ -357,6 +434,7 @@ pub enum IpcResponse {
     Status(AudioEngineStatus),
     Config(VoxidConfig),
     Catalog(CatalogSnapshot),
+    SeQueueStatus(Vec<SeQueueStatusEntry>),
     ProfilerReport(crate::profiler::ProfilerReport),
     ProfilerTraceJson(String),
     Error { code: String, message: String },

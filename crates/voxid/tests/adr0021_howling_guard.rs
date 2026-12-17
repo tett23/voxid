@@ -77,6 +77,7 @@ fn sample_config(mode: HowlingProtectionMode) -> VoxidConfig {
         recording: Default::default(),
         ducking: Vec::new(),
         master_eq: Default::default(),
+        ..Default::default()
     }
 }
 
