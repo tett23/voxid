@@ -15,6 +15,22 @@ pub use crate::ui_state::IoClockMode;
 /// Maximum input or output buses handled without dynamic slice-table allocation.
 const MAX_IO_SLOTS: usize = 32;
 
+fn build_asrc_slot_configs(config: &VoxidConfig, block_frames: usize) -> Vec<CaptureSlotConfig> {
+    let ring_capacity = block_frames * 16;
+    config
+        .inputs
+        .iter()
+        .map(|inp| {
+            CaptureSlotConfig::with_asrc(
+                inp.id.clone(),
+                crate::backend::SAMPLE_RATE_HZ,
+                ring_capacity,
+                crate::capture::AsrcConfig::for_block_frames(block_frames, ring_capacity),
+            )
+        })
+        .collect()
+}
+
 /// Runtime statistics reported by an [`AudioIoDriver`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct IoDriverStats {
@@ -176,13 +192,7 @@ impl DirectCallbackProcessor {
         callbacks_processed: Arc<AtomicU64>,
     ) -> Self {
         let n = block_frames.max(64);
-        let slot_configs: Vec<CaptureSlotConfig> = config
-            .inputs
-            .iter()
-            .map(|inp| {
-                CaptureSlotConfig::new(inp.id.clone(), crate::backend::SAMPLE_RATE_HZ, n * 16)
-            })
-            .collect();
+        let slot_configs = build_asrc_slot_configs(config, n);
         let pool = CaptureBridgePool::new(&slot_configs, n);
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
         let mut extra_output_rings = Vec::with_capacity(out_count);
@@ -686,17 +696,7 @@ impl PlatformAudioIoDriver {
 
         match plan.mode {
             IoClockMode::TimerFallback => {
-                let slot_configs: Vec<CaptureSlotConfig> = config
-                    .inputs
-                    .iter()
-                    .map(|inp| {
-                        CaptureSlotConfig::new(
-                            inp.id.clone(),
-                            crate::backend::SAMPLE_RATE_HZ,
-                            n * 16,
-                        )
-                    })
-                    .collect();
+                let slot_configs = build_asrc_slot_configs(config, n);
                 let pool = CaptureBridgePool::new(&slot_configs, n);
                 #[cfg(target_os = "macos")]
                 let mut input_streams = Vec::new();
@@ -782,17 +782,7 @@ impl PlatformAudioIoDriver {
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    let slot_configs: Vec<CaptureSlotConfig> = config
-                        .inputs
-                        .iter()
-                        .map(|inp| {
-                            CaptureSlotConfig::new(
-                                inp.id.clone(),
-                                crate::backend::SAMPLE_RATE_HZ,
-                                n * 16,
-                            )
-                        })
-                        .collect();
+                    let slot_configs = build_asrc_slot_configs(config, n);
                     let pool = CaptureBridgePool::new(&slot_configs, n);
                     let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
                     self.spawn_timer_loop(graph, Some(pool), out_count)

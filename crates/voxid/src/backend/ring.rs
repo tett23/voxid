@@ -130,6 +130,32 @@ impl<'a> SharedRing<'a> {
         self.capacity_frames
     }
 
+    /// Returns the number of readable stereo frames currently stored in the ring.
+    #[must_use]
+    pub fn available_frames(&self) -> usize {
+        let write_pos = self.header.write_pos.load(Ordering::Acquire);
+        let read_pos = self.header.read_pos.load(Ordering::Acquire);
+        (write_pos.saturating_sub(read_pos) as usize).min(self.capacity_frames)
+    }
+
+    /// Discards up to `frames` oldest stereo frames from the consumer side and returns
+    /// the number of frames actually discarded.
+    pub fn discard_frames(&self, frames: usize) -> usize {
+        if frames == 0 {
+            return 0;
+        }
+        let read_pos = self.header.read_pos.load(Ordering::Relaxed);
+        let write_pos = self.header.write_pos.load(Ordering::Acquire);
+        let avail = write_pos.saturating_sub(read_pos) as usize;
+        let to_discard = frames.min(avail);
+        if to_discard > 0 {
+            self.header
+                .read_pos
+                .store(read_pos + to_discard as u64, Ordering::Release);
+        }
+        to_discard
+    }
+
     /// Writes up to `samples.len() / 2` stereo frames into the ring without allocating or blocking.
     /// If the ring cannot fit all frames, writes as many complete frames as fit and increments
     /// `xrun_count` without overwriting unread frames.
