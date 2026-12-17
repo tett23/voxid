@@ -1,6 +1,6 @@
 # ADR 0047: フォーリー録音ボタンの独立強調配置と Recorded カテゴリ表記の統一
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
