@@ -15,11 +15,26 @@
 
 ## 始め方
 
-Cargo を用いて現在の Rust スケルトンを検査し、テストを実行できる。
+このリポジトリは、3 つのクレートを持つ Cargo ワークスペースである。
+クレートは、コアライブラリ `voxid`（`crates/voxid`）、コマンドラインインタフェース `voxid`（`crates/voxid-cli`）、およびデスクトップアプリケーション `voxid-gui` のスケルトン（`crates/voxid-gui`）である。
+ワークスペース全体のテストは Cargo で実行する。
 
 ```sh
-cargo test
+cargo test --workspace
 ```
+
+CLI は設定をプレーンテキストの TOML ファイルに保存する。
+`--config <PATH>` と環境変数 `VOXID_CONFIG` のどちらも指定しないとき、CLI はカレントディレクトリの `config.toml` を使う。
+次のコマンドは、デバイスを追加し、デバイスを一覧し、状態を表示し、設定を検証してからヘッドレス実行ループを開始する。
+
+```sh
+cargo run -p voxid-cli -- devices add --kind input --id mic-main --name "Main Mic"
+cargo run -p voxid-cli -- devices list
+cargo run -p voxid-cli -- status
+cargo run -p voxid-cli -- run
+```
+
+コマンドの一覧と設定ファイルの形式は [docs/specifications.md](docs/specifications.md) に記載している。
 
 ## 開発環境のセットアップ
 

@@ -1,0 +1,1279 @@
+//! GPUI 3-pane application shell and vertical stacked 2D waveform view
+//! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use gpui::{
+    App, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb,
+    size,
+};
+use voxid::ui_state::{
+    AudioEngineStatus, BusId, BusSend, ChannelId, ChannelMixerState, GroupId, IoDirection, IoGroup,
+    PrePostMode, SelectionTarget, SnapshotId, Timebase, TrackWaveformHistory, VoxidShellState,
+    WaveformBucket, WaveformConsumer, WaveformProducer, WaveformRing, WaveformScope,
+};
+
+const BG_WINDOW: u32 = 0x111318;
+const BG_PANEL: u32 = 0x181b22;
+const BG_CARD: u32 = 0x20242e;
+const BG_TRACK: u32 = 0x14171d;
+const BORDER_SUBTLE: u32 = 0x2c3240;
+const TEXT_PRIMARY: u32 = 0xe6eaf2;
+const TEXT_MUTED: u32 = 0x8b93a7;
+const ACCENT_BLUE: u32 = 0x3b82f6;
+const ACCENT_GREEN: u32 = 0x22c55e;
+const ACCENT_AMBER: u32 = 0xf59e0b;
+const ACCENT_RED: u32 = 0xef4444;
+const WAVE_PEAK_L: u32 = 0x38bdf8;
+const WAVE_RMS_L: u32 = 0x0284c7;
+const WAVE_PEAK_R: u32 = 0x34d399;
+const WAVE_RMS_R: u32 = 0x059669;
+
+#[cfg_attr(not(feature = "native-window"), allow(dead_code))]
+pub struct VoxidApp {
+    pub state: VoxidShellState,
+    pub monitor_devices: Vec<String>,
+    pub selected_monitor_device_idx: usize,
+    pub output_monitor_enabled: HashMap<ChannelId, bool>,
+    next_channel_id: u32,
+    next_group_id: u32,
+    sim_seq: u64,
+    producer: WaveformProducer,
+    consumer: WaveformConsumer,
+}
+
+#[cfg_attr(not(feature = "native-window"), allow(dead_code))]
+impl VoxidApp {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut state = VoxidShellState::new(
+            SnapshotId("default".to_string()),
+            vec![
+                SnapshotId("default".to_string()),
+                SnapshotId("stream-live".to_string()),
+                SnapshotId("podcast-clean".to_string()),
+            ],
+            AudioEngineStatus {
+                running: true,
+                sample_rate_hz: 48_000,
+                block_size_frames: 256,
+                estimated_latency_ms: 5.33,
+            },
+        );
+
+        state.add_group(IoGroup {
+            id: GroupId(1),
+            name: "Voice Mics".to_string(),
+            collapsed: false,
+            enabled: true,
+            solo: false,
+            gain_db: 0.0,
+            member_ids: Vec::new(),
+        });
+        state.add_group(IoGroup {
+            id: GroupId(2),
+            name: "Game & Desktop".to_string(),
+            collapsed: false,
+            enabled: true,
+            solo: false,
+            gain_db: -3.0,
+            member_ids: Vec::new(),
+        });
+
+        let mut output_monitor_enabled = HashMap::new();
+
+        // Populate 10 inputs and 10 outputs to match v1.0.0-rc.1 scale targets.
+        for i in 1..=10_u32 {
+            let gid = if i <= 5 {
+                Some(GroupId(1))
+            } else if i <= 8 {
+                Some(GroupId(2))
+            } else {
+                None
+            };
+            state.add_channel(ChannelMixerState {
+                id: ChannelId(i),
+                name: format!("Input {i:02}"),
+                direction: IoDirection::Input,
+                group_id: gid,
+                enabled: i <= 8,
+                solo: false,
+                gain_db: 0.0,
+                pan: 0.0,
+                delay_ms: 0.0,
+                phase_inverted: false,
+                conversion_bypass: false,
+                bus_sends: vec![
+                    BusSend {
+                        bus_id: BusId(1),
+                        level_db: 0.0,
+                        mode: PrePostMode::PostFader,
+                        enabled: true,
+                    },
+                    BusSend {
+                        bus_id: BusId(2),
+                        level_db: -6.0,
+                        mode: PrePostMode::PreFader,
+                        enabled: false,
+                    },
+                ],
+            });
+        }
+
+        for i in 11..=20_u32 {
+            let id = ChannelId(i);
+            output_monitor_enabled.insert(id, i == 11);
+            state.add_channel(ChannelMixerState {
+                id,
+                name: format!("Output Bus {:02}", i - 10),
+                direction: IoDirection::Output,
+                group_id: None,
+                enabled: i <= 14,
+                solo: false,
+                gain_db: 0.0,
+                pan: 0.0,
+                delay_ms: 0.0,
+                phase_inverted: false,
+                conversion_bypass: false,
+                bus_sends: Vec::new(),
+            });
+        }
+
+        state.selected_target = Some(SelectionTarget::Channel(ChannelId(1)));
+        let (producer, consumer) = WaveformRing::new(4096);
+
+        // Periodic 16 ms frame tick to feed demo telemetry and drain the SPSC ring.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let updated = this.update(cx, |app, cx| {
+                    app.tick_waveform();
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            state,
+            monitor_devices: vec![
+                "Studio Headphones (48kHz)".to_string(),
+                "Built-in Speakers".to_string(),
+                "USB Audio Interface 1/2".to_string(),
+            ],
+            selected_monitor_device_idx: 0,
+            output_monitor_enabled,
+            next_channel_id: 21,
+            next_group_id: 3,
+            sim_seq: 0,
+            producer,
+            consumer,
+        }
+    }
+
+    fn tick_waveform(&mut self) {
+        self.sim_seq = self.sim_seq.wrapping_add(1);
+        let t = self.sim_seq as f32 * 0.12;
+        for ch in &self.state.channels {
+            if !ch.enabled {
+                continue;
+            }
+            let phase = t + ch.id.0 as f32 * 0.7;
+            let amp = (phase.sin() * 0.5 + 0.5) * 0.55 + 0.05;
+            let amp_r = ((phase + 0.4).cos() * 0.5 + 0.5) * 0.5 + 0.05;
+            let db_approx = 20.0 * amp.max(1e-4).log10();
+            let _ = self.producer.push(WaveformBucket {
+                channel_id: ch.id,
+                seq: self.sim_seq,
+                peak_l_linear: amp,
+                peak_r_linear: amp_r,
+                rms_l_linear: amp * 0.65,
+                rms_r_linear: amp_r * 0.65,
+                true_peak_dbtp: db_approx,
+                lufs_momentary: db_approx - 3.0,
+                clipped: false,
+            });
+        }
+        self.state.drain_waveform_ring(&mut self.consumer);
+    }
+
+    fn cycle_snapshot(&mut self) {
+        if self.state.snapshots.is_empty() {
+            return;
+        }
+        let cur = self
+            .state
+            .snapshots
+            .iter()
+            .position(|s| s == &self.state.active_snapshot)
+            .unwrap_or(0);
+        let next = (cur + 1) % self.state.snapshots.len();
+        let target = self.state.snapshots[next].clone();
+        self.state.switch_snapshot(target);
+    }
+
+    fn add_new_channel(&mut self, direction: IoDirection) {
+        let id = ChannelId(self.next_channel_id);
+        self.next_channel_id += 1;
+        let label = match direction {
+            IoDirection::Input => format!("Input {:02}", id.0),
+            IoDirection::Output => format!("Output Bus {:02}", id.0),
+        };
+        if direction == IoDirection::Output {
+            self.output_monitor_enabled.insert(id, false);
+        }
+        self.state.add_channel(ChannelMixerState {
+            id,
+            name: label,
+            direction,
+            group_id: None,
+            enabled: true,
+            solo: false,
+            gain_db: 0.0,
+            pan: 0.0,
+            delay_ms: 0.0,
+            phase_inverted: false,
+            conversion_bypass: false,
+            bus_sends: Vec::new(),
+        });
+        self.state.selected_target = Some(SelectionTarget::Channel(id));
+    }
+
+    fn add_new_group(&mut self) {
+        let gid = GroupId(self.next_group_id);
+        self.next_group_id += 1;
+        self.state.add_group(IoGroup {
+            id: gid,
+            name: format!("Group {}", gid.0),
+            collapsed: false,
+            enabled: true,
+            solo: false,
+            gain_db: 0.0,
+            member_ids: Vec::new(),
+        });
+        self.state.selected_target = Some(SelectionTarget::Group(gid));
+    }
+
+    fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
+        let bypass_active = self.state.master_bypass;
+        let status = &self.state.audio_status;
+        let status_label = format!(
+            "{} | {} Hz | {} frames | {:.1} ms",
+            if status.running { "ACTIVE" } else { "STOPPED" },
+            status.sample_rate_hz,
+            status.block_size_frames,
+            status.estimated_latency_ms
+        );
+        let right_label = if self.state.right_pane_collapsed {
+            "Show Pipeline >"
+        } else {
+            "< Hide Pipeline"
+        };
+
+        div()
+            .h(px(44.0))
+            .w_full()
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .bg(rgb(BG_PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child("voxid"))
+                    .child(
+                        pill_button("snapshot-cycle", snapshot_label, false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.cycle_snapshot();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        pill_button(
+                            "master-bypass",
+                            if bypass_active {
+                                "Master Bypass: ON"
+                            } else {
+                                "Master Bypass: OFF"
+                            },
+                            bypass_active,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.toggle_master_bypass();
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if status.running {
+                                ACCENT_GREEN
+                            } else {
+                                ACCENT_AMBER
+                            }))
+                            .child(status_label),
+                    )
+                    .child(
+                        pill_button("toggle-right-pane", right_label, false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.state.toggle_right_pane();
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+    }
+
+    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled_only = self.state.sidebar_filter.enabled_only;
+        let query = self.state.sidebar_filter.query.clone();
+        let filtered_ids: Vec<ChannelId> = self
+            .state
+            .filtered_channels()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        let groups = self.state.groups.clone();
+        let channels = self.state.channels.clone();
+        let monitor_name = self
+            .monitor_devices
+            .get(self.selected_monitor_device_idx)
+            .cloned()
+            .unwrap_or_else(|| "None".to_string());
+
+        let mut list = div().flex().flex_col().gap_1().p_2();
+
+        // Grouped inputs
+        for group in &groups {
+            let gid = group.id;
+            let is_selected = self.state.selected_target == Some(SelectionTarget::Group(gid));
+            let arrow = if group.collapsed { ">" } else { "v" };
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("group-row-{}", gid.0)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(if is_selected { 0x263248 } else { BG_CARD }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.selected_target = Some(SelectionTarget::Group(gid));
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                small_toggle(
+                                    format!("grp-collapse-{}", gid.0),
+                                    arrow,
+                                    !group.collapsed,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.state.toggle_group_collapsed(gid);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(group.name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                small_toggle(format!("grp-en-{}", gid.0), "ON", group.enabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let cur = this.state.group(gid).is_some_and(|g| g.enabled);
+                                        this.state.set_group_enabled(gid, !cur);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                small_toggle(format!("grp-solo-{}", gid.0), "S", group.solo)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let cur = this.state.group(gid).is_some_and(|g| g.solo);
+                                        this.state.set_group_solo(gid, !cur);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                small_toggle(format!("grp-del-{}", gid.0), "x", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.state.remove_group(gid);
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    ),
+            );
+
+            if !group.collapsed {
+                for ch in channels
+                    .iter()
+                    .filter(|c| c.group_id == Some(gid) && filtered_ids.contains(&c.id))
+                {
+                    list = list.child(self.render_channel_row(ch, true, cx));
+                }
+            }
+        }
+
+        // Ungrouped inputs
+        for ch in channels.iter().filter(|c| {
+            c.direction == IoDirection::Input
+                && c.group_id.is_none()
+                && filtered_ids.contains(&c.id)
+        }) {
+            list = list.child(self.render_channel_row(ch, false, cx));
+        }
+
+        // Output monitor device selector & output channels
+        list = list.child(
+            div()
+                .mt_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Monitor Out:"),
+                )
+                .child(
+                    pill_button("monitor-dev", monitor_name, false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if !this.monitor_devices.is_empty() {
+                                this.selected_monitor_device_idx =
+                                    (this.selected_monitor_device_idx + 1)
+                                        % this.monitor_devices.len();
+                                cx.notify();
+                            }
+                        },
+                    )),
+                ),
+        );
+
+        for ch in channels
+            .iter()
+            .filter(|c| c.direction == IoDirection::Output && filtered_ids.contains(&c.id))
+        {
+            list = list.child(self.render_channel_row(ch, false, cx));
+        }
+
+        div()
+            .w(px(330.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG_PANEL))
+            .border_r_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .child(
+                div()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                if query.is_empty() {
+                                    "Filter: (all)".to_string()
+                                } else {
+                                    format!("Filter: {query}")
+                                },
+                            ))
+                            .child(
+                                pill_button("filter-enabled", "Enabled Only", enabled_only)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.sidebar_filter.enabled_only =
+                                            !this.state.sidebar_filter.enabled_only;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                pill_button("add-in", "+ Input", false).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.add_new_channel(IoDirection::Input);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                pill_button("add-out", "+ Output", false).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.add_new_channel(IoDirection::Output);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                pill_button("add-grp", "+ Group", false).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.add_new_group();
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+            .child(self.render_inspector(cx))
+    }
+
+    fn render_channel_row(
+        &self,
+        ch: &ChannelMixerState,
+        indented: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let cid = ch.id;
+        let is_selected = self.state.selected_target == Some(SelectionTarget::Channel(cid));
+        let is_mon = self
+            .output_monitor_enabled
+            .get(&cid)
+            .copied()
+            .unwrap_or(false);
+
+        div()
+            .id(SharedString::from(format!("ch-row-{}", cid.0)))
+            .ml(px(if indented { 12.0 } else { 0.0 }))
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(rgb(if is_selected { 0x263248 } else { BG_TRACK }))
+            .flex()
+            .items_center()
+            .justify_between()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.selected_target = Some(SelectionTarget::Channel(cid));
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        small_toggle(format!("ch-en-{}", cid.0), "ON", ch.enabled).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
+                                this.state.set_channel_enabled(cid, !cur);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if ch.enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
+                            .child(ch.name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("{:+.1}dB", ch.gain_db)),
+                    )
+                    .child(match ch.direction {
+                        IoDirection::Input => {
+                            small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let cur = this.state.channel(cid).is_some_and(|c| c.solo);
+                                    this.state.set_channel_solo(cid, !cur);
+                                    cx.notify();
+                                }),
+                            )
+                        }
+                        IoDirection::Output => {
+                            small_toggle(format!("ch-mon-{}", cid.0), "MON", is_mon).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let cur = this
+                                        .output_monitor_enabled
+                                        .get(&cid)
+                                        .copied()
+                                        .unwrap_or(false);
+                                    this.output_monitor_enabled.insert(cid, !cur);
+                                    cx.notify();
+                                }),
+                            )
+                        }
+                    })
+                    .child(
+                        small_toggle(format!("ch-del-{}", cid.0), "x", false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.state.remove_channel(cid);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+    }
+
+    fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut panel = div()
+            .h(px(230.0))
+            .p_2()
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_CARD))
+            .flex()
+            .flex_col()
+            .gap_2();
+
+        match self.state.selected_target {
+            Some(SelectionTarget::Channel(cid)) => {
+                if let Some(ch) = self.state.channel(cid) {
+                    panel = panel
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("Inspector: {}", ch.name)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(format!("Gain: {:+.1} dB", ch.gain_db)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(small_toggle("insp-gain-m", "-3", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db - 3.0;
+                                                    this.state.set_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-gain-p", "+3", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db + 3.0;
+                                                    this.state.set_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(format!("Pan: {:+.2}", ch.pan)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(small_toggle("insp-pan-l", "L", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.pan - 0.25;
+                                                    this.state.set_channel_pan(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-pan-r", "R", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.pan + 0.25;
+                                                    this.state.set_channel_pan(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(format!("Delay: {:.1} ms", ch.delay_ms)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(small_toggle("insp-del-m", "-5ms", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.delay_ms - 5.0;
+                                                    this.state.set_channel_delay_ms(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-del-p", "+5ms", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.delay_ms + 5.0;
+                                                    this.state.set_channel_delay_ms(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    pill_button("insp-phi", "Phase φ", ch.phase_inverted).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            let cur = this
+                                                .state
+                                                .channel(cid)
+                                                .is_some_and(|c| c.phase_inverted);
+                                            this.state.set_channel_phase_inverted(cid, !cur);
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    pill_button("insp-byp", "Bypass", ch.conversion_bypass)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let cur = this
+                                                .state
+                                                .channel(cid)
+                                                .is_some_and(|c| c.conversion_bypass);
+                                            this.state.set_channel_conversion_bypass(cid, !cur);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("Bus Sends: {}", ch.bus_sends.len())),
+                        );
+                }
+            }
+            Some(SelectionTarget::Group(gid)) => {
+                if let Some(grp) = self.state.group(gid) {
+                    panel = panel
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("Group Inspector: {}", grp.name)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("Group Gain: {:+.1} dB", grp.gain_db)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(small_toggle("grp-gain-m", "-3 dB", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(g) = this.state.group(gid) {
+                                            let v = g.gain_db - 3.0;
+                                            this.state.set_group_gain_db(gid, v);
+                                            cx.notify();
+                                        }
+                                    }),
+                                ))
+                                .child(small_toggle("grp-gain-p", "+3 dB", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(g) = this.state.group(gid) {
+                                            let v = g.gain_db + 3.0;
+                                            this.state.set_group_gain_db(gid, v);
+                                            cx.notify();
+                                        }
+                                    }),
+                                )),
+                        );
+                }
+            }
+            None => {
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Select a channel or group to inspect"),
+                );
+            }
+        }
+        panel
+    }
+
+    fn render_center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let scope = self.state.waveform_scope;
+        let timebase = self.state.timebase;
+        let frozen = self.state.frozen;
+        let visible_channels = self.state.visible_waveform_channels();
+
+        let mut tracks = div().flex().flex_col().gap_2().p_3();
+        for ch in visible_channels {
+            let cid = ch.id;
+            let history = self.state.histories.get(&cid).cloned();
+            tracks = tracks.child(self.render_waveform_track(ch, history, timebase, cx));
+        }
+
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG_WINDOW))
+            .child(
+                div()
+                    .h(px(40.0))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_PANEL))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                pill_button(
+                                    "scope-enabled",
+                                    "Enabled",
+                                    scope == WaveformScope::EnabledOnly,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.state.waveform_scope = WaveformScope::EnabledOnly;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                pill_button("scope-all", "All", scope == WaveformScope::All)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.waveform_scope = WaveformScope::All;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(
+                                    "scope-selected",
+                                    "Selected",
+                                    scope == WaveformScope::SelectedOnly,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.state.waveform_scope = WaveformScope::SelectedOnly;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.timebase = Timebase::Ms500;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("tb-2s", "2 s", timebase == Timebase::Sec2).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.state.timebase = Timebase::Sec2;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.timebase = Timebase::Sec10;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(
+                                    "freeze-toggle",
+                                    if frozen { "FROZEN" } else { "Freeze" },
+                                    frozen,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.state.toggle_freeze();
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("waveform-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(tracks),
+            )
+    }
+
+    fn render_waveform_track(
+        &self,
+        ch: &ChannelMixerState,
+        history: Option<TrackWaveformHistory>,
+        timebase: Timebase,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let cid = ch.id;
+        let (true_peak, lufs, clip_latched, buckets) = match history {
+            Some(h) => {
+                let count = timebase.visible_bucket_count();
+                let skip = h.buckets.len().saturating_sub(count);
+                let visible: Vec<WaveformBucket> = h.buckets.iter().skip(skip).copied().collect();
+                (
+                    h.true_peak_hold_dbtp,
+                    h.lufs_display,
+                    h.clip_latched,
+                    visible,
+                )
+            }
+            None => (-60.0, -60.0, false, Vec::new()),
+        };
+
+        div()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_TRACK))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(ch.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(format!("{true_peak:.1} dBTP | {lufs:.1} LUFS")),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("clip-{}", cid.0)))
+                                    .px_2()
+                                    .py(px(1.0))
+                                    .rounded_sm()
+                                    .bg(rgb(if clip_latched { ACCENT_RED } else { BG_CARD }))
+                                    .text_xs()
+                                    .text_color(rgb(if clip_latched {
+                                        0xffffff
+                                    } else {
+                                        TEXT_MUTED
+                                    }))
+                                    .child("CLIP")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state.reset_clip(cid);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                canvas(
+                    move |_bounds, _window, _cx| buckets,
+                    move |bounds: Bounds<Pixels>,
+                          buckets: Vec<WaveformBucket>,
+                          window: &mut Window,
+                          _cx: &mut App| {
+                        let w: f32 = bounds.size.width.into();
+                        let h: f32 = bounds.size.height.into();
+                        if w <= 1.0 || h <= 1.0 {
+                            return;
+                        }
+                        let x0: f32 = bounds.origin.x.into();
+                        let y0: f32 = bounds.origin.y.into();
+                        let mid_y = y0 + h * 0.5;
+                        let half_h = h * 0.5;
+
+                        // dBFS grid lines (0, -6, -12, -24, -48 dBFS)
+                        for db in [0.0_f32, -6.0, -12.0, -24.0, -48.0] {
+                            let norm = (10.0_f32.powf(db / 20.0)).clamp(0.0, 1.0);
+                            let dy = half_h * (1.0 - norm);
+                            for gy in [y0 + dy, y0 + h - dy] {
+                                window.paint_quad(quad(
+                                    Bounds {
+                                        origin: point(px(x0), px(gy)),
+                                        size: size(px(w), px(1.0)),
+                                    },
+                                    gpui::Corners::default(),
+                                    rgb(0x232834),
+                                    gpui::Edges::default(),
+                                    gpui::transparent_black(),
+                                    gpui::BorderStyle::Solid,
+                                ));
+                            }
+                        }
+
+                        // Center L/R separator
+                        window.paint_quad(quad(
+                            Bounds {
+                                origin: point(px(x0), px(mid_y)),
+                                size: size(px(w), px(1.0)),
+                            },
+                            gpui::Corners::default(),
+                            rgb(BORDER_SUBTLE),
+                            gpui::Edges::default(),
+                            gpui::transparent_black(),
+                            gpui::BorderStyle::Solid,
+                        ));
+
+                        let total = timebase.visible_bucket_count().max(1);
+                        let bar_w = (w / total as f32).max(1.0);
+                        let start_idx = total.saturating_sub(buckets.len());
+
+                        for (idx, bucket) in buckets.iter().enumerate() {
+                            let bx = x0 + (start_idx + idx) as f32 * (w / total as f32);
+                            let peak_l = (bucket.peak_l_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
+                            let rms_l = (bucket.rms_l_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
+                            let peak_r = (bucket.peak_r_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
+                            let rms_r = (bucket.rms_r_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
+
+                            // Upper lane: L channel Peak + RMS
+                            window.paint_quad(quad(
+                                Bounds {
+                                    origin: point(px(bx), px(mid_y - peak_l)),
+                                    size: size(px(bar_w), px(peak_l.max(1.0))),
+                                },
+                                gpui::Corners::default(),
+                                rgb(WAVE_PEAK_L),
+                                gpui::Edges::default(),
+                                gpui::transparent_black(),
+                                gpui::BorderStyle::Solid,
+                            ));
+                            window.paint_quad(quad(
+                                Bounds {
+                                    origin: point(px(bx), px(mid_y - rms_l)),
+                                    size: size(px(bar_w), px(rms_l.max(1.0))),
+                                },
+                                gpui::Corners::default(),
+                                rgb(WAVE_RMS_L),
+                                gpui::Edges::default(),
+                                gpui::transparent_black(),
+                                gpui::BorderStyle::Solid,
+                            ));
+
+                            // Lower lane: R channel Peak + RMS
+                            window.paint_quad(quad(
+                                Bounds {
+                                    origin: point(px(bx), px(mid_y + 1.0)),
+                                    size: size(px(bar_w), px(peak_r.max(1.0))),
+                                },
+                                gpui::Corners::default(),
+                                rgb(WAVE_PEAK_R),
+                                gpui::Edges::default(),
+                                gpui::transparent_black(),
+                                gpui::BorderStyle::Solid,
+                            ));
+                            window.paint_quad(quad(
+                                Bounds {
+                                    origin: point(px(bx), px(mid_y + 1.0)),
+                                    size: size(px(bar_w), px(rms_r.max(1.0))),
+                                },
+                                gpui::Corners::default(),
+                                rgb(WAVE_RMS_R),
+                                gpui::Edges::default(),
+                                gpui::transparent_black(),
+                                gpui::BorderStyle::Solid,
+                            ));
+                        }
+                    },
+                )
+                .w_full()
+                .h(px(72.0)),
+            )
+    }
+
+    fn render_right_pane(&self) -> impl IntoElement {
+        if self.state.right_pane_collapsed {
+            return div().w(px(0.0)).h_full();
+        }
+        div()
+            .w(px(260.0))
+            .h_full()
+            .bg(rgb(BG_PANEL))
+            .border_l_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Conversion Pipeline"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Expansion slot for v1.0.0-rc.2"),
+            )
+    }
+}
+
+impl Render for VoxidApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG_WINDOW))
+            .text_color(rgb(TEXT_PRIMARY))
+            .child(self.render_top_bar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .overflow_hidden()
+                    .child(self.render_sidebar(cx))
+                    .child(self.render_center_pane(cx))
+                    .child(self.render_right_pane()),
+            )
+    }
+}
+
+fn pill_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
+        .bg(rgb(if active { 0x1d4ed8 } else { BG_CARD }))
+        .text_xs()
+        .text_color(rgb(TEXT_PRIMARY))
+        .child(label.into())
+}
+
+fn small_toggle(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .px_1()
+        .py(px(1.0))
+        .rounded_sm()
+        .bg(rgb(if active { ACCENT_BLUE } else { BG_CARD }))
+        .text_xs()
+        .text_color(rgb(if active { 0xffffff } else { TEXT_MUTED }))
+        .child(label.into())
+}
