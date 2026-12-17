@@ -168,6 +168,7 @@ fn dynamic_io_management_multiple_virtual_outputs_and_routing() {
             sample_rate_hz: 48_000,
             block_size_frames: 256,
             estimated_latency_ms: 5.33,
+            clock_mode: Default::default(),
             howling_mode: Default::default(),
             howling_tripped: false,
             current_attenuation_db: 0.0,

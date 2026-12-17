@@ -359,11 +359,22 @@ impl GuiEngineBridge {
         }
         let sr = self.config.audio.sample_rate.max(1);
         let frames = self.config.audio.buffer_frames;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let clock_mode =
+            self.io_driver
+                .as_ref()
+                .map_or(voxid::ui_state::IoClockMode::default(), |d| {
+                    use voxid::io::AudioIoDriver;
+                    d.stats().clock_mode
+                });
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        let clock_mode = voxid::ui_state::IoClockMode::default();
         AudioEngineStatus {
             running: true,
             sample_rate_hz: sr,
             block_size_frames: frames,
             estimated_latency_ms: (frames as f32) * 1000.0 / (sr as f32),
+            clock_mode,
             howling_mode: self.config.howling_guard.mode,
             howling_tripped: false,
             current_attenuation_db: 0.0,

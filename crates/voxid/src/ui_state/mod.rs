@@ -229,12 +229,27 @@ impl Timebase {
     }
 }
 
+/// オーディオ I/O ドライバのクロック駆動モード (ADR 0022)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IoClockMode {
+    /// 入力と出力が同一物理デバイス UID のときに使用する全二重コールバック直接駆動。
+    FullDuplexCallback,
+    /// マスター出力デバイスのハードウェアコールバックから直接グラフを駆動するモード。
+    OutputCallbackDirect,
+    /// 物理出力が存在しない仮想出力専用またはヘッドレス環境向けのタイマー駆動フォールバック。
+    #[default]
+    TimerFallback,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioEngineStatus {
     pub running: bool,
     pub sample_rate_hz: u32,
     pub block_size_frames: u32,
     pub estimated_latency_ms: f32,
+    #[serde(default)]
+    pub clock_mode: IoClockMode,
     #[serde(default)]
     pub howling_mode: HowlingProtectionMode,
     #[serde(default)]
@@ -802,6 +817,7 @@ mod tests {
                 sample_rate_hz: 48_000,
                 block_size_frames: 256,
                 estimated_latency_ms: 5.33,
+                clock_mode: IoClockMode::default(),
                 howling_mode: HowlingProtectionMode::default(),
                 howling_tripped: false,
                 current_attenuation_db: 0.0,
