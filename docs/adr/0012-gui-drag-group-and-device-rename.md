@@ -1,6 +1,6 @@
 # ADR 0012: サイドバーのドラッグ＆ドロップによるグループ管理および入出力とグループ名のインライン編集
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

@@ -404,6 +404,7 @@ impl GuiEngineBridge {
         state: &mut VoxidShellState,
         output_monitor_enabled: &mut HashMap<ChannelId, bool>,
     ) {
+        let prev_selected = state.selected_target;
         state.channels.clear();
         state.groups.clear();
         state.histories.clear();
@@ -498,10 +499,20 @@ impl GuiEngineBridge {
             });
         }
 
-        state.selected_target = state
-            .channels
-            .first()
-            .map(|first| voxid::ui_state::SelectionTarget::Channel(first.id));
+        state.selected_target = match prev_selected {
+            Some(voxid::ui_state::SelectionTarget::Channel(cid))
+                if state.channel(cid).is_some() =>
+            {
+                Some(voxid::ui_state::SelectionTarget::Channel(cid))
+            }
+            Some(voxid::ui_state::SelectionTarget::Group(gid)) if state.group(gid).is_some() => {
+                Some(voxid::ui_state::SelectionTarget::Group(gid))
+            }
+            _ => state
+                .channels
+                .first()
+                .map(|first| voxid::ui_state::SelectionTarget::Channel(first.id)),
+        };
         if let Some(active) = &self.config.active_snapshot {
             state.active_snapshot = SnapshotId(active.clone());
         }
@@ -887,6 +898,59 @@ impl GuiEngineBridge {
         }
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Renames the device mapped to `cid`, persists `config.toml`, and reloads the engine.
+    pub fn rename_device(&mut self, cid: ChannelId, new_name: &str) -> Result<(), EngineError> {
+        let id = self
+            .channel_config_id(cid)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown channel `{}`", cid.0)))?;
+        let kind = if cid.0 >= OUTPUT_CHANNEL_ID_OFFSET {
+            DeviceKind::Output
+        } else {
+            DeviceKind::Input
+        };
+        let next = edit::rename_device(&self.config, Some(kind), &id, new_name)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Renames the group mapped to `gid`, persists `config.toml`, and reloads the engine.
+    pub fn rename_group(&mut self, gid: GroupId, new_name: &str) -> Result<(), EngineError> {
+        let id = self
+            .group_config_id(gid)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown group `{}`", gid.0)))?;
+        let next = edit::rename_group(&self.config, &id, new_name)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Assigns the channel mapped to `cid` to `gid` (or unassigns when `None`),
+    /// persists `config.toml`, and reloads the engine.
+    pub fn assign_device_group(
+        &mut self,
+        cid: ChannelId,
+        gid: Option<GroupId>,
+    ) -> Result<(), EngineError> {
+        let device_id = self
+            .channel_config_id(cid)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown channel `{}`", cid.0)))?;
+        let kind = if cid.0 >= OUTPUT_CHANNEL_ID_OFFSET {
+            DeviceKind::Output
+        } else {
+            DeviceKind::Input
+        };
+        let group_id =
+            match gid {
+                Some(g) => Some(self.group_config_id(g).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("unknown group `{}`", g.0))
+                })?),
+                None => None,
+            };
+        let next =
+            edit::assign_device_group(&self.config, Some(kind), &device_id, group_id.as_deref())
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         self.apply_structural_config(next)
     }
 
