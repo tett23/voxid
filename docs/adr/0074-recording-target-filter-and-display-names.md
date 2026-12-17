@@ -1,6 +1,6 @@
 # ADR 0074: Settings - Audio Recording の録音ターゲット候補フィルタリングと表示名表示
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
