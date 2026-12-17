@@ -2,6 +2,7 @@
 //! parameter smoothing, hot reload, and native IPC/locking
 //! (docs/adr/0005-audio-engine-runtime-and-control-plane.md).
 
+pub mod audio_edit;
 pub mod binaural;
 pub mod compiled_graph;
 pub mod graph;
@@ -272,6 +273,12 @@ pub enum EngineCommand {
     SeClearQueue {
         queue_idx: usize,
     },
+    #[serde(skip)]
+    LoadPreviewClip {
+        clip: DecodedAudioClip,
+        auto_play: bool,
+    },
+    StopPreview,
 }
 
 /// Real-time status snapshot for a single SE FIFO queue (ADR 0041).

@@ -690,6 +690,119 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Write mode for [`save_edited_wav`] (ADR 0063).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveEditedWavMode {
+    SaveAsNew,
+    OverwriteWithBackup,
+}
+
+/// Result returned by [`save_edited_wav`] (ADR 0063).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditedWavSaveReport {
+    pub output_path: PathBuf,
+    pub backup_path: Option<PathBuf>,
+}
+
+fn next_edited_wav_path(source_path: &Path) -> PathBuf {
+    let dir = base_dir(source_path);
+    let stem = source_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("audio");
+    let first = dir.join(format!("{stem}-edited.wav"));
+    if !first.exists() {
+        return first;
+    }
+    let mut idx = 1usize;
+    loop {
+        let candidate = dir.join(format!("{stem}-edited-{idx}.wav"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+fn next_backup_wav_path(source_path: &Path) -> Result<PathBuf, FsError> {
+    let dir = base_dir(source_path);
+    let file_name = source_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| FsError::Io {
+            path: source_path.to_path_buf(),
+            source: io::Error::new(io::ErrorKind::InvalidInput, "source path has no file name"),
+        })?;
+    let first = dir.join(format!("{file_name}.bak"));
+    if !first.exists() {
+        return Ok(first);
+    }
+    let mut idx = 1usize;
+    loop {
+        let candidate = dir.join(format!("{file_name}.bak.{idx}"));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+        idx += 1;
+    }
+}
+
+/// Persists edited WAV bytes either to a new `-edited.wav` file or by backing up and
+/// atomically replacing `source_path` (ADR 0063).
+pub fn save_edited_wav(
+    source_path: &Path,
+    wav_bytes: &[u8],
+    mode: SaveEditedWavMode,
+) -> Result<EditedWavSaveReport, FsError> {
+    match mode {
+        SaveEditedWavMode::SaveAsNew => {
+            let output_path = next_edited_wav_path(source_path);
+            write_atomic(&output_path, wav_bytes).map_err(|source| FsError::Io {
+                path: output_path.clone(),
+                source,
+            })?;
+            Ok(EditedWavSaveReport {
+                output_path,
+                backup_path: None,
+            })
+        }
+        SaveEditedWavMode::OverwriteWithBackup => {
+            let original_bytes = fs::read(source_path).map_err(|source| FsError::Io {
+                path: source_path.to_path_buf(),
+                source,
+            })?;
+            let backup_path = next_backup_wav_path(source_path)?;
+            {
+                let mut backup_file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&backup_path)
+                    .map_err(|source| FsError::Io {
+                        path: backup_path.clone(),
+                        source,
+                    })?;
+                backup_file
+                    .write_all(&original_bytes)
+                    .and_then(|()| backup_file.sync_all())
+                    .map_err(|source| FsError::Io {
+                        path: backup_path.clone(),
+                        source,
+                    })?;
+            }
+            write_atomic(source_path, wav_bytes).map_err(|source| FsError::Io {
+                path: source_path.to_path_buf(),
+                source,
+            })?;
+            Ok(EditedWavSaveReport {
+                output_path: source_path.to_path_buf(),
+                backup_path: Some(backup_path),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,6 @@
 //! Audio engine runtime, config-to-snapshot mapping, and validated hot reload.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -183,6 +183,8 @@ pub struct AudioEngineRuntime {
     graph: Option<AudioGraph>,
     howling_telemetry: Arc<HowlingGuardTelemetry>,
     recording_telemetry: Arc<RecordingTelemetry>,
+    preview_cursor_frames: Arc<AtomicU64>,
+    preview_playing: Arc<AtomicBool>,
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     recording_consumer: Option<RecordingConsumer>,
     #[cfg(feature = "fs")]
@@ -214,6 +216,8 @@ impl AudioEngineRuntime {
         graph.set_recording_producer(rec_tx);
         let howling_telemetry = graph.howling_telemetry();
         let se_queue_telemetry = graph.se_queue_telemetry().to_vec();
+        let preview_cursor_frames = graph.preview_cursor_frames();
+        let preview_playing = graph.preview_playing();
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
             build_bgm_se_maps(&norm);
@@ -242,6 +246,8 @@ impl AudioEngineRuntime {
             graph: Some(graph),
             howling_telemetry,
             recording_telemetry,
+            preview_cursor_frames,
+            preview_playing,
             recording_consumer: Some(rec_rx),
             #[cfg(feature = "fs")]
             recording_writer: None,
@@ -320,6 +326,30 @@ impl AudioEngineRuntime {
         self.graph
             .as_ref()
             .map_or_else(AudioGraphStats::default, AudioGraph::stats)
+    }
+
+    /// Returns the lock-free foley preview playhead position in frames (ADR 0063).
+    #[must_use]
+    pub fn preview_cursor_frames(&self) -> u64 {
+        self.preview_cursor_frames.load(Ordering::Acquire)
+    }
+
+    /// Returns `true` when the foley preview slot is actively playing (ADR 0063).
+    #[must_use]
+    pub fn is_preview_playing(&self) -> bool {
+        self.preview_playing.load(Ordering::Acquire)
+    }
+
+    /// Returns a shared handle to the foley preview cursor counter (ADR 0063).
+    #[must_use]
+    pub fn preview_cursor_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.preview_cursor_frames)
+    }
+
+    /// Returns a shared handle to the foley preview playing flag (ADR 0063).
+    #[must_use]
+    pub fn preview_playing_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.preview_playing)
     }
 
     /// Takes ownership of the [`AudioGraph`] to move it onto an [`AudioIoDriver`] audio thread.

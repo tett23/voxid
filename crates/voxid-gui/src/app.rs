@@ -23,11 +23,11 @@ use voxid::config::{
     BUILT_IN_VOICE_PRESETS, DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
     DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
     DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
-    DUCKING_THRESHOLD_DB_MAX,
-    DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
-    EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType, GraphNodeKind,
-    GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
-    RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig, normalize_eq_slope,
+    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
+    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
+    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
+    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig,
+    normalize_eq_slope,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -48,6 +48,7 @@ use voxid::web_trial::{
 };
 
 use crate::bridge::GuiEngineBridge;
+pub use crate::foley_editor::{FOLEY_EDIT_UNDO_LIMIT, WaveformEditSnapshot, WaveformEditorSession};
 
 /// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
 pub const GRAPH_UNDO_LIMIT: usize = 64;
@@ -614,8 +615,8 @@ pub fn recording_target_summary(target: &RecordingTarget) -> String {
         RecordingTarget::OutputBus { id } => format!("Target: Bus {id}"),
     }
 }
-const WAVE_PEAK_L: u32 = 0x38bdf8;
-const WAVE_PEAK_R: u32 = 0x34d399;
+pub(crate) const WAVE_PEAK_L: u32 = 0x38bdf8;
+pub(crate) const WAVE_PEAK_R: u32 = 0x34d399;
 
 /// 左サイドバーの表示タブ (ADR 0019)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -809,6 +810,7 @@ pub struct VoxidApp {
     pub asset_text_focus: gpui::FocusHandle,
     pub previewing_asset_input: Option<(String, String)>,
     pub show_settings_panel: bool,
+    pub foley_editor: Option<WaveformEditorSession>,
     pub recording_dir_input: String,
     pub recording_target_draft: RecordingTarget,
     pub recording_settings_error: Option<String>,
@@ -1103,6 +1105,7 @@ impl VoxidApp {
             asset_text_focus: cx.focus_handle(),
             previewing_asset_input: None,
             show_settings_panel: false,
+            foley_editor: None,
             recording_dir_input,
             recording_target_draft,
             recording_settings_error: None,
@@ -3627,7 +3630,25 @@ impl VoxidApp {
             )
             .when_some(self.recording_status_notice.clone(), |row, notice| {
                 row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
-            });
+            })
+            .when_some(
+                (!self.state.audio_status.recording_active)
+                    .then(|| self.state.audio_status.recording_output_path.clone())
+                    .flatten(),
+                |row, latest_path| {
+                    row.child(
+                        small_toggle("rec-edit-latest", "Edit Latest", false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_foley_editor_for_path(
+                                    std::path::Path::new(&latest_path),
+                                    None,
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                },
+            );
 
         div()
             .min_h(px(44.0))
@@ -4659,6 +4680,7 @@ impl VoxidApp {
                 for entry in self.asset_catalog.filtered(&self.asset_filter) {
                     let entry_add = entry.clone();
                     let entry_preview = entry.clone();
+                    let entry_edit = entry.clone();
                     let is_previewing = self
                         .previewing_asset_input
                         .as_ref()
@@ -4726,6 +4748,22 @@ impl VoxidApp {
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 this.toggle_asset_preview(&entry_preview);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle(
+                                            format!("asset-edit-{}", entry.id),
+                                            "Edit",
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_foley_editor_for_path(
+                                                    std::path::Path::new(&entry_edit.path),
+                                                    Some(entry_edit.name.clone()),
+                                                );
                                                 cx.notify();
                                             }),
                                         ),
@@ -8442,6 +8480,10 @@ impl Render for VoxidApp {
 
         if self.show_settings_panel {
             root = root.child(self.render_settings_panel(cx));
+        }
+
+        if self.foley_editor.is_some() {
+            root = root.child(self.render_foley_editor_modal(cx));
         }
 
         if let Some((cid, mx, my)) = self.channel_context_menu
