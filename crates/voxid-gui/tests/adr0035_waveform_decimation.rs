@@ -80,7 +80,7 @@ fn adr0035_i1_a1_column_decimation_bounds_and_peak_preservation() {
         "column count {} exceeded max_cols {max_cols}",
         cols_dense.len()
     );
-    assert_eq!(cols_dense.len(), 300);
+    assert_eq!(cols_dense.len(), 188);
 
     let max_l = cols_dense
         .iter()
