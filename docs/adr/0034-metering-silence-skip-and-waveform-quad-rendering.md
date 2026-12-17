@@ -1,6 +1,6 @@
 # ADR 0034: メータリング無音スキップ・FIR 最適化と波形の GPU quad 描画
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
