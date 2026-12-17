@@ -736,6 +736,10 @@ impl VoxidApp {
     }
 
     pub fn tick_waveform(&mut self) -> bool {
+        let waveforms_visible = matches!(
+            self.state.center_pane_mode,
+            CenterPaneMode::Waveform2D | CenterPaneMode::Split
+        );
         let mut got_real = false;
         if let Some(bridge) = &mut self.bridge {
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -762,7 +766,7 @@ impl VoxidApp {
             }
         }
         if drained_any {
-            return !frozen;
+            return !frozen && waveforms_visible;
         }
 
         if self.trial_banner.target != RuntimeTarget::BrowserDemo {
@@ -794,7 +798,7 @@ impl VoxidApp {
             });
         }
         self.state.drain_waveform_ring(&mut self.consumer);
-        !self.state.frozen && pushed_sim
+        !self.state.frozen && pushed_sim && waveforms_visible
     }
 
     fn cycle_snapshot(&mut self) {
@@ -6204,6 +6208,69 @@ impl TrackMeterLevels {
     }
 }
 
+/// Default horizontal column step in pixels for waveform decimation (ADR 0035).
+pub const WAVEFORM_COLUMN_STEP_PX: f32 = 2.5;
+
+/// Aggregated waveform column bin produced by [`decimate_waveform_buckets`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecimatedWaveformColumn {
+    pub start_bucket: usize,
+    pub end_bucket: usize,
+    pub peak_l_linear: f32,
+    pub rms_l_linear: f32,
+    pub peak_r_linear: f32,
+    pub rms_r_linear: f32,
+}
+
+/// Computes the maximum number of waveform columns for canvas width `w` and `step_px`.
+///
+/// Returns `0` when `w <= 1.0` or `step_px <= 0.0`.
+#[must_use]
+pub fn waveform_max_columns(w: f32, step_px: f32) -> usize {
+    if !w.is_finite() || w <= 1.0 || !step_px.is_finite() || step_px <= 0.0 {
+        return 0;
+    }
+    ((w / step_px).ceil() as usize).max(1)
+}
+
+/// Aggregates `buckets` into at most `max_cols` column bins by taking per-column maxima.
+///
+/// Returns an empty `Vec` when `buckets` is empty or `max_cols == 0`.
+pub fn decimate_waveform_buckets(
+    buckets: &[WaveformBucket],
+    max_cols: usize,
+) -> Vec<DecimatedWaveformColumn> {
+    if buckets.is_empty() || max_cols == 0 {
+        return Vec::new();
+    }
+    let n = buckets.len();
+    let cols = n.min(max_cols);
+    let mut out = Vec::with_capacity(cols);
+    for col in 0..cols {
+        let lo = col * n / cols;
+        let hi = ((col + 1) * n / cols).max(lo + 1);
+        let mut peak_l = 0.0_f32;
+        let mut rms_l = 0.0_f32;
+        let mut peak_r = 0.0_f32;
+        let mut rms_r = 0.0_f32;
+        for b in &buckets[lo..hi] {
+            peak_l = peak_l.max(b.peak_l_linear.max(0.0));
+            rms_l = rms_l.max(b.rms_l_linear.max(0.0));
+            peak_r = peak_r.max(b.peak_r_linear.max(0.0));
+            rms_r = rms_r.max(b.rms_r_linear.max(0.0));
+        }
+        out.push(DecimatedWaveformColumn {
+            start_bucket: lo,
+            end_bucket: hi,
+            peak_l_linear: peak_l,
+            rms_l_linear: rms_l,
+            peak_r_linear: peak_r,
+            rms_r_linear: rms_r,
+        });
+    }
+    out
+}
+
 fn paint_waveform_canvas(
     bounds: Bounds<Pixels>,
     buckets: &[WaveformBucket],
@@ -6256,22 +6323,28 @@ fn paint_waveform_canvas(
         return;
     }
 
+    let max_cols = waveform_max_columns(w, WAVEFORM_COLUMN_STEP_PX);
+    let cols = decimate_waveform_buckets(buckets, max_cols);
+    if cols.is_empty() {
+        return;
+    }
+
     let total = timebase.visible_bucket_count().max(1);
     let step_w = w / total as f32;
-    let bar_w = step_w.max(1.0);
-    let bridge_w = 1.8_f32.min(bar_w).max(1.0);
     let cap_h = 2.0_f32;
     let start_idx = total.saturating_sub(buckets.len());
 
     let mut prev_top_l: Option<f32> = None;
     let mut prev_bot_r: Option<f32> = None;
 
-    for (idx, bucket) in buckets.iter().enumerate() {
-        let bx = x0 + (start_idx + idx) as f32 * step_w;
-        let peak_l = shape_waveform_sample(bucket.peak_l_linear.max(0.0)) * lane_h;
-        let rms_l = shape_waveform_sample(bucket.rms_l_linear.max(0.0)) * lane_h;
-        let peak_r = shape_waveform_sample(bucket.peak_r_linear.max(0.0)) * lane_h;
-        let rms_r = shape_waveform_sample(bucket.rms_r_linear.max(0.0)) * lane_h;
+    for col in &cols {
+        let bx = x0 + (start_idx + col.start_bucket) as f32 * step_w;
+        let bar_w = ((col.end_bucket - col.start_bucket) as f32 * step_w).max(1.0);
+        let bridge_w = 1.8_f32.min(bar_w).max(1.0);
+        let peak_l = shape_waveform_sample(col.peak_l_linear) * lane_h;
+        let rms_l = shape_waveform_sample(col.rms_l_linear) * lane_h;
+        let peak_r = shape_waveform_sample(col.peak_r_linear) * lane_h;
+        let rms_r = shape_waveform_sample(col.rms_r_linear) * lane_h;
 
         let top_l = mid_y - peak_l;
         let bot_r = mid_y + 1.0 + peak_r;
