@@ -16,7 +16,10 @@ use voxid::backend::{
     MemoryAudioBackend, RealtimeAudioSlice, VirtualDeviceSpec,
 };
 #[cfg(unix)]
-use voxid::backend::{SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_OUTPUT_SLOTS, ShmArena};
+use voxid::backend::{
+    SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_OUTPUT_SLOTS, SHM_ARENA_TOTAL_SLOTS,
+    ShmArena, shm_slot_index,
+};
 #[cfg(unix)]
 use voxid::driver::SHM_PROTOCOL_VERSION;
 
@@ -27,6 +30,8 @@ pub struct HalDriverState {
     shm_arena: Option<ShmArena>,
     #[cfg(unix)]
     expected_protocol: u32,
+    #[cfg(unix)]
+    observed_name_generations: [u64; SHM_ARENA_TOTAL_SLOTS],
 }
 
 impl Default for HalDriverState {
@@ -45,6 +50,8 @@ impl HalDriverState {
             shm_arena: None,
             #[cfg(unix)]
             expected_protocol: SHM_PROTOCOL_VERSION,
+            #[cfg(unix)]
+            observed_name_generations: [0; SHM_ARENA_TOTAL_SLOTS],
         }
     }
 
@@ -58,7 +65,56 @@ impl HalDriverState {
         self.expected_protocol = expected_protocol;
         let arena = ShmArena::open_existing(name)?;
         self.shm_arena = Some(arena);
+        self.observed_name_generations = [0; SHM_ARENA_TOTAL_SLOTS];
         Ok(())
+    }
+
+    /// Polls shared-memory device name slots on a non-realtime thread and returns IDs whose
+    /// display name changed.
+    #[cfg(unix)]
+    pub fn sync_names_from_shm(&mut self) -> Vec<DeviceId> {
+        let Some(arena) = &self.shm_arena else {
+            return Vec::new();
+        };
+        let hdr = arena.header();
+        if hdr.magic != SHM_ARENA_MAGIC || hdr.protocol_version != self.expected_protocol {
+            return Vec::new();
+        }
+        let mut updates: Vec<(usize, DeviceId, String)> = Vec::new();
+        for (idx, observed) in self.observed_name_generations.iter_mut().enumerate() {
+            let Some(slot) = arena.device_name_slot(idx) else {
+                continue;
+            };
+            if let Some((generation, name)) = slot.read_name()
+                && generation != *observed
+            {
+                let id = if idx < SHM_ARENA_INPUT_SLOTS {
+                    DeviceId(idx as u32)
+                } else {
+                    DeviceId((idx - SHM_ARENA_INPUT_SLOTS) as u32)
+                };
+                updates.push((idx, id, name));
+                *observed = generation;
+            }
+        }
+        let mut changed = Vec::new();
+        for (idx, id, name) in updates {
+            let _ = idx;
+            if self.inner.rename_device(id, &name).is_ok() {
+                changed.push(id);
+            }
+        }
+        changed
+    }
+
+    /// Returns the current display name for `id` if registered.
+    #[must_use]
+    pub fn device_display_name(&self, id: DeviceId) -> Option<String> {
+        self.inner
+            .list_devices()
+            .into_iter()
+            .find(|d| d.id == id)
+            .map(|d| d.name)
     }
 
     /// Processes one real-time `DoIOOperation` audio block without allocating or locking.
@@ -121,11 +177,38 @@ impl AudioBackend for HalDriverState {
     }
 
     fn add_device(&mut self, spec: VirtualDeviceSpec) -> Result<(), AudioBackendError> {
-        self.inner.add_device(spec)
+        let id = spec.id;
+        let dir = spec.direction;
+        let name = spec.name.clone();
+        self.inner.add_device(spec)?;
+        #[cfg(unix)]
+        if let Some(arena) = &mut self.shm_arena
+            && let Some(slot_idx) = shm_slot_index(dir, id)
+            && let Some(slot) = arena.device_name_slot_mut(slot_idx)
+        {
+            slot.write_name(&name);
+            self.observed_name_generations[slot_idx] = slot.generation.load(Ordering::Acquire);
+        }
+        Ok(())
     }
 
     fn remove_device(&mut self, id: DeviceId) -> Result<(), AudioBackendError> {
         self.inner.remove_device(id)
+    }
+
+    fn rename_device(&mut self, id: DeviceId, new_name: &str) -> Result<(), AudioBackendError> {
+        self.inner.rename_device(id, new_name)?;
+        #[cfg(unix)]
+        if let Some(arena) = &mut self.shm_arena
+            && let Some(dir) = self.inner.device_direction(id)
+            && let Some(slot_idx) = shm_slot_index(dir, id)
+            && let Some(slot) = arena.device_name_slot_mut(slot_idx)
+        {
+            let trimmed = new_name.trim();
+            slot.write_name(trimmed);
+            self.observed_name_generations[slot_idx] = slot.generation.load(Ordering::Acquire);
+        }
+        Ok(())
     }
 
     fn set_device_enabled(&mut self, id: DeviceId, enabled: bool) -> Result<(), AudioBackendError> {

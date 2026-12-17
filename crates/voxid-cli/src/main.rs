@@ -268,6 +268,13 @@ enum DevicesCommand {
     },
     #[command(about = "Remove a configured device")]
     Remove(Target),
+    #[command(about = "Rename a configured device")]
+    Rename {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = "New display name")]
+        name: String,
+    },
     #[command(about = "Enable a configured device")]
     Enable(Target),
     #[command(about = "Disable a configured device")]
@@ -685,6 +692,31 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             },
             IpcRequest::ReloadConfig,
         ),
+        DevicesCommand::Rename { target, name } => {
+            let (config, _) = load_or_default(path)?;
+            let kind_opt = target.kind.map(Into::into);
+            let next = edit::rename_device(&config, kind_opt, &target.id, &name)?;
+            let resolved_kind = match kind_opt {
+                Some(k) => k,
+                None => {
+                    if config.inputs.iter().any(|d| d.id == target.id) {
+                        DeviceKind::Input
+                    } else {
+                        DeviceKind::Output
+                    }
+                }
+            };
+            vfs::save_config(path, &next)?;
+            if let Err(err) = engine_cmd::notify_live_engine(IpcRequest::ReloadConfig) {
+                eprintln!("voxid: warning: failed to reload running engine: {err}");
+            }
+            println!(
+                "Renamed {resolved_kind} device `{}` to \"{}\"",
+                target.id,
+                name.trim()
+            );
+            Ok(())
+        }
         DevicesCommand::Enable(target) => modify_and_sync(
             path,
             |config| {

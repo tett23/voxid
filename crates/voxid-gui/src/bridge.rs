@@ -142,6 +142,7 @@ pub struct GuiEngineBridge {
     driver_installer: Box<dyn GuiDriverInstaller>,
     settings_opener: Box<dyn SystemSettingsOpener>,
     profiles: Vec<VoiceProfileConfig>,
+    backend_warnings: Vec<String>,
 }
 
 impl GuiEngineBridge {
@@ -192,6 +193,7 @@ impl GuiEngineBridge {
                 driver_installer: Box::new(OsascriptDriverInstaller),
                 settings_opener: Box::new(MacOsSystemSettingsOpener),
                 profiles,
+                backend_warnings: Vec::new(),
             });
         }
 
@@ -236,6 +238,7 @@ impl GuiEngineBridge {
             driver_installer: Box::new(OsascriptDriverInstaller),
             settings_opener: Box::new(MacOsSystemSettingsOpener),
             profiles,
+            backend_warnings: Vec::new(),
         })
     }
 
@@ -279,6 +282,7 @@ impl GuiEngineBridge {
             driver_installer: Box::new(WasmNoopDriverInstaller),
             settings_opener: Box::new(WasmNoopSettingsOpener),
             profiles: Vec::new(),
+            backend_warnings: Vec::new(),
         })
     }
 
@@ -2052,6 +2056,22 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    /// Attaches an OS virtual audio device backend to the embedded runtime (non-audio thread).
+    pub fn attach_virtual_backend(&mut self, backend: Box<dyn voxid::backend::AudioBackend>) {
+        if let Some(rt) = &mut self.runtime {
+            rt.attach_virtual_backend(backend);
+            self.backend_warnings.extend(rt.take_backend_warnings());
+        }
+    }
+
+    /// Drains non-fatal OS virtual device synchronization warnings.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        if let Some(rt) = &mut self.runtime {
+            self.backend_warnings.extend(rt.take_backend_warnings());
+        }
+        core::mem::take(&mut self.backend_warnings)
+    }
+
     /// Renames the device mapped to `cid`, persists `config.toml`, and reloads the engine.
     pub fn rename_device(&mut self, cid: ChannelId, new_name: &str) -> Result<(), EngineError> {
         let id = self
@@ -2550,6 +2570,7 @@ impl GuiEngineBridge {
                 rt.restore_graph(graph);
             }
             rt.reload_config(norm.clone())?;
+            self.backend_warnings.extend(rt.take_backend_warnings());
             #[cfg(all(unix, not(target_family = "wasm")))]
             {
                 let _ = rt.load_file_sources(&WavFileDecoder);

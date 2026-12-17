@@ -1,12 +1,12 @@
 //! POSIX shared memory (`shm_open` / `mmap`) arena layout for macOS HAL driver
 //! IPC (docs/adr/0009-gui-engine-and-metering-integration.md).
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 #[cfg(unix)]
 use super::AudioBackendError;
 use super::ring::{SHARED_RING_MAGIC, SHARED_RING_VERSION, SharedRingHeader};
-use super::{CHANNELS, SAMPLE_RATE_HZ};
+use super::{CHANNELS, DeviceDirection, DeviceId, SAMPLE_RATE_HZ};
 
 /// Magic tag (`"VOXA"`) stored in [`ShmArenaHeader::magic`].
 pub const SHM_ARENA_MAGIC: u32 = 0x564F_5841;
@@ -22,6 +22,92 @@ pub const SHM_ARENA_TOTAL_SLOTS: usize = SHM_ARENA_INPUT_SLOTS + SHM_ARENA_OUTPU
 
 /// Stereo frame capacity per shared memory slot (48 kHz stereo).
 pub const SHM_SLOT_FRAMES: usize = 8192;
+
+/// Maximum UTF-8 byte length for a virtual device display name in shared memory (ADR 0050).
+pub const SHM_DEVICE_NAME_MAX_BYTES: usize = 128;
+
+/// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 code point.
+#[must_use]
+pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Maps a [`DeviceDirection`] and [`DeviceId`] to its slot index in `0..SHM_ARENA_TOTAL_SLOTS`.
+#[must_use]
+pub const fn shm_slot_index(direction: DeviceDirection, id: DeviceId) -> Option<usize> {
+    let idx = id.0 as usize;
+    match direction {
+        DeviceDirection::Input if idx < SHM_ARENA_INPUT_SLOTS => Some(idx),
+        DeviceDirection::Output if idx < SHM_ARENA_OUTPUT_SLOTS => {
+            Some(SHM_ARENA_INPUT_SLOTS + idx)
+        }
+        _ => None,
+    }
+}
+
+/// Non-realtime shared memory metadata slot for virtual device display names (ADR 0050).
+#[repr(C)]
+pub struct ShmDeviceNameSlot {
+    pub generation: AtomicU64,
+    pub name_len: AtomicU32,
+    pub name_utf8: [u8; SHM_DEVICE_NAME_MAX_BYTES],
+}
+
+impl ShmDeviceNameSlot {
+    /// Initializes the name slot in-place without allocating.
+    pub fn init(&mut self) {
+        self.generation.store(0, Ordering::Release);
+        self.name_len.store(0, Ordering::Release);
+        self.name_utf8 = [0; SHM_DEVICE_NAME_MAX_BYTES];
+    }
+
+    /// Writes `name` (UTF-8 truncated to `SHM_DEVICE_NAME_MAX_BYTES`) from a non-realtime thread.
+    pub fn write_name(&mut self, name: &str) {
+        let truncated = truncate_utf8_bytes(name, SHM_DEVICE_NAME_MAX_BYTES);
+        let bytes = truncated.as_bytes();
+        let prev = self.generation.load(Ordering::Relaxed);
+        let writing_gen = (prev & !1).wrapping_add(1);
+        self.generation.store(writing_gen, Ordering::Release);
+        fence(Ordering::Release);
+
+        self.name_len.store(bytes.len() as u32, Ordering::Release);
+        self.name_utf8[..bytes.len()].copy_from_slice(bytes);
+        if bytes.len() < SHM_DEVICE_NAME_MAX_BYTES {
+            self.name_utf8[bytes.len()..].fill(0);
+        }
+
+        fence(Ordering::Release);
+        self.generation
+            .store(writing_gen.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Reads a consistent `(generation, name)` snapshot if a complete name is present.
+    #[must_use]
+    pub fn read_name(&self) -> Option<(u64, String)> {
+        let gen1 = self.generation.load(Ordering::Acquire);
+        if gen1 == 0 || (gen1 & 1) != 0 {
+            return None;
+        }
+        let len = (self.name_len.load(Ordering::Acquire) as usize).min(SHM_DEVICE_NAME_MAX_BYTES);
+        let mut buf = [0u8; SHM_DEVICE_NAME_MAX_BYTES];
+        buf[..len].copy_from_slice(&self.name_utf8[..len]);
+        fence(Ordering::Acquire);
+        let gen2 = self.generation.load(Ordering::Acquire);
+        if gen1 != gen2 {
+            return None;
+        }
+        std::str::from_utf8(&buf[..len])
+            .ok()
+            .map(|s| (gen1, s.to_string()))
+    }
+}
 
 /// Generates the macOS-compliant POSIX shared memory object name for `uid`.
 ///
@@ -135,11 +221,12 @@ impl ShmSlotRegion {
     }
 }
 
-/// Complete shared memory arena layout (`ShmArenaHeader` + 64 `ShmSlotRegion`s).
+/// Complete shared memory arena layout (`ShmArenaHeader` + 64 `ShmSlotRegion`s + 64 `ShmDeviceNameSlot`s).
 #[repr(C)]
 pub struct ShmArenaLayout {
     pub header: ShmArenaHeader,
     pub slots: [ShmSlotRegion; SHM_ARENA_TOTAL_SLOTS],
+    pub device_names: [ShmDeviceNameSlot; SHM_ARENA_TOTAL_SLOTS],
 }
 
 /// Owned `mmap` mapping over a POSIX `shm_open` region.
@@ -280,6 +367,9 @@ impl ShmArena {
         for slot in &mut layout.slots {
             slot.init();
         }
+        for name_slot in &mut layout.device_names {
+            name_slot.init();
+        }
     }
 
     /// Returns a shared reference to the arena header.
@@ -303,6 +393,25 @@ impl ShmArena {
         }
         // SAFETY: `index < SHM_ARENA_TOTAL_SLOTS` and `self.ptr` is valid for `ShmArenaLayout`.
         Some(unsafe { &(*self.ptr).slots[index] })
+    }
+
+    /// Returns a shared reference to device name slot `index` (`0..64`).
+    #[must_use]
+    pub fn device_name_slot(&self, index: usize) -> Option<&ShmDeviceNameSlot> {
+        if index >= SHM_ARENA_TOTAL_SLOTS {
+            return None;
+        }
+        // SAFETY: `index < SHM_ARENA_TOTAL_SLOTS` and `self.ptr` is valid for `ShmArenaLayout`.
+        Some(unsafe { &(*self.ptr).device_names[index] })
+    }
+
+    /// Returns a mutable reference to device name slot `index` (`0..64`).
+    pub fn device_name_slot_mut(&mut self, index: usize) -> Option<&mut ShmDeviceNameSlot> {
+        if index >= SHM_ARENA_TOTAL_SLOTS {
+            return None;
+        }
+        // SAFETY: `index < SHM_ARENA_TOTAL_SLOTS` and `self.ptr` is valid for `ShmArenaLayout` with exclusive `&mut self`.
+        Some(unsafe { &mut (*self.ptr).device_names[index] })
     }
 }
 

@@ -78,6 +78,10 @@ impl AudioBackend for WebAudioBackend {
         self.inner.remove_device(id)
     }
 
+    fn rename_device(&mut self, id: DeviceId, new_name: &str) -> Result<(), AudioBackendError> {
+        self.inner.rename_device(id, new_name)
+    }
+
     fn set_device_enabled(&mut self, id: DeviceId, enabled: bool) -> Result<(), AudioBackendError> {
         self.inner.set_device_enabled(id, enabled)
     }
