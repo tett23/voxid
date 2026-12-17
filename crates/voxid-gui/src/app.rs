@@ -3548,6 +3548,30 @@ impl VoxidApp {
                                                 }
                                             }),
                                         ))
+                                        .child(small_toggle("insp-gain-m1", "-1", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db - 1.0;
+                                                    this.apply_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-gain-0", "0", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.apply_channel_gain_db(cid, 0.0);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-gain-p1", "+1", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db + 1.0;
+                                                    this.apply_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
                                         .child(small_toggle("insp-gain-p", "+3", false).on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(c) = this.state.channel(cid) {

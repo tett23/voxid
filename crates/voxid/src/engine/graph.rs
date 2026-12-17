@@ -235,6 +235,7 @@ struct GraphInput {
     solo: SoloMode,
     group_idx: Option<usize>,
     sends: Vec<GraphSend>,
+    compiled_scratch: Vec<StereoFrame>,
 }
 
 #[derive(Debug, Clone)]
@@ -401,6 +402,7 @@ impl AudioGraph {
                     solo: input.solo,
                     group_idx,
                     sends,
+                    compiled_scratch: vec![[0.0, 0.0]; max_block_frames],
                 }
             })
             .collect();
@@ -485,36 +487,73 @@ impl AudioGraph {
             self.drain_commands();
         }
 
-        if let Some(ref mut cg) = self.compiled_graph {
-            let processed = cg.process_block(inputs, outputs, n);
+        if self.compiled_graph.is_some() {
+            let san = |x: f32| if x.is_finite() { x } else { 0.0 };
+            let count = self.inputs.len().min(32);
+            for i in 0..count {
+                let raw_in = inputs.get(i).copied().unwrap_or(&[]);
+                let file_active = self.file_slots.get(i).is_some_and(|s| s.clip.is_some());
+                if file_active {
+                    self.file_slots[i].fill_block(&mut self.file_scratch[..n]);
+                }
+                let input = &mut self.inputs[i];
+                for f in 0..n {
+                    let base = if f < raw_in.len() {
+                        [san(raw_in[f][0]), san(raw_in[f][1])]
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    let src = if file_active {
+                        [
+                            san(base[0] + self.file_scratch[f][0]),
+                            san(base[1] + self.file_scratch[f][1]),
+                        ]
+                    } else {
+                        base
+                    };
+                    let act = input.active_gain.next_sample();
+                    let fad = input.fader_gain.next_sample();
+                    let pl = input.pan_left.next_sample();
+                    let pr = input.pan_right.next_sample();
+                    let gain_l = act * fad * pl * input.phase_sign;
+                    let gain_r = act * fad * pr * input.phase_sign;
+                    input.compiled_scratch[f] = [san(src[0] * gain_l), san(src[1] * gain_r)];
+                }
+            }
+
+            let mut input_refs: [&[StereoFrame]; 32] = [&[]; 32];
+            for (dst, inp) in input_refs.iter_mut().zip(self.inputs.iter()).take(count) {
+                *dst = &inp.compiled_scratch[..n];
+            }
+            let cg = self.compiled_graph.as_mut().expect("checked is_some");
+            let processed = cg.process_block(&input_refs[..count], outputs, n);
+
             monitor[..processed].fill([0.0, 0.0]);
-            for (i, input_buf) in inputs.iter().enumerate().take(self.inputs.len()) {
-                let len = processed.min(input_buf.len());
+            for (i, inp) in self.inputs.iter().enumerate().take(count) {
                 self.metering_tap.process_channel(
                     i,
-                    ChannelId(self.inputs[i].id.0),
-                    &input_buf[..len],
+                    ChannelId(inp.id.0),
+                    &inp.compiled_scratch[..processed],
                     self.sample_rate_hz,
                     &mut self.waveform_tx,
                 );
             }
-            for (i, out_buf) in outputs.iter().enumerate().take(self.buses.len()) {
+            for (i, out_buf) in outputs.iter_mut().enumerate().take(self.buses.len()) {
                 let len = processed.min(out_buf.len());
-                if !self.buses[i].muted && self.buses[i].monitor {
-                    for f in 0..len {
-                        let l = out_buf[f][0];
-                        let r = out_buf[f][1];
-                        if l.is_finite() {
-                            monitor[f][0] += l;
-                        }
-                        if r.is_finite() {
-                            monitor[f][1] += r;
-                        }
+                let bus = &mut self.buses[i];
+                for f in 0..len {
+                    let g = bus.master_gain.next_sample();
+                    let l = san(out_buf[f][0] * g);
+                    let r = san(out_buf[f][1] * g);
+                    out_buf[f] = [l, r];
+                    if bus.monitor {
+                        monitor[f][0] += l;
+                        monitor[f][1] += r;
                     }
                 }
                 self.metering_tap.process_channel(
                     self.inputs.len() + i,
-                    ChannelId(10_000 + self.buses[i].id.0),
+                    ChannelId(10_000 + bus.id.0),
                     &out_buf[..len],
                     self.sample_rate_hz,
                     &mut self.waveform_tx,

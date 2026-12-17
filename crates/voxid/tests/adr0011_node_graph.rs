@@ -356,3 +356,53 @@ fn adr0011_i7_bypass_and_multi_input_produce_finite_stereo() {
         assert!(frame[0].is_finite() && frame[1].is_finite());
     }
 }
+
+#[test]
+fn compiled_graph_applies_input_and_bus_gain_and_mute() {
+    use voxid::engine::EngineCommand;
+    use voxid::mixer::{BusId, InputId};
+
+    let mut cfg = VoxidConfig {
+        inputs: vec![InputDevice::new("in-1", "In 1")],
+        outputs: vec![OutputDevice::new("out-1", "Out 1")],
+        ..VoxidConfig::default()
+    };
+    cfg.graph = Some(AudioGraphConfig {
+        nodes: vec![
+            node("in-1", GraphNodeKind::Input, 0.0, 0.0),
+            node("out-1", GraphNodeKind::Output, 200.0, 0.0),
+        ],
+        edges: vec![edge("in-1", "out", "out-1", "in")],
+    });
+
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
+    rt.send_command(EngineCommand::SetInputGainDb {
+        id: InputId(0),
+        gain_db: -6.0206,
+    })
+    .unwrap();
+
+    let in_buf = vec![[1.0_f32, 1.0_f32]; 64];
+    let mut out_buf = vec![[0.0_f32, 0.0_f32]; 64];
+    let mut mon = vec![[0.0_f32, 0.0_f32]; 64];
+
+    for _ in 0..20 {
+        rt.process_block(&[&in_buf], &mut [&mut out_buf], &mut mon, 64);
+    }
+    let last = out_buf[63][0];
+    let expected = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    assert!(
+        (last - expected).abs() < 0.05,
+        "expected ~{expected} (-6 dB with center pan) after gain command, got {last}"
+    );
+
+    rt.send_command(EngineCommand::SetBusMute {
+        id: BusId(0),
+        muted: true,
+    })
+    .unwrap();
+    for _ in 0..20 {
+        rt.process_block(&[&in_buf], &mut [&mut out_buf], &mut mon, 64);
+    }
+    assert!(out_buf[63][0].abs() < 1e-4, "expected muted output");
+}
