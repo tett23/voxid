@@ -1,6 +1,6 @@
 # ADR 0035: 波形の列間引き描画と True Peak FIR しきい値ゲート
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
