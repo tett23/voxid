@@ -7,12 +7,12 @@
 
 リポジトリは、3 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)）。
 コアライブラリ `voxid` は設定モデルと設定の検証を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
-音声処理、仮想音声デバイス、および GUI の画面はまだ実装していない。
+仮想音声デバイスと GUI の画面はまだ実装していない。
 
 | パス | 役割 |
 | --- | --- |
 | `Cargo.toml` | ワークスペース定義（Rust edition 2024、ライセンス MIT、共通の依存クレートの版） |
-| `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作） |
+| `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作、ステレオミキサー） |
 | `crates/voxid-cli/` | CLI クレート `voxid-cli`（生成するバイナリ名は `voxid`） |
 | `crates/voxid-gui/` | GUI クレート `voxid-gui` の最小限のスケルトン（生成するバイナリ名は `voxid-gui`） |
 | `docs/adr/` | Architecture Decision Record の格納先 |
@@ -37,6 +37,29 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::config` モジュールは、設定ファイルの型とその検証を提供する。
 `voxid::edit` モジュールは、デバイスの追加、削除、有効化、無効化、ゲインの変更、およびスナップショットの適用を、新しい設定を返す純粋な関数として提供する。
 各関数は結果の設定を検証し、検証に失敗したときはエラーを返す。
+`voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
+
+## ミキサーとルーティング
+
+`MixerEngine` は、任意の数の入力チャンネルと出力バスを同時に処理するステレオ前提のミキサーである（10 以上の入力および出力を推奨最小数 `MIN_MIXER_CHANNELS` として定める）。
+起動時に `EngineSettings` で指定したサンプルレート（既定値 48,000 Hz）、最大ディレイ時間（既定値 500.0 ms）、および最大ブロックフレーム数（既定値 1024）に基づき、必要なバッファを事前確保する。
+`MixerEngine::prepare` でスナップショットの検証とバッファ確保を済ませてから `MixerEngine::install` または `MixerEngine::apply_snapshot` で状態を置き換えるため、`MixerEngine::process` は動的メモリ確保とロックを行わずに動作する。
+
+各入力チャンネルは、有効化（`enabled`）とミュート（`muted`）、位相反転（`phase_invert`）、ディレイ補正（`delay_ms`）、変換ステージ（`ConversionStage`、`conversion_bypass` で素通し可能）、ゲイン（`gain_db`）、等電力ステレオ定位（`pan`）、およびソロモニター（`SoloMode::Off`、`Pfl`、`Afl`）を持つ。
+等電力ステレオ定位は `pan` を `[-100.0, 100.0]` にクランプして角度へ変換し、左ゲインの二乗と右ゲインの二乗の和を 1.0 に保つ。
+ディレイ補正は、`round(delay_ms * sample_rate / 1000.0)` サンプル分の遅延をブロックをまたいで維持する。
+
+DCA グループ（`DcaGroupConfig`）は、メンバー入力を論理的に束ねる制御層であり、折りたたみ状態（`collapsed`）、有効化、ミュート、ソロ、およびグループマスターゲイン（`master_gain_db`）を保持する。
+メンバー入力の Post-Fader 実行時ゲインには `input.gain_db + group.master_gain_db` を適用し、入力側の `gain_db` 設定値は変更しない。
+入力チャンネルまたは所属する DCA グループが無効またはミュートのとき、その入力は出力バスおよびモニター出力へ無音のみを寄与する。
+
+各入力は、任意の出力バス（`OutputBusConfig`）へセンド量（`level_db`）とタップ位置（`SendTap::PreFader` または `PostFader`）を指定して信号を送れる。
+各出力バスはマスターゲイン（`master_gain_db`）、ミュート（`muted`）、およびモニター切り替え（`monitor`）を持つ。
+いずれかの入力または DCA グループでソロが有効なときは、出力バスのルーティングを変えずにソロ対象（入力の PFL はフェーダー前段、入力の AFL およびグループソロはフェーダー後段）を合算してモニター出力へ送る。
+ソロがすべて無効なときは、`monitor` が有効な出力バスの出力を合算してモニター出力へ送る。
+
+ミキサー全体の状態（`version`、`name`、`monitor_device`、入力、DCA グループ、出力バス、およびセンド）は `MixerSnapshot` として保持し、`to_plaintext` と `from_plaintext` により TOML 形式で保存および復元する。
+検証時には、入力、DCA グループ、および出力バスの ID 重複、存在しないグループおよびバスへの参照、ならびに負または非有限のディレイ値を拒否する。
 
 ## 設定ファイル
 

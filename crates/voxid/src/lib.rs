@@ -6,11 +6,14 @@
 //! It does not depend on OS-specific filesystem or audio APIs, so it builds
 //! for `wasm32-unknown-unknown` and `wasm32-wasip2`.
 //! Filesystem helpers live in the [`fs`] module behind the `fs` feature.
+//! The [`mixer`] module holds the stereo mixer, routing engine, and
+//! snapshots (docs/adr/0003-stereo-mixer-routing-and-snapshots.md).
 
 pub mod config;
 pub mod edit;
 #[cfg(feature = "fs")]
 pub mod fs;
+pub mod mixer;
 
 /// Version of the `voxid` crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
