@@ -6,16 +6,15 @@
 ## リポジトリ構成
 
 リポジトリは、5 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0002](adr/0002-virtual-audio-device-backend.md)）。
-コアライブラリ `voxid` は設定モデル、設定の検証、ステレオミキサー、および仮想音声デバイスバックエンド抽象化を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
+コアライブラリ `voxid` は設定モデル、設定の検証、ステレオミキサー、UI 状態モデル、および仮想音声デバイスバックエンド抽象化を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
 `voxid-hal-driver` と `voxid-pipewire` はそれぞれ macOS と Linux 向けのプラットフォームバックエンドクレートである。
-GUI の画面はまだ実装していない。
 
 | パス | 役割 |
 | --- | --- |
 | `Cargo.toml` | ワークスペース定義（Rust edition 2024、ライセンス MIT、共通の依存クレートの版） |
 | `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作、ステレオミキサー、仮想音声デバイスバックエンド） |
 | `crates/voxid-cli/` | CLI クレート `voxid-cli`（生成するバイナリ名は `voxid`） |
-| `crates/voxid-gui/` | GUI クレート `voxid-gui` の最小限のスケルトン（生成するバイナリ名は `voxid-gui`） |
+| `crates/voxid-gui/` | GPUI を用いた 3 ペイン構成の GUI アプリケーション `voxid-gui`（生成するバイナリ名は `voxid-gui`） |
 | `crates/voxid-hal-driver/` | macOS の `AudioServerPlugIn` 用 `cdylib` クレート |
 | `crates/voxid-pipewire/` | Linux の PipeWire 向け仮想音声デバイスバックエンドクレート |
 | `docs/adr/` | Architecture Decision Record の格納先 |
@@ -42,6 +41,7 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 各関数は結果の設定を検証し、検証に失敗したときはエラーを返す。
 `voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
 `voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、および `MemoryAudioBackend` を提供する。
+`voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、SPSC ロックフリーリングバッファ `WaveformRing`、およびチャンネルごとの 2D 波形履歴 `TrackWaveformHistory` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。
 
 ## ミキサーとルーティング
 
@@ -159,8 +159,20 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 
 ## GUI
 
-`voxid-gui` は、ワークスペースの構成を示す最小限のスケルトンである。
-現在は `voxid` ライブラリだけに依存し、起動すると版を標準出力へ出して終了する。
+`voxid-gui` は、GPUI を用いた 3 ペイン構成のデスクトップアプリケーション骨格と縦並び 2D 波形ビューを実装する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。
+状態モデルとスレッド間データ境界は `voxid::ui_state` に分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` を含むプラットフォーム非依存環境で検証できる。
+
+ウィンドウ上部には上部バーを配置し、スナップショット切り替え、マスターバイパストグル、オーディオエンジン稼働状態表示、および右ペインの折りたたみ切り替えを提供する。
+右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
+
+左サイドバー上部には 10 個以上の入出力に対応する高密度一覧を配置し、検索フィルタ、有効のみフィルタ、OBS 風のグループ折りたたみ、グループおよびチャンネルの追加と削除、有効無効トグル、ソロトグル、モニター聴取切り替え、および物理モニター先選択を提供する。
+左サイドバー下部のミキサーインスペクタでは、選択中のチャンネルまたはグループのゲイン（`-60.0` から `12.0` dB）、ステレオ定位（`-1.0` から `1.0`）、ディレイ補正（`0.0` から `500.0` ms）、位相反転、変換バイパス、および出力バスごとのセンド設定を編集でき、数値は許容範囲へクランプされる。
+
+中央ペインでは `gpui::canvas` を用いて縦並び 2D 波形ビューを描画し、表示対象（`EnabledOnly`、`All`、`SelectedOnly`）、時間軸（`500 ms`、`2 s`、`10 s`）、および更新を一時停止するフリーズトグルを切り替えられる。
+各トラックには dBFS グリッド、ステレオ L と R に分離した Peak と RMS 波形、True Peak（dBTP）、瞬間ラウドネス（LUFS）、およびクリックで手動リセットできる CLIP ラッチ表示を備える。
+`WaveformRing` はオーディオスレッドから動的メモリ確保とロックなしで `WaveformBucket` を供給し、UI 側はチャンネルあたり最大 1000 バケット（10 s 分）を保持する。
+
+実ウィンドウの起動は `gpui_platform` 依存を `native-window` フィーチャーに分離しており、macOS 上で `native-window` を有効化してビルドするには `MetalToolchain` が必要である。
 
 ## 技術前提
 

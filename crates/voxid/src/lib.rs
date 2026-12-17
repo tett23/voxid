@@ -15,6 +15,7 @@ pub mod edit;
 #[cfg(feature = "fs")]
 pub mod fs;
 pub mod mixer;
+pub mod ui_state;
 
 /// Version of the `voxid` crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
