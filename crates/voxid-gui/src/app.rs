@@ -7278,6 +7278,12 @@ impl Render for VoxidApp {
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if is_settings_shortcut(&event.keystroke) {
+                    this.toggle_settings_panel();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 let key = event.keystroke.key.as_str();
                 let cmd_or_ctrl =
                     event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
@@ -9300,9 +9306,27 @@ pub fn resolve_active_voice_conversion_node<'a>(
         .find(|n| n.kind == GraphNodeKind::VoiceConversion)
 }
 
+/// Returns whether `keystroke` matches the OS-standard settings shortcut
+/// (`Cmd+,` on macOS, `Ctrl+,` on other platforms).
+#[must_use]
+pub fn is_settings_shortcut(keystroke: &gpui::Keystroke) -> bool {
+    if keystroke.key.as_str() != "," {
+        return false;
+    }
+    let modifiers = &keystroke.modifiers;
+    #[cfg(target_os = "macos")]
+    {
+        modifiers.platform && !modifiers.control && !modifiers.alt && !modifiers.shift
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        modifiers.control && !modifiers.platform && !modifiers.alt && !modifiers.shift
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{gain_bar_ratio, gain_db_from_bar_x, vox_monogram_color_at};
+    use super::{gain_bar_ratio, gain_db_from_bar_x, is_settings_shortcut, vox_monogram_color_at};
     use voxid::ui_state::{MAX_GAIN_DB, MIN_GAIN_DB};
 
     #[test]
@@ -9325,5 +9349,48 @@ mod tests {
         let snapped = gain_db_from_bar_x(near_unity_x, 120.0);
         assert_eq!(snapped, 0.0);
         assert!(!snapped.is_sign_negative());
+    }
+
+    #[test]
+    fn adr0052_i1_settings_shortcut_matches_os_modifier_only() {
+        let mut primary = gpui::Modifiers::default();
+        #[cfg(target_os = "macos")]
+        {
+            primary.platform = true;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            primary.control = true;
+        }
+
+        assert!(is_settings_shortcut(&gpui::Keystroke {
+            modifiers: primary,
+            key: ",".to_string(),
+            key_char: Some(",".to_string()),
+        }));
+        assert!(!is_settings_shortcut(&gpui::Keystroke {
+            modifiers: gpui::Modifiers::default(),
+            key: ",".to_string(),
+            key_char: Some(",".to_string()),
+        }));
+        let mut with_shift = primary;
+        with_shift.shift = true;
+        assert!(!is_settings_shortcut(&gpui::Keystroke {
+            modifiers: with_shift,
+            key: ",".to_string(),
+            key_char: Some(",".to_string()),
+        }));
+        let mut with_alt = primary;
+        with_alt.alt = true;
+        assert!(!is_settings_shortcut(&gpui::Keystroke {
+            modifiers: with_alt,
+            key: ",".to_string(),
+            key_char: Some(",".to_string()),
+        }));
+        assert!(!is_settings_shortcut(&gpui::Keystroke {
+            modifiers: primary,
+            key: ".".to_string(),
+            key_char: Some(".".to_string()),
+        }));
     }
 }
