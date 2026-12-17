@@ -4943,6 +4943,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "voxid",
+ "wasm-bindgen",
 ]
 
 [[package]]

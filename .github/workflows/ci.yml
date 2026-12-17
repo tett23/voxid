@@ -73,8 +73,56 @@ jobs:
       - run: cargo build -p voxid --target wasm32-unknown-unknown
       - run: cargo build -p voxid --target wasm32-wasip2
 
+  wasm-web:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install trunk and wasm-bindgen-cli
+        run: cargo install --locked trunk wasm-bindgen-cli
+      - name: Check voxid-gui for wasm32-unknown-unknown
+        run: cargo check -p voxid-gui --target wasm32-unknown-unknown
+      - name: Build browser trial bundle with trunk
+        working-directory: crates/voxid-gui
+        run: trunk build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxid-web-dist
+          path: crates/voxid-gui/dist/
+          if-no-files-found: error
+
+  wasi-test:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - name: Install wasmtime
+        uses: bytecodealliance/actions/wasmtime-install@v1
+      - name: Run voxid tests on wasm32-wasip2
+        run: cargo test -p voxid --target wasm32-wasip2
+      - name: Build and verify voxid-cli on wasm32-wasip2
+        run: |
+          cargo build -p voxid-cli --target wasm32-wasip2
+          wasmtime run target/wasm32-wasip2/debug/voxid.wasm --help
+
   ci:
-    needs: [changes, adr, build-and-test]
+    needs: [changes, adr, build-and-test, wasm-web, wasi-test]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -87,12 +135,18 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           ADR_RESULT: ${{ needs.adr.result }}
           BUILD_RESULT: ${{ needs.build-and-test.result }}
+          WASM_WEB_RESULT: ${{ needs.wasm-web.result }}
+          WASI_TEST_RESULT: ${{ needs.wasi-test.result }}
         run: |
           if [[ "$CHANGES_RESULT" != "success" || "$ADR_RESULT" != "success" ]]; then
             exit 1
           fi
           if [[ "$DOCS_ONLY" == "true" ]]; then
             [[ "$BUILD_RESULT" == "skipped" || "$BUILD_RESULT" == "success" ]] || exit 1
+            [[ "$WASM_WEB_RESULT" == "skipped" || "$WASM_WEB_RESULT" == "success" ]] || exit 1
+            [[ "$WASI_TEST_RESULT" == "skipped" || "$WASI_TEST_RESULT" == "success" ]] || exit 1
           else
             [[ "$BUILD_RESULT" == "success" ]] || exit 1
+            [[ "$WASM_WEB_RESULT" == "success" ]] || exit 1
+            [[ "$WASI_TEST_RESULT" == "success" ]] || exit 1
           fi

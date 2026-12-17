@@ -14,6 +14,9 @@ use voxid::ui_state::{
     PrePostMode, SelectionTarget, SnapshotId, Timebase, TrackWaveformHistory, VoxidShellState,
     WaveformBucket, WaveformConsumer, WaveformProducer, WaveformRing, WaveformScope,
 };
+use voxid::web_trial::{
+    BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
+};
 
 const BG_WINDOW: u32 = 0x111318;
 const BG_PANEL: u32 = 0x181b22;
@@ -34,6 +37,7 @@ const WAVE_RMS_R: u32 = 0x059669;
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
 pub struct VoxidApp {
     pub state: VoxidShellState,
+    pub trial_banner: BrowserTrialBannerState,
     pub monitor_devices: Vec<String>,
     pub selected_monitor_device_idx: usize,
     pub output_monitor_enabled: HashMap<ChannelId, bool>,
@@ -160,8 +164,16 @@ impl VoxidApp {
         })
         .detach();
 
+        let target = if cfg!(target_family = "wasm") {
+            RuntimeTarget::BrowserDemo
+        } else {
+            RuntimeTarget::Native
+        };
+        let trial_banner = BrowserTrialBannerState::new(target);
+
         Self {
             state,
+            trial_banner,
             monitor_devices: vec![
                 "Studio Headphones (48kHz)".to_string(),
                 "Built-in Speakers".to_string(),
@@ -277,6 +289,97 @@ impl VoxidApp {
             "< Hide Pipeline"
         };
 
+        let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
+        let source_label = match &self.trial_banner.active_source {
+            DemoAudioSource::Microphone => "Source: Mic",
+            DemoAudioSource::BundledSample { .. } => "Source: Sample",
+        };
+        let audio_ctx_running = self.trial_banner.audio_context_running;
+        let banner_notice = self.trial_banner.banner_notice();
+
+        let mut left_controls = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child("voxid"))
+            .child(
+                pill_button("snapshot-cycle", snapshot_label, false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.cycle_snapshot();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                pill_button(
+                    "master-bypass",
+                    if bypass_active {
+                        "Master Bypass: ON"
+                    } else {
+                        "Master Bypass: OFF"
+                    },
+                    bypass_active,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.toggle_master_bypass();
+                    cx.notify();
+                })),
+            );
+
+        if is_browser_demo {
+            left_controls = left_controls
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(BG_CARD))
+                        .border_1()
+                        .border_color(rgb(ACCENT_AMBER))
+                        .text_xs()
+                        .text_color(rgb(ACCENT_AMBER))
+                        .child("ブラウザ試用モード"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(banner_notice),
+                )
+                .child(
+                    pill_button("demo-source-toggle", source_label, false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            let next = match this.trial_banner.active_source {
+                                DemoAudioSource::Microphone => DemoAudioSource::BundledSample {
+                                    preset_id: DEFAULT_BUNDLED_PRESET_ID.to_string(),
+                                },
+                                DemoAudioSource::BundledSample { .. } => {
+                                    DemoAudioSource::Microphone
+                                }
+                            };
+                            this.trial_banner.set_active_source(next);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    pill_button(
+                        "demo-audio-toggle",
+                        if audio_ctx_running {
+                            "Audio Running"
+                        } else {
+                            "Start Audio"
+                        },
+                        audio_ctx_running,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next = !this.trial_banner.audio_context_running;
+                        this.trial_banner.set_audio_context_running(next);
+                        cx.notify();
+                    })),
+                );
+        }
+
         div()
             .h(px(44.0))
             .w_full()
@@ -287,36 +390,7 @@ impl VoxidApp {
             .bg(rgb(BG_PANEL))
             .border_b_1()
             .border_color(rgb(BORDER_SUBTLE))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child("voxid"))
-                    .child(
-                        pill_button("snapshot-cycle", snapshot_label, false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.cycle_snapshot();
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        pill_button(
-                            "master-bypass",
-                            if bypass_active {
-                                "Master Bypass: ON"
-                            } else {
-                                "Master Bypass: OFF"
-                            },
-                            bypass_active,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.toggle_master_bypass();
-                            cx.notify();
-                        })),
-                    ),
-            )
+            .child(left_controls)
             .child(
                 div()
                     .flex()
@@ -458,6 +532,31 @@ impl VoxidApp {
         }
 
         // Output monitor device selector & output channels
+        let native_only_disabled = self.trial_banner.is_native_only_disabled();
+        let monitor_control = if native_only_disabled {
+            div()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(self.trial_banner.native_only_label())
+                .into_any_element()
+        } else {
+            pill_button("monitor-dev", monitor_name, false)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.monitor_devices.is_empty() {
+                        this.selected_monitor_device_idx =
+                            (this.selected_monitor_device_idx + 1) % this.monitor_devices.len();
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        };
+
         list = list.child(
             div()
                 .mt_2()
@@ -473,18 +572,7 @@ impl VoxidApp {
                         .text_color(rgb(TEXT_MUTED))
                         .child("Monitor Out:"),
                 )
-                .child(
-                    pill_button("monitor-dev", monitor_name, false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if !this.monitor_devices.is_empty() {
-                                this.selected_monitor_device_idx =
-                                    (this.selected_monitor_device_idx + 1)
-                                        % this.monitor_devices.len();
-                                cx.notify();
-                            }
-                        },
-                    )),
-                ),
+                .child(monitor_control),
         );
 
         for ch in channels
