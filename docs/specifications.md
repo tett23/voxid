@@ -5,16 +5,19 @@
 
 ## リポジトリ構成
 
-リポジトリは、3 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)）。
-コアライブラリ `voxid` は設定モデルと設定の検証を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
-音声処理、仮想音声デバイス、および GUI の画面はまだ実装していない。
+リポジトリは、5 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0002](adr/0002-virtual-audio-device-backend.md)）。
+コアライブラリ `voxid` は設定モデル、設定の検証、および仮想音声デバイスバックエンド抽象化を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
+`voxid-hal-driver` と `voxid-pipewire` はそれぞれ macOS と Linux 向けのプラットフォームバックエンドクレートである。
+音声ミキサーのルーティングおよび DSP 処理と、GUI の画面はまだ実装していない。
 
 | パス | 役割 |
 | --- | --- |
 | `Cargo.toml` | ワークスペース定義（Rust edition 2024、ライセンス MIT、共通の依存クレートの版） |
-| `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作） |
+| `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作、仮想音声デバイスバックエンド） |
 | `crates/voxid-cli/` | CLI クレート `voxid-cli`（生成するバイナリ名は `voxid`） |
 | `crates/voxid-gui/` | GUI クレート `voxid-gui` の最小限のスケルトン（生成するバイナリ名は `voxid-gui`） |
+| `crates/voxid-hal-driver/` | macOS の `AudioServerPlugIn` 用 `cdylib` クレート |
+| `crates/voxid-pipewire/` | Linux の PipeWire 向け仮想音声デバイスバックエンドクレート |
 | `docs/adr/` | Architecture Decision Record の格納先 |
 | `docs/specifications.md` | 現在の振る舞いの仕様書 |
 | `docs/roadmap.md` | 実装予定の項目と未決事項 |
@@ -37,6 +40,28 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::config` モジュールは、設定ファイルの型とその検証を提供する。
 `voxid::edit` モジュールは、デバイスの追加、削除、有効化、無効化、ゲインの変更、およびスナップショットの適用を、新しい設定を返す純粋な関数として提供する。
 各関数は結果の設定を検証し、検証に失敗したときはエラーを返す。
+`voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、および `MemoryAudioBackend` を提供する。
+
+## 仮想音声デバイスバックエンド
+
+仮想音声デバイスバックエンドは、プラットフォーム差異を制御プレーンとリアルタイムデータプレーンに分離して抽象化する（[ADR 0002](adr/0002-virtual-audio-device-backend.md)）。
+すべての仮想デバイスはサンプリングレート 48,000 Hz、チャンネル数 2（ステレオ）、サンプル型 `f32` の固定フォーマットのみを受け入れ、それ以外のフォーマット指定は `UnsupportedFormat` エラーで拒否する。
+
+デバイス登録は事前確保された固定容量スロットで管理し、既定の上限は入力 32 個、出力 32 個である。
+同一の `DeviceId` の重複追加は `DuplicateDeviceId` を返し、容量上限の超過は `CapacityExceeded` を返す。
+無効化されたデバイスは登録一覧に `Disabled` として残り、リアルタイム処理では出力バッファへ無音（`0.0_f32`）を書き込む。
+削除されたデバイスは一覧から除かれ、占有していたスロットは後続の追加で再利用できる。
+
+リアルタイムオーディオコールバックでは、ヒープメモリの確保、解放、およびブロッキングロックの取得を行わない。
+`SharedRing` は `SharedRingHeader` と `AtomicU32` サンプル配列を用いたロックフリーの単一生産者単一消費者リングバッファであり、容量超過およびデータ不足時は `xrun_count` を増やして安全に処理する。
+対向プロセスまたは対向側の停止時は `peer_alive` が偽となり、状態が `Faulted` へ遷移して無音を出力する。
+
+| 実装 | 対象 | 現在の状況 |
+| --- | --- | --- |
+| `voxid::backend::MemoryAudioBackend` | テストおよび WASI | 実装済みであり、単体テストで不変条件とゼロアロケーションを検証している |
+| `voxid::backend::web_audio::WebAudioBackend` | ブラウザ（`wasm32` かつ `web-audio` フィーチャー） | コンパイル可能だが、実ブラウザでの動作は未確認である |
+| `voxid-hal-driver` | macOS（`AudioServerPlugIn` の `cdylib`） | COM vtable、`voxid_hal_plugin_factory`、および `DoIOOperation` がビルド可能だが、共有メモリ IPC 接続と実機導入は未確認である |
+| `voxid-pipewire` | Linux（`target_os = "linux"`） | スロット管理と `media.class` 対応付けを持つが、Linux 実機および `pipewire-rs` 連携は未確認である |
 
 ## 設定ファイル
 
