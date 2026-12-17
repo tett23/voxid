@@ -1,6 +1,6 @@
 # ADR 0071: Enabled Only トグルの波形ペイン上部への移動と波形スコープ統合
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
