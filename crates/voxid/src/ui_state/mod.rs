@@ -7,7 +7,7 @@ pub mod ring;
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::config::{AudioGraphConfig, GraphPortRef};
+use crate::config::{AudioGraphConfig, GraphPortRef, HowlingProtectionMode};
 pub use loading::{
     ConsentAction, ConsentPromptState, LOADING_THRESHOLD_MS, LoadingTracker, OperationId,
     PendingOperation, UiBlockingReason,
@@ -235,6 +235,12 @@ pub struct AudioEngineStatus {
     pub sample_rate_hz: u32,
     pub block_size_frames: u32,
     pub estimated_latency_ms: f32,
+    #[serde(default)]
+    pub howling_mode: HowlingProtectionMode,
+    #[serde(default)]
+    pub howling_tripped: bool,
+    #[serde(default)]
+    pub current_attenuation_db: f32,
 }
 
 /// Fixed-size telemetry bucket sent from the audio thread over an SPSC ring buffer.
@@ -560,6 +566,43 @@ impl VoxidShellState {
         self.master_bypass = !self.master_bypass;
     }
 
+    /// Returns the short top-bar button label for the active howling protection mode.
+    #[must_use]
+    pub const fn howling_mode_label(&self) -> &'static str {
+        match self.audio_status.howling_mode {
+            HowlingProtectionMode::AutoAttenuate => "Guard: Attenuate",
+            HowlingProtectionMode::AutoDisable => "Guard: Mute",
+            HowlingProtectionMode::Off => "Guard: Off",
+        }
+    }
+
+    /// Returns the warning badge label when howling protection is tripped.
+    #[must_use]
+    pub fn howling_tripped_badge_label(&self) -> Option<String> {
+        if !self.audio_status.howling_tripped {
+            return None;
+        }
+        match self.audio_status.howling_mode {
+            HowlingProtectionMode::AutoAttenuate => Some(format!(
+                "GUARD {:.1} dB",
+                self.audio_status.current_attenuation_db
+            )),
+            HowlingProtectionMode::AutoDisable => Some("GUARD MUTED".to_string()),
+            HowlingProtectionMode::Off => None,
+        }
+    }
+
+    /// Cycles the howling protection mode and updates local status immediately.
+    pub fn cycle_howling_protection_mode(&mut self) -> HowlingProtectionMode {
+        let next = self.audio_status.howling_mode.next();
+        self.audio_status.howling_mode = next;
+        if next == HowlingProtectionMode::Off {
+            self.audio_status.howling_tripped = false;
+            self.audio_status.current_attenuation_db = 0.0;
+        }
+        next
+    }
+
     pub fn set_frozen(&mut self, frozen: bool) {
         self.frozen = frozen;
     }
@@ -759,6 +802,9 @@ mod tests {
                 sample_rate_hz: 48_000,
                 block_size_frames: 256,
                 estimated_latency_ms: 5.33,
+                howling_mode: HowlingProtectionMode::default(),
+                howling_tripped: false,
+                current_attenuation_db: 0.0,
             },
         )
     }

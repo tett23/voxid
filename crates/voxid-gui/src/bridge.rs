@@ -13,8 +13,8 @@ use voxid::catalog::{
 };
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioGraphConfig, ChannelGroup, GraphEdgeConfig,
-    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode,
-    InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind,
+    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputDevice,
+    InputSoloMode, InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind,
     SendTap as ConfigSendTap, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
@@ -364,6 +364,9 @@ impl GuiEngineBridge {
             sample_rate_hz: sr,
             block_size_frames: frames,
             estimated_latency_ms: (frames as f32) * 1000.0 / (sr as f32),
+            howling_mode: self.config.howling_guard.mode,
+            howling_tripped: false,
+            current_attenuation_db: 0.0,
         }
     }
 
@@ -540,6 +543,22 @@ impl GuiEngineBridge {
                     )
                 }
             }
+            IpcRequest::SetHowlingProtectionMode { mode } => {
+                match self.set_howling_protection_mode(mode) {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(e) => IpcResponse::Error {
+                        code: "engine_error".to_string(),
+                        message: e.to_string(),
+                    },
+                }
+            }
+            IpcRequest::ResetHowlingGuard => match self.reset_howling_guard() {
+                Ok(()) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    code: "engine_error".to_string(),
+                    message: e.to_string(),
+                },
+            },
         }
     }
 
@@ -818,6 +837,19 @@ impl GuiEngineBridge {
 
     pub fn set_master_bypass(&mut self, bypass: bool) -> Result<(), EngineError> {
         self.dispatch_command(EngineCommand::SetMasterBypass(bypass))
+    }
+
+    pub fn set_howling_protection_mode(
+        &mut self,
+        mode: HowlingProtectionMode,
+    ) -> Result<(), EngineError> {
+        self.config.howling_guard.mode = mode;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetHowlingProtectionMode(mode))
+    }
+
+    pub fn reset_howling_guard(&mut self) -> Result<(), EngineError> {
+        self.dispatch_command(EngineCommand::ResetHowlingGuard)
     }
 
     pub fn set_input_enabled(&mut self, id: ChannelId, enabled: bool) -> Result<(), EngineError> {

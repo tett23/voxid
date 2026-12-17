@@ -36,6 +36,73 @@ pub struct VoxidConfig {
     pub graph: Option<AudioGraphConfig>,
     #[serde(default)]
     pub assets: AudioAssetLibraryConfig,
+    #[serde(default)]
+    pub howling_guard: HowlingGuardConfig,
+}
+
+/// Automatic protection mode against howling and sustained overload (ADR 0021).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HowlingProtectionMode {
+    #[default]
+    AutoAttenuate,
+    AutoDisable,
+    Off,
+}
+
+impl HowlingProtectionMode {
+    /// Cycles `AutoAttenuate -> AutoDisable -> Off -> AutoAttenuate`.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::AutoAttenuate => Self::AutoDisable,
+            Self::AutoDisable => Self::Off,
+            Self::Off => Self::AutoAttenuate,
+        }
+    }
+
+    /// Encodes the mode into a compact `u8` for atomic telemetry.
+    #[must_use]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::AutoAttenuate => 0,
+            Self::AutoDisable => 1,
+            Self::Off => 2,
+        }
+    }
+
+    /// Decodes a `u8` value from atomic telemetry into [`HowlingProtectionMode`].
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::AutoDisable,
+            2 => Self::Off,
+            _ => Self::AutoAttenuate,
+        }
+    }
+}
+
+/// Howling protection settings persisted in `config.toml` (ADR 0021).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HowlingGuardConfig {
+    pub mode: HowlingProtectionMode,
+    pub threshold_dbfs: f32,
+    pub sustain_ms: u32,
+    pub attenuation_db: f32,
+    pub safety_ceiling_dbfs: f32,
+}
+
+impl Default for HowlingGuardConfig {
+    fn default() -> Self {
+        Self {
+            mode: HowlingProtectionMode::AutoAttenuate,
+            threshold_dbfs: -3.0,
+            sustain_ms: 80,
+            attenuation_db: -18.0,
+            safety_ceiling_dbfs: -1.0,
+        }
+    }
 }
 
 /// Audio asset category for the asset browser (ADR 0019).
@@ -367,6 +434,7 @@ pub enum ValidationError {
     EmptyAppAudioSelector { id: String },
     EmptyAudioFilePath { id: String },
     InvalidGraph(GraphValidationError),
+    InvalidHowlingGuardConfig { field: &'static str },
 }
 
 impl fmt::Display for ValidationError {
@@ -430,6 +498,9 @@ impl fmt::Display for ValidationError {
                 )
             }
             ValidationError::InvalidGraph(err) => write!(f, "invalid audio graph: {err}"),
+            ValidationError::InvalidHowlingGuardConfig { field } => {
+                write!(f, "invalid howling_guard.{field}")
+            }
         }
     }
 }
@@ -527,6 +598,7 @@ impl Default for VoxidConfig {
             sends: Vec::new(),
             graph: None,
             assets: AudioAssetLibraryConfig::default(),
+            howling_guard: HowlingGuardConfig::default(),
         }
     }
 }
@@ -566,6 +638,7 @@ impl VoxidConfig {
                 .validate_and_sort(&self.inputs, &self.outputs)
                 .map_err(ValidationError::InvalidGraph)?;
         }
+        check_howling_guard(&self.howling_guard)?;
         Ok(())
     }
 }
@@ -649,6 +722,30 @@ fn normalize_sends(sends: &[MixerSend]) -> Vec<MixerSend> {
             .then(a.level_db.total_cmp(&b.level_db))
     });
     sorted
+}
+
+fn check_howling_guard(cfg: &HowlingGuardConfig) -> Result<(), ValidationError> {
+    if !cfg.threshold_dbfs.is_finite() || !(-60.0..=0.0).contains(&cfg.threshold_dbfs) {
+        return Err(ValidationError::InvalidHowlingGuardConfig {
+            field: "threshold_dbfs",
+        });
+    }
+    if !(10..=5000).contains(&cfg.sustain_ms) {
+        return Err(ValidationError::InvalidHowlingGuardConfig {
+            field: "sustain_ms",
+        });
+    }
+    if !cfg.attenuation_db.is_finite() || !(-60.0..=0.0).contains(&cfg.attenuation_db) {
+        return Err(ValidationError::InvalidHowlingGuardConfig {
+            field: "attenuation_db",
+        });
+    }
+    if !cfg.safety_ceiling_dbfs.is_finite() || !(-24.0..=0.0).contains(&cfg.safety_ceiling_dbfs) {
+        return Err(ValidationError::InvalidHowlingGuardConfig {
+            field: "safety_ceiling_dbfs",
+        });
+    }
+    Ok(())
 }
 
 fn check_schema_version(found: u32) -> Result<(), ValidationError> {
