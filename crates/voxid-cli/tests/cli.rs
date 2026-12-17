@@ -117,6 +117,8 @@ Commands:
   status    Show current configuration and device status
   devices   Manage input and output devices
   snapshot  Manage and apply mixer snapshots
+  monitor   Manage physical monitor output device
+  bus       Manage output bus routing and monitoring
   run       Run the headless audio routing daemon
   help      Print this message or the help of the given subcommand(s)
 

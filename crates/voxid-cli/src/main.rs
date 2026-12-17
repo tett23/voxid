@@ -1,14 +1,17 @@
 //! `voxid` command line interface (docs/adr/0001-crate-layout-cli-and-plaintext-config.md).
 
-use std::io::Write;
+mod engine_cmd;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use engine_cmd::{BusCommand, CliResult, MonitorCommand};
 use voxid::config::VoxidConfig;
 use voxid::edit::{self, DeviceKind};
+use voxid::engine::IpcRequest;
 use voxid::fs as vfs;
+use voxid::ui_state::AudioEngineStatus;
 
 /// Config file used when neither `--config` nor `VOXID_CONFIG` is given.
 const DEFAULT_CONFIG: &str = "config.toml";
@@ -47,8 +50,24 @@ enum Command {
         #[command(subcommand)]
         command: SnapshotCommand,
     },
+    #[command(about = "Manage physical monitor output device")]
+    Monitor {
+        #[command(subcommand)]
+        command: MonitorCommand,
+    },
+    #[command(about = "Manage output bus routing and monitoring")]
+    Bus {
+        #[command(subcommand)]
+        command: BusCommand,
+    },
     #[command(about = "Run the headless audio routing daemon")]
-    Run,
+    Run {
+        #[arg(
+            long,
+            help = "Keep the audio engine attached to the foreground terminal"
+        )]
+        foreground: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -118,7 +137,7 @@ impl From<Kind> for DeviceKind {
     }
 }
 
-type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
+type CliResultAlias<T> = CliResult<T>;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -135,21 +154,27 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_command(path: &Path, command: Command) -> CliResult<()> {
+fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
     match command {
         Command::Status => {
             let (config, exists) = load_or_default(path)?;
-            print!("{}", render_status(path, &config, exists));
+            let live = engine_cmd::query_live_status();
+            print!("{}", render_status(path, &config, exists, live.as_ref()));
             Ok(())
         }
         Command::Devices { command } => run_devices(path, command),
         Command::Snapshot {
             command: SnapshotCommand::Apply { id },
-        } => modify(path, |config| {
-            let snapshot = vfs::load_snapshot(path, &id)?;
-            Ok(edit::apply_snapshot(config, &snapshot)?)
-        }),
-        Command::Run => run_daemon(path),
+        } => {
+            modify(path, |config| {
+                let snapshot = vfs::load_snapshot(path, &id)?;
+                Ok(edit::apply_snapshot(config, &snapshot)?)
+            })?;
+            engine_cmd::notify_live_engine(IpcRequest::SnapshotApply { id })
+        }
+        Command::Monitor { command } => engine_cmd::run_monitor(path, command),
+        Command::Bus { command } => engine_cmd::run_bus(path, command),
+        Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
     }
 }
 
@@ -160,41 +185,56 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             print!("{}", render_devices(&config, kind.map(DeviceKind::from)));
             Ok(())
         }
-        DevicesCommand::Add { kind, id, name } => modify(path, |config| {
-            let name = name.as_deref().unwrap_or(&id);
-            Ok(edit::add_device(config, kind.into(), &id, name)?)
-        }),
-        DevicesCommand::Remove(target) => modify(path, |config| {
-            Ok(edit::remove_device(
-                config,
-                target.kind.map(Into::into),
-                &target.id,
-            )?)
-        }),
-        DevicesCommand::Enable(target) => modify(path, |config| {
-            Ok(edit::set_enabled(
-                config,
-                target.kind.map(Into::into),
-                &target.id,
-                true,
-            )?)
-        }),
-        DevicesCommand::Disable(target) => modify(path, |config| {
-            Ok(edit::set_enabled(
-                config,
-                target.kind.map(Into::into),
-                &target.id,
-                false,
-            )?)
-        }),
-        DevicesCommand::Gain { target, db } => modify(path, |config| {
-            Ok(edit::set_gain(
-                config,
-                target.kind.map(Into::into),
-                &target.id,
-                db,
-            )?)
-        }),
+        DevicesCommand::Add { kind, id, name } => {
+            modify(path, |config| {
+                let name = name.as_deref().unwrap_or(&id);
+                Ok(edit::add_device(config, kind.into(), &id, name)?)
+            })?;
+            engine_cmd::notify_live_engine(IpcRequest::ReloadConfig)
+        }
+        DevicesCommand::Remove(target) => {
+            modify(path, |config| {
+                Ok(edit::remove_device(
+                    config,
+                    target.kind.map(Into::into),
+                    &target.id,
+                )?)
+            })?;
+            engine_cmd::notify_live_engine(IpcRequest::ReloadConfig)
+        }
+        DevicesCommand::Enable(target) => {
+            modify(path, |config| {
+                Ok(edit::set_enabled(
+                    config,
+                    target.kind.map(Into::into),
+                    &target.id,
+                    true,
+                )?)
+            })?;
+            engine_cmd::notify_live_engine(IpcRequest::ReloadConfig)
+        }
+        DevicesCommand::Disable(target) => {
+            modify(path, |config| {
+                Ok(edit::set_enabled(
+                    config,
+                    target.kind.map(Into::into),
+                    &target.id,
+                    false,
+                )?)
+            })?;
+            engine_cmd::notify_live_engine(IpcRequest::ReloadConfig)
+        }
+        DevicesCommand::Gain { target, db } => {
+            modify(path, |config| {
+                Ok(edit::set_gain(
+                    config,
+                    target.kind.map(Into::into),
+                    &target.id,
+                    db,
+                )?)
+            })?;
+            engine_cmd::notify_live_engine(IpcRequest::DevicesGain { id: target.id, db })
+        }
     }
 }
 
@@ -214,29 +254,12 @@ fn load_or_default(path: &Path) -> CliResult<(VoxidConfig, bool)> {
     })
 }
 
-fn run_daemon(path: &Path) -> CliResult<()> {
-    let config = vfs::load_config(path)?
-        .ok_or_else(|| format!("config file {} does not exist", path.display()))?;
-    let (tx, rx) = mpsc::channel();
-    ctrlc::set_handler(move || {
-        let _ = tx.send(());
-    })?;
-    let mut out = std::io::stdout().lock();
-    writeln!(
-        out,
-        "voxid: running headless with {} inputs and {} outputs at {} Hz (press Ctrl-C to stop)",
-        config.inputs.len(),
-        config.outputs.len(),
-        config.audio.sample_rate
-    )?;
-    out.flush()?;
-    drop(out);
-    rx.recv()?;
-    println!("voxid: stopped");
-    Ok(())
-}
-
-fn render_status(path: &Path, config: &VoxidConfig, exists: bool) -> String {
+fn render_status(
+    path: &Path,
+    config: &VoxidConfig,
+    exists: bool,
+    live: Option<&AudioEngineStatus>,
+) -> String {
     let count_enabled = |flags: Vec<bool>| flags.iter().filter(|e| **e).count();
     let header = [
         format!(
@@ -244,6 +267,7 @@ fn render_status(path: &Path, config: &VoxidConfig, exists: bool) -> String {
             path.display(),
             if exists { "" } else { " (not created yet)" }
         ),
+        format!("running: {}", live.is_some_and(|s| s.running)),
         format!("schema_version: {}", config.schema_version),
         format!("sample_rate: {} Hz", config.audio.sample_rate),
         format!("buffer_frames: {}", config.audio.buffer_frames),

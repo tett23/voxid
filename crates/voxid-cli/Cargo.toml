@@ -11,6 +11,6 @@ name = "voxid"
 path = "src/main.rs"
 
 [dependencies]
-voxid = { workspace = true, features = ["fs"] }
+voxid = { workspace = true, features = ["fs", "ipc"] }
 clap.workspace = true
 ctrlc.workspace = true
