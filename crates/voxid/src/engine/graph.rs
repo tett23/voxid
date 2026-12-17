@@ -475,6 +475,34 @@ impl AudioGraph {
         self.stats
     }
 
+    /// Resizes preallocated block buffers off the audio thread (ADR 0023).
+    pub fn set_max_block_frames(&mut self, max_block_frames: usize) {
+        let max_block_frames = max_block_frames.max(128);
+        self.max_block_frames = max_block_frames;
+        if self.file_scratch.len() < max_block_frames {
+            self.file_scratch.resize(max_block_frames, [0.0, 0.0]);
+        }
+        if self.scratch.len() < max_block_frames {
+            self.scratch.resize(max_block_frames, [0.0, 0.0]);
+        }
+        if self.monitor_buffer.len() < max_block_frames {
+            self.monitor_buffer.resize(max_block_frames, [0.0, 0.0]);
+        }
+        for inp in &mut self.inputs {
+            if inp.compiled_scratch.len() < max_block_frames {
+                inp.compiled_scratch.resize(max_block_frames, [0.0, 0.0]);
+            }
+        }
+        for bus in &mut self.buses {
+            if bus.buffer.len() < max_block_frames {
+                bus.buffer.resize(max_block_frames, [0.0, 0.0]);
+            }
+        }
+        if let Some(ref mut compiled) = self.compiled_graph {
+            compiled.set_max_block_frames(max_block_frames);
+        }
+    }
+
     /// Returns `true` if master bypass is enabled.
     #[must_use]
     pub const fn master_bypass(&self) -> bool {

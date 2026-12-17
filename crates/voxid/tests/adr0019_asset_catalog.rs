@@ -180,6 +180,7 @@ fn adr0019_i5_a2_asset_scan_uses_non_blocking_loading_threshold() {
             sample_rate_hz: 48_000,
             block_size_frames: 256,
             estimated_latency_ms: 5.33,
+            latency_metrics: Default::default(),
             clock_mode: Default::default(),
             howling_mode: Default::default(),
             howling_tripped: false,

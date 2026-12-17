@@ -168,6 +168,20 @@ impl CompiledAudioGraph {
         }))
     }
 
+    /// Resizes preallocated scratch buffers off the audio thread (ADR 0023).
+    pub fn set_max_block_frames(&mut self, max_block_frames: usize) {
+        let max_block_frames = max_block_frames.max(128);
+        self.max_block_frames = max_block_frames;
+        if self.scratch.len() < max_block_frames {
+            self.scratch.resize(max_block_frames, [0.0, 0.0]);
+        }
+        for node in &mut self.nodes {
+            if node.output_buffer.len() < max_block_frames {
+                node.output_buffer.resize(max_block_frames, [0.0, 0.0]);
+            }
+        }
+    }
+
     /// Returns the topological index of `node_id` for zero-alloc parameter commands.
     #[must_use]
     pub fn node_index(&self, node_id: &str) -> Option<usize> {
