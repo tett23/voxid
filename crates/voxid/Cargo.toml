@@ -10,9 +10,12 @@ repository.workspace = true
 default = []
 # Filesystem I/O (loading files and atomic writes). Not used on wasm targets.
 fs = []
+# Local Unix domain socket NDJSON IPC for native runtime control.
+ipc = ["fs", "dep:serde_json"]
 # Browser WebAudio / AudioWorklet backend bridge (wasm32 only).
 web-audio = []
 
 [dependencies]
 serde.workspace = true
+serde_json = { version = "1.0", optional = true }
 toml.workspace = true

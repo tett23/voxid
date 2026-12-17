@@ -125,7 +125,7 @@ impl Timebase {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioEngineStatus {
     pub running: bool,
     pub sample_rate_hz: u32,

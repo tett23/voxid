@@ -18,6 +18,7 @@ fn empty_config() -> VoxidConfig {
         },
         active_snapshot: None,
         active_profile: None,
+        monitor_device: None,
         inputs: vec![],
         outputs: vec![],
         groups: vec![],

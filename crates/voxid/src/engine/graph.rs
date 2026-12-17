@@ -1,0 +1,662 @@
+//! Real-time 6-stage audio graph execution with zero heap allocations and zero locks.
+
+use crate::config::VoxidConfig;
+use crate::mixer::{
+    BusId, ConversionStage, GroupId, InputId, MixerSnapshot, SendTap, SoloMode, StereoFrame,
+    db_to_linear, pan_gains,
+};
+use crate::ui_state::{ChannelId, WaveformBucket, WaveformProducer};
+
+use super::queue::EngineCommandConsumer;
+use super::smoothing::{SmoothedParam, smoothing_samples_for_rate};
+use super::{AudioGraphStats, EngineCommand, EngineError};
+
+/// Default frames per 10 ms waveform bucket at 48 kHz.
+pub const DEFAULT_METERING_FRAMES: usize = 480;
+
+/// Hook for audio metering taps (stage 6 of [`AudioGraph::process_block`]).
+///
+/// Implementations must not allocate or lock inside [`MeteringTap::process_channel`].
+pub trait MeteringTap: Send {
+    /// Preallocates per-channel metering state for `num_channels` channels.
+    fn reset(&mut self, num_channels: usize);
+
+    /// Feeds one audio block for `channel_index` and pushes [`WaveformBucket`]s
+    /// into `producer` when a 10 ms window completes.
+    fn process_channel(
+        &mut self,
+        channel_index: usize,
+        channel_id: ChannelId,
+        samples: &[StereoFrame],
+        sample_rate_hz: u32,
+        producer: &mut WaveformProducer,
+    );
+}
+
+#[derive(Debug, Clone, Default)]
+struct ChannelMeterAcc {
+    frames: usize,
+    peak_l: f32,
+    peak_r: f32,
+    sum_sq_l: f64,
+    sum_sq_r: f64,
+    clipped: bool,
+    seq: u64,
+}
+
+/// Default lightweight metering tap emitting [`WaveformBucket`] every 10 ms (480 frames at 48 kHz).
+#[derive(Debug, Clone)]
+pub struct BasicWaveformTap {
+    channels: Vec<ChannelMeterAcc>,
+}
+
+impl Default for BasicWaveformTap {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl BasicWaveformTap {
+    /// Creates a preallocated metering tap for `num_channels`.
+    #[must_use]
+    pub fn new(num_channels: usize) -> Self {
+        Self {
+            channels: vec![ChannelMeterAcc::default(); num_channels],
+        }
+    }
+}
+
+impl MeteringTap for BasicWaveformTap {
+    fn reset(&mut self, num_channels: usize) {
+        self.channels.clear();
+        self.channels
+            .resize_with(num_channels, ChannelMeterAcc::default);
+    }
+
+    fn process_channel(
+        &mut self,
+        channel_index: usize,
+        channel_id: ChannelId,
+        samples: &[StereoFrame],
+        sample_rate_hz: u32,
+        producer: &mut WaveformProducer,
+    ) {
+        let Some(acc) = self.channels.get_mut(channel_index) else {
+            return;
+        };
+        let window_frames = ((sample_rate_hz / 100).max(1)) as usize;
+        for &[l, r] in samples {
+            let abs_l = l.abs();
+            let abs_r = r.abs();
+            if abs_l > acc.peak_l {
+                acc.peak_l = abs_l;
+            }
+            if abs_r > acc.peak_r {
+                acc.peak_r = abs_r;
+            }
+            if abs_l >= 1.0 || abs_r >= 1.0 {
+                acc.clipped = true;
+            }
+            acc.sum_sq_l += f64::from(l) * f64::from(l);
+            acc.sum_sq_r += f64::from(r) * f64::from(r);
+            acc.frames += 1;
+
+            if acc.frames >= window_frames {
+                let n = acc.frames as f64;
+                let rms_l = (acc.sum_sq_l / n).sqrt() as f32;
+                let rms_r = (acc.sum_sq_r / n).sqrt() as f32;
+                let max_peak = acc.peak_l.max(acc.peak_r).max(1e-12);
+                let true_peak_dbtp = 20.0 * max_peak.log10();
+                let mean_sq = ((acc.sum_sq_l + acc.sum_sq_r) / (2.0 * n)).max(1e-12);
+                let lufs_momentary = -0.691 + 10.0 * (mean_sq as f32).log10();
+
+                let bucket = WaveformBucket {
+                    channel_id,
+                    seq: acc.seq,
+                    peak_l_linear: acc.peak_l,
+                    peak_r_linear: acc.peak_r,
+                    rms_l_linear: rms_l,
+                    rms_r_linear: rms_r,
+                    true_peak_dbtp,
+                    lufs_momentary,
+                    clipped: acc.clipped,
+                };
+                let _ = producer.push(bucket);
+                acc.seq = acc.seq.wrapping_add(1);
+                acc.frames = 0;
+                acc.peak_l = 0.0;
+                acc.peak_r = 0.0;
+                acc.sum_sq_l = 0.0;
+                acc.sum_sq_r = 0.0;
+                acc.clipped = false;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct GraphSend {
+    bus_idx: usize,
+    bus_id: BusId,
+    gain: SmoothedParam,
+    tap: SendTap,
+    enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+struct GraphInput {
+    id: InputId,
+    enabled: bool,
+    muted: bool,
+    active_gain: SmoothedParam,
+    fader_gain: SmoothedParam,
+    pan_left: SmoothedParam,
+    pan_right: SmoothedParam,
+    phase_sign: f32,
+    delay_samples: usize,
+    delay_ring: Vec<StereoFrame>,
+    delay_write_pos: usize,
+    conversion_bypass: bool,
+    solo: SoloMode,
+    group_idx: Option<usize>,
+    sends: Vec<GraphSend>,
+}
+
+#[derive(Debug, Clone)]
+struct GraphGroup {
+    id: GroupId,
+    enabled: bool,
+    muted: bool,
+    solo: bool,
+    gain: SmoothedParam,
+}
+
+#[derive(Debug, Clone)]
+struct GraphBus {
+    id: BusId,
+    master_gain: SmoothedParam,
+    muted: bool,
+    monitor: bool,
+    buffer: Vec<StereoFrame>,
+}
+
+/// Real-time 6-stage audio graph processor.
+pub struct AudioGraph {
+    sample_rate_hz: u32,
+    max_block_frames: usize,
+    ramp_samples: usize,
+    master_bypass: bool,
+    inputs: Vec<GraphInput>,
+    groups: Vec<GraphGroup>,
+    buses: Vec<GraphBus>,
+    scratch: Vec<StereoFrame>,
+    monitor_buffer: Vec<StereoFrame>,
+    cmd_rx: EngineCommandConsumer,
+    waveform_tx: WaveformProducer,
+    conversion_stage: Option<Box<dyn ConversionStage + Send>>,
+    metering_tap: Box<dyn MeteringTap>,
+    stats: AudioGraphStats,
+}
+
+impl AudioGraph {
+    /// Builds a preallocated [`AudioGraph`] from a validated [`VoxidConfig`].
+    pub fn from_config(
+        config: &VoxidConfig,
+        cmd_rx: EngineCommandConsumer,
+        waveform_tx: WaveformProducer,
+    ) -> Result<Self, EngineError> {
+        config
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let snapshot = super::runtime::config_to_snapshot(config)?;
+        Self::from_snapshot(
+            &snapshot,
+            config.audio.sample_rate,
+            config.audio.buffer_frames.max(1) as usize,
+            cmd_rx,
+            waveform_tx,
+        )
+    }
+
+    /// Builds a preallocated [`AudioGraph`] from a validated [`MixerSnapshot`].
+    pub fn from_snapshot(
+        snapshot: &MixerSnapshot,
+        sample_rate_hz: u32,
+        max_block_frames: usize,
+        cmd_rx: EngineCommandConsumer,
+        waveform_tx: WaveformProducer,
+    ) -> Result<Self, EngineError> {
+        snapshot.validate()?;
+        let max_block_frames = max_block_frames.max(128);
+        let ramp_samples = smoothing_samples_for_rate(sample_rate_hz);
+        let max_delay_samples = ((500.0_f32 * sample_rate_hz as f32) / 1000.0).round() as usize;
+        let ring_len = max_delay_samples + 1;
+
+        let groups: Vec<GraphGroup> = snapshot
+            .groups
+            .iter()
+            .map(|g| GraphGroup {
+                id: g.id,
+                enabled: g.enabled,
+                muted: g.muted,
+                solo: g.solo,
+                gain: SmoothedParam::new(if g.enabled && !g.muted {
+                    db_to_linear(g.master_gain_db)
+                } else {
+                    0.0
+                }),
+            })
+            .collect();
+
+        let buses: Vec<GraphBus> = snapshot
+            .buses
+            .iter()
+            .map(|b| GraphBus {
+                id: b.id,
+                master_gain: SmoothedParam::new(if b.muted {
+                    0.0
+                } else {
+                    db_to_linear(b.master_gain_db)
+                }),
+                muted: b.muted,
+                monitor: b.monitor,
+                buffer: vec![[0.0, 0.0]; max_block_frames],
+            })
+            .collect();
+
+        let inputs: Vec<GraphInput> = snapshot
+            .inputs
+            .iter()
+            .map(|input| {
+                let (pl, pr) = pan_gains(input.pan);
+                let delay_samples = ((input.delay_ms * sample_rate_hz as f32) / 1000.0)
+                    .round()
+                    .clamp(0.0, max_delay_samples as f32)
+                    as usize;
+                let group_idx = input
+                    .group_id
+                    .and_then(|gid| groups.iter().position(|g| g.id == gid));
+                let sends = input
+                    .sends
+                    .values()
+                    .filter_map(|s| {
+                        buses
+                            .iter()
+                            .position(|b| b.id == s.bus_id)
+                            .map(|bus_idx| GraphSend {
+                                bus_idx,
+                                bus_id: s.bus_id,
+                                gain: SmoothedParam::new(db_to_linear(s.level_db)),
+                                tap: s.tap,
+                                enabled: true,
+                            })
+                    })
+                    .collect();
+
+                GraphInput {
+                    id: input.id,
+                    enabled: input.enabled,
+                    muted: input.muted,
+                    active_gain: SmoothedParam::new(if input.enabled && !input.muted {
+                        1.0
+                    } else {
+                        0.0
+                    }),
+                    fader_gain: SmoothedParam::new(db_to_linear(input.gain_db)),
+                    pan_left: SmoothedParam::new(pl),
+                    pan_right: SmoothedParam::new(pr),
+                    phase_sign: if input.phase_invert { -1.0 } else { 1.0 },
+                    delay_samples,
+                    delay_ring: vec![[0.0, 0.0]; ring_len],
+                    delay_write_pos: 0,
+                    conversion_bypass: input.conversion_bypass,
+                    solo: input.solo,
+                    group_idx,
+                    sends,
+                }
+            })
+            .collect();
+
+        let total_meter_channels = inputs.len() + buses.len();
+        Ok(Self {
+            sample_rate_hz,
+            max_block_frames,
+            ramp_samples,
+            master_bypass: false,
+            inputs,
+            groups,
+            buses,
+            scratch: vec![[0.0, 0.0]; max_block_frames],
+            monitor_buffer: vec![[0.0, 0.0]; max_block_frames],
+            cmd_rx,
+            waveform_tx,
+            conversion_stage: None,
+            metering_tap: Box::new(BasicWaveformTap::new(total_meter_channels)),
+            stats: AudioGraphStats::default(),
+        })
+    }
+
+    /// Installs or clears the voice conversion stage hook (must be called off the audio thread).
+    pub fn set_conversion_stage(
+        &mut self,
+        stage: Option<Box<dyn ConversionStage + Send>>,
+    ) -> Option<Box<dyn ConversionStage + Send>> {
+        std::mem::replace(&mut self.conversion_stage, stage)
+    }
+
+    /// Installs a custom [`MeteringTap`] (for example BS.1770-4 metering from ADR 0006).
+    pub fn set_metering_tap(&mut self, mut tap: Box<dyn MeteringTap>) {
+        tap.reset(self.inputs.len() + self.buses.len());
+        self.metering_tap = tap;
+    }
+
+    /// Returns execution counters for processed blocks and xruns.
+    #[must_use]
+    pub const fn stats(&self) -> AudioGraphStats {
+        self.stats
+    }
+
+    /// Returns `true` if master bypass is enabled.
+    #[must_use]
+    pub const fn master_bypass(&self) -> bool {
+        self.master_bypass
+    }
+
+    /// Executes one real-time block in the fixed 6-stage order without allocating or locking.
+    pub fn process_block(
+        &mut self,
+        inputs: &[&[StereoFrame]],
+        outputs: &mut [&mut [StereoFrame]],
+        monitor: &mut [StereoFrame],
+        frames: usize,
+    ) -> usize {
+        let n = frames.min(self.max_block_frames).min(monitor.len());
+
+        // Stage 1: Drain SPSC command queue non-blockingly at block boundary.
+        self.drain_commands();
+
+        for bus in &mut self.buses {
+            bus.buffer[..n].fill([0.0, 0.0]);
+        }
+        self.monitor_buffer[..n].fill([0.0, 0.0]);
+
+        let any_solo = self.inputs.iter().any(|i| i.solo != SoloMode::Off)
+            || self.groups.iter().any(|g| g.solo);
+
+        // Stages 2, 3, 4 (per-input) & 6 (input metering)
+        for (idx, input) in self.inputs.iter_mut().enumerate() {
+            // Stage 2: Capture input slice (missing/disabled/non-finite -> sanitized silence).
+            let src = inputs.get(idx).copied().unwrap_or(&[]);
+            let scratch = &mut self.scratch[..n];
+            let ring_len = input.delay_ring.len();
+
+            for (f, slot) in scratch.iter_mut().enumerate() {
+                let raw = if input.enabled {
+                    src.get(f).copied().unwrap_or([0.0, 0.0])
+                } else {
+                    [0.0, 0.0]
+                };
+                let l = if raw[0].is_finite() { raw[0] } else { 0.0 };
+                let r = if raw[1].is_finite() { raw[1] } else { 0.0 };
+                let phased = [l * input.phase_sign, r * input.phase_sign];
+                input.delay_ring[input.delay_write_pos] = phased;
+                let read_pos = (input.delay_write_pos + ring_len - input.delay_samples) % ring_len;
+                *slot = input.delay_ring[read_pos];
+                input.delay_write_pos = (input.delay_write_pos + 1) % ring_len;
+            }
+
+            // Stage 3: Conversion bypass hook
+            if !(input.conversion_bypass || self.master_bypass)
+                && let Some(stage) = self.conversion_stage.as_deref_mut()
+            {
+                stage.process(input.id, scratch);
+            }
+
+            // Stage 6 (input metering tap)
+            self.metering_tap.process_channel(
+                idx,
+                ChannelId(input.id.0),
+                scratch,
+                self.sample_rate_hz,
+                &mut self.waveform_tx,
+            );
+
+            let group_solo = input
+                .group_idx
+                .and_then(|gi| self.groups.get(gi))
+                .is_some_and(|g| g.solo);
+            let group_gain_target = input
+                .group_idx
+                .and_then(|gi| self.groups.get(gi))
+                .map_or(1.0, |g| g.gain.current);
+
+            // Stage 4: Mixer processing with per-sample smoothed parameters.
+            for (f, &s) in scratch.iter().enumerate() {
+                let active_g = input.active_gain.next_sample();
+                let fader_g = input.fader_gain.next_sample();
+                let pan_l = input.pan_left.next_sample();
+                let pan_r = input.pan_right.next_sample();
+                let pre_l = s[0] * active_g;
+                let pre_r = s[1] * active_g;
+                let post_l = pre_l * fader_g * group_gain_target * pan_l;
+                let post_r = pre_r * fader_g * group_gain_target * pan_r;
+
+                for send in &mut input.sends {
+                    let sg = send.gain.next_sample();
+                    if !send.enabled {
+                        continue;
+                    }
+                    let dst = &mut self.buses[send.bus_idx].buffer[f];
+                    match send.tap {
+                        SendTap::PreFader => {
+                            dst[0] += pre_l * sg;
+                            dst[1] += pre_r * sg;
+                        }
+                        SendTap::PostFader => {
+                            dst[0] += post_l * sg;
+                            dst[1] += post_r * sg;
+                        }
+                    }
+                }
+
+                if input.solo == SoloMode::Pfl {
+                    self.monitor_buffer[f][0] += pre_l;
+                    self.monitor_buffer[f][1] += pre_r;
+                } else if input.solo == SoloMode::Afl || group_solo {
+                    self.monitor_buffer[f][0] += post_l;
+                    self.monitor_buffer[f][1] += post_r;
+                }
+            }
+        }
+
+        // Advance group gain smoothers once per sample per block
+        for group in &mut self.groups {
+            for _ in 0..n {
+                let _ = group.gain.next_sample();
+            }
+        }
+
+        // Stage 5 & 6: Bus master gain, output write, monitor mix, and bus metering
+        let num_inputs = self.inputs.len();
+        for (bus_idx, bus) in self.buses.iter_mut().enumerate() {
+            for f in 0..n {
+                let mg = bus.master_gain.next_sample();
+                bus.buffer[f][0] *= mg;
+                bus.buffer[f][1] *= mg;
+                if !any_solo && bus.monitor {
+                    self.monitor_buffer[f][0] += bus.buffer[f][0];
+                    self.monitor_buffer[f][1] += bus.buffer[f][1];
+                }
+            }
+
+            if let Some(out_slice) = outputs.get_mut(bus_idx) {
+                let copy_n = n.min(out_slice.len());
+                out_slice[..copy_n].copy_from_slice(&bus.buffer[..copy_n]);
+            }
+
+            self.metering_tap.process_channel(
+                num_inputs + bus_idx,
+                ChannelId(10_000 + bus.id.0),
+                &bus.buffer[..n],
+                self.sample_rate_hz,
+                &mut self.waveform_tx,
+            );
+        }
+
+        monitor[..n].copy_from_slice(&self.monitor_buffer[..n]);
+        self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
+        self.stats.last_block_frames = n as u32;
+        n
+    }
+
+    fn drain_commands(&mut self) {
+        let ramp = self.ramp_samples;
+        while let Some(cmd) = self.cmd_rx.pop() {
+            match cmd {
+                EngineCommand::SetMasterBypass(bypass) => {
+                    self.master_bypass = bypass;
+                }
+                EngineCommand::SetInputEnabled { id, enabled } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.enabled = enabled;
+                        let target = if input.enabled && !input.muted {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        input.active_gain.set_target(target, ramp);
+                    }
+                }
+                EngineCommand::SetInputGainDb { id, gain_db } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.fader_gain.set_target(db_to_linear(gain_db), ramp);
+                    }
+                }
+                EngineCommand::SetInputPan { id, pan } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        let (pl, pr) = pan_gains(pan);
+                        input.pan_left.set_target(pl, ramp);
+                        input.pan_right.set_target(pr, ramp);
+                    }
+                }
+                EngineCommand::SetInputMute { id, muted } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.muted = muted;
+                        let target = if input.enabled && !input.muted {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        input.active_gain.set_target(target, ramp);
+                    }
+                }
+                EngineCommand::SetInputBypass { id, bypass } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.conversion_bypass = bypass;
+                    }
+                }
+                EngineCommand::SetBusGainDb { id, gain_db } => {
+                    if let Some(bus) = self.buses.iter_mut().find(|b| b.id == id) {
+                        let target = if bus.muted {
+                            0.0
+                        } else {
+                            db_to_linear(gain_db)
+                        };
+                        bus.master_gain.set_target(target, ramp);
+                    }
+                }
+                EngineCommand::SetBusMute { id, muted } => {
+                    if let Some(bus) = self.buses.iter_mut().find(|b| b.id == id) {
+                        bus.muted = muted;
+                        if muted {
+                            bus.master_gain.set_target(0.0, ramp);
+                        }
+                    }
+                }
+                EngineCommand::SetBusMonitor { id, monitor } => {
+                    if let Some(bus) = self.buses.iter_mut().find(|b| b.id == id) {
+                        bus.monitor = monitor;
+                    }
+                }
+                EngineCommand::SetSend {
+                    input_id,
+                    bus_id,
+                    level_db,
+                    tap,
+                    enabled,
+                } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == input_id)
+                        && let Some(send) = input.sends.iter_mut().find(|s| s.bus_id == bus_id)
+                    {
+                        send.tap = tap;
+                        send.enabled = enabled;
+                        send.gain.set_target(db_to_linear(level_db), ramp);
+                    }
+                }
+                EngineCommand::SetGroupGainDb { id, gain_db } => {
+                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+                        let target = if group.enabled && !group.muted {
+                            db_to_linear(gain_db)
+                        } else {
+                            0.0
+                        };
+                        group.gain.set_target(target, ramp);
+                    }
+                }
+                EngineCommand::SetGroupMute { id, muted } => {
+                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+                        group.muted = muted;
+                        if muted {
+                            group.gain.set_target(0.0, ramp);
+                        }
+                    }
+                }
+                EngineCommand::SetMonitorDevice(_) => {}
+                EngineCommand::ApplySnapshot(snapshot) => {
+                    for snap_in in &snapshot.inputs {
+                        if let Some(input) = self.inputs.iter_mut().find(|i| i.id == snap_in.id) {
+                            input.enabled = snap_in.enabled;
+                            input.muted = snap_in.muted;
+                            input.conversion_bypass = snap_in.conversion_bypass;
+                            input.solo = snap_in.solo;
+                            let active_target = if snap_in.enabled && !snap_in.muted {
+                                1.0
+                            } else {
+                                0.0
+                            };
+                            input.active_gain.set_target(active_target, ramp);
+                            input
+                                .fader_gain
+                                .set_target(db_to_linear(snap_in.gain_db), ramp);
+                            let (pl, pr) = pan_gains(snap_in.pan);
+                            input.pan_left.set_target(pl, ramp);
+                            input.pan_right.set_target(pr, ramp);
+                        }
+                    }
+                    for snap_bus in &snapshot.buses {
+                        if let Some(bus) = self.buses.iter_mut().find(|b| b.id == snap_bus.id) {
+                            bus.muted = snap_bus.muted;
+                            bus.monitor = snap_bus.monitor;
+                            let target = if snap_bus.muted {
+                                0.0
+                            } else {
+                                db_to_linear(snap_bus.gain_db_or_zero())
+                            };
+                            bus.master_gain.set_target(target, ramp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+trait OutputBusExt {
+    fn gain_db_or_zero(&self) -> f32;
+}
+
+impl OutputBusExt for crate::mixer::OutputBusConfig {
+    fn gain_db_or_zero(&self) -> f32 {
+        self.master_gain_db
+    }
+}
