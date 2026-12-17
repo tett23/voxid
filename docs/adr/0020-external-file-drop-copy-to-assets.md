@@ -1,6 +1,6 @@
 # ADR 0020: 外部アプリケーションからのファイルドロップによるアセットコピー取り込み
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
