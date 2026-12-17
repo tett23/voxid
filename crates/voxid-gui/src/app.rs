@@ -2,7 +2,7 @@
 //! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -18,7 +18,8 @@ use voxid::asset_catalog::{
 };
 use voxid::catalog::CatalogSnapshot;
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
+    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, DUCKING_ATTACK_MS_MAX,
+    DUCKING_ATTACK_MS_MIN,
     DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
     DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
     DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
@@ -45,6 +46,9 @@ use voxid::web_trial::{
 };
 
 use crate::bridge::GuiEngineBridge;
+
+/// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
+pub const GRAPH_UNDO_LIMIT: usize = 64;
 
 /// Fixed upper bound of frequency response curve columns painted via `paint_quad` (ADR 0040).
 pub const MAX_EQ_CURVE_COLUMNS: usize = 256;
@@ -268,6 +272,14 @@ impl InlineRenameState {
     }
 }
 
+/// Inline rename state for a Conversion Pipeline stage card (ADR 0045).
+#[derive(Debug, Clone)]
+pub struct StageRenameState {
+    pub node_id: String,
+    pub buffer: String,
+    pub focus_handle: gpui::FocusHandle,
+}
+
 struct DragChannelGhost {
     label: String,
 }
@@ -378,6 +390,10 @@ pub struct VoxidApp {
     pub se_search_focused: bool,
     pub se_page_index: usize,
     pub se_panel_collapsed: bool,
+    pub stage_rename: Option<StageRenameState>,
+    pub graph_undo_stack: VecDeque<AudioGraphConfig>,
+    pub graph_redo_stack: VecDeque<AudioGraphConfig>,
+    pub drag_start_graph_snapshot: Option<AudioGraphConfig>,
     window_activation_observed: bool,
     last_recording_elapsed_sec: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
@@ -640,6 +656,10 @@ impl VoxidApp {
             se_search_focused: false,
             se_page_index: 0,
             se_panel_collapsed: false,
+            stage_rename: None,
+            graph_undo_stack: VecDeque::new(),
+            graph_redo_stack: VecDeque::new(),
+            drag_start_graph_snapshot: None,
             window_activation_observed: false,
             last_recording_elapsed_sec,
             #[cfg(not(target_family = "wasm"))]
@@ -1962,7 +1982,7 @@ impl VoxidApp {
         }
     }
 
-    fn begin_profile_rename(
+    pub fn begin_profile_rename(
         &mut self,
         id: String,
         current_name: String,
@@ -1974,7 +1994,7 @@ impl VoxidApp {
         self.profile_rename = Some((id, current_name, focus_handle));
     }
 
-    fn commit_profile_rename(&mut self) {
+    pub fn commit_profile_rename(&mut self) {
         let Some((id, buf, _)) = self.profile_rename.take() else {
             return;
         };
@@ -2020,6 +2040,274 @@ impl VoxidApp {
                 }
             }
         }
+    }
+
+    pub fn current_graph_snapshot(&self) -> Option<AudioGraphConfig> {
+        self.bridge.as_ref().and_then(|b| b.config().graph.clone())
+    }
+
+    pub fn push_graph_undo(&mut self, prev: AudioGraphConfig) {
+        self.graph_redo_stack.clear();
+        while self.graph_undo_stack.len() >= GRAPH_UNDO_LIMIT {
+            self.graph_undo_stack.pop_front();
+        }
+        self.graph_undo_stack.push_back(prev);
+    }
+
+    pub fn undo_graph(&mut self) -> bool {
+        let Some(prev) = self.graph_undo_stack.pop_back() else {
+            return false;
+        };
+        let Some(current) = self.current_graph_snapshot() else {
+            self.graph_undo_stack.push_back(prev);
+            return false;
+        };
+        let Some(bridge) = &mut self.bridge else {
+            self.graph_undo_stack.push_back(prev);
+            return false;
+        };
+        match bridge.set_graph(prev.clone()) {
+            Ok(()) => {
+                while self.graph_redo_stack.len() >= GRAPH_UNDO_LIMIT {
+                    self.graph_redo_stack.pop_front();
+                }
+                self.graph_redo_stack.push_back(current);
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.graph_undo_stack.push_back(prev);
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn redo_graph(&mut self) -> bool {
+        let Some(next) = self.graph_redo_stack.pop_back() else {
+            return false;
+        };
+        let Some(current) = self.current_graph_snapshot() else {
+            self.graph_redo_stack.push_back(next);
+            return false;
+        };
+        let Some(bridge) = &mut self.bridge else {
+            self.graph_redo_stack.push_back(next);
+            return false;
+        };
+        match bridge.set_graph(next.clone()) {
+            Ok(()) => {
+                while self.graph_undo_stack.len() >= GRAPH_UNDO_LIMIT {
+                    self.graph_undo_stack.pop_front();
+                }
+                self.graph_undo_stack.push_back(current);
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.graph_redo_stack.push_back(next);
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn set_graph_node_enabled_with_undo(&mut self, node_id: &str, enabled: bool) -> bool {
+        let prev = self.current_graph_snapshot();
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph_node_enabled(node_id, enabled) {
+            Ok(()) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn set_graph_node_bypass_with_undo(&mut self, node_id: &str, bypass: bool) -> bool {
+        let prev = self.current_graph_snapshot();
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph_node_bypass(node_id, bypass) {
+            Ok(()) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn set_graph_node_param_with_undo(
+        &mut self,
+        node_id: &str,
+        key: &str,
+        value: toml::Value,
+    ) -> bool {
+        let prev = self.current_graph_snapshot();
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph_node_param(node_id, key, value) {
+            Ok(()) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn auto_align_graph(&mut self) -> bool {
+        let Some(prev) = self.current_graph_snapshot() else {
+            return false;
+        };
+        let positions = crate::node_editor::compute_auto_align_positions(&prev);
+        let mut next = prev.clone();
+        let mut changed = false;
+        for node in &mut next.nodes {
+            if let Some(&pos) = positions.get(&node.id)
+                && ((node.position.x - pos.x).abs() > f32::EPSILON
+                    || (node.position.y - pos.y).abs() > f32::EPSILON)
+            {
+                node.position = pos;
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph(next) {
+            Ok(()) => {
+                self.push_graph_undo(prev);
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn begin_stage_rename(
+        &mut self,
+        node_id: String,
+        current_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        self.stage_rename = Some(StageRenameState {
+            node_id,
+            buffer: current_name,
+            focus_handle,
+        });
+    }
+
+    pub fn commit_stage_rename(&mut self) {
+        let Some(rename) = self.stage_rename.take() else {
+            return;
+        };
+        let trimmed = rename.buffer.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let prev = self.current_graph_snapshot();
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.rename_graph_node(&rename.node_id, &trimmed) {
+                Ok(()) => {
+                    if let Some(prev) = prev {
+                        self.push_graph_undo(prev);
+                    }
+                    self.last_error = None;
+                }
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn cancel_stage_rename(&mut self) {
+        self.stage_rename = None;
+    }
+
+    fn handle_stage_rename_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(rename) = self.stage_rename.as_mut() else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                self.commit_stage_rename();
+                cx.notify();
+            }
+            "escape" => {
+                self.cancel_stage_rename();
+                cx.notify();
+            }
+            "backspace" => {
+                rename.buffer.pop();
+                cx.notify();
+            }
+            "space" => {
+                rename.buffer.push(' ');
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(char::is_control)
+                {
+                    rename.buffer.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn is_text_input_focused(&self) -> bool {
+        self.inline_rename.is_some()
+            || self.profile_rename.is_some()
+            || self.stage_rename.is_some()
+            || self.active_asset_text_field.is_some()
+            || self.active_picker.is_some()
+    }
+
+    pub fn is_panning_canvas(&self) -> bool {
+        self.panning_canvas.is_some()
+    }
+
+    pub fn profiles_snapshot(&self) -> Vec<voxid::config::VoiceProfileConfig> {
+        self.bridge
+            .as_ref()
+            .map(|b| b.profiles().to_vec())
+            .unwrap_or_default()
     }
 
     fn apply_send_update(
@@ -6678,6 +6966,7 @@ impl VoxidApp {
                 let pid_sel = prof.id.clone();
                 let pid_ren = prof.id.clone();
                 let pname_ren = prof.name.clone();
+                let pname_dbl = prof.name.clone();
                 let pid_del = prof.id.clone();
 
                 if is_renaming && let Some((_, buf, focus_handle)) = &self.profile_rename {
@@ -6762,17 +7051,30 @@ impl VoxidApp {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("prof-row-{}", prof.id)))
+                                        .debug_selector({
+                                            let dbg_id = format!("prof-row-{}", prof.id);
+                                            move || dbg_id.clone()
+                                        })
                                         .flex_1()
                                         .overflow_hidden()
                                         .cursor_pointer()
                                         .text_xs()
                                         .text_color(rgb(TEXT_PRIMARY))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(b) = &mut this.bridge {
-                                                let _ = b.switch_profile(&pid_sel);
-                                            }
-                                            cx.notify();
-                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, window, cx| {
+                                                if event.click_count() >= 2 {
+                                                    this.begin_profile_rename(
+                                                        pid_sel.clone(),
+                                                        pname_dbl.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else if let Some(b) = &mut this.bridge {
+                                                    let _ = b.switch_profile(&pid_sel);
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
                                         .child(prof.name),
                                 )
                                 .child(
@@ -6966,6 +7268,10 @@ impl Render for VoxidApp {
                         this.close_channel_context_menu();
                         changed = true;
                     }
+                    if this.stage_rename.is_some() {
+                        this.commit_stage_rename();
+                        changed = true;
+                    }
                     if changed {
                         cx.notify();
                     }
@@ -6973,6 +7279,23 @@ impl Render for VoxidApp {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let key = event.keystroke.key.as_str();
+                let cmd_or_ctrl =
+                    event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+                if cmd_or_ctrl
+                    && !event.keystroke.modifiers.alt
+                    && event.keystroke.key.eq_ignore_ascii_case("z")
+                    && !this.is_text_input_focused()
+                {
+                    let changed = if event.keystroke.modifiers.shift {
+                        this.redo_graph()
+                    } else {
+                        this.undo_graph()
+                    };
+                    if changed {
+                        cx.notify();
+                    }
+                    return;
+                }
                 if key == "escape" {
                     let mut changed = false;
                     if this.active_picker.is_some() {

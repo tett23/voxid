@@ -2332,6 +2332,31 @@ impl GuiEngineBridge {
         Ok(())
     }
 
+    /// Updates a graph node's display label without recompiling the audio engine.
+    pub fn rename_graph_node(&mut self, node_id: &str, label: &str) -> Result<(), EngineError> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err(EngineError::InvalidConfig(
+                "node label cannot be empty".to_string(),
+            ));
+        }
+        let mut next = self.config.clone();
+        let Some(graph) = next.graph.as_mut() else {
+            return Err(EngineError::InvalidConfig(
+                "no audio graph configured".to_string(),
+            ));
+        };
+        let Some(node) = graph.nodes.iter_mut().find(|n| n.id == node_id) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "graph node `{node_id}` not found"
+            )));
+        };
+        node.label = Some(trimmed.to_string());
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.persist_metadata_only(next)
+    }
+
     /// Persists the current in-memory configuration to `config.toml` immediately
     /// without restarting the audio engine.
     pub fn save_config_now(&mut self) -> Result<(), EngineError> {

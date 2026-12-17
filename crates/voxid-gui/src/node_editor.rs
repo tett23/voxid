@@ -1,7 +1,7 @@
 //! GPUI node editor canvas and inspector controls
 //! (docs/adr/0011-node-editor-audio-graph.md).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -141,6 +141,106 @@ pub fn snap_node_position(
     )
 }
 
+fn estimated_node_card_height(node: &GraphNodeConfig) -> f32 {
+    let (in_ports, out_ports) = node.kind.ports();
+    let port_rows = in_ports.len().max(out_ports.len()).max(1) as f32;
+    let badge_h = if dsp_node_param_summary(node).is_some() {
+        18.0
+    } else {
+        0.0
+    };
+    NODE_HEADER_HEIGHT + badge_h + port_rows * PORT_ROW_HEIGHT + 12.0
+}
+
+/// Computes a non-overlapping layered layout for `graph`:
+/// `Input` nodes in column 0, intermediate nodes in topological columns `1..=max_mid_col`,
+/// and `Output` nodes in column `max_mid_col + 1` (ADR 0045).
+pub fn compute_auto_align_positions(graph: &AudioGraphConfig) -> BTreeMap<String, NodePosition> {
+    const START_X: f32 = 40.0;
+    const START_Y: f32 = 40.0;
+    const COL_PITCH_X: f32 = NODE_WIDTH + 64.0;
+    const ROW_GAP_Y: f32 = 28.0;
+
+    let mut node_map: BTreeMap<&str, &GraphNodeConfig> = BTreeMap::new();
+    let mut mid_ids: BTreeSet<&str> = BTreeSet::new();
+    for node in &graph.nodes {
+        node_map.insert(node.id.as_str(), node);
+        if !matches!(node.kind, GraphNodeKind::Input | GraphNodeKind::Output) {
+            mid_ids.insert(node.id.as_str());
+        }
+    }
+
+    let mut mid_col: BTreeMap<&str, usize> = mid_ids.iter().map(|&id| (id, 1)).collect();
+    let mut indegree: BTreeMap<&str, usize> = mid_ids.iter().map(|&id| (id, 0)).collect();
+    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+
+    for edge in &graph.edges {
+        let from = edge.from.node_id.as_str();
+        let to = edge.to.node_id.as_str();
+        if from == to || !mid_ids.contains(from) || !mid_ids.contains(to) {
+            continue;
+        }
+        adj.entry(from).or_default().push(to);
+        if let Some(deg) = indegree.get_mut(to) {
+            *deg += 1;
+        }
+    }
+
+    let mut queue: VecDeque<&str> = indegree
+        .iter()
+        .filter_map(|(&id, &deg)| (deg == 0).then_some(id))
+        .collect();
+    while let Some(u) = queue.pop_front() {
+        let u_col = mid_col.get(u).copied().unwrap_or(1);
+        if let Some(neighbors) = adj.get(u) {
+            for &v in neighbors {
+                let target_col = u_col + 1;
+                if let Some(v_col) = mid_col.get_mut(v)
+                    && target_col > *v_col
+                {
+                    *v_col = target_col;
+                }
+                if let Some(deg) = indegree.get_mut(v) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        queue.push_back(v);
+                    }
+                }
+            }
+        }
+    }
+
+    let max_mid_col = mid_col.values().copied().max().unwrap_or(0);
+    let output_col = max_mid_col + 1;
+
+    let mut columns: BTreeMap<usize, Vec<&GraphNodeConfig>> = BTreeMap::new();
+    for node in &graph.nodes {
+        let col = match node.kind {
+            GraphNodeKind::Input => 0,
+            GraphNodeKind::Output => output_col,
+            _ => mid_col.get(node.id.as_str()).copied().unwrap_or(1),
+        };
+        columns.entry(col).or_default().push(node);
+    }
+
+    let mut result = BTreeMap::new();
+    for (col, mut nodes_in_col) in columns {
+        nodes_in_col.sort_by(|a, b| {
+            a.position
+                .y
+                .total_cmp(&b.position.y)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let x = START_X + col as f32 * COL_PITCH_X;
+        let mut y = START_Y;
+        for node in nodes_in_col {
+            result.insert(node.id.clone(), NodePosition { x, y });
+            y += estimated_node_card_height(node) + ROW_GAP_Y;
+        }
+    }
+    result
+}
+
 /// Places or moves an input or output channel's graph node at the given canvas coordinates
 /// and marks the configuration dirty for persistence (ADR 0019).
 pub fn place_or_move_channel_node_at(
@@ -260,9 +360,13 @@ impl VoxidApp {
             },
             params,
         };
+        let prev = self.current_graph_snapshot();
         if let Some(bridge) = &mut self.bridge {
             match bridge.add_graph_node(node) {
                 Ok(()) => {
+                    if let Some(prev) = prev {
+                        self.push_graph_undo(prev);
+                    }
                     self.last_error = None;
                     self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(id));
                 }
@@ -275,6 +379,7 @@ impl VoxidApp {
         let Some(target) = self.state.graph_selection.clone() else {
             return;
         };
+        let prev = self.current_graph_snapshot();
         let Some(bridge) = &mut self.bridge else {
             return;
         };
@@ -285,6 +390,9 @@ impl VoxidApp {
         };
         match res {
             Ok(()) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
                 self.last_error = None;
                 self.state.graph_selection = None;
             }
@@ -296,6 +404,7 @@ impl VoxidApp {
         let Some(from) = self.pending_wire_from.take() else {
             return;
         };
+        let prev = self.current_graph_snapshot();
         if let Some(bridge) = &mut self.bridge {
             match bridge.add_graph_edge(GraphEdgeConfig {
                 from: from.clone(),
@@ -303,6 +412,9 @@ impl VoxidApp {
                 enabled: true,
             }) {
                 Ok(()) => {
+                    if let Some(prev) = prev {
+                        self.push_graph_undo(prev);
+                    }
                     self.last_error = None;
                     self.state.graph_selection = Some(GraphSelectionTarget::GraphEdge { from, to });
                 }
@@ -328,6 +440,7 @@ impl VoxidApp {
         channel_id: ChannelId,
         position: NodePosition,
     ) {
+        let prev = self.current_graph_snapshot();
         let Some(bridge) = &mut self.bridge else {
             return;
         };
@@ -345,6 +458,9 @@ impl VoxidApp {
             .unwrap_or(position);
         match place_or_move_channel_node_at(bridge, &device_id, is_input, snapped) {
             Ok(node_id) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
                 self.last_error = None;
                 self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
             }
@@ -364,6 +480,7 @@ impl VoxidApp {
             category: dragged.category,
             is_manual: false,
         };
+        let prev = self.current_graph_snapshot();
         let Some(bridge) = &mut self.bridge else {
             return;
         };
@@ -382,6 +499,9 @@ impl VoxidApp {
                 bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 match node_res {
                     Ok(node_id) => {
+                        if let Some(prev) = prev {
+                            self.push_graph_undo(prev);
+                        }
                         self.last_error = None;
                         self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
                     }
@@ -436,60 +556,83 @@ impl VoxidApp {
             Some(GraphSelectionTarget::GraphNode(_)) | Some(GraphSelectionTarget::GraphEdge { .. })
         );
 
-        let sub_toolbar = div()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_PANEL))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(add_bar)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .when(pending_from.is_some(), |d| {
-                        d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
+        let sub_toolbar =
+            div()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_PANEL))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(add_bar)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(pending_from.is_some(), |d| {
+                            d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pending_wire_from = None;
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .when(has_graph_sel, |d| {
+                            d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.delete_selected_graph_target();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(
+                            pill_button("graph-undo", "Undo", !self.graph_undo_stack.is_empty())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.undo_graph() {
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            pill_button("graph-redo", "Redo", !self.graph_redo_stack.is_empty())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.redo_graph() {
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(pill_button("auto-align", "Auto Align", false).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.pending_wire_from = None;
-                                cx.notify();
+                                if this.auto_align_graph() {
+                                    cx.notify();
+                                }
                             }),
                         ))
-                    })
-                    .when(has_graph_sel, |d| {
-                        d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.delete_selected_graph_target();
+                        .child(pill_button("zoom-out", "-", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
                                 cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(pill_button("zoom-out", "-", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
-                            cx.notify();
-                        },
-                    )))
-                    .child(
-                        pill_button("zoom-reset", format!("{:.0}%", zoom * 100.0), false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.graph_zoom = 1.0;
-                                this.graph_pan = (0.0, 0.0);
+                            },
+                        )))
+                        .child(
+                            pill_button("zoom-reset", format!("{:.0}%", zoom * 100.0), false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.graph_zoom = 1.0;
+                                    this.graph_pan = (0.0, 0.0);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(pill_button("zoom-in", "+", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
                                 cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(pill_button("zoom-in", "+", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
-                            cx.notify();
-                        },
-                    ))),
-            );
+                            },
+                        ))),
+                );
 
         // Precompute node screen rects for edge rendering.
         let node_positions: BTreeMap<String, (f32, f32, usize, usize)> = graph
@@ -791,6 +934,22 @@ impl VoxidApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if let Some(prev) = this.drag_start_graph_snapshot.take()
+                        && let Some(curr) = this.current_graph_snapshot()
+                    {
+                        let moved = prev.nodes.iter().any(|pn| {
+                            curr.nodes
+                                .iter()
+                                .find(|cn| cn.id == pn.id)
+                                .is_some_and(|cn| {
+                                    (cn.position.x - pn.position.x).abs() > f32::EPSILON
+                                        || (cn.position.y - pn.position.y).abs() > f32::EPSILON
+                                })
+                        });
+                        if moved {
+                            this.push_graph_undo(prev);
+                        }
+                    }
                     this.dragging_node = None;
                     this.dragging_node_raw = None;
                     this.panning_canvas = None;
@@ -901,6 +1060,7 @@ impl VoxidApp {
                         this.node_context_menu = None;
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
+                        this.drag_start_graph_snapshot = this.current_graph_snapshot();
                         this.dragging_node = Some((node_id_drag.clone(), px_x, px_y));
                         this.dragging_node_raw = this
                             .bridge
@@ -972,10 +1132,9 @@ impl VoxidApp {
                                     })
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            if let Some(bridge) = &mut this.bridge {
-                                                let _ = bridge
-                                                    .set_graph_node_enabled(&nid_en, !enabled);
-                                            }
+                                            this.set_graph_node_enabled_with_undo(
+                                                &nid_en, !enabled,
+                                            );
                                             cx.notify();
                                         },
                                     )),
@@ -986,10 +1145,7 @@ impl VoxidApp {
                                             cx.stop_propagation();
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(bridge) = &mut this.bridge {
-                                                let _ =
-                                                    bridge.set_graph_node_bypass(&nid_byp, !bypass);
-                                            }
+                                            this.set_graph_node_bypass_with_undo(&nid_byp, !bypass);
                                             cx.notify();
                                         })),
                                 ),
@@ -1151,9 +1307,7 @@ impl VoxidApp {
                             false,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(bridge) = &mut this.bridge {
-                                let _ = bridge.set_graph_node_enabled(&id_en, !cur_enabled);
-                            }
+                            this.set_graph_node_enabled_with_undo(&id_en, !cur_enabled);
                             this.node_context_menu = None;
                             cx.notify();
                         })),
@@ -1169,9 +1323,7 @@ impl VoxidApp {
                             false,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(bridge) = &mut this.bridge {
-                                let _ = bridge.set_graph_node_bypass(&id_byp, !cur_bypass);
-                            }
+                            this.set_graph_node_bypass_with_undo(&id_byp, !cur_bypass);
                             this.node_context_menu = None;
                             cx.notify();
                         })),
@@ -1188,6 +1340,12 @@ impl VoxidApp {
                         )),
                     ),
             );
+        }
+
+        if let Some(GraphSelectionTarget::GraphNode(selected_id)) = &selected
+            && let Some(panel) = self.render_inline_graph_param_panel(selected_id, cx)
+        {
+            canvas_area = canvas_area.child(panel);
         }
 
         if node_editor_empty_state(&graph) == NodeEditorEmptyState::NoNodes {
@@ -1235,6 +1393,120 @@ impl VoxidApp {
             })
     }
 
+    pub(crate) fn render_inline_graph_param_panel(
+        &self,
+        node_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let node = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.config().graph.as_ref())
+            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id))
+            .cloned()?;
+        let nid_en = node.id.clone();
+        let nid_byp = node.id.clone();
+        let enabled = node.enabled;
+        let bypass = node.bypass;
+        let title = node
+            .label
+            .clone()
+            .unwrap_or_else(|| node.kind.display_name().to_string());
+
+        Some(
+            div()
+                .id("inline-graph-param-panel")
+                .debug_selector(|| "inline-graph-param-panel".to_string())
+                .absolute()
+                .top(px(12.0))
+                .right(px(12.0))
+                .w(px(268.0))
+                .max_h(px(360.0))
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_PANEL))
+                .shadow_md()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("{} ({})", title, node.kind.display_name())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(small_toggle("inline-node-en", "EN", enabled).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_graph_node_enabled_with_undo(&nid_en, !enabled);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(small_toggle("inline-node-byp", "BYP", bypass).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_graph_node_bypass_with_undo(&nid_byp, !bypass);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .id("inline-graph-param-close")
+                                        .cursor_pointer()
+                                        .p_1()
+                                        .rounded_sm()
+                                        .hover(|s| s.bg(rgb(BG_CARD)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.graph_selection = None;
+                                            cx.notify();
+                                        }))
+                                        .child(render_close_icon(TEXT_MUTED)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("inline-graph-param-scroll")
+                        .debug_selector(|| "inline-graph-param-scroll".to_string())
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(self.render_node_params_controls(&node, "inline-", cx))
+                        .child(
+                            pill_button("inline-insp-del-node", "Delete Node", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.delete_selected_graph_target();
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
     pub(crate) fn render_graph_inspector(
         &self,
         target: &GraphSelectionTarget,
@@ -1255,50 +1527,47 @@ impl VoxidApp {
                     let enabled = node.enabled;
                     let bypass = node.bypass;
 
-                    content = content
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(format!(
-                                        "{}: {}",
-                                        node.kind.display_name(),
-                                        node.id
-                                    )),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_1()
-                                        .child(small_toggle("node-en", "EN", enabled).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(bridge) = &mut this.bridge {
-                                                    let _ = bridge
-                                                        .set_graph_node_enabled(&nid_en, !enabled);
-                                                }
-                                                cx.notify();
-                                            }),
-                                        ))
-                                        .child(small_toggle("node-byp", "BYP", bypass).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(bridge) = &mut this.bridge {
-                                                    let _ = bridge
-                                                        .set_graph_node_bypass(&nid_byp, !bypass);
-                                                }
-                                                cx.notify();
-                                            }),
-                                        )),
-                                ),
-                        )
-                        .child(self.render_node_params_controls(&node, cx))
-                        .child(pill_button("insp-del-node", "Delete Node", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.delete_selected_graph_target();
-                                cx.notify();
-                            }),
-                        ));
+                    content =
+                        content
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(
+                                        format!("{}: {}", node.kind.display_name(), node.id),
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_1()
+                                            .child(small_toggle("node-en", "EN", enabled).on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.set_graph_node_enabled_with_undo(
+                                                        &nid_en, !enabled,
+                                                    );
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .child(
+                                                small_toggle("node-byp", "BYP", bypass).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.set_graph_node_bypass_with_undo(
+                                                            &nid_byp, !bypass,
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                            ),
+                                    ),
+                            )
+                            .child(self.render_node_params_controls(&node, "", cx))
+                            .child(pill_button("insp-del-node", "Delete Node", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.delete_selected_graph_target();
+                                    cx.notify();
+                                }),
+                            ));
                 } else {
                     content = content.child(
                         div()
@@ -1333,6 +1602,7 @@ impl VoxidApp {
     fn render_node_params_controls(
         &self,
         node: &GraphNodeConfig,
+        id_prefix: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut box_el = div().flex().flex_col().gap_1();
@@ -1369,34 +1639,32 @@ impl VoxidApp {
                                 div()
                                     .flex()
                                     .gap_1()
-                                    .child(pill_button("gn-minus", "-3 dB", false).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if let Some(b) = &mut this.bridge {
-                                                let _ = b.set_graph_node_param(
+                                    .child(
+                                        pill_button(format!("{id_prefix}gn-minus"), "-3 dB", false)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_graph_node_param_with_undo(
                                                     &nid_g1,
                                                     "gain_db",
                                                     toml::Value::Float(
                                                         (gain_db - 3.0).clamp(-120.0, 24.0),
                                                     ),
                                                 );
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(pill_button("gn-plus", "+3 dB", false).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if let Some(b) = &mut this.bridge {
-                                                let _ = b.set_graph_node_param(
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        pill_button(format!("{id_prefix}gn-plus"), "+3 dB", false)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_graph_node_param_with_undo(
                                                     &nid_g2,
                                                     "gain_db",
                                                     toml::Value::Float(
                                                         (gain_db + 3.0).clamp(-120.0, 24.0),
                                                     ),
                                                 );
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )),
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                     .child(
@@ -1414,34 +1682,32 @@ impl VoxidApp {
                                 div()
                                     .flex()
                                     .gap_1()
-                                    .child(pill_button("pn-l", "L", false).on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Some(b) = &mut this.bridge {
-                                                let _ = b.set_graph_node_param(
+                                    .child(
+                                        pill_button(format!("{id_prefix}pn-l"), "L", false)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_graph_node_param_with_undo(
                                                     &nid_p1,
                                                     "pan",
                                                     toml::Value::Float(
                                                         (pan - 0.25).clamp(-1.0, 1.0),
                                                     ),
                                                 );
-                                            }
-                                            cx.notify();
-                                        },
-                                    )))
-                                    .child(pill_button("pn-r", "R", false).on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Some(b) = &mut this.bridge {
-                                                let _ = b.set_graph_node_param(
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        pill_button(format!("{id_prefix}pn-r"), "R", false)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_graph_node_param_with_undo(
                                                     &nid_p2,
                                                     "pan",
                                                     toml::Value::Float(
                                                         (pan + 0.25).clamp(-1.0, 1.0),
                                                     ),
                                                 );
-                                            }
-                                            cx.notify();
-                                        },
-                                    ))),
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     );
             }
@@ -1468,34 +1734,32 @@ impl VoxidApp {
                             div()
                                 .flex()
                                 .gap_1()
-                                .child(pill_button("dl-minus", "-10 ms", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(b) = &mut this.bridge {
-                                            let _ = b.set_graph_node_param(
+                                .child(
+                                    pill_button(format!("{id_prefix}dl-minus"), "-10 ms", false)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_graph_node_param_with_undo(
                                                 &nid_d1,
                                                 "delay_ms",
                                                 toml::Value::Float(
                                                     (delay_ms - 10.0).clamp(0.0, 500.0),
                                                 ),
                                             );
-                                        }
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(pill_button("dl-plus", "+10 ms", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(b) = &mut this.bridge {
-                                            let _ = b.set_graph_node_param(
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    pill_button(format!("{id_prefix}dl-plus"), "+10 ms", false)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_graph_node_param_with_undo(
                                                 &nid_d2,
                                                 "delay_ms",
                                                 toml::Value::Float(
                                                     (delay_ms + 10.0).clamp(0.0, 500.0),
                                                 ),
                                             );
-                                        }
-                                        cx.notify();
-                                    }),
-                                )),
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 );
             }
@@ -1511,7 +1775,7 @@ impl VoxidApp {
                     let val = node_param_f64(node, key, default);
                     let display = format!("{label}: {val:.decimals$} {unit}");
                     box_el = box_el.child(self.render_dsp_param_row(
-                        &node.id, node.kind, key, display, val, step, default, cx,
+                        &node.id, node.kind, id_prefix, key, display, val, step, default, cx,
                     ));
                 }
             }
@@ -1524,7 +1788,7 @@ impl VoxidApp {
                     let val = node_param_f64(node, key, default);
                     let display = format!("{label}: {val:.decimals$} {unit}");
                     box_el = box_el.child(self.render_dsp_param_row(
-                        &node.id, node.kind, key, display, val, step, default, cx,
+                        &node.id, node.kind, id_prefix, key, display, val, step, default, cx,
                     ));
                 }
             }
@@ -1538,7 +1802,7 @@ impl VoxidApp {
                     let val = node_param_f64(node, key, default);
                     let display = format!("{label}: {val:.decimals$} {unit}");
                     box_el = box_el.child(self.render_dsp_param_row(
-                        &node.id, node.kind, key, display, val, step, default, cx,
+                        &node.id, node.kind, id_prefix, key, display, val, step, default, cx,
                     ));
                 }
             }
@@ -1552,7 +1816,7 @@ impl VoxidApp {
                     let val = node_param_f64(node, key, default);
                     let display = format!("{label}: {val:+.decimals$} {unit}");
                     box_el = box_el.child(self.render_dsp_param_row(
-                        &node.id, node.kind, key, display, val, step, default, cx,
+                        &node.id, node.kind, id_prefix, key, display, val, step, default, cx,
                     ));
                 }
             }
@@ -1683,6 +1947,7 @@ impl VoxidApp {
         &self,
         node_id: &str,
         kind: GraphNodeKind,
+        _id_prefix: &str,
         key: &'static str,
         display: String,
         value: f64,
@@ -1733,14 +1998,12 @@ impl VoxidApp {
                         pill_button(id_m, "-", false)
                             .debug_selector(move || dbg_m.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(b) = &mut this.bridge {
-                                    let next = clamp_dsp_node_param(kind, key, value - step);
-                                    let _ = b.set_graph_node_param(
-                                        &nid_m,
-                                        key,
-                                        toml::Value::Float(next),
-                                    );
-                                }
+                                let next = clamp_dsp_node_param(kind, key, value - step);
+                                this.set_graph_node_param_with_undo(
+                                    &nid_m,
+                                    key,
+                                    toml::Value::Float(next),
+                                );
                                 cx.notify();
                             })),
                     )
@@ -1748,14 +2011,12 @@ impl VoxidApp {
                         pill_button(id_p, "+", false)
                             .debug_selector(move || dbg_p.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(b) = &mut this.bridge {
-                                    let next = clamp_dsp_node_param(kind, key, value + step);
-                                    let _ = b.set_graph_node_param(
-                                        &nid_p,
-                                        key,
-                                        toml::Value::Float(next),
-                                    );
-                                }
+                                let next = clamp_dsp_node_param(kind, key, value + step);
+                                this.set_graph_node_param_with_undo(
+                                    &nid_p,
+                                    key,
+                                    toml::Value::Float(next),
+                                );
                                 cx.notify();
                             })),
                     )
@@ -1763,14 +2024,12 @@ impl VoxidApp {
                         pill_button(id_r, "Reset", false)
                             .debug_selector(move || dbg_r.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(b) = &mut this.bridge {
-                                    let next = clamp_dsp_node_param(kind, key, default);
-                                    let _ = b.set_graph_node_param(
-                                        &nid_r,
-                                        key,
-                                        toml::Value::Float(next),
-                                    );
-                                }
+                                let next = clamp_dsp_node_param(kind, key, default);
+                                this.set_graph_node_param_with_undo(
+                                    &nid_r,
+                                    key,
+                                    toml::Value::Float(next),
+                                );
                                 cx.notify();
                             })),
                     ),
