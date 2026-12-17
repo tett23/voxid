@@ -1,0 +1,16 @@
+[package]
+name = "voxid-cli"
+description = "Command line interface of voxid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "voxid"
+path = "src/main.rs"
+
+[dependencies]
+voxid = { workspace = true, features = ["fs"] }
+clap.workspace = true
+ctrlc.workspace = true
