@@ -1,6 +1,6 @@
 # ADR 0065: ノードエディタ自動整列における縦方向 1 グリッド以上の間隔確保
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
