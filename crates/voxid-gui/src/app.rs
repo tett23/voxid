@@ -440,6 +440,7 @@ pub struct VoxidApp {
     pub(crate) graph_pan: (f32, f32),
     pub(crate) graph_zoom: f32,
     pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
+    pub(crate) canvas_bounds: Rc<Cell<(f32, f32)>>,
     pub(crate) dragging_node: Option<(String, f32, f32)>,
     pub(crate) dragging_node_raw: Option<voxid::config::NodePosition>,
     pub(crate) panning_canvas: Option<(f32, f32)>,
@@ -712,6 +713,7 @@ impl VoxidApp {
             graph_pan: (0.0, 0.0),
             graph_zoom: 1.0,
             graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
+            canvas_bounds: Rc::new(Cell::new((0.0, 0.0))),
             dragging_node: None,
             dragging_node_raw: None,
             panning_canvas: None,
@@ -7439,6 +7441,15 @@ impl Render for VoxidApp {
                     if changed {
                         cx.notify();
                     }
+                    return;
+                }
+                if matches!(key, "delete" | "backspace")
+                    && !this.is_text_input_focused()
+                    && this.state.center_pane_mode == CenterPaneMode::NodeEditor
+                    && this.state.graph_selection.is_some()
+                {
+                    this.delete_selected_graph_target();
+                    cx.notify();
                     return;
                 }
                 if this.se_search_focused {
