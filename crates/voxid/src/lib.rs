@@ -11,6 +11,7 @@
 
 pub mod backend;
 pub mod config;
+pub mod driver;
 pub mod edit;
 pub mod engine;
 #[cfg(feature = "fs")]

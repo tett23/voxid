@@ -1,7 +1,9 @@
 //! `voxid` command line interface (docs/adr/0001-crate-layout-cli-and-plaintext-config.md).
 
+mod driver_cmd;
 mod engine_cmd;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -67,6 +69,16 @@ enum Command {
             help = "Keep the audio engine attached to the foreground terminal"
         )]
         foreground: bool,
+    },
+    #[command(about = "Install, update, and remove the native virtual audio driver")]
+    Driver {
+        #[command(subcommand)]
+        command: driver_cmd::DriverCommand,
+    },
+    #[command(about = "Manage the systemd user unit for `voxid run` (Linux)")]
+    Service {
+        #[command(subcommand)]
+        command: driver_cmd::ServiceCommand,
     },
 }
 
@@ -145,12 +157,16 @@ fn main() -> ExitCode {
         .config
         .clone()
         .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
-    match run_command(&path, cli.command) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("voxid: error: {error}");
-            ExitCode::FAILURE
-        }
+    match cli.command {
+        Command::Driver { command } => driver_cmd::run_driver(command),
+        Command::Service { command } => driver_cmd::run_service(&path, command),
+        other => match run_command(&path, other) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("voxid: error: {error}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
@@ -175,6 +191,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Monitor { command } => engine_cmd::run_monitor(path, command),
         Command::Bus { command } => engine_cmd::run_bus(path, command),
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
+        Command::Driver { .. } | Command::Service { .. } => unreachable!(),
     }
 }
 
