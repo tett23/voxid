@@ -1,6 +1,6 @@
 # ADR 0049: 実用的なクリップ検出閾値（-0.1 dBFS および True Peak 0.0 dBTP）への引き下げ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
