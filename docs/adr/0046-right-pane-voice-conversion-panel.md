@@ -1,6 +1,6 @@
 # ADR 0046: 右ペインの Voice Conversion パネル独立と左インスペクタの責務分離
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
