@@ -1,6 +1,6 @@
 # ADR 0070: REC 録音音声の自動アセット登録と Recorded 一覧への即時反映
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
