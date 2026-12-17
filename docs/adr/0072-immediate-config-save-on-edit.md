@@ -1,6 +1,6 @@
 # ADR 0072: 全編集操作の 5 秒デバウンス保存統合と終了時確実フラッシュ
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
