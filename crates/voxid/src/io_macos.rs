@@ -1,6 +1,6 @@
 //! macOS CoreAudio AUHAL input capture and monitor output streams (ADR 0013 / ADR 0015).
 
-use std::ffi::c_void;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::size_of;
 use std::ptr;
 use std::sync::Arc;
@@ -9,19 +9,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::backend::SAMPLE_RATE_HZ;
 use crate::backend::ring::OwnedSharedRing;
 use crate::capture::{CaptureProducer, MAX_CAPTURE_FRAMES};
+use crate::config::AppAudioSelector;
 use crate::engine::{AudioGraph, EngineError};
 use crate::io::DirectCallbackProcessor;
 use crate::mixer::StereoFrame;
 use crate::ui_state::DeviceLatencyMetrics;
 
 type AudioObjectID = u32;
+type AudioDeviceIOProcID = *mut c_void;
 type AudioUnit = *mut c_void;
 type OSStatus = i32;
+
+const RTLD_DEFAULT: *mut c_void = (-2_isize) as *mut c_void;
 
 const K_AUDIO_OBJECT_SYSTEM_OBJECT: AudioObjectID = 1;
 const K_AUDIO_HARDWARE_PROPERTY_DEVICES: u32 = u32::from_be_bytes(*b"dev#");
 const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE: u32 = u32::from_be_bytes(*b"dIn ");
 const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE: u32 = u32::from_be_bytes(*b"dOut");
+const K_AUDIO_HARDWARE_PROPERTY_TRANSLATE_PID_TO_PROCESS_OBJECT: u32 = u32::from_be_bytes(*b"id2p");
+const K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST: u32 = u32::from_be_bytes(*b"prs#");
+const K_AUDIO_PROCESS_PROPERTY_BUNDLE_ID: u32 = u32::from_be_bytes(*b"pbid");
 const K_AUDIO_DEVICE_PROPERTY_DEVICE_UID: u32 = u32::from_be_bytes(*b"uid ");
 const K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE: u32 = u32::from_be_bytes(*b"nsrt");
 const K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE: u32 = u32::from_be_bytes(*b"fsiz");
@@ -132,6 +139,39 @@ unsafe extern "C" {
         in_data_size: u32,
         in_data: *const c_void,
     ) -> OSStatus;
+    fn AudioDeviceCreateIOProcID(
+        in_device: AudioObjectID,
+        in_proc: unsafe extern "C" fn(
+            AudioObjectID,
+            *const c_void,
+            *const AudioBufferList,
+            *const c_void,
+            *mut AudioBufferList,
+            *const c_void,
+            *mut c_void,
+        ) -> OSStatus,
+        in_client_data: *mut c_void,
+        out_io_proc_id: *mut AudioDeviceIOProcID,
+    ) -> OSStatus;
+    fn AudioDeviceDestroyIOProcID(
+        in_device: AudioObjectID,
+        in_io_proc_id: AudioDeviceIOProcID,
+    ) -> OSStatus;
+    fn AudioDeviceStart(in_device: AudioObjectID, in_proc_id: AudioDeviceIOProcID) -> OSStatus;
+    fn AudioDeviceStop(in_device: AudioObjectID, in_proc_id: AudioDeviceIOProcID) -> OSStatus;
+}
+
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const c_char) -> *const c_void;
+    fn sel_registerName(name: *const c_char) -> *const c_void;
+    fn objc_msgSend();
+    fn objc_autoreleasePoolPush() -> *mut c_void;
+    fn objc_autoreleasePoolPop(pool: *mut c_void);
 }
 
 #[link(name = "AudioToolbox", kind = "framework")]
@@ -1190,4 +1230,546 @@ impl Drop for MacOsFullDuplexStream {
     fn drop(&mut self) {
         let _ = self.stop();
     }
+}
+
+type CreateProcessTapFn =
+    unsafe extern "C" fn(description: *mut c_void, out_tap_id: *mut AudioObjectID) -> OSStatus;
+type DestroyProcessTapFn = unsafe extern "C" fn(tap_id: AudioObjectID) -> OSStatus;
+type CreateAggregateDeviceFn =
+    unsafe extern "C" fn(description: *const c_void, out_device_id: *mut AudioObjectID) -> OSStatus;
+type DestroyAggregateDeviceFn = unsafe extern "C" fn(device_id: AudioObjectID) -> OSStatus;
+
+#[derive(Clone, Copy)]
+struct ProcessTapSymbols {
+    create_process_tap: CreateProcessTapFn,
+    destroy_process_tap: DestroyProcessTapFn,
+    create_aggregate_device: CreateAggregateDeviceFn,
+    destroy_aggregate_device: DestroyAggregateDeviceFn,
+}
+
+unsafe fn load_symbol<T: Copy>(name: &CStr) -> Result<T, EngineError> {
+    let ptr = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
+    if ptr.is_null() {
+        return Err(EngineError::Ipc(format!(
+            "CoreAudio symbol {} unavailable on this macOS version",
+            name.to_string_lossy()
+        )));
+    }
+    Ok(unsafe { std::mem::transmute_copy(&ptr) })
+}
+
+impl ProcessTapSymbols {
+    fn load() -> Result<Self, EngineError> {
+        unsafe {
+            Ok(Self {
+                create_process_tap: load_symbol(c"AudioHardwareCreateProcessTap")?,
+                destroy_process_tap: load_symbol(c"AudioHardwareDestroyProcessTap")?,
+                create_aggregate_device: load_symbol(c"AudioHardwareCreateAggregateDevice")?,
+                destroy_aggregate_device: load_symbol(c"AudioHardwareDestroyAggregateDevice")?,
+            })
+        }
+    }
+}
+
+fn translate_pid_to_process_object(pid: u32) -> Option<AudioObjectID> {
+    let pid_i32 = i32::try_from(pid).ok().filter(|&p| p > 0)?;
+    let addr = AudioObjectPropertyAddress {
+        selector: K_AUDIO_HARDWARE_PROPERTY_TRANSLATE_PID_TO_PROCESS_OBJECT,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut proc_obj: AudioObjectID = 0;
+    let mut out_size = size_of::<AudioObjectID>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            size_of::<i32>() as u32,
+            (&raw const pid_i32).cast::<c_void>(),
+            &mut out_size,
+            (&raw mut proc_obj).cast::<c_void>(),
+        )
+    };
+    if status == 0 && proc_obj != 0 {
+        Some(proc_obj)
+    } else {
+        None
+    }
+}
+
+fn get_process_bundle_id(proc_obj: AudioObjectID) -> Option<String> {
+    let addr = AudioObjectPropertyAddress {
+        selector: K_AUDIO_PROCESS_PROPERTY_BUNDLE_ID,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut cf: *const c_void = ptr::null();
+    let mut size = size_of::<*const c_void>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            proc_obj,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+            (&raw mut cf).cast::<c_void>(),
+        )
+    };
+    if status != 0 || cf.is_null() {
+        return None;
+    }
+    let s = cfstring_to_string(cf);
+    unsafe { CFRelease(cf) };
+    s
+}
+
+fn resolve_process_object(selector: &AppAudioSelector) -> Result<AudioObjectID, EngineError> {
+    if let Some(pid) = selector.pid {
+        return translate_pid_to_process_object(pid).ok_or_else(|| {
+            EngineError::Ipc(format!("no CoreAudio process object found for PID {pid}"))
+        });
+    }
+
+    let addr = AudioObjectPropertyAddress {
+        selector: K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut size: u32 = 0;
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+        )
+    };
+    if status != 0 || size == 0 {
+        return Err(EngineError::Ipc(
+            "failed to enumerate CoreAudio process objects".to_string(),
+        ));
+    }
+    let count = (size as usize) / size_of::<AudioObjectID>();
+    let mut proc_ids = vec![0_u32; count];
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+            proc_ids.as_mut_ptr().cast::<c_void>(),
+        )
+    };
+    if status != 0 {
+        return Err(EngineError::Ipc(format!(
+            "AudioObjectGetPropertyData(process list) failed: OSStatus {status}"
+        )));
+    }
+
+    let target_bundle = selector
+        .bundle_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let target_proc = selector
+        .process_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    for obj in proc_ids {
+        let Some(bundle) = get_process_bundle_id(obj) else {
+            continue;
+        };
+        if let Some(tb) = target_bundle
+            && bundle.eq_ignore_ascii_case(tb)
+        {
+            return Ok(obj);
+        }
+        if let Some(tp) = target_proc
+            && bundle
+                .rsplit('.')
+                .next()
+                .is_some_and(|short| short.eq_ignore_ascii_case(tp))
+        {
+            return Ok(obj);
+        }
+    }
+
+    Err(EngineError::Ipc(
+        "no matching CoreAudio process object found for application selector".to_string(),
+    ))
+}
+
+unsafe fn objc_send0(obj: *mut c_void, sel: *mut c_void) -> *mut c_void {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel) }
+}
+
+unsafe fn objc_send1_ptr(obj: *mut c_void, sel: *mut c_void, a1: *mut c_void) -> *mut c_void {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel, a1) }
+}
+
+unsafe fn objc_send1_u32(obj: *mut c_void, sel: *mut c_void, a1: u32) -> *mut c_void {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u32) -> *mut c_void =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel, a1) }
+}
+
+unsafe fn objc_send1_cstr(obj: *mut c_void, sel: *mut c_void, a1: *const c_char) -> *mut c_void {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel, a1) }
+}
+
+unsafe fn objc_send_void0(obj: *mut c_void, sel: *mut c_void) {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel) };
+}
+
+unsafe fn objc_send2_objs_count(
+    obj: *mut c_void,
+    sel: *mut c_void,
+    objs: *const *mut c_void,
+    count: usize,
+) -> *mut c_void {
+    let f: unsafe extern "C" fn(
+        *mut c_void,
+        *mut c_void,
+        *const *mut c_void,
+        usize,
+    ) -> *mut c_void = unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel, objs, count) }
+}
+
+unsafe fn objc_send3_dict(
+    obj: *mut c_void,
+    sel: *mut c_void,
+    objs: *const *mut c_void,
+    keys: *const *mut c_void,
+    count: usize,
+) -> *mut c_void {
+    let f: unsafe extern "C" fn(
+        *mut c_void,
+        *mut c_void,
+        *const *mut c_void,
+        *const *mut c_void,
+        usize,
+    ) -> *mut c_void = unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel, objs, keys, count) }
+}
+
+fn ns_string_from_str(s: &str) -> Result<*mut c_void, EngineError> {
+    let cstr = CString::new(s).map_err(|_| EngineError::Ipc("interior NUL in string".into()))?;
+    unsafe {
+        let cls = objc_getClass(c"NSString".as_ptr()).cast_mut();
+        if cls.is_null() {
+            return Err(EngineError::Ipc("NSString class unavailable".to_string()));
+        }
+        let sel = sel_registerName(c"stringWithUTF8String:".as_ptr()).cast_mut();
+        Ok(objc_send1_cstr(cls, sel, cstr.as_ptr()))
+    }
+}
+
+struct ProcessTapCallbackState {
+    producer: CaptureProducer,
+    stop: Arc<AtomicBool>,
+}
+
+unsafe extern "C" fn tap_ioproc_callback(
+    _in_device: AudioObjectID,
+    _in_now: *const c_void,
+    in_input_data: *const AudioBufferList,
+    _in_input_time: *const c_void,
+    _out_output_data: *mut AudioBufferList,
+    _in_output_time: *const c_void,
+    in_client_data: *mut c_void,
+) -> OSStatus {
+    if in_client_data.is_null() || in_input_data.is_null() {
+        return 0;
+    }
+    let state = unsafe { &*(in_client_data.cast::<ProcessTapCallbackState>()) };
+    if state.stop.load(Ordering::Acquire) {
+        return 0;
+    }
+    let abl = unsafe { &*in_input_data };
+    if abl.number_buffers == 0 {
+        return 0;
+    }
+    let buf = &abl.buffers[0];
+    if buf.data.is_null() || buf.data_byte_size == 0 || buf.number_channels == 0 {
+        return 0;
+    }
+    let ch = u16::try_from(buf.number_channels).unwrap_or(2);
+    let sample_count = (buf.data_byte_size as usize) / size_of::<f32>();
+    if sample_count == 0 {
+        return 0;
+    }
+    let samples = unsafe { std::slice::from_raw_parts(buf.data.cast::<f32>(), sample_count) };
+    let _ = state.producer.push_interleaved_frames(samples, ch);
+    0
+}
+
+/// Active CoreAudio Process Tap capture stream (macOS 14.2+, ADR 0013) feeding an SPSC ring.
+pub struct MacOsProcessTapStream {
+    tap_id: AudioObjectID,
+    aggregate_device_id: AudioObjectID,
+    ioproc_id: Option<AudioDeviceIOProcID>,
+    state: Box<ProcessTapCallbackState>,
+    fns: ProcessTapSymbols,
+}
+
+unsafe impl Send for MacOsProcessTapStream {}
+
+impl MacOsProcessTapStream {
+    /// Opens a global stereo system-audio tap (`InputSourceKind::SystemAudio`).
+    pub fn open_system_audio(
+        producer: CaptureProducer,
+        requested_buffer_frames: Option<u32>,
+    ) -> Result<Self, EngineError> {
+        let exclude = translate_pid_to_process_object(std::process::id());
+        Self::open_tap(None, exclude, producer, requested_buffer_frames)
+    }
+
+    /// Opens a stereo mixdown tap for the target application (`InputSourceKind::Application`).
+    pub fn open_application(
+        selector: &AppAudioSelector,
+        producer: CaptureProducer,
+        requested_buffer_frames: Option<u32>,
+    ) -> Result<Self, EngineError> {
+        let target_proc = resolve_process_object(selector)?;
+        Self::open_tap(Some(target_proc), None, producer, requested_buffer_frames)
+    }
+
+    fn open_tap(
+        include_proc: Option<AudioObjectID>,
+        exclude_proc: Option<AudioObjectID>,
+        mut producer: CaptureProducer,
+        requested_buffer_frames: Option<u32>,
+    ) -> Result<Self, EngineError> {
+        let fns = ProcessTapSymbols::load()?;
+        let tap_desc_cls = unsafe { objc_getClass(c"CATapDescription".as_ptr()).cast_mut() };
+        if tap_desc_cls.is_null() {
+            return Err(EngineError::Ipc(
+                "CATapDescription class unavailable on this macOS version".to_string(),
+            ));
+        }
+
+        let pool = unsafe { objc_autoreleasePoolPush() };
+        let res = Self::open_tap_in_pool(
+            fns,
+            tap_desc_cls,
+            include_proc,
+            exclude_proc,
+            &mut producer,
+            requested_buffer_frames,
+        );
+        unsafe { objc_autoreleasePoolPop(pool) };
+
+        let (tap_id, aggregate_device_id) = res?;
+
+        let mut state = Box::new(ProcessTapCallbackState {
+            producer,
+            stop: Arc::new(AtomicBool::new(false)),
+        });
+        let ref_con = (&raw mut *state).cast::<c_void>();
+        let mut ioproc_id: AudioDeviceIOProcID = ptr::null_mut();
+        let s_cb = unsafe {
+            AudioDeviceCreateIOProcID(
+                aggregate_device_id,
+                tap_ioproc_callback,
+                ref_con,
+                &mut ioproc_id,
+            )
+        };
+        if s_cb != 0 || ioproc_id.is_null() {
+            unsafe {
+                (fns.destroy_aggregate_device)(aggregate_device_id);
+                (fns.destroy_process_tap)(tap_id);
+            }
+            return Err(EngineError::Ipc(format!(
+                "AudioDeviceCreateIOProcID failed: OSStatus {s_cb}"
+            )));
+        }
+
+        let s_start = unsafe { AudioDeviceStart(aggregate_device_id, ioproc_id) };
+        if s_start != 0 {
+            unsafe {
+                AudioDeviceDestroyIOProcID(aggregate_device_id, ioproc_id);
+                (fns.destroy_aggregate_device)(aggregate_device_id);
+                (fns.destroy_process_tap)(tap_id);
+            }
+            return Err(EngineError::Ipc(format!(
+                "AudioDeviceStart(process tap) failed: OSStatus {s_start}"
+            )));
+        }
+
+        Ok(Self {
+            tap_id,
+            aggregate_device_id,
+            ioproc_id: Some(ioproc_id),
+            state,
+            fns,
+        })
+    }
+
+    fn open_tap_in_pool(
+        fns: ProcessTapSymbols,
+        tap_desc_cls: *mut c_void,
+        include_proc: Option<AudioObjectID>,
+        exclude_proc: Option<AudioObjectID>,
+        producer: &mut CaptureProducer,
+        requested_buffer_frames: Option<u32>,
+    ) -> Result<(AudioObjectID, AudioObjectID), EngineError> {
+        unsafe {
+            let ns_array_cls = objc_getClass(c"NSArray".as_ptr()).cast_mut();
+            let ns_number_cls = objc_getClass(c"NSNumber".as_ptr()).cast_mut();
+            let ns_dict_cls = objc_getClass(c"NSDictionary".as_ptr()).cast_mut();
+            if ns_array_cls.is_null() || ns_number_cls.is_null() || ns_dict_cls.is_null() {
+                return Err(EngineError::Ipc(
+                    "Foundation Objective-C classes unavailable".to_string(),
+                ));
+            }
+
+            let sel_alloc = sel_registerName(c"alloc".as_ptr()).cast_mut();
+            let sel_release = sel_registerName(c"release".as_ptr()).cast_mut();
+            let sel_num_u32 = sel_registerName(c"numberWithUnsignedInt:".as_ptr()).cast_mut();
+            let sel_arr_objs = sel_registerName(c"arrayWithObjects:count:".as_ptr()).cast_mut();
+            let sel_dict_objs =
+                sel_registerName(c"dictionaryWithObjects:forKeys:count:".as_ptr()).cast_mut();
+
+            let make_proc_array = |proc_opt: Option<AudioObjectID>| -> *mut c_void {
+                if let Some(proc_id) = proc_opt {
+                    let num = objc_send1_u32(ns_number_cls, sel_num_u32, proc_id);
+                    let objs = [num];
+                    objc_send2_objs_count(ns_array_cls, sel_arr_objs, objs.as_ptr(), 1)
+                } else {
+                    objc_send2_objs_count(ns_array_cls, sel_arr_objs, ptr::null(), 0)
+                }
+            };
+
+            let desc_alloc = objc_send0(tap_desc_cls, sel_alloc);
+            if desc_alloc.is_null() {
+                return Err(EngineError::Ipc(
+                    "failed to allocate CATapDescription".to_string(),
+                ));
+            }
+            let desc = if let Some(target) = include_proc {
+                let procs = make_proc_array(Some(target));
+                let sel_init =
+                    sel_registerName(c"initStereoMixdownOfProcesses:".as_ptr()).cast_mut();
+                objc_send1_ptr(desc_alloc, sel_init, procs)
+            } else {
+                let excludes = make_proc_array(exclude_proc);
+                let sel_init =
+                    sel_registerName(c"initStereoGlobalTapButExcludeProcesses:".as_ptr())
+                        .cast_mut();
+                objc_send1_ptr(desc_alloc, sel_init, excludes)
+            };
+            if desc.is_null() {
+                return Err(EngineError::Ipc(
+                    "failed to initialize CATapDescription".to_string(),
+                ));
+            }
+
+            let uuid_obj = objc_send0(desc, sel_registerName(c"UUID".as_ptr()).cast_mut());
+            let uuid_nsstr = if uuid_obj.is_null() {
+                ptr::null_mut()
+            } else {
+                objc_send0(
+                    uuid_obj,
+                    sel_registerName(c"UUIDString".as_ptr()).cast_mut(),
+                )
+            };
+            let Some(tap_uid) = cfstring_to_string(uuid_nsstr.cast_const()) else {
+                objc_send_void0(desc, sel_release);
+                return Err(EngineError::Ipc(
+                    "CATapDescription returned no UUIDString".to_string(),
+                ));
+            };
+
+            let mut tap_id: AudioObjectID = 0;
+            let s_tap = (fns.create_process_tap)(desc, &mut tap_id);
+            objc_send_void0(desc, sel_release);
+            if s_tap != 0 || tap_id == 0 {
+                return Err(EngineError::Ipc(format!(
+                    "AudioHardwareCreateProcessTap failed: OSStatus {s_tap}"
+                )));
+            }
+
+            let sub_tap_key = ns_string_from_str("uid")?;
+            let sub_tap_val = ns_string_from_str(&tap_uid)?;
+            let sub_tap_dict = objc_send3_dict(
+                ns_dict_cls,
+                sel_dict_objs,
+                [sub_tap_val].as_ptr(),
+                [sub_tap_key].as_ptr(),
+                1,
+            );
+            let taps_array =
+                objc_send2_objs_count(ns_array_cls, sel_arr_objs, [sub_tap_dict].as_ptr(), 1);
+
+            let agg_uid = format!("com.voxid.tap.{tap_uid}");
+            let k_name = ns_string_from_str("name")?;
+            let v_name = ns_string_from_str("voxid-process-tap")?;
+            let k_uid = ns_string_from_str("uid")?;
+            let v_uid = ns_string_from_str(&agg_uid)?;
+            let k_private = ns_string_from_str("private")?;
+            let v_one = objc_send1_u32(ns_number_cls, sel_num_u32, 1);
+            let k_autostart = ns_string_from_str("tapautostart")?;
+            let k_taps = ns_string_from_str("taps")?;
+
+            let keys = [k_name, k_uid, k_private, k_autostart, k_taps];
+            let vals = [v_name, v_uid, v_one, v_one, taps_array];
+            let agg_dict =
+                objc_send3_dict(ns_dict_cls, sel_dict_objs, vals.as_ptr(), keys.as_ptr(), 5);
+
+            let mut agg_device_id: AudioObjectID = 0;
+            let s_agg = (fns.create_aggregate_device)(agg_dict.cast_const(), &mut agg_device_id);
+            if s_agg != 0 || agg_device_id == 0 {
+                (fns.destroy_process_tap)(tap_id);
+                return Err(EngineError::Ipc(format!(
+                    "AudioHardwareCreateAggregateDevice failed: OSStatus {s_agg}"
+                )));
+            }
+
+            if let Some(frames) = requested_buffer_frames {
+                let _ = configure_device_buffer_and_query_metrics(agg_device_id, frames, true);
+            }
+            let dev_rate = device_sample_rate(agg_device_id);
+            producer.set_source_sample_rate_hz(dev_rate);
+
+            Ok((tap_id, agg_device_id))
+        }
+    }
+}
+
+impl Drop for MacOsProcessTapStream {
+    fn drop(&mut self) {
+        self.state.stop.store(true, Ordering::Release);
+        unsafe {
+            if let Some(ioproc_id) = self.ioproc_id.take() {
+                AudioDeviceStop(self.aggregate_device_id, ioproc_id);
+                AudioDeviceDestroyIOProcID(self.aggregate_device_id, ioproc_id);
+            }
+            if self.aggregate_device_id != 0 {
+                (self.fns.destroy_aggregate_device)(self.aggregate_device_id);
+            }
+            if self.tap_id != 0 {
+                (self.fns.destroy_process_tap)(self.tap_id);
+            }
+        }
+    }
+}
+
+/// Active macOS input capture stream (AUHAL physical device or CoreAudio Process Tap).
+pub enum MacOsCaptureStream {
+    AuHal(MacOsInputStream),
+    ProcessTap(MacOsProcessTapStream),
 }
