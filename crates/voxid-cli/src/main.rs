@@ -2,12 +2,16 @@
 
 mod driver_cmd;
 mod engine_cmd;
+mod mixer_cmd;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use engine_cmd::{BusCommand, CliResult, MonitorCommand};
+use engine_cmd::{BusCommand, CliResult, MonitorCommand, ToggleState};
+use mixer_cmd::{
+    GroupCommand, SendCommand, SnapshotCommand, SoloArg, modify_and_sync, reject_output_kind,
+};
 use voxid::config::VoxidConfig;
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::IpcRequest;
@@ -46,6 +50,21 @@ enum Command {
         #[command(subcommand)]
         command: DevicesCommand,
     },
+    #[command(about = "Manage channel groups")]
+    Group {
+        #[command(subcommand)]
+        command: GroupCommand,
+    },
+    #[command(about = "Manage sends from inputs to output buses")]
+    Send {
+        #[command(subcommand)]
+        command: SendCommand,
+    },
+    #[command(about = "Manage output bus routing and monitoring")]
+    Bus {
+        #[command(subcommand)]
+        command: BusCommand,
+    },
     #[command(about = "Manage and apply mixer snapshots")]
     Snapshot {
         #[command(subcommand)]
@@ -55,11 +74,6 @@ enum Command {
     Monitor {
         #[command(subcommand)]
         command: MonitorCommand,
-    },
-    #[command(about = "Manage output bus routing and monitoring")]
-    Bus {
-        #[command(subcommand)]
-        command: BusCommand,
     },
     #[command(about = "Run the headless audio routing daemon")]
     Run {
@@ -110,6 +124,49 @@ enum DevicesCommand {
         #[arg(long, allow_negative_numbers = true, help = "Gain in dB")]
         db: f32,
     },
+    #[command(about = "Set input stereo pan (-1.0 to 1.0)")]
+    Pan {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, allow_negative_numbers = true, help = "Stereo pan (-1.0 to 1.0)")]
+        value: f32,
+    },
+    #[command(about = "Mute a configured device")]
+    Mute(Target),
+    #[command(about = "Unmute a configured device")]
+    Unmute(Target),
+    #[command(about = "Set input solo monitor mode")]
+    Solo {
+        #[command(flatten)]
+        target: Target,
+        #[arg(value_enum, help = "Solo monitor mode")]
+        mode: SoloArg,
+    },
+    #[command(about = "Toggle input phase inversion")]
+    Phase {
+        #[command(flatten)]
+        target: Target,
+        #[arg(value_enum, help = "Enable or disable phase inversion")]
+        state: ToggleState,
+    },
+    #[command(about = "Set input delay compensation in milliseconds")]
+    Delay {
+        #[command(flatten)]
+        target: Target,
+        #[arg(
+            long,
+            allow_negative_numbers = true,
+            help = "Delay compensation in ms (0.0 to 500.0)"
+        )]
+        ms: f32,
+    },
+    #[command(about = "Toggle input voice conversion bypass")]
+    Bypass {
+        #[command(flatten)]
+        target: Target,
+        #[arg(value_enum, help = "Enable or disable voice conversion bypass")]
+        state: ToggleState,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -124,19 +181,19 @@ struct Target {
     kind: Option<Kind>,
 }
 
-#[derive(Debug, Subcommand)]
-enum SnapshotCommand {
-    #[command(about = "Apply a saved snapshot to the current configuration")]
-    Apply {
-        #[arg(help = "Snapshot id (reads snapshots/<ID>.toml next to config.toml)")]
-        id: String,
-    },
-}
-
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Kind {
     Input,
     Output,
+}
+
+impl Kind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Kind::Input => "input",
+            Kind::Output => "output",
+        }
+    }
 }
 
 impl From<Kind> for DeviceKind {
@@ -178,15 +235,9 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
             Ok(())
         }
         Command::Devices { command } => run_devices(path, command),
-        Command::Snapshot {
-            command: SnapshotCommand::Apply { id },
-        } => {
-            modify(path, |config| {
-                let snapshot = vfs::load_snapshot(path, &id)?;
-                Ok(edit::apply_snapshot(config, &snapshot)?)
-            })?;
-            engine_cmd::notify_live_engine(IpcRequest::SnapshotApply { id })
-        }
+        Command::Group { command } => mixer_cmd::run_group(path, command),
+        Command::Send { command } => mixer_cmd::run_send(path, command),
+        Command::Snapshot { command } => mixer_cmd::run_snapshot(path, command),
         Command::Monitor { command } => engine_cmd::run_monitor(path, command),
         Command::Bus { command } => engine_cmd::run_bus(path, command),
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
@@ -201,66 +252,161 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             print!("{}", render_devices(&config, kind.map(DeviceKind::from)));
             Ok(())
         }
-        DevicesCommand::Add { kind, id, name } => {
-            modify(path, |config| {
+        DevicesCommand::Add { kind, id, name } => modify_and_sync(
+            path,
+            |config| {
                 let name = name.as_deref().unwrap_or(&id);
                 Ok(edit::add_device(config, kind.into(), &id, name)?)
-            })?;
-            engine_cmd::notify_live_engine(IpcRequest::ReloadConfig)
-        }
-        DevicesCommand::Remove(target) => {
-            modify(path, |config| {
+            },
+            IpcRequest::ReloadConfig,
+        ),
+        DevicesCommand::Remove(target) => modify_and_sync(
+            path,
+            |config| {
                 Ok(edit::remove_device(
                     config,
                     target.kind.map(Into::into),
                     &target.id,
                 )?)
-            })?;
-            engine_cmd::notify_live_engine(IpcRequest::ReloadConfig)
-        }
-        DevicesCommand::Enable(target) => {
-            modify(path, |config| {
+            },
+            IpcRequest::ReloadConfig,
+        ),
+        DevicesCommand::Enable(target) => modify_and_sync(
+            path,
+            |config| {
                 Ok(edit::set_enabled(
                     config,
                     target.kind.map(Into::into),
                     &target.id,
                     true,
                 )?)
-            })?;
-            engine_cmd::notify_live_engine(IpcRequest::ReloadConfig)
-        }
-        DevicesCommand::Disable(target) => {
-            modify(path, |config| {
+            },
+            IpcRequest::ReloadConfig,
+        ),
+        DevicesCommand::Disable(target) => modify_and_sync(
+            path,
+            |config| {
                 Ok(edit::set_enabled(
                     config,
                     target.kind.map(Into::into),
                     &target.id,
                     false,
                 )?)
-            })?;
-            engine_cmd::notify_live_engine(IpcRequest::ReloadConfig)
-        }
-        DevicesCommand::Gain { target, db } => {
-            modify(path, |config| {
+            },
+            IpcRequest::ReloadConfig,
+        ),
+        DevicesCommand::Gain { target, db } => modify_and_sync(
+            path,
+            |config| {
                 Ok(edit::set_gain(
                     config,
                     target.kind.map(Into::into),
                     &target.id,
                     db,
                 )?)
-            })?;
-            engine_cmd::notify_live_engine(IpcRequest::DevicesGain { id: target.id, db })
+            },
+            IpcRequest::DevicesGain {
+                id: target.id.clone(),
+                db,
+            },
+        ),
+        DevicesCommand::Pan { target, value } => {
+            reject_output_kind(target.kind.map(Into::into), &target.id)?;
+            modify_and_sync(
+                path,
+                |config| Ok(edit::set_input_pan(config, &target.id, value)?),
+                IpcRequest::DevicesPan {
+                    id: target.id.clone(),
+                    pan: value,
+                },
+            )
+        }
+        DevicesCommand::Mute(target) => {
+            let kind_str = target.kind.map(|k| k.as_str().to_string());
+            modify_and_sync(
+                path,
+                |config| {
+                    Ok(edit::set_mute(
+                        config,
+                        target.kind.map(Into::into),
+                        &target.id,
+                        true,
+                    )?)
+                },
+                IpcRequest::DevicesMute {
+                    id: target.id.clone(),
+                    kind: kind_str,
+                    muted: true,
+                },
+            )
+        }
+        DevicesCommand::Unmute(target) => {
+            let kind_str = target.kind.map(|k| k.as_str().to_string());
+            modify_and_sync(
+                path,
+                |config| {
+                    Ok(edit::set_mute(
+                        config,
+                        target.kind.map(Into::into),
+                        &target.id,
+                        false,
+                    )?)
+                },
+                IpcRequest::DevicesMute {
+                    id: target.id.clone(),
+                    kind: kind_str,
+                    muted: false,
+                },
+            )
+        }
+        DevicesCommand::Solo { target, mode } => {
+            reject_output_kind(target.kind.map(Into::into), &target.id)?;
+            let solo = mode.into();
+            modify_and_sync(
+                path,
+                |config| Ok(edit::set_input_solo(config, &target.id, solo)?),
+                IpcRequest::DevicesSolo {
+                    id: target.id.clone(),
+                    solo,
+                },
+            )
+        }
+        DevicesCommand::Phase { target, state } => {
+            reject_output_kind(target.kind.map(Into::into), &target.id)?;
+            let phase_invert = state.as_bool();
+            modify_and_sync(
+                path,
+                |config| Ok(edit::set_input_phase(config, &target.id, phase_invert)?),
+                IpcRequest::DevicesPhase {
+                    id: target.id.clone(),
+                    phase_invert,
+                },
+            )
+        }
+        DevicesCommand::Delay { target, ms } => {
+            reject_output_kind(target.kind.map(Into::into), &target.id)?;
+            modify_and_sync(
+                path,
+                |config| Ok(edit::set_input_delay(config, &target.id, ms)?),
+                IpcRequest::DevicesDelay {
+                    id: target.id.clone(),
+                    ms,
+                },
+            )
+        }
+        DevicesCommand::Bypass { target, state } => {
+            reject_output_kind(target.kind.map(Into::into), &target.id)?;
+            let bypass = state.as_bool();
+            modify_and_sync(
+                path,
+                |config| Ok(edit::set_input_bypass(config, &target.id, bypass)?),
+                IpcRequest::DevicesBypass {
+                    id: target.id.clone(),
+                    bypass,
+                },
+            )
         }
     }
-}
-
-/// Loads the config (or the default when the file is missing), applies `f`,
-/// and writes the result atomically only when `f` succeeds.
-fn modify(path: &Path, f: impl FnOnce(&VoxidConfig) -> CliResult<VoxidConfig>) -> CliResult<()> {
-    let (config, _) = load_or_default(path)?;
-    let next = f(&config)?;
-    vfs::save_config(path, &next)?;
-    Ok(())
 }
 
 fn load_or_default(path: &Path) -> CliResult<(VoxidConfig, bool)> {

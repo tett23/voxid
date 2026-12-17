@@ -190,6 +190,9 @@ Manage output bus routing and monitoring
 Usage: voxid bus <COMMAND>
 
 Commands:
+  gain     Set output bus master gain in dB
+  mute     Mute an output bus
+  unmute   Unmute an output bus
   monitor  Toggle monitor routing for an output bus
   help     Print this message or the help of the given subcommand(s)
 

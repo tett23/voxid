@@ -140,9 +140,9 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 | `audio` | テーブル | `sample_rate`（Hz）と `buffer_frames` |
 | `active_snapshot` | 文字列（省略可） | 最後に適用したスナップショットの `id` |
 | `active_profile` | 文字列（省略可） | 選択中のプロファイルの `id` |
-| `inputs` | テーブルの配列 | 入力デバイス（`id`、`name`、`enabled`、`driver_device`、`gain_db`、`pan`、`mute`、`solo`、`phase_invert`、`delay_ms`、`bypass`） |
+| `inputs` | テーブルの配列 | 入力デバイス（`id`、`name`、`enabled`、`driver_device`、`gain_db`、`pan`、`mute`、`solo` は `off` か `pfl` か `afl`、`phase_invert`、`delay_ms`、`bypass`） |
 | `outputs` | テーブルの配列 | 出力デバイス（`id`、`name`、`enabled`、`driver_device`、`gain_db`、`mute`） |
-| `groups` | テーブルの配列 | チャンネルグループ（`id`、`name`、`kind` は `dca` か `link`、`member_ids`、`gain_db`、`mute`） |
+| `groups` | テーブルの配列 | チャンネルグループ（`id`、`name`、`kind` は `dca` か `link`、`member_ids`、`enabled`、`gain_db`、`mute`、`solo`） |
 | `sends` | テーブルの配列 | 入力から出力へのセンド（`input_id`、`output_id`、`level_db`、`tap` は `pre_fader` か `post_fader`、`enabled`） |
 
 設定ファイルを読み込むときと書き出すときは、設定を検証する。
@@ -152,6 +152,8 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 - `inputs`、`outputs`、`groups` の各要素の `id` が空文字列ではなく、それぞれの配列の中で一意である。
 - `sends` の `input_id` が `inputs` に、`output_id` が `outputs` に存在する。
 - `groups` の `member_ids` の各要素が、`inputs` または `outputs` に存在する。
+- `pan` が有限かつ `-1.0` から `1.0` の範囲にあり、`delay_ms` が有限かつ `0.0` から `500.0` の範囲にある。
+- `gain_db` と `level_db` がすべて有限値である。
 
 `id` の一意性は配列ごとに確かめるため、入力と出力は同じ `id` を持ってよい。
 
@@ -180,10 +182,34 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid devices enable --id <ID> [--kind input\|output]` | デバイスを有効にする |
 | `voxid devices disable --id <ID> [--kind input\|output]` | デバイスを無効にする |
 | `voxid devices gain --id <ID> --db <DB> [--kind input\|output]` | デバイスのゲインを dB で設定する。有限の値だけを受けつける |
+| `voxid devices pan --id <ID> [--kind input\|output] --value <PAN>` | 入力デバイスのステレオ定位を `-1.0` から `1.0` の範囲で設定する。出力デバイスを指定するとエラーになる |
+| `voxid devices mute --id <ID> [--kind input\|output]` | デバイスをミュートする |
+| `voxid devices unmute --id <ID> [--kind input\|output]` | デバイスのミュートを解除する |
+| `voxid devices solo --id <ID> [--kind input\|output] <off\|pfl\|afl>` | 入力デバイスのソロモニター方式を設定する。出力デバイスを指定するとエラーになる |
+| `voxid devices phase --id <ID> [--kind input\|output] <on\|off>` | 入力デバイスの位相反転を切り替える。出力デバイスを指定するとエラーになる |
+| `voxid devices delay --id <ID> [--kind input\|output] --ms <MS>` | 入力デバイスのディレイ補正を `0.0` から `500.0` ms の範囲で設定する。出力デバイスを指定するとエラーになる |
+| `voxid devices bypass --id <ID> [--kind input\|output] <on\|off>` | 入力デバイスの変換バイパスを切り替える。出力デバイスを指定するとエラーになる |
+| `voxid group list` | 設定されているチャンネルグループの一覧を表示する |
+| `voxid group create --id <ID> [--name <NAME>] [--kind <dca\|link>]` | 新しいチャンネルグループを作成する |
+| `voxid group delete --id <ID>` | チャンネルグループを削除する |
+| `voxid group add-member --id <ID> --member <DEVICE_ID>` | チャンネルグループにデバイスを追加する |
+| `voxid group remove-member --id <ID> --member <DEVICE_ID>` | チャンネルグループからデバイスを外す |
+| `voxid group enable --id <ID>` | チャンネルグループを有効にする |
+| `voxid group disable --id <ID>` | チャンネルグループを無効にする |
+| `voxid group gain --id <ID> --db <DB>` | チャンネルグループのマスターゲインを dB で設定する |
+| `voxid group solo --id <ID> <on\|off>` | チャンネルグループのソロを切り替える |
+| `voxid send list [--input <ID>] [--output <ID>]` | 設定されているセンドの一覧を表示する |
+| `voxid send set --input <ID> --output <ID> --db <DB> [--tap <pre\|post>]` | 入力から出力バスへのセンドを作成または更新する。`--tap` を省くと既存更新では元の値を維持し、新規作成では `post_fader` を使う |
+| `voxid send remove --input <ID> --output <ID>` | 入力と出力バスの間のセンドを削除する |
+| `voxid bus gain --id <ID> --db <DB>` | 出力バスのマスターゲインを dB で設定する |
+| `voxid bus mute --id <ID>` | 出力バスをミュートする |
+| `voxid bus unmute --id <ID>` | 出力バスのミュートを解除する |
+| `voxid bus monitor --id <ID> <on\|off>` | 指定した出力バスのモニター聴取を切り替え、`config.toml` の保存と稼働中エンジンへの反映を行う |
+| `voxid snapshot list` | 保存されているスナップショットの一覧を表示する |
+| `voxid snapshot save <ID> [--name <NAME>]` | 現在のミキサー状態を `snapshots/<ID>.toml` へ保存する |
 | `voxid snapshot apply <ID>` | `snapshots/<ID>.toml` を読み、`inputs`、`outputs`、`groups`、`sends` を置き換えて `active_snapshot` を `<ID>` にする |
 | `voxid monitor set <DEVICE>` | 物理モニター出力先デバイスを設定して `config.toml` へ保存し、稼働中エンジンへ即時反映する |
 | `voxid monitor clear` | 物理モニター出力先デバイスの設定を解除し、稼働中エンジンへ即時反映する |
-| `voxid bus monitor --id <ID> <on\|off>` | 指定した出力バスのモニター聴取を切り替え、`config.toml` の保存と稼働中エンジンへの反映を行う |
 | `voxid run [--foreground]` | 設定ファイルを読み込んで検証し、単一インスタンスロックとローカル IPC サーバーを伴うヘッドレス実行ループを開始する。`SIGINT`、`SIGTERM`、`SIGHUP` または IPC の停止要求を受けると終了コード 0 で終了する |
 | `voxid driver status [--format <text\|json>]` | ドライバの導入状態、共有メモリプロトコルの互換性、およびマイク権限の状態を読み取り専用で表示する |
 | `voxid driver install --bundle <PATH> [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを検証して配置し、プロトコル不一致時は終了コード 76、権限不足時は終了コード 77 で終了する |
@@ -198,13 +224,14 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `run` は、設定ファイルが存在しないときにエラーで終了する。
 
 設定を変えるコマンドは、失敗したときに設定ファイルを変更しない。
+稼働中のエンジンへローカル IPC で同期した際にエンジンがエラーを返した場合は、`config.toml` を呼び出し前の内容へ戻してから終了コード 1 で終了する（[ADR 0010](adr/0010-cli-mixer-group-send-commands.md)）。
 失敗する例は、存在しない `id` の指定、重複する `id` の追加、存在しないスナップショットの指定、および検証に通らない結果である。
 入力と出力が同じ `id` を持つときは、`--kind` を指定しないとエラーになる。
 エラーのとき、CLI は標準エラーへ `voxid: error:` で始まるメッセージを出し、終了コード 1 で終了する。
 引数の誤りのときは、`clap` の規約に従い終了コード 2 で終了する。
 
-`voxid --help`、`voxid devices --help`、および `voxid snapshot --help` のヘルプの文面は、[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md) と [ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md) の定義と一致する。
-`voxid run --help`、`voxid monitor --help`、および `voxid bus --help` のヘルプの文面は、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md) の定義と一致する。
+`voxid --help`、`voxid devices --help`、`voxid group --help`、`voxid send --help`、`voxid bus --help`、および `voxid snapshot --help` のヘルプの文面は、[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)、および [ADR 0010](adr/0010-cli-mixer-group-send-commands.md) の定義と一致する。
+`voxid run --help` と `voxid monitor --help` のヘルプの文面は、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md) の定義と一致する。
 `voxid driver` と `voxid service` のサブコマンド群およびヘルプの文面は、[ADR 0008](adr/0008-native-driver-install-and-permissions.md) に従う。
 `voxid driver install` と `voxid driver uninstall` は自ら権限を昇格せず、実効ユーザー ID が 0 でないときは終了コード 77 で終了し、人が実行する `sudo` コマンドを標準エラー出力に示す。
 `--dry-run` を付けたときはファイルを変更せず、計画された手順を表示して終了コード 0 で終了する。
