@@ -563,6 +563,9 @@ pub struct VoxidApp {
     pub catalog_snapshot: CatalogSnapshot,
     pub preflight_report: PreflightReport,
     pub preflight_status_message: Option<String>,
+    pub driver_install_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub driver_install_rx: Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>>,
     pub file_loop_playing: HashMap<String, bool>,
     pub sidebar_tab: SidebarTab,
     pub asset_catalog: AudioAssetCatalog,
@@ -848,6 +851,9 @@ impl VoxidApp {
             catalog_snapshot,
             preflight_report,
             preflight_status_message: None,
+            driver_install_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            driver_install_rx: None,
             file_loop_playing: HashMap::new(),
             sidebar_tab: SidebarTab::default(),
             asset_catalog,
@@ -924,6 +930,7 @@ impl VoxidApp {
     pub fn tick_loading(&mut self) -> bool {
         let mut dirty = self.poll_asset_scan();
         dirty |= self.poll_external_asset_import();
+        dirty |= self.poll_driver_install();
         #[cfg(target_family = "wasm")]
         {
             self.loading_tick_ms = self.loading_tick_ms.saturating_add(UI_TICK_INTERVAL_MS);
@@ -959,39 +966,112 @@ impl VoxidApp {
         }
     }
 
+    /// ドライバ導入または更新の非同期処理が進行中であるとき `true` を返す。
+    #[must_use]
+    pub fn is_driver_install_in_progress(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.driver_install_op_id.is_some() || self.driver_install_rx.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.driver_install_op_id.is_some()
+        }
+    }
+
+    /// 完了した非同期ドライバ導入の結果を回収し、UI 更新が必要なら `true` を返す。
+    pub(crate) fn poll_driver_install(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(rx) = &self.driver_install_rx else {
+                return false;
+            };
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.driver_install_rx = None;
+                    if let Some(op_id) = self.driver_install_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    self.apply_driver_install_outcome(outcome);
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.driver_install_rx = None;
+                    if let Some(op_id) = self.driver_install_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    self.preflight_status_message =
+                        Some("Driver install failed: background worker disconnected.".to_string());
+                    self.refresh_preflight();
+                    true
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
+    /// `GuiDriverInstallOutcome` に応じて `preflight_status_message`、`last_error`、
+    /// および `preflight_report` を更新する。
+    fn apply_driver_install_outcome(&mut self, outcome: GuiDriverInstallOutcome) {
+        match outcome {
+            GuiDriverInstallOutcome::Installed(_) => {
+                self.preflight_status_message = None;
+                self.last_error = None;
+            }
+            GuiDriverInstallOutcome::Cancelled => {
+                self.preflight_status_message = Some("Driver installation cancelled.".to_string());
+            }
+            GuiDriverInstallOutcome::BundleMissing { searched_paths } => {
+                let first = searched_paths
+                    .first()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "Voxid.driver".to_string());
+                self.preflight_status_message = Some(format!(
+                    "Voxid.driver bundle not found (checked {first} and {} other locations).",
+                    searched_paths.len().saturating_sub(1)
+                ));
+            }
+            GuiDriverInstallOutcome::Failed(err) => {
+                self.preflight_status_message = Some(format!("Driver install failed: {err}"));
+            }
+        }
+        self.refresh_preflight();
+    }
+
     pub fn handle_install_or_update_driver(&mut self) {
+        if self.is_driver_install_in_progress() || self.bridge.is_none() {
+            return;
+        }
         let now_ms = self.now_ms();
         let op_id = self
             .state
             .loading_tracker
             .start("Installing driver", now_ms, false);
-        if let Some(bridge) = &mut self.bridge {
-            match bridge.install_or_update_driver() {
-                GuiDriverInstallOutcome::Installed(_) => {
-                    self.preflight_status_message = None;
-                    self.last_error = None;
-                }
-                GuiDriverInstallOutcome::Cancelled => {
-                    self.preflight_status_message =
-                        Some("Driver installation cancelled.".to_string());
-                }
-                GuiDriverInstallOutcome::BundleMissing { searched_paths } => {
-                    let first = searched_paths
-                        .first()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "Voxid.driver".to_string());
-                    self.preflight_status_message = Some(format!(
-                        "Voxid.driver bundle not found (checked {first} and {} other locations).",
-                        searched_paths.len().saturating_sub(1)
-                    ));
-                }
-                GuiDriverInstallOutcome::Failed(err) => {
-                    self.preflight_status_message = Some(format!("Driver install failed: {err}"));
-                }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let spawned = self
+                .bridge
+                .as_mut()
+                .and_then(GuiEngineBridge::spawn_install_or_update_driver);
+            if let Some(rx) = spawned {
+                self.driver_install_op_id = Some(op_id);
+                self.driver_install_rx = Some(rx);
+                return;
             }
         }
-        self.state.loading_tracker.finish(op_id);
-        self.refresh_preflight();
+
+        if let Some(bridge) = &mut self.bridge {
+            let outcome = bridge.install_or_update_driver();
+            self.state.loading_tracker.finish(op_id);
+            self.apply_driver_install_outcome(outcome);
+        } else {
+            self.state.loading_tracker.finish(op_id);
+        }
     }
 
     pub fn handle_request_microphone_access(&mut self) {
@@ -1073,23 +1153,29 @@ impl VoxidApp {
                     )),
             );
 
+        let install_in_progress = self.is_driver_install_in_progress();
         for (idx, warning) in self.preflight_report.warnings.iter().enumerate() {
             let action_btn = match warning {
-                PreflightWarning::DriverNotInstalled => Some(
-                    pill_button(format!("preflight-action-{idx}"), "Install Driver", true)
-                        .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                PreflightWarning::DriverNotInstalled => Some(if install_in_progress {
+                    pill_button_disabled(format!("preflight-action-{idx}"), "Install Driver")
+                } else {
+                    pill_button(format!("preflight-action-{idx}"), "Install Driver", true).on_click(
+                        cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                             this.handle_install_or_update_driver();
                             cx.notify();
-                        })),
-                ),
-                PreflightWarning::DriverProtocolMismatch { .. } => Some(
+                        }),
+                    )
+                }),
+                PreflightWarning::DriverProtocolMismatch { .. } => Some(if install_in_progress {
+                    pill_button_disabled(format!("preflight-action-{idx}"), "Update Driver")
+                } else {
                     pill_button(format!("preflight-action-{idx}"), "Update Driver", true).on_click(
                         cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                             this.handle_install_or_update_driver();
                             cx.notify();
                         }),
-                    ),
-                ),
+                    )
+                }),
                 PreflightWarning::MicrophonePermissionNotAuthorized(
                     MicrophonePermission::NotDetermined,
                 ) => Some(
@@ -9186,10 +9272,12 @@ fn render_vox_monogram_icon(size_px: f32) -> impl IntoElement {
         )
 }
 
-pub(crate) fn pill_button(
+fn pill_button_base(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
-    active: bool,
+    border_color: u32,
+    bg_color: u32,
+    text_color: u32,
 ) -> gpui::Stateful<gpui::Div> {
     let spec = button_target_spec(InteractiveButtonKind::PillButton);
     div()
@@ -9200,14 +9288,35 @@ pub(crate) fn pill_button(
         .py_1()
         .rounded_sm()
         .border_1()
-        .border_color(rgb(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
-        .bg(rgb(if active { 0x1d4ed8 } else { BG_CARD }))
+        .border_color(rgb(border_color))
+        .bg(rgb(bg_color))
         .flex()
         .items_center()
         .justify_center()
         .text_sm()
-        .text_color(rgb(TEXT_PRIMARY))
+        .text_color(rgb(text_color))
         .child(label.into())
+}
+
+pub(crate) fn pill_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    pill_button_base(
+        id,
+        label,
+        if active { ACCENT_BLUE } else { BORDER_SUBTLE },
+        if active { 0x1d4ed8 } else { BG_CARD },
+        TEXT_PRIMARY,
+    )
+}
+
+pub(crate) fn pill_button_disabled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    pill_button_base(id, label, BORDER_SUBTLE, BG_CARD, TEXT_MUTED).opacity(0.5)
 }
 
 pub(crate) fn small_icon_toggle(

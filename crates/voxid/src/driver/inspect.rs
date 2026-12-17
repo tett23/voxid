@@ -533,6 +533,16 @@ impl GuiDriverInstaller for OsascriptDriverInstaller {
             )
         }
     }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_install(&mut self) -> Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = OsascriptDriverInstaller.install_driver();
+            let _ = tx.send(outcome);
+        });
+        Some(rx)
+    }
 }
 
 /// Production macOS System Settings opener using `/usr/bin/open`.

@@ -353,6 +353,13 @@ pub enum GuiDriverInstallOutcome {
 /// Abstracts privileged driver installation from the GUI (production vs. mock).
 pub trait GuiDriverInstaller {
     fn install_driver(&mut self) -> GuiDriverInstallOutcome;
+
+    /// バックグラウンドスレッドで導入処理を起動できる場合は結果受信チャネルを返す。
+    /// `None` を返す場合は呼び出し元が同期の `install_driver` にフォールバックする。
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_install(&mut self) -> Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>> {
+        None
+    }
 }
 
 /// Target macOS System Settings privacy pane (ADR 0014).
