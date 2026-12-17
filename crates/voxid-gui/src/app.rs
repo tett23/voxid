@@ -287,8 +287,11 @@ pub struct VoxidApp {
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pub eq_target_tab: EqTargetTab,
     pub eq_selected_band: usize,
+    pub eq_dragging_band: Option<usize>,
+    eq_curve_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub show_eq_panel: bool,
     pub pipeline_add_kind: GraphNodeKind,
+    pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
     window_activation_observed: bool,
     last_recording_elapsed_sec: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
@@ -517,8 +520,11 @@ impl VoxidApp {
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             eq_target_tab: EqTargetTab::SelectedDevice,
             eq_selected_band: 0,
+            eq_dragging_band: None,
+            eq_curve_bounds: Rc::new(RefCell::new(None)),
             show_eq_panel: true,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
+            profile_rename: None,
             window_activation_observed: false,
             last_recording_elapsed_sec,
             #[cfg(not(target_family = "wasm"))]
@@ -1772,6 +1778,114 @@ impl VoxidApp {
                     && !ch.chars().any(char::is_control)
                 {
                     rename.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn eq_curve_freq_gain_from_pos(
+        bounds: Bounds<Pixels>,
+        pos: gpui::Point<Pixels>,
+    ) -> Option<(f32, f32)> {
+        let w: f32 = bounds.size.width.into();
+        let h: f32 = bounds.size.height.into();
+        if w <= 2.0 || h <= 2.0 {
+            return None;
+        }
+        let x0: f32 = bounds.origin.x.into();
+        let y0: f32 = bounds.origin.y.into();
+        let mx: f32 = pos.x.into();
+        let my: f32 = pos.y.into();
+        let tx = ((mx - x0) / w).clamp(0.0, 1.0);
+        let ty = ((my - y0) / h).clamp(0.0, 1.0);
+        let min_log = EQ_MIN_FREQ_HZ.ln();
+        let max_log = EQ_MAX_FREQ_HZ.ln();
+        let freq = (min_log + tx * (max_log - min_log)).exp();
+        let gain_db = EQ_MAX_GAIN_DB - ty * (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB);
+        Some((
+            freq.clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ),
+            gain_db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB),
+        ))
+    }
+
+    fn create_next_voice_profile(&mut self) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let existing: std::collections::HashSet<String> =
+            bridge.profiles().iter().map(|p| p.id.clone()).collect();
+        let mut idx = 1usize;
+        let id = loop {
+            let cand = format!("profile-{idx}");
+            if !existing.contains(&cand) {
+                break cand;
+            }
+            idx += 1;
+        };
+        let name = format!("Profile {idx}");
+        if bridge
+            .create_profile(&id, Some(&name), voxid::config::VoiceTuningMode::Manual)
+            .is_ok()
+        {
+            let _ = bridge.switch_profile(&id);
+        }
+    }
+
+    fn begin_profile_rename(
+        &mut self,
+        id: String,
+        current_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        self.profile_rename = Some((id, current_name, focus_handle));
+    }
+
+    fn commit_profile_rename(&mut self) {
+        let Some((id, buf, _)) = self.profile_rename.take() else {
+            return;
+        };
+        let trimmed = buf.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.rename_profile(&id, &trimmed);
+        }
+    }
+
+    fn handle_profile_rename_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some((_, ref mut buf, _)) = self.profile_rename else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                self.commit_profile_rename();
+                cx.notify();
+            }
+            "escape" => {
+                self.profile_rename = None;
+                cx.notify();
+            }
+            "backspace" => {
+                buf.pop();
+                cx.notify();
+            }
+            "space" => {
+                buf.push(' ');
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(char::is_control)
+                {
+                    buf.push_str(ch);
                     cx.notify();
                 }
             }
@@ -6303,17 +6417,108 @@ impl VoxidApp {
                 );
 
         let eq_for_canvas = eq.clone();
+        let bounds_cell_paint = Rc::clone(&self.eq_curve_bounds);
         let curve_box = div()
+            .id("eq-curve-box")
             .w_full()
             .h(px(110.0))
             .rounded_sm()
             .border_1()
             .border_color(rgb(BORDER_SUBTLE))
             .bg(rgb(0x10131a))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    let Some(bounds) = *this.eq_curve_bounds.borrow() else {
+                        return;
+                    };
+                    let eq_now = this.active_eq_config();
+                    if eq_now.bands.is_empty() {
+                        return;
+                    }
+                    let w: f32 = bounds.size.width.into();
+                    let h: f32 = bounds.size.height.into();
+                    if w <= 2.0 || h <= 2.0 {
+                        return;
+                    }
+                    let x0: f32 = bounds.origin.x.into();
+                    let y0: f32 = bounds.origin.y.into();
+                    let mx: f32 = event.position.x.into();
+                    let my: f32 = event.position.y.into();
+                    let min_log = EQ_MIN_FREQ_HZ.ln();
+                    let max_log = EQ_MAX_FREQ_HZ.ln();
+
+                    let mut best_idx = this.eq_selected_band.min(eq_now.bands.len() - 1);
+                    let mut best_dist = f32::MAX;
+                    for (idx, b) in eq_now.bands.iter().enumerate() {
+                        let t = ((b.freq_hz.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0);
+                        let bx = x0 + t * w;
+                        let norm = (EQ_MAX_GAIN_DB
+                            - b.gain_db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB))
+                            / (EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB);
+                        let by = y0 + norm * h;
+                        let d2 = (mx - bx) * (mx - bx) + (my - by) * (my - by);
+                        if d2 < best_dist {
+                            best_dist = d2;
+                            best_idx = idx;
+                        }
+                    }
+                    this.eq_selected_band = best_idx;
+                    this.eq_dragging_band = Some(best_idx);
+                    if let Some((freq, gain)) =
+                        Self::eq_curve_freq_gain_from_pos(bounds, event.position)
+                    {
+                        this.update_active_eq_band(best_idx, |b| {
+                            b.freq_hz = freq;
+                            b.gain_db = gain;
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    let Some(band_idx) = this.eq_dragging_band else {
+                        return;
+                    };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.eq_dragging_band = None;
+                        return;
+                    }
+                    let Some(bounds) = *this.eq_curve_bounds.borrow() else {
+                        return;
+                    };
+                    if let Some((freq, gain)) =
+                        Self::eq_curve_freq_gain_from_pos(bounds, event.position)
+                    {
+                        this.update_active_eq_band(band_idx, |b| {
+                            b.freq_hz = freq;
+                            b.gain_db = gain;
+                        });
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.eq_dragging_band = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.eq_dragging_band = None;
+                    cx.notify();
+                }),
+            )
             .child(
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), window, _| {
+                        *bounds_cell_paint.borrow_mut() = Some(bounds);
                         paint_eq_curve_canvas(bounds, &eq_for_canvas, sr, selected_band, window);
                     },
                 )
@@ -6493,6 +6698,7 @@ impl VoxidApp {
         let cfg = self.config_snapshot();
         let stage_ids = self.pipeline_stage_ids();
         let addable = [
+            GraphNodeKind::VoiceConversion,
             GraphNodeKind::NoiseSuppressor,
             GraphNodeKind::Equalizer,
             GraphNodeKind::NoiseGate,
@@ -6504,6 +6710,7 @@ impl VoxidApp {
         let mut add_row = div().flex().items_center().gap_1().flex_wrap();
         for kind in addable {
             let label = match kind {
+                GraphNodeKind::VoiceConversion => "+ VC",
                 GraphNodeKind::NoiseSuppressor => "+ Denoiser",
                 GraphNodeKind::Equalizer => "+ EQ",
                 GraphNodeKind::NoiseGate => "+ Gate",
@@ -6728,6 +6935,172 @@ impl VoxidApp {
             }
         }
 
+        let (profiles, active_profile_id) = match &self.bridge {
+            Some(b) => (
+                b.profiles().to_vec(),
+                b.active_profile_id().map(ToString::to_string),
+            ),
+            None => (Vec::new(), None),
+        };
+        let mut profiles_list = div().flex().flex_col().gap_1();
+        if profiles.is_empty() {
+            profiles_list = profiles_list.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("No voice profiles yet. Click + New to create one."),
+            );
+        } else {
+            for prof in profiles {
+                let is_active = active_profile_id.as_deref() == Some(prof.id.as_str());
+                let is_renaming = self
+                    .profile_rename
+                    .as_ref()
+                    .is_some_and(|(rid, _, _)| rid == &prof.id);
+                let pid_sel = prof.id.clone();
+                let pid_ren = prof.id.clone();
+                let pname_ren = prof.name.clone();
+                let pid_del = prof.id.clone();
+
+                if is_renaming && let Some((_, buf, focus_handle)) = &self.profile_rename {
+                    profiles_list = profiles_list.child(
+                        div()
+                            .p_2()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(ACCENT_BLUE))
+                            .bg(rgb(BG_CARD))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("prof-ren-input-{}", prof.id)))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_TRACK))
+                                    .border_1()
+                                    .border_color(rgb(ACCENT_BLUE))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .track_focus(focus_handle)
+                                    .on_key_down(cx.listener(
+                                        |this, event: &KeyDownEvent, _, cx| {
+                                            this.handle_profile_rename_key_down(event, cx);
+                                        },
+                                    ))
+                                    .child(format!("{buf}|")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(
+                                        small_toggle(
+                                            format!("prof-ren-save-{}", prof.id),
+                                            "Save",
+                                            true,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.commit_profile_rename();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle(
+                                            format!("prof-ren-cancel-{}", prof.id),
+                                            "Cancel",
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.profile_rename = None;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    );
+                } else {
+                    profiles_list =
+                        profiles_list.child(
+                            div()
+                                .p_2()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(if is_active {
+                                    ACCENT_BLUE
+                                } else {
+                                    BORDER_SUBTLE
+                                }))
+                                .bg(rgb(if is_active { 0x1c283d } else { BG_CARD }))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("prof-row-{}", prof.id)))
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(b) = &mut this.bridge {
+                                                let _ = b.switch_profile(&pid_sel);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(prof.name),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            small_toggle(
+                                                format!("prof-ren-{}", prof.id),
+                                                "Rename",
+                                                false,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.begin_profile_rename(
+                                                        pid_ren.clone(),
+                                                        pname_ren.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                        .when(!is_active, |d| {
+                                            d.child(
+                                                small_toggle(
+                                                    format!("prof-del-{}", prof.id),
+                                                    "Del",
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(b) = &mut this.bridge {
+                                                        let _ = b.delete_profile(&pid_del);
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        }),
+                                ),
+                        );
+                }
+            }
+        }
+
         div()
             .w(px(280.0))
             .h_full()
@@ -6740,6 +7113,30 @@ impl VoxidApp {
             .gap_2()
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Voice Profiles"),
+                    )
+                    .child(
+                        small_toggle("prof-add-btn", "+ New", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.create_next_voice_profile();
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .child(profiles_list)
+            .child(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(BORDER_SUBTLE))
                     .text_sm()
                     .text_color(rgb(TEXT_PRIMARY))
                     .child("Conversion Pipeline"),

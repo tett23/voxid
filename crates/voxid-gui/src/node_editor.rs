@@ -410,9 +410,11 @@ impl VoxidApp {
             GraphNodeKind::GainPan,
             GraphNodeKind::Delay,
             GraphNodeKind::NoiseGate,
+            GraphNodeKind::NoiseSuppressor,
             GraphNodeKind::Equalizer,
             GraphNodeKind::Compressor,
             GraphNodeKind::Limiter,
+            GraphNodeKind::VoiceConversion,
             GraphNodeKind::Splitter,
             GraphNodeKind::Mixer,
         ] {
@@ -928,7 +930,11 @@ impl VoxidApp {
                         cx.notify();
                     }),
                 )
-                .child(
+                .child({
+                    let nid_en = node.id.clone();
+                    let nid_byp = node.id.clone();
+                    let enabled = node.enabled;
+                    let bypass = node.bypass;
                     div()
                         .px_2()
                         .py_1()
@@ -937,8 +943,11 @@ impl VoxidApp {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap_1()
                         .child(
                             div()
+                                .flex_1()
+                                .overflow_hidden()
                                 .text_xs()
                                 .text_color(rgb(if node.enabled {
                                     TEXT_PRIMARY
@@ -947,10 +956,45 @@ impl VoxidApp {
                                 }))
                                 .child(title),
                         )
-                        .when(node.bypass, |d| {
-                            d.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child("BYP"))
-                        }),
-                )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .child(
+                                    small_toggle(
+                                        format!("card-en-{}", node.id),
+                                        if enabled { "ON" } else { "OFF" },
+                                        enabled,
+                                    )
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(bridge) = &mut this.bridge {
+                                                let _ = bridge
+                                                    .set_graph_node_enabled(&nid_en, !enabled);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    small_toggle(format!("card-byp-{}", node.id), "BYP", bypass)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(bridge) = &mut this.bridge {
+                                                let _ =
+                                                    bridge.set_graph_node_bypass(&nid_byp, !bypass);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                })
                 .when_some(param_badge, |d, badge| {
                     let badge_id = badge_debug_id.clone();
                     d.child(

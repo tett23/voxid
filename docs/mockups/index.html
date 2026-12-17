@@ -526,10 +526,20 @@
       border-color: var(--emerald);
       background: rgba(52, 211, 153, 0.08);
     }
+    .se-pads-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
     .se-pads-grid {
       display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-      gap: 6px;
+      grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+      gap: 5px;
+      max-height: 90px;
+      overflow-y: auto;
+      padding-right: 4px;
     }
     .se-pad-btn {
       display: flex;
@@ -793,6 +803,15 @@
         </div>
       </div>
       <div class="se-queues-row" id="se-queues-status"></div>
+      <div class="se-pads-toolbar">
+        <div class="tabs" id="se-filter-tabs">
+          <button class="active" data-se-filter="all">All (18)</button>
+          <button data-se-filter="q_jingle">Jingles</button>
+          <button data-se-filter="q_react">Reactions</button>
+          <button data-se-filter="q_foley">Foley</button>
+        </div>
+        <input id="se-search" type="text" placeholder="Filter SE..." style="max-width:150px; padding:2px 6px; font-size:10px;" />
+      </div>
       <div class="se-pads-grid" id="se-pads-grid"></div>
     </div>
   </footer>
@@ -910,13 +929,27 @@
         { id: "q_react", name: "Reactions", maxLen: 32, active: null, queue: [] },
         { id: "q_foley", name: "Foley", maxLen: 32, active: null, queue: [] }
       ],
+      seFilterQueue: "all",
+      seSearch: "",
       seButtons: [
         { id: "se_fanfare", label: "Fanfare", queueId: "q_jingle", durationMs: 2200, shortcut: "F1" },
         { id: "se_levelup", label: "Level Up", queueId: "q_jingle", durationMs: 1400, shortcut: "F2" },
-        { id: "se_clap", label: "Applause", queueId: "q_react", durationMs: 2400, shortcut: "F3" },
-        { id: "se_laugh", label: "Laugh", queueId: "q_react", durationMs: 1600, shortcut: "F4" },
-        { id: "se_step", label: "Footstep", queueId: "q_foley", durationMs: 900, shortcut: "F5" },
-        { id: "se_door", label: "Door Slam", queueId: "q_foley", durationMs: 1200, shortcut: "F6" }
+        { id: "se_intro", label: "Stream Intro", queueId: "q_jingle", durationMs: 3000, shortcut: "F3" },
+        { id: "se_outro", label: "Outro Sting", queueId: "q_jingle", durationMs: 2600, shortcut: "" },
+        { id: "se_alert", label: "Sub Alert", queueId: "q_jingle", durationMs: 1500, shortcut: "" },
+        { id: "se_chime", label: "Notice Chime", queueId: "q_jingle", durationMs: 1100, shortcut: "" },
+        { id: "se_clap", label: "Applause", queueId: "q_react", durationMs: 2400, shortcut: "F4" },
+        { id: "se_laugh", label: "Laugh Track", queueId: "q_react", durationMs: 1600, shortcut: "F5" },
+        { id: "se_cheer", label: "Crowd Cheer", queueId: "q_react", durationMs: 2100, shortcut: "F6" },
+        { id: "se_gasp", label: "Gasp", queueId: "q_react", durationMs: 900, shortcut: "" },
+        { id: "se_drumroll", label: "Drumroll", queueId: "q_react", durationMs: 2500, shortcut: "" },
+        { id: "se_rimshot", label: "Rimshot", queueId: "q_react", durationMs: 1000, shortcut: "" },
+        { id: "se_step", label: "Footstep", queueId: "q_foley", durationMs: 900, shortcut: "F7" },
+        { id: "se_door", label: "Door Slam", queueId: "q_foley", durationMs: 1200, shortcut: "F8" },
+        { id: "se_glass", label: "Glass Clink", queueId: "q_foley", durationMs: 800, shortcut: "F9" },
+        { id: "se_paper", label: "Page Flip", queueId: "q_foley", durationMs: 700, shortcut: "" },
+        { id: "se_thunder", label: "Thunder", queueId: "q_foley", durationMs: 3200, shortcut: "" },
+        { id: "se_rain_burst", label: "Splash", queueId: "q_foley", durationMs: 1300, shortcut: "" }
       ],
       localBridge: {
         enabled: true,
@@ -2125,21 +2158,37 @@
         }).join("");
       }
 
+      const fHost = document.getElementById("se-filter-tabs");
+      if (fHost) {
+        fHost.querySelectorAll("[data-se-filter]").forEach((el) => {
+          el.classList.toggle("active", el.dataset.seFilter === state.seFilterQueue);
+        });
+      }
+
       const pHost = document.getElementById("se-pads-grid");
       if (pHost) {
-        pHost.innerHTML = state.seButtons.map((b) => {
-          const q = state.seQueues.find((x) => x.id === b.queueId);
-          const isPlaying = q && q.active && q.active.id === b.id;
-          return `
-            <button class="se-pad-btn ${isPlaying ? "active" : ""}" data-se-btn="${b.id}">
-              <div class="row" style="width:100%;">
-                <span style="font-weight:600; font-size:11px;">${b.label}</span>
-                <span class="kbd-chip">${b.shortcut}</span>
-              </div>
-              <span style="font-size:9px; color:var(--muted);">${q ? q.name : b.queueId}</span>
-            </button>
-          `;
-        }).join("");
+        const qTerm = state.seSearch.trim().toLowerCase();
+        const filtered = state.seButtons.filter((b) => {
+          if (state.seFilterQueue !== "all" && b.queueId !== state.seFilterQueue) return false;
+          if (qTerm && !b.label.toLowerCase().includes(qTerm)) return false;
+          return true;
+        });
+        pHost.innerHTML = filtered.length === 0
+          ? `<div style="grid-column:1/-1; font-size:10px; color:var(--muted); padding:6px;">No matching SE buttons.</div>`
+          : filtered.map((b) => {
+            const q = state.seQueues.find((x) => x.id === b.queueId);
+            const isPlaying = q && q.active && q.active.id === b.id;
+            const kbdHtml = b.shortcut ? `<span class="kbd-chip">${b.shortcut}</span>` : "";
+            return `
+              <button class="se-pad-btn ${isPlaying ? "active" : ""}" data-se-btn="${b.id}">
+                <div class="row" style="width:100%;">
+                  <span style="font-weight:600; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${b.label}</span>
+                  ${kbdHtml}
+                </div>
+                <span style="font-size:9px; color:var(--muted);">${q ? q.name : b.queueId}</span>
+              </button>
+            `;
+          }).join("");
       }
     }
 
@@ -2203,7 +2252,17 @@
       state.localBridge.enabled = !state.localBridge.enabled;
       renderBridgeStatus();
     };
+    document.getElementById("se-search").addEventListener("input", (e) => {
+      state.seSearch = e.target.value;
+      renderSeDeck();
+    });
     document.getElementById("bgm-se-deck-bar").addEventListener("click", (e) => {
+      const flt = e.target.closest("[data-se-filter]");
+      if (flt) {
+        state.seFilterQueue = flt.dataset.seFilter;
+        renderSeDeck();
+        return;
+      }
       const pad = e.target.closest("[data-se-btn]");
       if (pad) {
         enqueueSeButton(pad.dataset.seBtn, "GUI");
@@ -2223,7 +2282,7 @@
     });
     window.addEventListener("keydown", (e) => {
       if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
-      const btn = state.seButtons.find((b) => b.shortcut.toLowerCase() === e.key.toLowerCase());
+      const btn = state.seButtons.find((b) => b.shortcut && b.shortcut.toLowerCase() === e.key.toLowerCase());
       if (btn) {
         e.preventDefault();
         enqueueSeButton(btn.id, `Key(${btn.shortcut})`);
