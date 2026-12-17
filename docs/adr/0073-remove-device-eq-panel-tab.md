@@ -1,6 +1,6 @@
 # ADR 0073: 下部 EQ パネルからの Device EQ タブ削除と Master EQ 専用化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
