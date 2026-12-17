@@ -357,6 +357,14 @@ impl GuiEngineBridge {
         self.driver_installer.install_driver()
     }
 
+    /// Spawns privileged `Voxid.driver` installation or update in a background thread when supported.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn spawn_install_or_update_driver(
+        &mut self,
+    ) -> Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>> {
+        self.driver_installer.spawn_install()
+    }
+
     /// Requests macOS microphone permission when `NotDetermined`.
     pub fn request_microphone_access(&mut self) -> MicrophonePermission {
         self.mic_provider.request_access()
