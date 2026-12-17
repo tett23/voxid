@@ -336,6 +336,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
         audio: AudioSettings::default(),
         active_snapshot: None,
         active_profile: None,
+        monitor_device: None,
         inputs: vec![
             InputDevice {
                 id: "mic-main".to_string(),
