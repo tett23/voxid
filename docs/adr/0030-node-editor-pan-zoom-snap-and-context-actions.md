@@ -1,6 +1,6 @@
 # ADR 0030: ノードエディタのパン・ズーム・スナップおよびコンテキスト操作
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

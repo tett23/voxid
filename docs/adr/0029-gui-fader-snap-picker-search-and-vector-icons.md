@@ -1,6 +1,6 @@
 # ADR 0029: GUI フェーダースナップ、ピッカー検索・閉じる操作、およびベクターアイコン化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
