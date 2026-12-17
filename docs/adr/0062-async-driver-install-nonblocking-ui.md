@@ -1,6 +1,6 @@
 # ADR 0062: ドライバ導入処理のバックグラウンドスレッド化による非ブロッキング UI 維持
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
