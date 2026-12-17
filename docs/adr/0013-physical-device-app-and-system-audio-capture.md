@@ -1,6 +1,6 @@
 # ADR 0013: 物理入出力デバイス、アプリケーション音声、およびシステム音声の列挙と取り込み
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
