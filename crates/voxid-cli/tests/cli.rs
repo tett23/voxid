@@ -122,9 +122,11 @@ Usage: voxid [OPTIONS] <COMMAND>
 Commands:
   status    Show current configuration and device status
   devices   Manage input and output devices
+  group     Manage channel groups
+  send      Manage sends from inputs to output buses
+  bus       Manage output bus routing and monitoring
   snapshot  Manage and apply mixer snapshots
   monitor   Manage physical monitor output device
-  bus       Manage output bus routing and monitoring
   run       Run the headless audio routing daemon
   driver    Install, update, and remove the native virtual audio driver
   service   Manage the systemd user unit for `voxid run` (Linux)
@@ -153,6 +155,13 @@ Commands:
   enable   Enable a configured device
   disable  Disable a configured device
   gain     Set device volume gain in dB
+  pan      Set input stereo pan (-1.0 to 1.0)
+  mute     Mute a configured device
+  unmute   Unmute a configured device
+  solo     Set input solo monitor mode
+  phase    Toggle input phase inversion
+  delay    Set input delay compensation in milliseconds
+  bypass   Toggle input voice conversion bypass
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -170,6 +179,8 @@ Manage and apply mixer snapshots
 Usage: voxid snapshot <COMMAND>
 
 Commands:
+  list   List saved mixer snapshots
+  save   Save current mixer state as a snapshot
   apply  Apply a saved snapshot to the current configuration
   help   Print this message or the help of the given subcommand(s)
 

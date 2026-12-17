@@ -16,8 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Subcommand, ValueEnum};
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-use voxid::config::VoxidConfig;
+use voxid::config::{InputSoloMode, VoxidConfig};
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::IpcRequest;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -26,6 +25,7 @@ use voxid::engine::{
     default_runtime_dir, send_ipc_request, socket_file_path,
 };
 use voxid::fs as vfs;
+use voxid::mixer::SoloMode;
 use voxid::ui_state::AudioEngineStatus;
 
 pub type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -43,6 +43,23 @@ pub enum MonitorCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum BusCommand {
+    #[command(about = "Set output bus master gain in dB")]
+    Gain {
+        #[arg(long, help = "Output bus id")]
+        id: String,
+        #[arg(long, allow_negative_numbers = true, help = "Master gain in dB")]
+        db: f32,
+    },
+    #[command(about = "Mute an output bus")]
+    Mute {
+        #[arg(long, help = "Output bus id")]
+        id: String,
+    },
+    #[command(about = "Unmute an output bus")]
+    Unmute {
+        #[arg(long, help = "Output bus id")]
+        id: String,
+    },
     #[command(about = "Toggle monitor routing for an output bus")]
     Monitor {
         #[arg(long, help = "Output bus id")]
@@ -170,6 +187,255 @@ fn handle_ipc_request(
             let _ = reload_from_disk(config_path, runtime);
             IpcResponse::Ok
         }
+        IpcRequest::DevicesPan { id, pan } => {
+            if !pan.is_finite() || !(-1.0..=1.0).contains(&pan) {
+                return IpcResponse::Error {
+                    code: "invalid_pan".to_string(),
+                    message: format!("pan must be finite and within -1.0..=1.0, got {pan}"),
+                };
+            }
+            let Some(input_id) = runtime.input_id(&id) else {
+                return IpcResponse::Error {
+                    code: "input_not_found".to_string(),
+                    message: format!("no input device with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetInputPan {
+                id: input_id,
+                pan: pan * 100.0,
+            }) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::DevicesMute { id, kind, muted } => {
+            let cmd = match kind.as_deref() {
+                Some("input") => {
+                    runtime
+                        .input_id(&id)
+                        .map(|input_id| EngineCommand::SetInputMute {
+                            id: input_id,
+                            muted,
+                        })
+                }
+                Some("output") => runtime
+                    .bus_id(&id)
+                    .map(|bus_id| EngineCommand::SetBusMute { id: bus_id, muted }),
+                _ => runtime
+                    .input_id(&id)
+                    .map(|input_id| EngineCommand::SetInputMute {
+                        id: input_id,
+                        muted,
+                    })
+                    .or_else(|| {
+                        runtime
+                            .bus_id(&id)
+                            .map(|bus_id| EngineCommand::SetBusMute { id: bus_id, muted })
+                    }),
+            };
+            let Some(cmd) = cmd else {
+                return IpcResponse::Error {
+                    code: "device_not_found".to_string(),
+                    message: format!("no device with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(cmd) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::DevicesSolo { id, solo } => {
+            let Some(input_id) = runtime.input_id(&id) else {
+                return IpcResponse::Error {
+                    code: "input_not_found".to_string(),
+                    message: format!("no input device with id `{id}`"),
+                };
+            };
+            let mode = match solo {
+                InputSoloMode::Off => SoloMode::Off,
+                InputSoloMode::Pfl => SoloMode::Pfl,
+                InputSoloMode::Afl => SoloMode::Afl,
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetInputSolo {
+                id: input_id,
+                solo: mode,
+            }) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::DevicesPhase { id, phase_invert } => {
+            let Some(input_id) = runtime.input_id(&id) else {
+                return IpcResponse::Error {
+                    code: "input_not_found".to_string(),
+                    message: format!("no input device with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetInputPhaseInvert {
+                id: input_id,
+                phase_invert,
+            }) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::DevicesDelay { id, ms } => {
+            if !ms.is_finite() || !(0.0..=500.0).contains(&ms) {
+                return IpcResponse::Error {
+                    code: "invalid_delay_ms".to_string(),
+                    message: format!("delay_ms must be finite and within 0.0..=500.0, got {ms}"),
+                };
+            }
+            let Some(input_id) = runtime.input_id(&id) else {
+                return IpcResponse::Error {
+                    code: "input_not_found".to_string(),
+                    message: format!("no input device with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetInputDelayMs {
+                id: input_id,
+                delay_ms: ms,
+            }) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::DevicesBypass { id, bypass } => {
+            let Some(input_id) = runtime.input_id(&id) else {
+                return IpcResponse::Error {
+                    code: "input_not_found".to_string(),
+                    message: format!("no input device with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetInputBypass {
+                id: input_id,
+                bypass,
+            }) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::GroupGain { id, db } => {
+            if !db.is_finite() {
+                return IpcResponse::Error {
+                    code: "invalid_gain".to_string(),
+                    message: format!("gain must be finite, got {db}"),
+                };
+            }
+            let Some(group_id) = runtime.group_id(&id) else {
+                return IpcResponse::Error {
+                    code: "group_not_found".to_string(),
+                    message: format!("no group with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetGroupGainDb {
+                id: group_id,
+                gain_db: db,
+            }) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::GroupEnabled { id, enabled } => {
+            let Some(group_id) = runtime.group_id(&id) else {
+                return IpcResponse::Error {
+                    code: "group_not_found".to_string(),
+                    message: format!("no group with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetGroupEnabled {
+                id: group_id,
+                enabled,
+            }) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::GroupSolo { id, solo } => {
+            let Some(group_id) = runtime.group_id(&id) else {
+                return IpcResponse::Error {
+                    code: "group_not_found".to_string(),
+                    message: format!("no group with id `{id}`"),
+                };
+            };
+            if let Err(err) =
+                runtime.send_command(EngineCommand::SetGroupSolo { id: group_id, solo })
+            {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::SendSet {
+            input_id,
+            output_id,
+            level_db,
+            ..
+        } => {
+            if !level_db.is_finite() {
+                return IpcResponse::Error {
+                    code: "invalid_gain".to_string(),
+                    message: format!("send level must be finite, got {level_db}"),
+                };
+            }
+            if runtime.input_id(&input_id).is_none() || runtime.bus_id(&output_id).is_none() {
+                return IpcResponse::Error {
+                    code: "send_target_not_found".to_string(),
+                    message: format!("unknown send endpoint `{input_id}` -> `{output_id}`"),
+                };
+            }
+            match reload_from_disk(config_path, runtime) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => IpcResponse::Error {
+                    code: "reload_failed".to_string(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        IpcRequest::BusGain { id, db } => {
+            if !db.is_finite() {
+                return IpcResponse::Error {
+                    code: "invalid_gain".to_string(),
+                    message: format!("gain must be finite, got {db}"),
+                };
+            }
+            let Some(bus_id) = runtime.bus_id(&id) else {
+                return IpcResponse::Error {
+                    code: "bus_not_found".to_string(),
+                    message: format!("no output bus with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetBusGainDb {
+                id: bus_id,
+                gain_db: db,
+            }) {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
+        IpcRequest::BusMute { id, muted } => {
+            let Some(bus_id) = runtime.bus_id(&id) else {
+                return IpcResponse::Error {
+                    code: "bus_not_found".to_string(),
+                    message: format!("no output bus with id `{id}`"),
+                };
+            };
+            if let Err(err) = runtime.send_command(EngineCommand::SetBusMute { id: bus_id, muted })
+            {
+                return engine_err_response(err);
+            }
+            let _ = reload_from_disk(config_path, runtime);
+            IpcResponse::Ok
+        }
         IpcRequest::SnapshotApply { .. } | IpcRequest::ReloadConfig => {
             match reload_from_disk(config_path, runtime) {
                 Ok(()) => IpcResponse::Ok,
@@ -284,30 +550,65 @@ pub fn run_monitor(path: &Path, command: MonitorCommand) -> CliResult<()> {
         MonitorCommand::Set { device } => Some(device),
         MonitorCommand::Clear => None,
     };
-    let config = vfs::load_config(path)?.unwrap_or_default();
-    let mut next = config;
-    next.monitor_device = device.clone();
-    vfs::save_config(path, &next)?;
-    notify_live_engine(IpcRequest::MonitorSet { device })
+    crate::mixer_cmd::modify_and_sync(
+        path,
+        |config| {
+            let mut next = config.clone();
+            next.monitor_device = device.clone();
+            Ok(next)
+        },
+        IpcRequest::MonitorSet {
+            device: device.clone(),
+        },
+    )
 }
 
-/// Runs `voxid bus monitor --id <ID> <on|off>`, persisting to `config.toml` and notifying the live engine.
+/// Runs `voxid bus <gain|mute|unmute|monitor>`, persisting to `config.toml` and notifying the live engine.
 pub fn run_bus(path: &Path, command: BusCommand) -> CliResult<()> {
     match command {
+        BusCommand::Gain { id, db } => crate::mixer_cmd::modify_and_sync(
+            path,
+            |config| Ok(edit::set_bus_gain(config, &id, db)?),
+            IpcRequest::BusGain { id: id.clone(), db },
+        ),
+        BusCommand::Mute { id } => crate::mixer_cmd::modify_and_sync(
+            path,
+            |config| Ok(edit::set_bus_mute(config, &id, true)?),
+            IpcRequest::BusMute {
+                id: id.clone(),
+                muted: true,
+            },
+        ),
+        BusCommand::Unmute { id } => crate::mixer_cmd::modify_and_sync(
+            path,
+            |config| Ok(edit::set_bus_mute(config, &id, false)?),
+            IpcRequest::BusMute {
+                id: id.clone(),
+                muted: false,
+            },
+        ),
         BusCommand::Monitor { id, state } => {
             let enabled = state.as_bool();
-            let mut next = vfs::load_config(path)?.unwrap_or_default();
-            let bus = next
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == id)
-                .ok_or_else(|| edit::EditError::DeviceNotFound {
-                    kind: Some(DeviceKind::Output),
+            crate::mixer_cmd::modify_and_sync(
+                path,
+                |config| {
+                    let mut next = config.clone();
+                    let bus = next
+                        .outputs
+                        .iter_mut()
+                        .find(|o| o.id == id)
+                        .ok_or_else(|| edit::EditError::DeviceNotFound {
+                            kind: Some(DeviceKind::Output),
+                            id: id.clone(),
+                        })?;
+                    bus.monitor = enabled;
+                    Ok(next)
+                },
+                IpcRequest::BusMonitor {
                     id: id.clone(),
-                })?;
-            bus.monitor = enabled;
-            vfs::save_config(path, &next)?;
-            notify_live_engine(IpcRequest::BusMonitor { id, enabled })
+                    enabled,
+                },
+            )
         }
     }
 }

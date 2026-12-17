@@ -8,7 +8,9 @@ use voxid::backend::{
     AudioBackend, AudioFormat, DeviceDirection, DeviceId, MemoryAudioBackend, RealtimeAudioSlice,
     VirtualDeviceSpec,
 };
-use voxid::config::{AudioSettings, InputDevice, MixerSend, OutputDevice, SendTap, VoxidConfig};
+use voxid::config::{
+    AudioSettings, InputDevice, InputSoloMode, MixerSend, OutputDevice, SendTap, VoxidConfig,
+};
 use voxid::web_trial::{
     BrowserTrialBannerState, CapabilityStatus, DemoAudioSource, FeatureAvailability, RuntimeTarget,
     TelemetryTransport, UnavailableReason, WebAudioBridgeConfig, WorkletMixerProcessor,
@@ -63,7 +65,7 @@ fn sample_trial_config() -> VoxidConfig {
             gain_db: 0.0,
             pan: 0.0,
             mute: false,
-            solo: false,
+            solo: InputSoloMode::Off,
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,

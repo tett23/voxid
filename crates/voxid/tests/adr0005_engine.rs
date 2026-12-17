@@ -4,7 +4,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use voxid::config::{AudioSettings, InputDevice, MixerSend, OutputDevice, SendTap, VoxidConfig};
+use voxid::config::{
+    AudioSettings, InputDevice, InputSoloMode, MixerSend, OutputDevice, SendTap, VoxidConfig,
+};
 use voxid::engine::{
     AudioEngineRuntime, AudioGraph, DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommand,
     EngineCommandQueue, EngineError, RuntimeMode, SmoothedParam,
@@ -53,7 +55,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
             gain_db: 0.0,
             pan: 0.0,
             mute: false,
-            solo: false,
+            solo: InputSoloMode::Off,
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,

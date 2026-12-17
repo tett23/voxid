@@ -43,8 +43,10 @@ fn group(id: &str, members: &[&str]) -> ChannelGroup {
         name: format!("Group {id}"),
         kind: GroupKind::Dca,
         member_ids: members.iter().map(|m| m.to_string()).collect(),
+        enabled: true,
         gain_db: 0.0,
         mute: false,
+        solo: false,
     }
 }
 

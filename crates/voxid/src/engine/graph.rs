@@ -555,6 +555,26 @@ impl AudioGraph {
                         input.conversion_bypass = bypass;
                     }
                 }
+                EngineCommand::SetInputSolo { id, solo } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.solo = solo;
+                    }
+                }
+                EngineCommand::SetInputPhaseInvert { id, phase_invert } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.phase_sign = if phase_invert { -1.0 } else { 1.0 };
+                    }
+                }
+                EngineCommand::SetInputDelayMs { id, delay_ms } => {
+                    let sr = self.sample_rate_hz as f32;
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        let max_delay = input.delay_ring.len().saturating_sub(1);
+                        input.delay_samples = ((delay_ms * sr) / 1000.0)
+                            .round()
+                            .clamp(0.0, max_delay as f32)
+                            as usize;
+                    }
+                }
                 EngineCommand::SetBusGainDb { id, gain_db } => {
                     if let Some(bus) = self.buses.iter_mut().find(|b| b.id == id) {
                         let target = if bus.muted {
@@ -609,6 +629,19 @@ impl AudioGraph {
                         if muted {
                             group.gain.set_target(0.0, ramp);
                         }
+                    }
+                }
+                EngineCommand::SetGroupEnabled { id, enabled } => {
+                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+                        group.enabled = enabled;
+                        if !enabled {
+                            group.gain.set_target(0.0, ramp);
+                        }
+                    }
+                }
+                EngineCommand::SetGroupSolo { id, solo } => {
+                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+                        group.solo = solo;
                     }
                 }
                 EngineCommand::SetMonitorDevice(_) => {}

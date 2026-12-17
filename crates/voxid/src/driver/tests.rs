@@ -5,7 +5,7 @@ use super::*;
 use crate::backend::{
     CHANNELS, DeviceLifecycleState, SAMPLE_RATE_HZ, SHARED_RING_MAGIC, SharedRing, SharedRingHeader,
 };
-use crate::config::{AudioSettings, InputDevice, VoxidConfig};
+use crate::config::{AudioSettings, InputDevice, InputSoloMode, VoxidConfig};
 
 fn sample_bundle(path: &str, version: &str, protocol_version: u32) -> DriverBundleInfo {
     DriverBundleInfo {
@@ -346,7 +346,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
                 gain_db: 0.0,
                 pan: 0.0,
                 mute: false,
-                solo: false,
+                solo: InputSoloMode::Off,
                 phase_invert: false,
                 delay_ms: 0.0,
                 bypass: false,
@@ -359,7 +359,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
                 gain_db: 0.0,
                 pan: 0.0,
                 mute: false,
-                solo: false,
+                solo: InputSoloMode::Off,
                 phase_invert: false,
                 delay_ms: 0.0,
                 bypass: false,
