@@ -1,6 +1,6 @@
 # ADR 0018: 非ブロッキング UI 原則と 500 ms ローディング表示しきい値
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
