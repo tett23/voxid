@@ -1,6 +1,6 @@
 # ADR 0077: モノラル入力チャンネルの L/R ステレオルーティング（InputChannelMode）
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
