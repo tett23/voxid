@@ -29,6 +29,74 @@ const NODE_HEADER_HEIGHT: f32 = 26.0;
 const PORT_ROW_HEIGHT: f32 = 22.0;
 const NODE_GRID_SNAP_PX: f32 = 16.0;
 const NODE_ALIGN_THRESHOLD_PX: f32 = 10.0;
+const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
+
+type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
+
+fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
+    let start = (
+        from.0 + NODE_WIDTH * zoom,
+        from.1 + (NODE_HEADER_HEIGHT + 12.0) * zoom,
+    );
+    let end = (to.0, to.1 + (NODE_HEADER_HEIGHT + 12.0) * zoom);
+    let dx = ((end.0 - start.0).abs() * 0.5).max(40.0 * zoom);
+    let ctrl1 = (start.0 + dx, start.1);
+    let ctrl2 = (end.0 - dx, end.1);
+    (start, ctrl1, ctrl2, end)
+}
+
+fn eval_cubic_bezier(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+    t: f32,
+) -> (f32, f32) {
+    let u = 1.0 - t;
+    let uu = u * u;
+    let tt = t * t;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    let x = uuu * p0.0 + 3.0 * uu * t * p1.0 + 3.0 * u * tt * p2.0 + ttt * p3.0;
+    let y = uuu * p0.1 + 3.0 * uu * t * p1.1 + 3.0 * u * tt * p2.1 + ttt * p3.1;
+    (x, y)
+}
+
+/// Finds the closest edge within `EDGE_HIT_THRESHOLD_PX` of `cursor` (in canvas-local px),
+/// returning the matching edge and its cubic-bezier midpoint.
+pub fn hit_test_edge(
+    cursor: (f32, f32),
+    edges: &[GraphEdgeConfig],
+    node_positions: &BTreeMap<String, (f32, f32, usize, usize)>,
+    zoom: f32,
+) -> Option<(GraphEdgeConfig, (f32, f32))> {
+    let mut best_dist_sq = EDGE_HIT_THRESHOLD_PX * EDGE_HIT_THRESHOLD_PX;
+    let mut best: Option<(GraphEdgeConfig, (f32, f32))> = None;
+
+    for edge in edges {
+        let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
+            node_positions.get(&edge.from.node_id),
+            node_positions.get(&edge.to.node_id),
+        ) else {
+            continue;
+        };
+        let (p0, p1, p2, p3) = edge_bezier_geometry((fx, fy), (tx, ty), zoom);
+        let mut min_d2 = f32::MAX;
+        for step in 0..=24 {
+            let t = step as f32 / 24.0;
+            let pt = eval_cubic_bezier(p0, p1, p2, p3, t);
+            let dx = pt.0 - cursor.0;
+            let dy = pt.1 - cursor.1;
+            min_d2 = min_d2.min(dx * dx + dy * dy);
+        }
+        if min_d2 <= best_dist_sq {
+            best_dist_sq = min_d2;
+            let mid = eval_cubic_bezier(p0, p1, p2, p3, 0.5);
+            best = Some((edge.clone(), mid));
+        }
+    }
+    best
+}
 
 /// Snaps a node canvas position to nearby node X/Y alignments first,
 /// falling back to the 16px background grid, and returns active guide coordinates.
@@ -421,6 +489,7 @@ impl VoxidApp {
             .collect();
 
         let edges_for_canvas = graph.edges.clone();
+        let node_positions_for_canvas = node_positions.clone();
         let selected_for_canvas = selected.clone();
         let canvas_origin_cell = self.graph_canvas_origin.clone();
         let snap_guides = self.active_snap_guides;
@@ -500,8 +569,8 @@ impl VoxidApp {
                 // Draw directed edges as cubic bezier curves
                 for edge in &edges_for_canvas {
                     let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
-                        node_positions.get(&edge.from.node_id),
-                        node_positions.get(&edge.to.node_id),
+                        node_positions_for_canvas.get(&edge.from.node_id),
+                        node_positions_for_canvas.get(&edge.to.node_id),
                     ) else {
                         continue;
                     };
@@ -543,6 +612,12 @@ impl VoxidApp {
         )
         .size_full();
 
+        let edges_for_left_hit = graph.edges.clone();
+        let node_pos_for_left_hit = node_positions.clone();
+        let edges_for_right_hit = graph.edges.clone();
+        let node_pos_for_right_hit = node_positions.clone();
+        let node_pos_for_selected_edge = node_positions.clone();
+
         let mut canvas_area = div()
             .id("node-editor-canvas")
             .relative()
@@ -567,12 +642,59 @@ impl VoxidApp {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     this.node_context_menu = None;
+                    this.edge_context_menu = None;
                     if this.dragging_node.is_none() {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
+                        let (ox, oy) = this.graph_canvas_origin.get();
+                        if let Some((edge, _)) = hit_test_edge(
+                            (px_x - ox, px_y - oy),
+                            &edges_for_left_hit,
+                            &node_pos_for_left_hit,
+                            this.graph_zoom,
+                        ) {
+                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                                from: edge.from,
+                                to: edge.to,
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        if matches!(
+                            this.state.graph_selection,
+                            Some(GraphSelectionTarget::GraphEdge { .. })
+                        ) {
+                            this.state.graph_selection = None;
+                        }
                         this.panning_canvas = Some((px_x, px_y));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.node_context_menu = None;
+                    this.edge_context_menu = None;
+                    let px_x: f32 = ev.position.x.into();
+                    let px_y: f32 = ev.position.y.into();
+                    let (ox, oy) = this.graph_canvas_origin.get();
+                    let lx = px_x - ox;
+                    let ly = px_y - oy;
+                    if let Some((edge, _)) = hit_test_edge(
+                        (lx, ly),
+                        &edges_for_right_hit,
+                        &node_pos_for_right_hit,
+                        this.graph_zoom,
+                    ) {
+                        this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                            from: edge.from.clone(),
+                            to: edge.to.clone(),
+                        });
+                        this.edge_context_menu =
+                            Some((edge.from, edge.to, lx.max(4.0), ly.max(4.0)));
                         cx.notify();
                     }
                 }),
@@ -806,6 +928,89 @@ impl VoxidApp {
                 .child(ports_row);
 
             canvas_area = canvas_area.child(card);
+        }
+
+        // Show floating Delete button at midpoint when an edge is selected
+        if let Some(GraphSelectionTarget::GraphEdge { from, to }) = &selected
+            && let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
+                node_pos_for_selected_edge.get(&from.node_id),
+                node_pos_for_selected_edge.get(&to.node_id),
+            )
+        {
+            let (p0, p1, p2, p3) = edge_bezier_geometry((fx, fy), (tx, ty), zoom);
+            let (mid_x, mid_y) = eval_cubic_bezier(p0, p1, p2, p3, 0.5);
+            let from_del = from.clone();
+            let to_del = to.clone();
+            canvas_area = canvas_area.child(
+                div()
+                    .id("selected-edge-delete-btn")
+                    .absolute()
+                    .left(px((mid_x - 36.0).max(4.0)))
+                    .top(px((mid_y - 12.0).max(4.0)))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(ACCENT_RED))
+                    .border_1()
+                    .border_color(rgb(0xffffff))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(rgb(0xffffff))
+                    .child(render_close_icon(0xffffff))
+                    .child("Delete")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                            from: from_del.clone(),
+                            to: to_del.clone(),
+                        });
+                        this.delete_selected_graph_target();
+                        this.edge_context_menu = None;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        if let Some((ctx_from, ctx_to, mx, my)) = self.edge_context_menu.clone() {
+            let from_del = ctx_from.clone();
+            let to_del = ctx_to.clone();
+            canvas_area = canvas_area.child(
+                div()
+                    .id("edge-context-menu")
+                    .absolute()
+                    .left(px(mx))
+                    .top(px(my))
+                    .w(px(140.0))
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        pill_button("ctx-edge-delete", "Delete Edge", true).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.state.graph_selection =
+                                    Some(GraphSelectionTarget::GraphEdge {
+                                        from: from_del.clone(),
+                                        to: to_del.clone(),
+                                    });
+                                this.delete_selected_graph_target();
+                                this.edge_context_menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
         }
 
         if let Some((ctx_node_id, mx, my)) = self.node_context_menu.clone() {
@@ -1358,5 +1563,38 @@ mod tests {
         assert_eq!(grid_snapped.y, 80.0);
         assert_eq!(gx2, None);
         assert_eq!(gy2, None);
+    }
+
+    #[test]
+    fn hit_test_edge_detects_click_near_cubic_bezier() {
+        let mut node_positions = BTreeMap::new();
+        node_positions.insert("in-1".to_string(), (0.0, 0.0, 0, 1));
+        node_positions.insert("out-1".to_string(), (400.0, 100.0, 1, 0));
+
+        let edge = GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: "in-1".to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: "out-1".to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        };
+
+        let (p0, p1, p2, p3) = edge_bezier_geometry((0.0, 0.0), (400.0, 100.0), 1.0);
+        let mid = eval_cubic_bezier(p0, p1, p2, p3, 0.5);
+
+        let hit = hit_test_edge(
+            (mid.0, mid.1 + 3.0),
+            std::slice::from_ref(&edge),
+            &node_positions,
+            1.0,
+        );
+        assert!(hit.is_some());
+
+        let miss = hit_test_edge((mid.0, mid.1 + 60.0), &[edge], &node_positions, 1.0);
+        assert!(miss.is_none());
     }
 }
