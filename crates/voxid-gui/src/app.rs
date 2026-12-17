@@ -1882,6 +1882,7 @@ impl VoxidApp {
             "escape" => {
                 self.active_picker = None;
                 self.picker_search_query.clear();
+                cx.stop_propagation();
                 cx.notify();
             }
             "backspace" => {
@@ -5088,10 +5089,6 @@ impl VoxidApp {
             .items_center()
             .justify_between()
             .gap_1()
-            .track_focus(&self.picker_focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                this.handle_picker_key_down(event, cx);
-            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -5486,9 +5483,17 @@ impl VoxidApp {
             .flex()
             .flex_col()
             .gap_1()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            .track_focus(&self.picker_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.handle_picker_key_down(event, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.picker_focus, cx);
+                }),
+            )
             .child(
                 div()
                     .flex()
