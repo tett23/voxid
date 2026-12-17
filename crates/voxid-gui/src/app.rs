@@ -23,11 +23,11 @@ use voxid::config::{
     BUILT_IN_VOICE_PRESETS, DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
     DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
     DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
-    DUCKING_THRESHOLD_DB_MAX,
-    DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
-    EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType, GraphNodeKind,
-    GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
-    RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig, normalize_eq_slope,
+    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
+    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
+    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
+    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig,
+    normalize_eq_slope,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -74,6 +74,18 @@ pub struct PaneHeightDragState {
     pub start_mouse_y: f32,
     pub start_value: f32,
     pub container_height_px: f32,
+}
+
+/// Active drag state for a DSP parameter row slider (ADR 0066).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DspParamDragState {
+    pub slider_id: String,
+    pub node_id: String,
+    pub kind: GraphNodeKind,
+    pub key: &'static str,
+    pub drag_step: f64,
+    pub left_x: f32,
+    pub width: f32,
 }
 
 /// Clamps `split_ratio` into `[0.2, 0.8]` (ADR 0060).
@@ -815,6 +827,8 @@ pub struct VoxidApp {
     pub recording_status_notice: Option<String>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
+    pub dragging_dsp_param: Option<DspParamDragState>,
+    pub(crate) dsp_slider_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pub eq_target_tab: EqTargetTab,
     pub eq_selected_band: usize,
     pub eq_dragging_band: Option<usize>,
@@ -1109,6 +1123,8 @@ impl VoxidApp {
             recording_status_notice: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
+            dragging_dsp_param: None,
+            dsp_slider_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             eq_target_tab: EqTargetTab::SelectedDevice,
             eq_selected_band: 0,
             eq_dragging_band: None,
@@ -2824,6 +2840,54 @@ impl VoxidApp {
                 false
             }
         }
+    }
+
+    /// Updates a graph node parameter on the live bridge without pushing an Undo entry (ADR 0066).
+    pub fn set_graph_node_param_live(
+        &mut self,
+        node_id: &str,
+        key: &str,
+        value: toml::Value,
+    ) -> bool {
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph_node_param(node_id, key, value) {
+            Ok(()) => {
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    /// Finalizes an active DSP parameter slider drag, pushing a single Undo entry if changed (ADR 0066).
+    pub fn finish_dsp_param_drag(&mut self) -> bool {
+        let Some(drag) = self.dragging_dsp_param.take() else {
+            return false;
+        };
+        if let Some(prev) = self.drag_start_graph_snapshot.take() {
+            let changed = self.current_graph_snapshot().as_ref().is_some_and(|curr| {
+                let prev_params = prev
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == drag.node_id)
+                    .map(|n| &n.params);
+                let curr_params = curr
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == drag.node_id)
+                    .map(|n| &n.params);
+                prev_params != curr_params
+            });
+            if changed {
+                self.push_graph_undo(prev);
+            }
+        }
+        true
     }
 
     pub fn set_graph_node_param_with_undo(
@@ -7933,7 +7997,7 @@ impl VoxidApp {
 
     fn render_right_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.state.right_pane_collapsed {
-            return div().w(px(0.0)).h_full();
+            return div().id("right-pane-collapsed").w(px(0.0)).h_full();
         }
         let (profiles, active_profile_id) = match &self.bridge {
             Some(b) => (
@@ -8209,9 +8273,11 @@ impl VoxidApp {
             });
 
         div()
+            .id("right-pane-scroll")
             .w(px(280.0))
             .flex_shrink_0()
             .h_full()
+            .overflow_y_scroll()
             .bg(rgb(BG_PANEL))
             .border_l_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -8394,6 +8460,48 @@ impl Render for VoxidApp {
                     cx.notify();
                     return;
                 }
+                if let Some(drag) = this.dragging_dsp_param.clone() {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        if this.finish_dsp_param_drag() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if drag.width > 1.0 {
+                        let pos_x: f32 = event.position.x.into();
+                        let ratio = ((pos_x - drag.left_x) / drag.width).clamp(0.0, 1.0) as f64;
+                        let (min, max) =
+                            crate::node_editor::dsp_node_param_range(drag.kind, drag.key);
+                        let next = crate::node_editor::clamp_dsp_node_param(
+                            drag.kind,
+                            drag.key,
+                            crate::node_editor::ratio_to_param_value(
+                                ratio,
+                                min,
+                                max,
+                                drag.drag_step,
+                            ),
+                        );
+                        let curr_val = this.current_graph_snapshot().and_then(|g| {
+                            g.nodes
+                                .iter()
+                                .find(|n| n.id == drag.node_id)
+                                .and_then(|n| n.params.get(drag.key))
+                                .and_then(|v| {
+                                    v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+                                })
+                        });
+                        if curr_val.is_none_or(|c| (c - next).abs() > f64::EPSILON) {
+                            this.set_graph_node_param_live(
+                                &drag.node_id,
+                                drag.key,
+                                toml::Value::Float(next),
+                            );
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
                 if let Some((cid, left_x, width)) = this.dragging_fader {
                     let pos_x: f32 = event.position.x.into();
                     let db = gain_db_from_bar_x(pos_x - left_x, width);
@@ -8407,6 +8515,9 @@ impl Render for VoxidApp {
                     if this.finish_pane_height_drag() {
                         cx.notify();
                     }
+                    if this.finish_dsp_param_drag() {
+                        cx.notify();
+                    }
                     this.dragging_fader = None;
                 }),
             )
@@ -8414,6 +8525,9 @@ impl Render for VoxidApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.finish_pane_height_drag() {
+                        cx.notify();
+                    }
+                    if this.finish_dsp_param_drag() {
                         cx.notify();
                     }
                     this.dragging_fader = None;

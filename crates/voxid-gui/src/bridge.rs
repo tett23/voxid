@@ -2756,6 +2756,7 @@ impl GuiEngineBridge {
                 | GraphNodeKind::Limiter
                 | GraphNodeKind::NoiseGate
                 | GraphNodeKind::Equalizer
+                | GraphNodeKind::NoiseSuppressor
                 | GraphNodeKind::VoiceConversion
                 | GraphNodeKind::BinauralPanner => {
                     if let (Some(key), Some(value)) = (param_key, param_val) {

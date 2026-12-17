@@ -8,7 +8,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder,
-    Pixels, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb, size,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad,
+    rgb, size,
 };
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
@@ -24,8 +25,8 @@ use voxid::ui_state::{
 
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
-    BORDER_SUBTLE, DraggedAsset, DraggedChannel, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    WCAG_TARGET_MIN_PX, empty_state_card, pill_button, render_close_icon, small_toggle,
+    BORDER_SUBTLE, DraggedAsset, DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_PRIMARY,
+    VoxidApp, WCAG_TARGET_MIN_PX, empty_state_card, pill_button, render_close_icon, small_toggle,
 };
 use crate::bridge::GuiEngineBridge;
 
@@ -39,6 +40,11 @@ const EDGE_CONTEXT_MENU_WIDTH: f32 = 140.0;
 const EDGE_CONTEXT_MENU_HEIGHT: f32 = 44.0;
 const NODE_CONTEXT_MENU_WIDTH: f32 = 156.0;
 const NODE_CONTEXT_MENU_HEIGHT: f32 = 216.0;
+
+pub const DSP_SLIDER_HEIGHT_PX: f32 = WCAG_TARGET_MIN_PX; // 24.0 px
+pub const DSP_SLIDER_TRACK_HEIGHT_PX: f32 = 6.0;
+pub const DSP_SLIDER_THUMB_WIDTH_PX: f32 = 10.0;
+pub const DSP_SLIDER_THUMB_HEIGHT_PX: f32 = 14.0;
 
 /// Builds the next `AudioGraphConfig` after deleting `node_id`.
 ///
@@ -1428,7 +1434,7 @@ impl VoxidApp {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                if this.pane_height_drag.is_some() {
+                if this.pane_height_drag.is_some() || this.dragging_dsp_param.is_some() {
                     return;
                 }
                 let cur_x: f32 = ev.position.x.into();
@@ -1473,6 +1479,9 @@ impl VoxidApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                    if this.pane_height_drag.is_some() || this.dragging_dsp_param.is_some() {
+                        return;
+                    }
                     if let Some(((sx, sy), (ex, ey))) = this.marquee_select.take() {
                         let min_x = sx.min(ex);
                         let max_x = sx.max(ex);
@@ -1886,6 +1895,12 @@ impl VoxidApp {
             canvas_area = canvas_area.child(card);
         }
 
+        if let Some(GraphSelectionTarget::GraphNode(selected_id)) = &selected
+            && let Some(panel) = self.render_inline_graph_param_panel(selected_id, cx)
+        {
+            canvas_area = canvas_area.child(panel);
+        }
+
         if let Some((ctx_from, ctx_to, mx, my)) = self.edge_context_menu.clone() {
             let from_del = ctx_from.clone();
             let to_del = ctx_to.clone();
@@ -2074,12 +2089,6 @@ impl VoxidApp {
                         )),
                     ),
             );
-        }
-
-        if let Some(GraphSelectionTarget::GraphNode(selected_id)) = &selected
-            && let Some(panel) = self.render_inline_graph_param_panel(selected_id, cx)
-        {
-            canvas_area = canvas_area.child(panel);
         }
 
         if node_editor_empty_state(&graph) == NodeEditorEmptyState::NoNodes {
@@ -2342,160 +2351,28 @@ impl VoxidApp {
         let mut box_el = div().flex().flex_col().gap_1();
         match node.kind {
             GraphNodeKind::GainPan => {
-                let gain_db = node
-                    .params
-                    .get("gain_db")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(0.0);
-                let pan = node
-                    .params
-                    .get("pan")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(0.0);
-                let nid_g1 = node.id.clone();
-                let nid_g2 = node.id.clone();
-                let nid_p1 = node.id.clone();
-                let nid_p2 = node.id.clone();
-
-                box_el = box_el
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(format!("Gain: {gain_db:.1} dB")),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_1()
-                                    .child(
-                                        pill_button(format!("{id_prefix}gn-minus"), "-3 dB", false)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_graph_node_param_with_undo(
-                                                    &nid_g1,
-                                                    "gain_db",
-                                                    toml::Value::Float(
-                                                        (gain_db - 3.0).clamp(-120.0, 24.0),
-                                                    ),
-                                                );
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        pill_button(format!("{id_prefix}gn-plus"), "+3 dB", false)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_graph_node_param_with_undo(
-                                                    &nid_g2,
-                                                    "gain_db",
-                                                    toml::Value::Float(
-                                                        (gain_db + 3.0).clamp(-120.0, 24.0),
-                                                    ),
-                                                );
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(format!("Pan: {pan:.2}")),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_1()
-                                    .child(
-                                        pill_button(format!("{id_prefix}pn-l"), "L", false)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_graph_node_param_with_undo(
-                                                    &nid_p1,
-                                                    "pan",
-                                                    toml::Value::Float(
-                                                        (pan - 0.25).clamp(-1.0, 1.0),
-                                                    ),
-                                                );
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        pill_button(format!("{id_prefix}pn-r"), "R", false)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_graph_node_param_with_undo(
-                                                    &nid_p2,
-                                                    "pan",
-                                                    toml::Value::Float(
-                                                        (pan + 0.25).clamp(-1.0, 1.0),
-                                                    ),
-                                                );
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
-                    );
+                let specs = [
+                    ("Gain", "gain_db", 0.0, 3.0, "dB", 1),
+                    ("Pan", "pan", 0.0, 0.25, "", 2),
+                ];
+                for (label, key, default, step, unit, decimals) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = if unit.is_empty() {
+                        format!("{label}: {val:.decimals$}")
+                    } else {
+                        format!("{label}: {val:.decimals$} {unit}")
+                    };
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, id_prefix, key, display, val, step, default, cx,
+                    ));
+                }
             }
             GraphNodeKind::Delay => {
-                let delay_ms = node
-                    .params
-                    .get("delay_ms")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(0.0);
-                let nid_d1 = node.id.clone();
-                let nid_d2 = node.id.clone();
-                box_el = box_el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(format!("Delay: {delay_ms:.0} ms")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .child(
-                                    pill_button(format!("{id_prefix}dl-minus"), "-10 ms", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_graph_node_param_with_undo(
-                                                &nid_d1,
-                                                "delay_ms",
-                                                toml::Value::Float(
-                                                    (delay_ms - 10.0).clamp(0.0, 500.0),
-                                                ),
-                                            );
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    pill_button(format!("{id_prefix}dl-plus"), "+10 ms", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_graph_node_param_with_undo(
-                                                &nid_d2,
-                                                "delay_ms",
-                                                toml::Value::Float(
-                                                    (delay_ms + 10.0).clamp(0.0, 500.0),
-                                                ),
-                                            );
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                );
+                let val = node_param_f64(node, "delay_ms", 0.0);
+                let display = format!("Delay: {val:.0} ms");
+                box_el = box_el.child(self.render_dsp_param_row(
+                    &node.id, node.kind, id_prefix, "delay_ms", display, val, 10.0, 0.0, cx,
+                ));
             }
             GraphNodeKind::Compressor => {
                 let specs = [
@@ -2554,10 +2431,27 @@ impl VoxidApp {
                     ));
                 }
             }
+            GraphNodeKind::NoiseSuppressor => {
+                let specs = [
+                    ("Strength", "strength", 0.7, 0.1, "", 2),
+                    ("Threshold", "threshold_db", -35.0, 5.0, "dB", 0),
+                ];
+                for (label, key, default, step, unit, decimals) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = if unit.is_empty() {
+                        format!("{label}: {val:.decimals$}")
+                    } else {
+                        format!("{label}: {val:.decimals$} {unit}")
+                    };
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, id_prefix, key, display, val, step, default, cx,
+                    ));
+                }
+            }
             GraphNodeKind::VoiceConversion => {
                 box_el = box_el.child(self.render_voice_conversion_controls(
                     node,
-                    "inline-",
+                    id_prefix,
                     "Calibrate 3s",
                     cx,
                 ));
@@ -3111,7 +3005,7 @@ impl VoxidApp {
         &self,
         node_id: &str,
         kind: GraphNodeKind,
-        _id_prefix: &str,
+        id_prefix: &str,
         key: &'static str,
         display: String,
         value: f64,
@@ -3120,7 +3014,7 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.render_dsp_param_row_with_prefix(
-            node_id, kind, key, display, value, step, default, "", cx,
+            node_id, kind, key, display, value, step, default, id_prefix, cx,
         )
     }
 
@@ -3140,62 +3034,195 @@ impl VoxidApp {
         let nid_m = node_id.to_string();
         let nid_p = node_id.to_string();
         let nid_r = node_id.to_string();
+        let nid_s = node_id.to_string();
         let id_m = format!("{id_prefix}dsp-{key}-minus");
         let id_p = format!("{id_prefix}dsp-{key}-plus");
         let id_r = format!("{id_prefix}dsp-{key}-reset");
+        let slider_id = format!("{id_prefix}dsp-{key}-slider");
 
         let dbg_m = id_m.clone();
         let dbg_p = id_p.clone();
         let dbg_r = id_r.clone();
+        let dbg_s = slider_id.clone();
+
+        let (min, max) = dsp_node_param_range(kind, key);
+        let drag_step = dsp_param_slider_step(kind, key);
+        let ratio = param_value_to_ratio(value, min, max) as f32;
+        let bounds_map = Rc::clone(&self.dsp_slider_bounds_map);
+        let slider_id_down = slider_id.clone();
+        let slider_id_paint = slider_id.clone();
 
         div()
             .flex()
-            .items_center()
-            .justify_between()
+            .flex_col()
             .gap_1()
-            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(display))
             .child(
                 div()
                     .flex()
+                    .items_center()
+                    .justify_between()
                     .gap_1()
+                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(display))
                     .child(
-                        pill_button(id_m, "-", false)
-                            .debug_selector(move || dbg_m.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let next = clamp_dsp_node_param(kind, key, value - step);
-                                this.set_graph_node_param_with_undo(
-                                    &nid_m,
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                pill_button(id_m, "-", false)
+                                    .debug_selector(move || dbg_m.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = clamp_dsp_node_param(kind, key, value - step);
+                                        this.set_graph_node_param_with_undo(
+                                            &nid_m,
+                                            key,
+                                            toml::Value::Float(next),
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(id_p, "+", false)
+                                    .debug_selector(move || dbg_p.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = clamp_dsp_node_param(kind, key, value + step);
+                                        this.set_graph_node_param_with_undo(
+                                            &nid_p,
+                                            key,
+                                            toml::Value::Float(next),
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(id_r, "Reset", false)
+                                    .debug_selector(move || dbg_r.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = clamp_dsp_node_param(kind, key, default);
+                                        this.set_graph_node_param_with_undo(
+                                            &nid_r,
+                                            key,
+                                            toml::Value::Float(next),
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(slider_id))
+                    .debug_selector(move || dbg_s.clone())
+                    .w_full()
+                    .h(px(DSP_SLIDER_HEIGHT_PX))
+                    .min_h(px(DSP_SLIDER_HEIGHT_PX))
+                    .cursor_ew_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let bounds_opt = this
+                                .dsp_slider_bounds_map
+                                .borrow()
+                                .get(&slider_id_down)
+                                .copied();
+                            let Some((left_x, width)) = bounds_opt else {
+                                return;
+                            };
+                            if width <= 1.0 {
+                                return;
+                            }
+                            this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                            let pos_x: f32 = event.position.x.into();
+                            let r = ((pos_x - left_x) / width).clamp(0.0, 1.0) as f64;
+                            let (pmin, pmax) = dsp_node_param_range(kind, key);
+                            let next = clamp_dsp_node_param(
+                                kind,
+                                key,
+                                ratio_to_param_value(r, pmin, pmax, drag_step),
+                            );
+                            let curr_val = this
+                                .current_graph_snapshot()
+                                .and_then(|g| g.nodes.iter().find(|n| n.id == nid_s).cloned())
+                                .map(|n| node_param_f64(&n, key, default));
+                            if curr_val.is_none_or(|c| (c - next).abs() > f64::EPSILON) {
+                                this.set_graph_node_param_live(
+                                    &nid_s,
                                     key,
                                     toml::Value::Float(next),
                                 );
-                                cx.notify();
-                            })),
+                            }
+                            this.dragging_dsp_param = Some(DspParamDragState {
+                                slider_id: slider_id_down.clone(),
+                                node_id: nid_s.clone(),
+                                kind,
+                                key,
+                                drag_step,
+                                left_x,
+                                width,
+                            });
+                            cx.notify();
+                        }),
                     )
                     .child(
-                        pill_button(id_p, "+", false)
-                            .debug_selector(move || dbg_p.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let next = clamp_dsp_node_param(kind, key, value + step);
-                                this.set_graph_node_param_with_undo(
-                                    &nid_p,
-                                    key,
-                                    toml::Value::Float(next),
-                                );
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button(id_r, "Reset", false)
-                            .debug_selector(move || dbg_r.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let next = clamp_dsp_node_param(kind, key, default);
-                                this.set_graph_node_param_with_undo(
-                                    &nid_r,
-                                    key,
-                                    toml::Value::Float(next),
-                                );
-                                cx.notify();
-                            })),
+                        canvas(
+                            move |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let origin_x: f32 = bounds.origin.x.into();
+                                let origin_y: f32 = bounds.origin.y.into();
+                                let w: f32 = bounds.size.width.into();
+                                let h: f32 = bounds.size.height.into();
+                                bounds_map
+                                    .borrow_mut()
+                                    .insert(slider_id_paint.clone(), (origin_x, w));
+
+                                let track_h = DSP_SLIDER_TRACK_HEIGHT_PX;
+                                let track_y = origin_y + (h - track_h) * 0.5;
+                                window.paint_quad(quad(
+                                    Bounds::new(
+                                        point(px(origin_x), px(track_y)),
+                                        size(px(w), px(track_h)),
+                                    ),
+                                    gpui::Corners::all(px(track_h * 0.5)),
+                                    rgb(BG_TRACK),
+                                    gpui::Edges::all(px(1.0)),
+                                    rgb(BORDER_SUBTLE),
+                                    gpui::BorderStyle::Solid,
+                                ));
+
+                                let fill_w = (w * ratio).clamp(0.0, w);
+                                if fill_w > 0.5 {
+                                    window.paint_quad(quad(
+                                        Bounds::new(
+                                            point(px(origin_x), px(track_y)),
+                                            size(px(fill_w), px(track_h)),
+                                        ),
+                                        gpui::Corners::all(px(track_h * 0.5)),
+                                        rgb(ACCENT_BLUE),
+                                        gpui::Edges::default(),
+                                        rgb(ACCENT_BLUE),
+                                        gpui::BorderStyle::Solid,
+                                    ));
+                                }
+
+                                let thumb_w = DSP_SLIDER_THUMB_WIDTH_PX;
+                                let thumb_h = DSP_SLIDER_THUMB_HEIGHT_PX;
+                                let thumb_x = (origin_x + fill_w - thumb_w * 0.5)
+                                    .clamp(origin_x, (origin_x + w - thumb_w).max(origin_x));
+                                let thumb_y = origin_y + (h - thumb_h) * 0.5;
+                                window.paint_quad(quad(
+                                    Bounds::new(
+                                        point(px(thumb_x), px(thumb_y)),
+                                        size(px(thumb_w), px(thumb_h)),
+                                    ),
+                                    gpui::Corners::all(px(2.0)),
+                                    rgb(TEXT_PRIMARY),
+                                    gpui::Edges::default(),
+                                    rgb(TEXT_PRIMARY),
+                                    gpui::BorderStyle::Solid,
+                                ));
+                            },
+                        )
+                        .size_full(),
                     ),
             )
     }
@@ -3392,40 +3419,120 @@ fn paint_binaural_elev_bar(bounds: Bounds<Pixels>, elev_deg: f32, window: &mut W
     ));
 }
 
-/// Clamps a DSP node parameter to its valid ADR 0037 range.
+fn dsp_node_param_range_opt(kind: GraphNodeKind, key: &str) -> Option<(f64, f64)> {
+    match (kind, key) {
+        (GraphNodeKind::GainPan, "gain_db") => Some((-120.0, 24.0)),
+        (GraphNodeKind::GainPan, "pan") => Some((-1.0, 1.0)),
+        (GraphNodeKind::Delay, "delay_ms") => Some((0.0, 500.0)),
+        (GraphNodeKind::Compressor, "threshold_db") => Some((-60.0, 0.0)),
+        (GraphNodeKind::Compressor, "ratio") => Some((1.0, 20.0)),
+        (GraphNodeKind::Compressor, "attack_ms") => Some((0.1, 200.0)),
+        (GraphNodeKind::Compressor, "release_ms") => Some((5.0, 1000.0)),
+        (GraphNodeKind::Compressor, "makeup_db") => Some((-12.0, 24.0)),
+        (GraphNodeKind::Limiter, "ceiling_db") => Some((-24.0, 0.0)),
+        (GraphNodeKind::Limiter, "release_ms") => Some((5.0, 500.0)),
+        (GraphNodeKind::NoiseGate, "threshold_db") => Some((-90.0, 0.0)),
+        (GraphNodeKind::NoiseGate, "attack_ms") => Some((0.1, 100.0)),
+        (GraphNodeKind::NoiseGate, "release_ms") => Some((5.0, 1000.0)),
+        (GraphNodeKind::Equalizer, "low_gain_db" | "mid_gain_db" | "high_gain_db") => {
+            Some((-18.0, 18.0))
+        }
+        (GraphNodeKind::NoiseSuppressor, "strength") => Some((0.0, 1.0)),
+        (GraphNodeKind::NoiseSuppressor, "threshold_db") => Some((-90.0, 0.0)),
+        (GraphNodeKind::VoiceConversion, "pitch_semitones" | "formant_shift_st") => {
+            Some((-12.0, 12.0))
+        }
+        (GraphNodeKind::VoiceConversion, "stereo_width_pct") => Some((0.0, 200.0)),
+        (GraphNodeKind::VoiceConversion, "mix_pct") => Some((0.0, 100.0)),
+        (GraphNodeKind::BinauralPanner, "azimuth_deg" | "reference_yaw_deg") => {
+            Some((-180.0, 180.0))
+        }
+        (GraphNodeKind::BinauralPanner, "elevation_deg") => Some((-90.0, 90.0)),
+        (GraphNodeKind::BinauralPanner, "distance_m") => Some((0.2, 20.0)),
+        _ => None,
+    }
+}
+
+/// Returns the valid `(min, max)` parameter range for a DSP node parameter (ADR 0066).
+#[must_use]
+pub fn dsp_node_param_range(kind: GraphNodeKind, key: &str) -> (f64, f64) {
+    dsp_node_param_range_opt(kind, key).unwrap_or((0.0, 1.0))
+}
+
+/// Returns the slider drag step size for a DSP node parameter (ADR 0066).
+#[must_use]
+pub fn dsp_param_slider_step(kind: GraphNodeKind, key: &str) -> f64 {
+    match (kind, key) {
+        (GraphNodeKind::GainPan, "gain_db") => 0.5,
+        (GraphNodeKind::GainPan, "pan") => 0.01,
+        (GraphNodeKind::Delay, "delay_ms") => 1.0,
+        (GraphNodeKind::Compressor, "threshold_db") => 1.0,
+        (GraphNodeKind::Compressor, "ratio") => 0.1,
+        (GraphNodeKind::Compressor, "attack_ms") => 0.1,
+        (GraphNodeKind::Compressor, "release_ms") => 1.0,
+        (GraphNodeKind::Compressor, "makeup_db") => 0.1,
+        (GraphNodeKind::Limiter, "ceiling_db") => 0.1,
+        (GraphNodeKind::Limiter, "release_ms") => 1.0,
+        (GraphNodeKind::NoiseGate, "threshold_db") => 1.0,
+        (GraphNodeKind::NoiseGate, "attack_ms") => 0.1,
+        (GraphNodeKind::NoiseGate, "release_ms") => 1.0,
+        (GraphNodeKind::Equalizer, "low_gain_db" | "mid_gain_db" | "high_gain_db") => 0.1,
+        (GraphNodeKind::NoiseSuppressor, "strength") => 0.01,
+        (GraphNodeKind::NoiseSuppressor, "threshold_db") => 1.0,
+        (GraphNodeKind::VoiceConversion, "pitch_semitones" | "formant_shift_st") => 0.1,
+        (GraphNodeKind::VoiceConversion, "stereo_width_pct" | "mix_pct") => 1.0,
+        (GraphNodeKind::BinauralPanner, "azimuth_deg" | "elevation_deg" | "reference_yaw_deg") => {
+            1.0
+        }
+        (GraphNodeKind::BinauralPanner, "distance_m") => 0.1,
+        _ => 0.01,
+    }
+}
+
+/// Converts a parameter value in `[min, max]` to a normalized ratio in `[0.0, 1.0]` (ADR 0066).
+#[must_use]
+pub fn param_value_to_ratio(value: f64, min: f64, max: f64) -> f64 {
+    if !value.is_finite() || !min.is_finite() || !max.is_finite() || max <= min {
+        return 0.0;
+    }
+    ((value - min) / (max - min)).clamp(0.0, 1.0)
+}
+
+/// Converts a normalized ratio in `[0.0, 1.0]` to a parameter value in `[min, max]`, snapped to `step` (ADR 0066).
+#[must_use]
+pub fn ratio_to_param_value(ratio: f64, min: f64, max: f64, step: f64) -> f64 {
+    if !min.is_finite() || !max.is_finite() {
+        return 0.0;
+    }
+    if max <= min || !ratio.is_finite() {
+        return min;
+    }
+    let r = ratio.clamp(0.0, 1.0);
+    let raw = min + (max - min) * r;
+    let out = if step.is_finite() && step > 0.0 {
+        if r <= 0.0 {
+            min
+        } else if r >= 1.0 {
+            max
+        } else {
+            ((raw / step).round() * step).clamp(min, max)
+        }
+    } else {
+        raw.clamp(min, max)
+    };
+    if out == 0.0 { 0.0 } else { out }
+}
+
+/// Clamps a DSP node parameter to its valid ADR 0037 / ADR 0064 / ADR 0066 range.
 #[must_use]
 pub fn clamp_dsp_node_param(kind: GraphNodeKind, key: &str, value: f64) -> f64 {
     let v = if value.is_finite() { value } else { 0.0 };
-    match (kind, key) {
-        (GraphNodeKind::GainPan, "gain_db") => v.clamp(-120.0, 24.0),
-        (GraphNodeKind::GainPan, "pan") => v.clamp(-1.0, 1.0),
-        (GraphNodeKind::Delay, "delay_ms") => v.clamp(0.0, 500.0),
-        (GraphNodeKind::Compressor, "threshold_db") => v.clamp(-60.0, 0.0),
-        (GraphNodeKind::Compressor, "ratio") => v.clamp(1.0, 20.0),
-        (GraphNodeKind::Compressor, "attack_ms") => v.clamp(0.1, 200.0),
-        (GraphNodeKind::Compressor, "release_ms") => v.clamp(5.0, 1000.0),
-        (GraphNodeKind::Compressor, "makeup_db") => v.clamp(-12.0, 24.0),
-        (GraphNodeKind::Limiter, "ceiling_db") => v.clamp(-24.0, 0.0),
-        (GraphNodeKind::Limiter, "release_ms") => v.clamp(5.0, 500.0),
-        (GraphNodeKind::NoiseGate, "threshold_db") => v.clamp(-90.0, 0.0),
-        (GraphNodeKind::NoiseGate, "attack_ms") => v.clamp(0.1, 100.0),
-        (GraphNodeKind::NoiseGate, "release_ms") => v.clamp(5.0, 1000.0),
-        (GraphNodeKind::Equalizer, "low_gain_db" | "mid_gain_db" | "high_gain_db") => {
-            v.clamp(-18.0, 18.0)
-        }
-        (GraphNodeKind::NoiseSuppressor, "strength") => v.clamp(0.0, 1.0),
-        (GraphNodeKind::NoiseSuppressor, "threshold_db") => v.clamp(-90.0, 0.0),
-        (GraphNodeKind::VoiceConversion, "pitch_semitones" | "formant_shift_st") => {
-            v.clamp(-12.0, 12.0)
-        }
-        (GraphNodeKind::VoiceConversion, "stereo_width_pct") => v.clamp(0.0, 200.0),
-        (GraphNodeKind::VoiceConversion, "mix_pct") => v.clamp(0.0, 100.0),
-        (GraphNodeKind::BinauralPanner, "azimuth_deg" | "reference_yaw_deg") => {
-            wrap_azimuth_deg(v as f32) as f64
-        }
-        (GraphNodeKind::BinauralPanner, "elevation_deg") => v.clamp(-90.0, 90.0),
-        (GraphNodeKind::BinauralPanner, "distance_m") => v.clamp(0.2, 20.0),
-        _ => v,
+    if kind == GraphNodeKind::BinauralPanner && matches!(key, "azimuth_deg" | "reference_yaw_deg") {
+        return f64::from(wrap_azimuth_deg(v as f32));
+    }
+    match dsp_node_param_range_opt(kind, key) {
+        Some((min, max)) => v.clamp(min, max),
+        None => v,
     }
 }
 
@@ -3582,5 +3689,136 @@ mod tests {
 
         let miss = hit_test_edge((mid.0, mid.1 + 60.0), &[edge], &node_positions, 1.0);
         assert!(miss.is_none());
+    }
+
+    #[test]
+    fn adr0066_i1_param_range_and_clamp_boundaries() {
+        let cases = [
+            (GraphNodeKind::GainPan, "gain_db", -120.0, 24.0),
+            (GraphNodeKind::GainPan, "pan", -1.0, 1.0),
+            (GraphNodeKind::Delay, "delay_ms", 0.0, 500.0),
+            (GraphNodeKind::Compressor, "threshold_db", -60.0, 0.0),
+            (GraphNodeKind::Compressor, "ratio", 1.0, 20.0),
+            (GraphNodeKind::Compressor, "attack_ms", 0.1, 200.0),
+            (GraphNodeKind::Compressor, "release_ms", 5.0, 1000.0),
+            (GraphNodeKind::Compressor, "makeup_db", -12.0, 24.0),
+            (GraphNodeKind::Limiter, "ceiling_db", -24.0, 0.0),
+            (GraphNodeKind::Limiter, "release_ms", 5.0, 500.0),
+            (GraphNodeKind::NoiseGate, "threshold_db", -90.0, 0.0),
+            (GraphNodeKind::NoiseGate, "attack_ms", 0.1, 100.0),
+            (GraphNodeKind::NoiseGate, "release_ms", 5.0, 1000.0),
+            (GraphNodeKind::Equalizer, "low_gain_db", -18.0, 18.0),
+            (GraphNodeKind::Equalizer, "mid_gain_db", -18.0, 18.0),
+            (GraphNodeKind::Equalizer, "high_gain_db", -18.0, 18.0),
+            (GraphNodeKind::NoiseSuppressor, "strength", 0.0, 1.0),
+            (GraphNodeKind::NoiseSuppressor, "threshold_db", -90.0, 0.0),
+            (
+                GraphNodeKind::VoiceConversion,
+                "pitch_semitones",
+                -12.0,
+                12.0,
+            ),
+            (
+                GraphNodeKind::VoiceConversion,
+                "formant_shift_st",
+                -12.0,
+                12.0,
+            ),
+            (
+                GraphNodeKind::VoiceConversion,
+                "stereo_width_pct",
+                0.0,
+                200.0,
+            ),
+            (GraphNodeKind::VoiceConversion, "mix_pct", 0.0, 100.0),
+            (GraphNodeKind::BinauralPanner, "azimuth_deg", -180.0, 180.0),
+            (GraphNodeKind::BinauralPanner, "elevation_deg", -90.0, 90.0),
+            (GraphNodeKind::BinauralPanner, "distance_m", 0.2, 20.0),
+            (
+                GraphNodeKind::BinauralPanner,
+                "reference_yaw_deg",
+                -180.0,
+                180.0,
+            ),
+        ];
+
+        for (kind, key, exp_min, exp_max) in cases {
+            let (min, max) = dsp_node_param_range(kind, key);
+            assert!(
+                min.is_finite() && max.is_finite() && min < max,
+                "{kind:?}.{key}"
+            );
+            assert!((min - exp_min).abs() < 1e-9, "{kind:?}.{key} min");
+            assert!((max - exp_max).abs() < 1e-9, "{kind:?}.{key} max");
+
+            for raw in [
+                min - 100.0,
+                max + 100.0,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ] {
+                let clamped = clamp_dsp_node_param(kind, key, raw);
+                assert!(
+                    clamped.is_finite() && clamped >= min && clamped <= max,
+                    "{kind:?}.{key} raw={raw} -> {clamped}"
+                );
+            }
+        }
+
+        assert_eq!(
+            dsp_node_param_range(GraphNodeKind::Compressor, "unknown"),
+            (0.0, 1.0)
+        );
+        assert_eq!(
+            clamp_dsp_node_param(GraphNodeKind::Compressor, "unknown", 42.5),
+            42.5
+        );
+    }
+
+    #[test]
+    fn adr0066_i2_ratio_roundtrip_and_step_snapping() {
+        assert_eq!(param_value_to_ratio(f64::NAN, 0.0, 1.0), 0.0);
+        assert_eq!(param_value_to_ratio(0.5, 1.0, 1.0), 0.0);
+        assert_eq!(param_value_to_ratio(0.5, 2.0, 1.0), 0.0);
+        assert_eq!(param_value_to_ratio(-5.0, 0.0, 10.0), 0.0);
+        assert_eq!(param_value_to_ratio(15.0, 0.0, 10.0), 1.0);
+
+        assert_eq!(ratio_to_param_value(0.5, f64::NAN, 1.0, 0.1), 0.0);
+        assert_eq!(ratio_to_param_value(f64::NAN, -10.0, 10.0, 0.1), -10.0);
+        assert_eq!(ratio_to_param_value(0.5, 5.0, 5.0, 0.1), 5.0);
+        assert_eq!(ratio_to_param_value(-0.5, -10.0, 10.0, 0.1), -10.0);
+        assert_eq!(ratio_to_param_value(1.5, -10.0, 10.0, 0.1), 10.0);
+
+        for (min, max) in [(-60.0, 0.0), (-12.0, 12.0), (0.1, 200.0), (0.2, 20.0)] {
+            for r in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let v = ratio_to_param_value(r, min, max, 0.0);
+                let rt = ratio_to_param_value(param_value_to_ratio(v, min, max), min, max, 0.0);
+                assert!((v - rt).abs() < 1e-9, "roundtrip {v} vs {rt}");
+            }
+        }
+
+        // Step snapping
+        let snapped = ratio_to_param_value(0.333, -60.0, 0.0, 1.0);
+        assert!((snapped - (-40.0)).abs() < 1e-9, "got {snapped}");
+
+        for step in [0.01, 0.1, 0.5, 1.0] {
+            let v = ratio_to_param_value(0.5, -10.0, 10.0, step);
+            assert!(
+                v.is_finite() && !v.is_sign_negative(),
+                "expected +0.0, got {v}"
+            );
+            assert!((v - 0.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn adr0066_i3_slider_target_height_meets_wcag_minimum() {
+        const {
+            assert!(DSP_SLIDER_HEIGHT_PX >= WCAG_TARGET_MIN_PX);
+            assert!(DSP_SLIDER_HEIGHT_PX >= 24.0);
+            assert!(DSP_SLIDER_TRACK_HEIGHT_PX <= DSP_SLIDER_HEIGHT_PX);
+            assert!(DSP_SLIDER_THUMB_HEIGHT_PX <= DSP_SLIDER_HEIGHT_PX);
+        }
     }
 }
