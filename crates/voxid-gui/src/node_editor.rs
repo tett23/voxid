@@ -1219,6 +1219,20 @@ impl VoxidApp {
             .flex_col()
             .child(sub_toolbar)
             .child(canvas_area)
+            .when_some(self.state.graph_selection.as_ref(), |col, graph_target| {
+                col.child(
+                    div()
+                        .id("node-inline-inspector")
+                        .debug_selector(|| "node-inline-inspector".to_string())
+                        .max_h(px(220.0))
+                        .p_2()
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .bg(rgb(BG_CARD))
+                        .overflow_y_scroll()
+                        .child(self.render_graph_inspector(graph_target, cx)),
+                )
+            })
     }
 
     pub(crate) fn render_graph_inspector(
@@ -1543,104 +1557,124 @@ impl VoxidApp {
                 }
             }
             GraphNodeKind::VoiceConversion => {
-                let current_mode = node_voice_mode(node);
-                let mode_row = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Mode"))
-                    .child(
-                        div().flex().gap_1().children(
-                            [
-                                (VoiceTuningMode::Manual, "Manual", "vc-mode-manual"),
-                                (VoiceTuningMode::Sampled, "Sampled", "vc-mode-sampled"),
-                                (VoiceTuningMode::LiveDynamic, "Live", "vc-mode-live"),
-                            ]
-                            .into_iter()
-                            .map(|(mode, label, btn_id)| {
-                                let nid = node.id.clone();
-                                let active = current_mode == mode;
-                                pill_button(btn_id, label, active)
-                                    .debug_selector(move || btn_id.to_string())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(b) = &mut this.bridge {
-                                            let _ = b.set_graph_node_param(
-                                                &nid,
-                                                "voice_tuning_mode",
-                                                toml::Value::String(mode.as_str().to_string()),
-                                            );
-                                        }
-                                        cx.notify();
-                                    }))
-                            }),
-                        ),
-                    );
-                box_el = box_el.child(mode_row);
-
-                let specs = [
-                    ("Pitch", "pitch_semitones", 0.0, 0.5, "st", 1, true),
-                    ("Formant", "formant_shift_st", 0.0, 0.5, "st", 1, true),
-                    ("Width", "stereo_width_pct", 100.0, 10.0, "%", 0, false),
-                    ("Mix", "mix_pct", 100.0, 10.0, "%", 0, false),
-                ];
-                for (label, key, default, step, unit, decimals, signed) in specs {
-                    let val = node_param_f64(node, key, default);
-                    let display = if signed {
-                        format!("{label}: {val:+.decimals$} {unit}")
-                    } else {
-                        format!("{label}: {val:.decimals$} {unit}")
-                    };
-                    box_el = box_el.child(self.render_dsp_param_row(
-                        &node.id, node.kind, key, display, val, step, default, cx,
-                    ));
-                }
-
-                let baseline_f0 = node_param_f64(node, "baseline_f0_hz", 0.0);
-                let live_label = if baseline_f0 > 0.0 {
-                    format!("Baseline: {baseline_f0:.1} Hz | Mode: {current_mode}")
-                } else {
-                    format!("Live Adaptation: {current_mode}")
-                };
-                let cal_nid = node.id.clone();
-                let sr = self
-                    .bridge
-                    .as_ref()
-                    .map_or(48_000, |b| b.config().audio.sample_rate.max(8_000));
-                box_el = box_el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(live_label),
-                        )
-                        .child(
-                            pill_button("vc-calibrate-sample", "Calibrate Sample", false)
-                                .debug_selector(|| "vc-calibrate-sample".to_string())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(b) = &mut this.bridge {
-                                        let n = sr as usize;
-                                        let sample: Vec<f32> = (0..n)
-                                            .map(|i| {
-                                                let t = i as f32 / sr as f32;
-                                                0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
-                                            })
-                                            .collect();
-                                        let _ = b
-                                            .calibrate_voice_conversion_node(&cal_nid, &sample, sr);
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                );
+                box_el = box_el.child(self.render_voice_conversion_controls(
+                    node,
+                    "inline-",
+                    "Calibrate 3s",
+                    cx,
+                ));
             }
             _ => {}
         }
+        box_el
+    }
+
+    pub(crate) fn render_voice_conversion_controls(
+        &self,
+        node: &GraphNodeConfig,
+        id_prefix: &str,
+        calibrate_label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut box_el = div().flex().flex_col().gap_1();
+        let current_mode = node_voice_mode(node);
+        let mode_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Mode"))
+            .child(
+                div().flex().gap_1().children(
+                    [
+                        (VoiceTuningMode::Manual, "Manual", "vc-mode-manual"),
+                        (VoiceTuningMode::Sampled, "Sampled", "vc-mode-sampled"),
+                        (VoiceTuningMode::LiveDynamic, "Live", "vc-mode-live"),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label, btn_id)| {
+                        let nid = node.id.clone();
+                        let active = current_mode == mode;
+                        let full_id = format!("{id_prefix}{btn_id}");
+                        let dbg_id = full_id.clone();
+                        pill_button(full_id, label, active)
+                            .debug_selector(move || dbg_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let _ = b.set_graph_node_param(
+                                        &nid,
+                                        "voice_tuning_mode",
+                                        toml::Value::String(mode.as_str().to_string()),
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            );
+        box_el = box_el.child(mode_row);
+
+        let specs = [
+            ("Pitch", "pitch_semitones", 0.0, 0.5, "st", 1, true),
+            ("Formant", "formant_shift_st", 0.0, 0.5, "st", 1, true),
+            ("Width", "stereo_width_pct", 100.0, 10.0, "%", 0, false),
+            ("Mix", "mix_pct", 100.0, 10.0, "%", 0, false),
+        ];
+        for (label, key, default, step, unit, decimals, signed) in specs {
+            let val = node_param_f64(node, key, default);
+            let display = if signed {
+                format!("{label}: {val:+.decimals$} {unit}")
+            } else {
+                format!("{label}: {val:.decimals$} {unit}")
+            };
+            box_el = box_el.child(self.render_dsp_param_row_with_prefix(
+                &node.id, node.kind, key, display, val, step, default, id_prefix, cx,
+            ));
+        }
+
+        let baseline_f0 = node_param_f64(node, "baseline_f0_hz", 0.0);
+        let live_label = if baseline_f0 > 0.0 {
+            format!("Baseline: {baseline_f0:.1} Hz | Mode: {current_mode}")
+        } else {
+            format!("Live Adaptation: {current_mode}")
+        };
+        let cal_nid = node.id.clone();
+        let sr = self
+            .bridge
+            .as_ref()
+            .map_or(48_000, |b| b.config().audio.sample_rate.max(8_000));
+        let cal_id = format!("{id_prefix}vc-calibrate-sample");
+        let cal_dbg = cal_id.clone();
+        box_el = box_el.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(live_label),
+                )
+                .child(
+                    pill_button(cal_id, calibrate_label, false)
+                        .debug_selector(move || cal_dbg.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(b) = &mut this.bridge {
+                                let n = (sr as usize) * 3;
+                                let sample: Vec<f32> = (0..n)
+                                    .map(|i| {
+                                        let t = i as f32 / sr as f32;
+                                        0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
+                                    })
+                                    .collect();
+                                let _ = b.calibrate_voice_conversion_node(&cal_nid, &sample, sr);
+                            }
+                            cx.notify();
+                        })),
+                ),
+        );
         box_el
     }
 
@@ -1656,12 +1690,30 @@ impl VoxidApp {
         default: f64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.render_dsp_param_row_with_prefix(
+            node_id, kind, key, display, value, step, default, "", cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_dsp_param_row_with_prefix(
+        &self,
+        node_id: &str,
+        kind: GraphNodeKind,
+        key: &'static str,
+        display: String,
+        value: f64,
+        step: f64,
+        default: f64,
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let nid_m = node_id.to_string();
         let nid_p = node_id.to_string();
         let nid_r = node_id.to_string();
-        let id_m = format!("dsp-{key}-minus");
-        let id_p = format!("dsp-{key}-plus");
-        let id_r = format!("dsp-{key}-reset");
+        let id_m = format!("{id_prefix}dsp-{key}-minus");
+        let id_p = format!("{id_prefix}dsp-{key}-plus");
+        let id_r = format!("{id_prefix}dsp-{key}-reset");
 
         let dbg_m = id_m.clone();
         let dbg_p = id_p.clone();

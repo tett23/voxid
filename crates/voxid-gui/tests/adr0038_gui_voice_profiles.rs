@@ -288,6 +288,7 @@ async fn adr0038_a4_gpui_inspector_and_profile_cycle(cx: &mut gpui::TestAppConte
     window
         .update(&mut vcx, |this, window, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
+            this.state.right_pane_collapsed = false;
             this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-vc".to_string()));
             cx.notify();
             window.refresh();
