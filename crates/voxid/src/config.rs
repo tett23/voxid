@@ -34,6 +34,79 @@ pub struct VoxidConfig {
     pub sends: Vec<MixerSend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<AudioGraphConfig>,
+    #[serde(default)]
+    pub assets: AudioAssetLibraryConfig,
+}
+
+/// Audio asset category for the asset browser (ADR 0019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioAssetCategory {
+    Bgm,
+    Sfx,
+    Recorded,
+}
+
+impl AudioAssetCategory {
+    /// Human-readable short label for UI badges and filters.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Bgm => "BGM",
+            Self::Sfx => "SFX",
+            Self::Recorded => "Recorded",
+        }
+    }
+}
+
+fn default_bgm_dirs() -> Vec<String> {
+    vec!["assets/bgm".to_string()]
+}
+
+fn default_sfx_dirs() -> Vec<String> {
+    vec!["assets/sfx".to_string()]
+}
+
+fn default_recorded_dirs() -> Vec<String> {
+    vec!["recordings".to_string()]
+}
+
+/// Per-category directory list scanned for `.wav` audio assets (ADR 0019).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioAssetDirsConfig {
+    #[serde(default = "default_bgm_dirs")]
+    pub bgm: Vec<String>,
+    #[serde(default = "default_sfx_dirs")]
+    pub sfx: Vec<String>,
+    #[serde(default = "default_recorded_dirs")]
+    pub recorded: Vec<String>,
+}
+
+impl Default for AudioAssetDirsConfig {
+    fn default() -> Self {
+        Self {
+            bgm: default_bgm_dirs(),
+            sfx: default_sfx_dirs(),
+            recorded: default_recorded_dirs(),
+        }
+    }
+}
+
+/// Manually registered audio asset entry persisted in `config.toml` (ADR 0019).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManualAudioAsset {
+    pub name: String,
+    pub path: String,
+    pub category: AudioAssetCategory,
+}
+
+/// Audio asset library configuration persisted in `config.toml` (ADR 0019).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AudioAssetLibraryConfig {
+    #[serde(default)]
+    pub asset_dirs: AudioAssetDirsConfig,
+    #[serde(default)]
+    pub manual_assets: Vec<ManualAudioAsset>,
 }
 
 /// Basic audio processing settings.
@@ -453,6 +526,7 @@ impl Default for VoxidConfig {
             groups: Vec::new(),
             sends: Vec::new(),
             graph: None,
+            assets: AudioAssetLibraryConfig::default(),
         }
     }
 }

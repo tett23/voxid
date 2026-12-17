@@ -153,5 +153,6 @@ fn default_trial_config() -> VoxidConfig {
             enabled: true,
         }],
         graph: None,
+        assets: Default::default(),
     }
 }

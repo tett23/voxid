@@ -256,7 +256,9 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 ウィンドウ上部には上部バーを配置し、左端に `assets/icon.svg` 準拠の VOX Monogram アイコンとタイトルを置き、スナップショット切り替え、マスターバイパストグル、オーディオエンジン稼働状態表示、および右ペインの折りたたみ切り替えを提供する。
 右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
 
-左サイドバー上部には 10 個以上の入出力に対応する高密度一覧を配置し、検索フィルタ、有効のみフィルタ、OBS 風のグループ折りたたみ、グループおよびチャンネルの追加と削除、入力チャンネルのドラッグ＆ドロップによるグループ割り当てと移動・解除（[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、有効無効トグル、ソロトグル、モニター聴取切り替え、および物理モニター先選択を提供する。
+左サイドバー上部には `Devices` タブと `Assets` タブを切り替えられる構成を置き、`Devices` タブでは 10 個以上の入出力に対応する高密度一覧、検索フィルタ、有効のみフィルタ、OBS 風のグループ折りたたみ、グループおよびチャンネルの追加と削除、入力チャンネルのドラッグ＆ドロップによるグループ割り当てと移動・解除（[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、有効無効トグル、ソロトグル、モニター聴取切り替え、および物理モニター先選択を提供する。
+`Assets` タブでは `VoxidConfig::assets`（`asset_dirs` および `manual_assets`）に基づき `Bgm`、`Sfx`、`Recorded` の 3 カテゴリの `.wav` アセットを重複排除して一覧表示し、バックグラウンドスキャン時は [ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md) の `LoadingTracker`（500 ms しきい値）で非ブロッキング表示を行い、0 件時は `AssetBrowserEmptyState` に従って [ADR 0016](adr/0016-ui-empty-state-design-principle.md) 準拠の Empty State を表示する（[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)）。
+アセット行からは試聴再生・停止、ワンクリック追加、および `DraggedAsset` による Input 領域・グループ・ノードエディタへのドラッグ＆ドロップ追加（`Bgm` は `LoopAudio`、`Sfx`・`Recorded` は `OneShotAudio`）ができ、インスペクタから `set_file_playback_loop_enabled` によりループ再生とワンショットを切り替えられる（[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)）。
 さらに `+ Input`、`+ Output`、および `Monitor Out:` のピッカー UI を備え、仮想デバイスに加えて `AudioSourceCatalog` から列挙した物理入出力デバイス、実行中アプリケーション音声、OS システム音声、ならびにファイル音源（`Loop Audio (BGM)` と `One-Shot Audio (SFX)`）を選択して追加でき、チャンネルストリップおよびインスペクタからループの再生停止（`Play` / `Stop`）とワンショットのトリガー（`Trigger`）を操作できる（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)、[ADR 0015](adr/0015-realtime-audio-io-and-file-sources.md)）。
 `InputSourceKind`（`Virtual`、`PhysicalDevice`、`Application`、`SystemAudio`、`LoopAudio`、`OneShotAudio`）と `OutputTargetKind`（`Virtual`、`PhysicalDevice`）は省略時に `Virtual` として後方互換を保ち、`Application` は `AppAudioSelector`（非空の `bundle_id` または `process_name`）を必須とし、`LoopAudio` と `OneShotAudio` は非空の `audio_file.path` を必須とする。
 実デバイスおよびアプリ・システム音声の取り込みは事前確保済み SPSC ロックフリーリングバッファ経由で行い、抜線・アプリ終了・音源ファイル読み込み失敗時は該当チャンネルのみを `DeviceLifecycleState::Faulted` として無音縮退させ、`PreflightReport` はマイク権限に加えて `SystemAudioPermission` を報告し、アンダーラン時は不足フレームを無音で補完して `xrun_count` を加算する。
@@ -269,7 +271,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `WaveformRing` はオーディオスレッドから動的メモリ確保とロックなしで `WaveformBucket` を供給し、UI 側はチャンネルあたり最大 1000 バケット（10 s 分）を保持する。
 
 中央ペインの表示モードは `Waveform2D`、`NodeEditor`、および `Split` を切り替えられる（[ADR 0011](adr/0011-node-editor-audio-graph.md)）。
-ノードエディタでは `Input`・`Output` 端点と中間処理ノード（`GainPan`、`Delay`、`VoiceConversion`、`NoiseGate`、`NoiseSuppressor`、`Equalizer`、`Compressor`、`Limiter`、`Splitter`、`Mixer`）をキャンバス上で配置・移動・配線・削除でき、選択したノードおよびエッジは左サイドバー下部のインスペクタと連動する。
+ノードエディタでは `Input`・`Output` 端点と中間処理ノード（`GainPan`、`Delay`、`VoiceConversion`、`NoiseGate`、`NoiseSuppressor`、`Equalizer`、`Compressor`、`Limiter`、`Splitter`、`Mixer`）をキャンバス上で配置・移動・配線・削除でき、サイドバーの入出力チャンネル（`DraggedChannel`）およびアセット（`DraggedAsset`）をキャンバスへ直接ドロップしてドロップ位置の座標へノードを配置・移動でき、選択したノードおよびエッジは左サイドバー下部のインスペクタと連動する（[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)）。
 グラフ構成は `VoxidConfig` のオプショナルな `[graph]` セクション（`AudioGraphConfig`）として ID 昇順の決定論的 TOML で保存され、未指定時は従来の `sends` から等価なグラフへ変換される。
 トポロジ変更時は DAG 検証（自己ループ・閉路・未定義ノードやポート・逆接続・非有限座標の拒否）に通った場合のみ `CompiledAudioGraph` を制御スレッドでコンパイルし、オーディオスレッドでのヒープ確保・解放およびロックを発生させずに返却用 SPSC キュー経由で旧グラフを回収する。
 

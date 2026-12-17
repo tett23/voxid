@@ -6,21 +6,85 @@ use std::collections::BTreeMap;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder,
-    StatefulInteractiveElement, Styled, canvas, div, point, px, quad, rgb, size,
+    StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb, size,
 };
+use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, NodePosition,
 };
-use voxid::ui_state::{GraphSelectionTarget, NodeEditorEmptyState, node_editor_empty_state};
+use voxid::engine::EngineError;
+use voxid::ui_state::{
+    ChannelId, GraphSelectionTarget, NodeEditorEmptyState, node_editor_empty_state,
+};
 
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
-    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, VoxidApp, empty_state_card, pill_button, small_toggle,
+    BORDER_SUBTLE, DraggedAsset, DraggedChannel, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
+    empty_state_card, pill_button, small_toggle,
 };
+use crate::bridge::GuiEngineBridge;
 
 const NODE_WIDTH: f32 = 176.0;
 const NODE_HEADER_HEIGHT: f32 = 26.0;
 const PORT_ROW_HEIGHT: f32 = 22.0;
+
+/// Places or moves an input or output channel's graph node at the given canvas coordinates
+/// and marks the configuration dirty for persistence (ADR 0019).
+pub fn place_or_move_channel_node_at(
+    bridge: &mut GuiEngineBridge,
+    device_id: &str,
+    is_input: bool,
+    position: NodePosition,
+) -> Result<String, EngineError> {
+    if bridge.config().graph.is_none() {
+        bridge.ensure_graph()?;
+    }
+    let node_id = if is_input {
+        format!("in-{device_id}")
+    } else {
+        format!("out-{device_id}")
+    };
+    let exists = bridge
+        .config()
+        .graph
+        .as_ref()
+        .is_some_and(|g| g.nodes.iter().any(|n| n.id == node_id));
+    if exists {
+        bridge.move_graph_node(&node_id, position)?;
+        bridge.save_config_now()?;
+    } else {
+        let label = if is_input {
+            bridge
+                .config()
+                .inputs
+                .iter()
+                .find(|d| d.id == device_id)
+                .map(|d| d.name.clone())
+        } else {
+            bridge
+                .config()
+                .outputs
+                .iter()
+                .find(|d| d.id == device_id)
+                .map(|d| d.name.clone())
+        };
+        bridge.add_graph_node(GraphNodeConfig {
+            id: node_id.clone(),
+            kind: if is_input {
+                GraphNodeKind::Input
+            } else {
+                GraphNodeKind::Output
+            },
+            label,
+            device_id: Some(device_id.to_string()),
+            enabled: true,
+            bypass: false,
+            position,
+            params: BTreeMap::new(),
+        })?;
+    }
+    Ok(node_id)
+}
 
 impl VoxidApp {
     pub(crate) fn ensure_graph_initialized(&mut self) {
@@ -113,6 +177,75 @@ impl VoxidApp {
                 }
                 Err(err) => self.last_error = Some(err.to_string()),
             }
+        }
+    }
+
+    pub(crate) fn canvas_drop_position(&self, window: &Window) -> NodePosition {
+        let mouse = window.mouse_position();
+        let mx: f32 = mouse.x.into();
+        let my: f32 = mouse.y.into();
+        let (ox, oy) = self.graph_canvas_origin.get();
+        let zoom = self.graph_zoom.max(0.1);
+        NodePosition {
+            x: (mx - ox) / zoom - self.graph_pan.0,
+            y: (my - oy) / zoom - self.graph_pan.1,
+        }
+    }
+
+    pub(crate) fn drop_channel_on_node_editor(
+        &mut self,
+        channel_id: ChannelId,
+        position: NodePosition,
+    ) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let Some((device_id, is_input)) = bridge
+            .resolve_channel_device(channel_id)
+            .map(|(id, is_in)| (id.to_string(), is_in))
+        else {
+            return;
+        };
+        match place_or_move_channel_node_at(bridge, &device_id, is_input, position) {
+            Ok(node_id) => {
+                self.last_error = None;
+                self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
+        }
+    }
+
+    pub(crate) fn drop_asset_on_node_editor(
+        &mut self,
+        dragged: &DraggedAsset,
+        position: NodePosition,
+    ) {
+        let entry = AudioAssetEntry {
+            id: dragged.asset_id.clone(),
+            name: dragged.name.clone(),
+            path: dragged.path.clone(),
+            category: dragged.category,
+            is_manual: false,
+        };
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        match bridge.add_file_audio_input_from_asset(&entry, None, None) {
+            Ok(input_id) => {
+                let node_res = place_or_move_channel_node_at(bridge, &input_id, true, position);
+                if entry.category == voxid::config::AudioAssetCategory::Bgm {
+                    self.file_loop_playing.insert(input_id.clone(), true);
+                }
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+                match node_res {
+                    Ok(node_id) => {
+                        self.last_error = None;
+                        self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
+                    }
+                    Err(err) => self.last_error = Some(err.to_string()),
+                }
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
         }
     }
 
@@ -233,13 +366,16 @@ impl VoxidApp {
 
         let edges_for_canvas = graph.edges.clone();
         let selected_for_canvas = selected.clone();
+        let canvas_origin_cell = self.graph_canvas_origin.clone();
 
         let bg_and_edges_canvas = canvas(
             |_bounds, _window, _cx| {},
             move |bounds, _, window, _cx| {
-                // Draw subtle grid dots/lines
+                // Record canvas screen origin for accurate drag-and-drop coordinates.
                 let ox: f32 = bounds.origin.x.into();
                 let oy: f32 = bounds.origin.y.into();
+                canvas_origin_cell.set((ox, oy));
+                // Draw subtle grid dots/lines
                 let bw: f32 = bounds.size.width.into();
                 let bh: f32 = bounds.size.height.into();
                 let step = (32.0 * zoom).max(12.0);
@@ -326,6 +462,22 @@ impl VoxidApp {
             .flex_1()
             .overflow_hidden()
             .bg(rgb(BG_WINDOW))
+            .drag_over::<DraggedChannel>(|style, _, _, _| {
+                style.border_1().border_color(rgb(ACCENT_BLUE))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedChannel, window, cx| {
+                let pos = this.canvas_drop_position(window);
+                this.drop_channel_on_node_editor(dragged.channel_id, pos);
+                cx.notify();
+            }))
+            .drag_over::<DraggedAsset>(|style, _, _, _| {
+                style.border_1().border_color(rgb(ACCENT_GREEN))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedAsset, window, cx| {
+                let pos = this.canvas_drop_position(window);
+                this.drop_asset_on_node_editor(dragged, pos);
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
                 if let Some((node_id, last_x, last_y)) = this.dragging_node.clone() {
                     let cur_x: f32 = ev.position.x.into();

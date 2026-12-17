@@ -6,14 +6,16 @@ use std::path::{Path, PathBuf};
 #[cfg(all(unix, not(target_family = "wasm")))]
 use std::time::{Duration, Instant};
 
+use voxid::asset_catalog::{AudioAssetCatalog, AudioAssetEntry, resolve_drop_source_kind};
 use voxid::catalog::{
     AudioSourceCatalog, CatalogSnapshot, NativeAudioSourceCatalog, add_input_from_catalog,
     add_output_from_catalog,
 };
 use voxid::config::{
-    AppAudioSelector, AudioGraphConfig, ChannelGroup, GraphEdgeConfig, GraphNodeConfig,
-    GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode, InputSourceKind, MixerSend,
-    NodePosition, OutputDevice, OutputTargetKind, SendTap as ConfigSendTap, VoxidConfig,
+    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, ChannelGroup, GraphEdgeConfig,
+    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode,
+    InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind,
+    SendTap as ConfigSendTap, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -34,7 +36,7 @@ use voxid::engine::{
     IpcRequest, IpcResponse, IpcServer, RuntimeLock, send_ipc_request, socket_file_path,
 };
 #[cfg(all(unix, not(target_family = "wasm")))]
-use voxid::file_source::WavFileDecoder;
+use voxid::file_source::{AudioFileDecoder, WavFileDecoder};
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::fs as vfs;
 use voxid::mixer::{BusId as EngineBusId, GroupId as EngineGroupId, InputId, SendTap, SoloMode};
@@ -1162,6 +1164,22 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    /// Resolves a UI [`ChannelId`] to `(device_id, is_input)`.
+    #[must_use]
+    pub fn resolve_channel_device(&self, cid: ChannelId) -> Option<(&str, bool)> {
+        if let Some(out_idx) = cid.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) {
+            self.config
+                .outputs
+                .get(out_idx as usize)
+                .map(|o| (o.id.as_str(), false))
+        } else {
+            self.config
+                .inputs
+                .get(cid.0 as usize)
+                .map(|i| (i.id.as_str(), true))
+        }
+    }
+
     /// Adds a loop (`LoopAudio`) or one-shot (`OneShotAudio`) file audio source.
     pub fn add_file_audio_input(
         &mut self,
@@ -1174,6 +1192,73 @@ impl GuiEngineBridge {
         let next = edit::add_file_audio_input(&self.config, id, name, source_kind, path, auto_play)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         self.apply_structural_config(next)
+    }
+
+    /// Scans configured asset directories and manual entries into an [`AudioAssetCatalog`] (ADR 0019).
+    #[must_use]
+    pub fn scan_audio_assets(&self) -> AudioAssetCatalog {
+        AudioAssetCatalog::scan(&self.config.assets)
+    }
+
+    /// Registers a manual audio asset entry in `config.toml` without disturbing active audio (ADR 0019).
+    pub fn register_manual_asset(
+        &mut self,
+        name: &str,
+        path: &str,
+        category: AudioAssetCategory,
+    ) -> Result<(), EngineError> {
+        let next = edit::register_manual_asset(&self.config, name, path, category)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.persist_metadata_only(next)
+    }
+
+    /// Unregisters a manual audio asset entry from `config.toml` without disturbing active audio (ADR 0019).
+    pub fn unregister_manual_asset(&mut self, path: &str) -> Result<(), EngineError> {
+        let next = edit::unregister_manual_asset(&self.config, path)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.persist_metadata_only(next)
+    }
+
+    /// Adds a file audio input from a catalog asset entry, validating the WAV file before mutating state (ADR 0019).
+    pub fn add_file_audio_input_from_asset(
+        &mut self,
+        asset: &AudioAssetEntry,
+        group_id: Option<&str>,
+        loop_override: Option<bool>,
+    ) -> Result<String, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            WavFileDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
+        }
+        let (source_kind, auto_play) = resolve_drop_source_kind(asset.category, loop_override);
+        let (id, _) = self.next_unique_input_id();
+        let mut next = edit::add_file_audio_input(
+            &self.config,
+            &id,
+            &asset.name,
+            source_kind,
+            &asset.path,
+            auto_play,
+        )
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        if let Some(gid) = group_id {
+            next = edit::assign_device_group(&next, Some(DeviceKind::Input), &id, Some(gid))
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        self.apply_structural_config(next)?;
+        Ok(id)
+    }
+
+    /// Switches a file audio input between loop (`LoopAudio`) and one-shot (`OneShotAudio`) mode (ADR 0019).
+    pub fn set_file_playback_loop_enabled(
+        &mut self,
+        id: &str,
+        loop_enabled: bool,
+    ) -> Result<(), EngineError> {
+        let next = edit::set_file_playback_loop_enabled(&self.config, id, loop_enabled)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)?;
+        self.set_loop_playing(id, loop_enabled)
     }
 
     /// Triggers playback from frame 0 for a file audio input (`OneShotAudio` or `LoopAudio`).
@@ -1405,6 +1490,13 @@ impl GuiEngineBridge {
         Ok(())
     }
 
+    /// Persists the current in-memory configuration to `config.toml` immediately
+    /// without restarting the audio engine.
+    pub fn save_config_now(&mut self) -> Result<(), EngineError> {
+        let next = self.config.clone();
+        self.persist_metadata_only(next)
+    }
+
     /// Updates a graph node's `enabled` state with a lightweight audio command.
     pub fn set_graph_node_enabled(
         &mut self,
@@ -1539,6 +1631,24 @@ impl GuiEngineBridge {
             }
         }
 
+        self.config = norm;
+        self.pending_save = false;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.last_dirty_at = None;
+        }
+        Ok(())
+    }
+
+    fn persist_metadata_only(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let norm = next.normalized();
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_config(&self.config_path, &norm)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
         self.config = norm;
         self.pending_save = false;
         #[cfg(all(unix, not(target_family = "wasm")))]
