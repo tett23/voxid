@@ -370,7 +370,7 @@ fn entity_path(config_path: &Path, dir: &str, id: &str) -> Result<PathBuf, FsErr
     Ok(base_dir(config_path).join(dir).join(format!("{id}.toml")))
 }
 
-fn base_dir(config_path: &Path) -> &Path {
+pub fn base_dir(config_path: &Path) -> &Path {
     match config_path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),

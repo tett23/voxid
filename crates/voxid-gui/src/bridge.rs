@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 #[cfg(all(unix, not(target_family = "wasm")))]
 use std::time::{Duration, Instant};
 
-use voxid::asset_catalog::{AudioAssetCatalog, AudioAssetEntry, resolve_drop_source_kind};
+use voxid::asset_catalog::{
+    AssetScanOptions, AudioAssetCatalog, AudioAssetEntry, normalize_asset_path,
+    resolve_drop_source_kind,
+};
 use voxid::catalog::{
     AudioSourceCatalog, CatalogSnapshot, NativeAudioSourceCatalog, add_input_from_catalog,
     add_output_from_catalog,
@@ -143,6 +146,7 @@ pub struct GuiEngineBridge {
     settings_opener: Box<dyn SystemSettingsOpener>,
     profiles: Vec<VoiceProfileConfig>,
     backend_warnings: Vec<String>,
+    ipc_recording_dirty: bool,
 }
 
 impl GuiEngineBridge {
@@ -194,6 +198,7 @@ impl GuiEngineBridge {
                 settings_opener: Box::new(MacOsSystemSettingsOpener),
                 profiles,
                 backend_warnings: Vec::new(),
+                ipc_recording_dirty: false,
             });
         }
 
@@ -239,6 +244,7 @@ impl GuiEngineBridge {
             settings_opener: Box::new(MacOsSystemSettingsOpener),
             profiles,
             backend_warnings: Vec::new(),
+            ipc_recording_dirty: false,
         })
     }
 
@@ -283,6 +289,7 @@ impl GuiEngineBridge {
             settings_opener: Box::new(WasmNoopSettingsOpener),
             profiles: Vec::new(),
             backend_warnings: Vec::new(),
+            ipc_recording_dirty: false,
         })
     }
 
@@ -723,7 +730,10 @@ impl GuiEngineBridge {
             IpcRequest::StartRecording { target } => {
                 if let Some(rt) = self.runtime.as_mut() {
                     match rt.start_recording(&self.config_path, target) {
-                        Ok(_) => IpcResponse::Status(self.status()),
+                        Ok(_) => {
+                            self.ipc_recording_dirty = true;
+                            IpcResponse::Status(self.status())
+                        }
                         Err(e) => IpcResponse::Error {
                             code: "engine_error".to_string(),
                             message: e.to_string(),
@@ -739,7 +749,10 @@ impl GuiEngineBridge {
             IpcRequest::StopRecording => {
                 if let Some(rt) = self.runtime.as_mut() {
                     match rt.stop_recording() {
-                        Ok(_) => IpcResponse::Status(self.status()),
+                        Ok(_) => {
+                            self.ipc_recording_dirty = true;
+                            IpcResponse::Status(self.status())
+                        }
                         Err(e) => IpcResponse::Error {
                             code: "engine_error".to_string(),
                             message: e.to_string(),
@@ -770,6 +783,7 @@ impl GuiEngineBridge {
                     };
                 }
                 self.config = next;
+                self.ipc_recording_dirty = true;
                 IpcResponse::Ok
             }
             IpcRequest::BgmPlay { .. }
@@ -1614,11 +1628,61 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
-    /// Scans configured asset directories and manual entries into an [`AudioAssetCatalog`] (ADR 0019, ADR 0026).
+    /// Returns `base_dir(&self.config_path)`, the asset library including the effective
+    /// recording directory, and scan depth options (ADR 0070).
+    #[must_use]
+    pub fn asset_scan_spec(&self) -> (Option<PathBuf>, AudioAssetLibraryConfig, AssetScanOptions) {
+        let base_dir = {
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            {
+                Some(vfs::base_dir(&self.config_path).to_path_buf())
+            }
+            #[cfg(not(all(unix, not(target_family = "wasm"))))]
+            {
+                None
+            }
+        };
+        let library = self.asset_library_with_recording_dir();
+        let mut options = AssetScanOptions::default();
+
+        let output_dir_unset = self
+            .config
+            .recording
+            .output_dir
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if output_dir_unset {
+            let rec_dir = self.effective_recording_dir();
+            let rec_norm = normalize_asset_path(&rec_dir.to_string_lossy());
+            let explicitly_listed = self.config.assets.asset_dirs.recorded.iter().any(|dir| {
+                let trimmed = dir.trim();
+                if trimmed.is_empty() {
+                    return false;
+                }
+                let p = Path::new(trimmed);
+                let resolved = if p.is_absolute() {
+                    p.to_path_buf()
+                } else if let Some(root) = base_dir.as_deref() {
+                    root.join(p)
+                } else {
+                    p.to_path_buf()
+                };
+                normalize_asset_path(&resolved.to_string_lossy()) == rec_norm
+            });
+            if !explicitly_listed {
+                options.shallow_recorded_dirs.push(rec_norm);
+            }
+        }
+
+        (base_dir, library, options)
+    }
+
+    /// Scans configured asset directories and manual entries into an [`AudioAssetCatalog`] (ADR 0019, ADR 0026, ADR 0070).
     #[must_use]
     pub fn scan_audio_assets(&self) -> AudioAssetCatalog {
-        let library = self.asset_library_with_recording_dir();
-        AudioAssetCatalog::scan(&library)
+        let (base_dir, library, options) = self.asset_scan_spec();
+        AudioAssetCatalog::scan_from_config_dir(base_dir.as_deref(), &library, &options)
     }
 
     /// Non-destructively copies externally dropped `.wav` files into `category` (ADR 0020).
@@ -2820,6 +2884,23 @@ impl GuiEngineBridge {
             library.asset_dirs.recorded.push(rec_dir);
         }
         library
+    }
+
+    /// Returns whether the embedded runtime is currently recording (ADR 0070).
+    #[must_use]
+    pub fn is_runtime_recording_active(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|rt| rt.status().recording_active)
+    }
+
+    /// Returns the latest status once when recording state or output dir changed via IPC (ADR 0070).
+    pub fn take_ipc_recording_update(&mut self) -> Option<AudioEngineStatus> {
+        if std::mem::take(&mut self.ipc_recording_dirty) {
+            Some(self.status())
+        } else {
+            None
+        }
     }
 
     /// Starts audio recording using `config.recording.target` and `config.recording.output_dir`.
