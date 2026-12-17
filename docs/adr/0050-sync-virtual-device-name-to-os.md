@@ -1,6 +1,6 @@
 # ADR 0050: 仮想入出力デバイス名の OS（CoreAudio HAL / PipeWire）同期
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0051: エッジ右クリックコンテキストメニューからのノード挿入
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
