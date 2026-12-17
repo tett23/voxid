@@ -101,7 +101,80 @@ pub(crate) const TEXT_MUTED: u32 = 0x8b93a7;
 pub(crate) const ACCENT_BLUE: u32 = 0x3b82f6;
 pub(crate) const ACCENT_GREEN: u32 = 0x22c55e;
 pub(crate) const ACCENT_AMBER: u32 = 0xf59e0b;
-pub(crate) const ACCENT_RED: u32 = 0xef4444;
+pub const ACCENT_RED: u32 = 0xef4444;
+
+/// Visual state classification for the top-bar recording button (ADR 0047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingToggleStyle {
+    IdleOutlined,
+    RecordingFilled,
+    BrowserDemoDisabled,
+}
+
+/// Pure presentation model for the top-bar recording toggle button (ADR 0047).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingTogglePresentation {
+    pub label: String,
+    pub style: RecordingToggleStyle,
+    pub bg_color: u32,
+    pub border_color: u32,
+    pub text_color: u32,
+    pub hover_bg_color: u32,
+    pub hover_border_color: u32,
+}
+
+/// Computes label and colors for `recording-toggle` from runtime mode and recording state (ADR 0047).
+#[must_use]
+pub fn recording_toggle_presentation(
+    is_browser_demo: bool,
+    recording_active: bool,
+    elapsed_ms: u64,
+) -> RecordingTogglePresentation {
+    if is_browser_demo {
+        return RecordingTogglePresentation {
+            label: "REC (Desktop Only)".to_string(),
+            style: RecordingToggleStyle::BrowserDemoDisabled,
+            bg_color: BG_CARD,
+            border_color: 0x9f1239,
+            text_color: 0xfda4af,
+            hover_bg_color: 0x2b1720,
+            hover_border_color: 0xf43f5e,
+        };
+    }
+    if recording_active {
+        return RecordingTogglePresentation {
+            label: format!(
+                "■ Stop ({})",
+                VoxidApp::format_recording_elapsed(elapsed_ms)
+            ),
+            style: RecordingToggleStyle::RecordingFilled,
+            bg_color: ACCENT_RED,
+            border_color: 0xf87171,
+            text_color: 0xffffff,
+            hover_bg_color: 0xdc2626,
+            hover_border_color: 0xfca5a5,
+        };
+    }
+    RecordingTogglePresentation {
+        label: "● REC".to_string(),
+        style: RecordingToggleStyle::IdleOutlined,
+        bg_color: BG_CARD,
+        border_color: ACCENT_RED,
+        text_color: 0xfca5a5,
+        hover_bg_color: 0x3b1820,
+        hover_border_color: 0xf87171,
+    }
+}
+
+/// Formats a compact top-bar summary label for the active `RecordingTarget` (ADR 0047).
+#[must_use]
+pub fn recording_target_summary(target: &RecordingTarget) -> String {
+    match target {
+        RecordingTarget::MonitorOutput => "Target: Monitor".to_string(),
+        RecordingTarget::Input { id } => format!("Target: In {id}"),
+        RecordingTarget::OutputBus { id } => format!("Target: Bus {id}"),
+    }
+}
 const WAVE_PEAK_L: u32 = 0x38bdf8;
 const WAVE_PEAK_R: u32 = 0x34d399;
 
@@ -2216,6 +2289,19 @@ impl VoxidApp {
         }
     }
 
+    pub fn open_settings_panel(&mut self) {
+        if !self.show_settings_panel {
+            self.toggle_settings_panel();
+        }
+    }
+
+    fn current_recording_target(&self) -> RecordingTarget {
+        self.bridge
+            .as_ref()
+            .map(|b| b.config().recording.target.clone())
+            .unwrap_or_else(|| self.recording_target_draft.clone())
+    }
+
     pub fn toggle_settings_panel(&mut self) {
         self.show_settings_panel = !self.show_settings_panel;
         if self.show_settings_panel {
@@ -2411,28 +2497,6 @@ impl VoxidApp {
                     )),
                 )
             })
-            .child({
-                let rec_active = status.recording_active;
-                let rec_label = if is_browser_demo {
-                    "REC (Desktop Only)".to_string()
-                } else if rec_active {
-                    format!(
-                        "Stop ({})",
-                        Self::format_recording_elapsed(status.recording_elapsed_ms)
-                    )
-                } else {
-                    "REC".to_string()
-                };
-                pill_button("recording-toggle", rec_label, rec_active).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.toggle_recording();
-                        cx.notify();
-                    },
-                ))
-            })
-            .when_some(self.recording_status_notice.clone(), |row, notice| {
-                row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
-            })
             .child(
                 pill_button("settings-toggle", "Settings", self.show_settings_panel).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -2496,6 +2560,75 @@ impl VoxidApp {
                 );
         }
 
+        let rec_presentation = recording_toggle_presentation(
+            is_browser_demo,
+            status.recording_active,
+            status.recording_elapsed_ms,
+        );
+        let target_summary = recording_target_summary(&self.current_recording_target());
+        let recording_transport = div()
+            .id("recording-transport")
+            .debug_selector(|| "recording-transport".to_string())
+            .px_2()
+            .py(px(3.0))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_TRACK))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id("recording-toggle")
+                    .debug_selector(|| "recording-toggle".to_string())
+                    .px_3()
+                    .py(px(5.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(rec_presentation.border_color))
+                    .bg(rgb(rec_presentation.bg_color))
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(rec_presentation.text_color))
+                    .hover(|style| {
+                        style
+                            .bg(rgb(rec_presentation.hover_bg_color))
+                            .border_color(rgb(rec_presentation.hover_border_color))
+                    })
+                    .child(rec_presentation.label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_recording();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("recording-target-link")
+                    .debug_selector(|| "recording-target-link".to_string())
+                    .px_2()
+                    .py(px(4.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_CARD))
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .hover(|style| {
+                        style
+                            .border_color(rgb(ACCENT_BLUE))
+                            .text_color(rgb(TEXT_PRIMARY))
+                    })
+                    .child(target_summary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings_panel();
+                        cx.notify();
+                    })),
+            )
+            .when_some(self.recording_status_notice.clone(), |row, notice| {
+                row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
+            });
+
         div()
             .h(px(44.0))
             .w_full()
@@ -2507,6 +2640,7 @@ impl VoxidApp {
             .border_b_1()
             .border_color(rgb(BORDER_SUBTLE))
             .child(left_controls)
+            .child(recording_transport)
             .child(
                 div()
                     .flex()
@@ -3160,6 +3294,7 @@ impl VoxidApp {
                     "Recorded",
                     self.asset_filter.category == Some(AudioAssetCategory::Recorded),
                 )
+                .debug_selector(|| "asset-cat-rec".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.asset_filter.category = Some(AudioAssetCategory::Recorded);
                     cx.notify();
@@ -3429,10 +3564,11 @@ impl VoxidApp {
                                     .child(
                                         small_toggle(
                                             "manual-cat-rec",
-                                            "REC",
+                                            "Recorded",
                                             self.manual_asset_category
                                                 == AudioAssetCategory::Recorded,
                                         )
+                                        .debug_selector(|| "manual-cat-rec".to_string())
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
                                                 this.manual_asset_category =
