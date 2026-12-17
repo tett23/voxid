@@ -5494,6 +5494,13 @@ impl VoxidApp {
                     window.focus(&this.picker_focus, cx);
                 }),
             )
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.active_picker.is_some() {
+                    this.active_picker = None;
+                    this.picker_search_query.clear();
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .flex()
