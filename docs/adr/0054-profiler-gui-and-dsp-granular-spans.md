@@ -1,6 +1,6 @@
 # ADR 0054: プロファイラの GUI 描画パスおよび詳細 DSP ステージへの拡張
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0055: `voxid help` コマンドによる人間向け・AI 向け構造化 JSON ヘルプ出力
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
