@@ -1,6 +1,6 @@
 # ADR 0033: GUI の条件付き再描画と 30 fps スロットリング
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
