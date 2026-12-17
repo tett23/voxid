@@ -1104,6 +1104,14 @@ impl VoxidApp {
             .map(|b| b.config().ui_layout.clamped())
             .unwrap_or_default();
 
+        cx.on_app_quit(|this, _cx| {
+            if let Some(bridge) = &mut this.bridge {
+                let _ = bridge.shutdown();
+            }
+            async {}
+        })
+        .detach();
+
         Self {
             state,
             trial_banner,
@@ -7642,12 +7650,32 @@ impl VoxidApp {
             .unwrap_or_default()
     }
 
-    /// Flushes any pending debounced configuration save immediately (ADR 0041).
+    /// Flushes any pending debounced configuration save immediately (ADR 0041, ADR 0072).
     pub fn flush_pending_save(&mut self) -> Result<(), voxid::engine::EngineError> {
         if let Some(ref mut bridge) = self.bridge {
             bridge.flush_pending_save()?;
         }
         Ok(())
+    }
+
+    /// Returns the number of times `config.toml` has been persisted by the active bridge (ADR 0072).
+    #[must_use]
+    pub fn config_save_count(&self) -> u64 {
+        self.bridge.as_ref().map_or(0, |b| b.config_save_count())
+    }
+
+    /// Returns whether the active bridge has unsaved configuration edits (ADR 0072).
+    #[must_use]
+    pub fn has_pending_save(&self) -> bool {
+        self.bridge.as_ref().is_some_and(|b| b.pending_save())
+    }
+
+    /// Backdates the bridge dirty timestamp for tests (ADR 0072).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn backdate_dirty_for_test(&mut self, elapsed: Duration) {
+        if let Some(ref mut bridge) = self.bridge {
+            bridge.backdate_dirty_for_test(elapsed);
+        }
     }
 
     /// Switches the active EQ panel target between Selected Device EQ and Master EQ (ADR 0040).
@@ -8600,11 +8628,28 @@ impl VoxidApp {
     }
 }
 
+impl Drop for VoxidApp {
+    fn drop(&mut self) {
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.shutdown();
+        }
+    }
+}
+
 impl Render for VoxidApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_FRAME);
         if !self.window_activation_observed {
             self.window_activation_observed = true;
+            let weak_app = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |_window, cx| {
+                if let Some(app) = weak_app.upgrade() {
+                    app.update(cx, |this, _cx| {
+                        let _ = this.flush_pending_save();
+                    });
+                }
+                true
+            });
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.refresh_preflight();

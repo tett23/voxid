@@ -657,6 +657,75 @@ pub fn place_or_move_channel_node_at(
 }
 
 impl VoxidApp {
+    pub(crate) fn handle_node_canvas_mouse_up(
+        &mut self,
+        ev: &gpui::MouseUpEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pane_height_drag.is_some() || self.dragging_dsp_param.is_some() {
+            return;
+        }
+        if let Some(((sx, sy), (ex, ey))) = self.marquee_select.take() {
+            let min_x = sx.min(ex);
+            let max_x = sx.max(ex);
+            let min_y = sy.min(ey);
+            let max_y = sy.max(ey);
+            let zoom = self.graph_zoom.max(0.1);
+            let pan = self.graph_pan;
+            if let Some(graph) = self.current_graph_snapshot() {
+                if !ev.modifiers.shift {
+                    self.selected_graph_nodes.clear();
+                }
+                for node in &graph.nodes {
+                    let nx = (node.position.x + pan.0) * zoom;
+                    let ny = (node.position.y + pan.1) * zoom;
+                    let nw = NODE_WIDTH * zoom;
+                    let nh = estimate_node_height(node.kind) * zoom;
+                    if nx + nw >= min_x && nx <= max_x && ny + nh >= min_y && ny <= max_y {
+                        self.selected_graph_nodes.insert(node.id.clone());
+                    }
+                }
+            }
+        }
+        let dragged_id = self.dragging_node.as_ref().map(|(id, _, _)| id.clone());
+        if let Some(prev) = self.drag_start_graph_snapshot.take()
+            && let Some(curr) = self.current_graph_snapshot()
+        {
+            let moved = prev.nodes.iter().any(|pn| {
+                curr.nodes
+                    .iter()
+                    .find(|cn| cn.id == pn.id)
+                    .is_some_and(|cn| {
+                        (cn.position.x - pn.position.x).abs() > f32::EPSILON
+                            || (cn.position.y - pn.position.y).abs() > f32::EPSILON
+                    })
+            });
+            if moved {
+                self.push_graph_undo(prev);
+            }
+            if let Some(ref nid) = dragged_id
+                && !curr.node_groups.iter().any(|g| g.node_ids.contains(nid))
+                && let Some(node) = curr.nodes.iter().find(|n| &n.id == nid)
+            {
+                let cx_world = node.position.x + NODE_WIDTH * 0.5;
+                let cy_world = node.position.y + estimate_node_height(node.kind) * 0.5;
+                let target_gid = curr.node_groups.iter().find_map(|g| {
+                    let (gx, gy, gw, gh) = compute_group_bounds(g, &curr.nodes)?;
+                    (cx_world >= gx && cx_world <= gx + gw && cy_world >= gy && cy_world <= gy + gh)
+                        .then(|| g.id.clone())
+                });
+                if let Some(gid) = target_gid {
+                    self.add_node_to_group_with_undo(&gid, nid);
+                }
+            }
+        }
+        self.dragging_node = None;
+        self.dragging_node_raw = None;
+        self.panning_canvas = None;
+        self.active_snap_guides = (None, None);
+        cx.notify();
+    }
+
     pub(crate) fn ensure_graph_initialized(&mut self) {
         if let Some(bridge) = &mut self.bridge
             && bridge.config().graph.is_none()
@@ -1497,75 +1566,13 @@ impl VoxidApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
-                    if this.pane_height_drag.is_some() || this.dragging_dsp_param.is_some() {
-                        return;
-                    }
-                    if let Some(((sx, sy), (ex, ey))) = this.marquee_select.take() {
-                        let min_x = sx.min(ex);
-                        let max_x = sx.max(ex);
-                        let min_y = sy.min(ey);
-                        let max_y = sy.max(ey);
-                        let zoom = this.graph_zoom.max(0.1);
-                        let pan = this.graph_pan;
-                        if let Some(graph) = this.current_graph_snapshot() {
-                            if !ev.modifiers.shift {
-                                this.selected_graph_nodes.clear();
-                            }
-                            for node in &graph.nodes {
-                                let nx = (node.position.x + pan.0) * zoom;
-                                let ny = (node.position.y + pan.1) * zoom;
-                                let nw = NODE_WIDTH * zoom;
-                                let nh = estimate_node_height(node.kind) * zoom;
-                                if nx + nw >= min_x
-                                    && nx <= max_x
-                                    && ny + nh >= min_y
-                                    && ny <= max_y
-                                {
-                                    this.selected_graph_nodes.insert(node.id.clone());
-                                }
-                            }
-                        }
-                    }
-                    let dragged_id = this.dragging_node.as_ref().map(|(id, _, _)| id.clone());
-                    if let Some(prev) = this.drag_start_graph_snapshot.take()
-                        && let Some(curr) = this.current_graph_snapshot()
-                    {
-                        let moved = prev.nodes.iter().any(|pn| {
-                            curr.nodes
-                                .iter()
-                                .find(|cn| cn.id == pn.id)
-                                .is_some_and(|cn| {
-                                    (cn.position.x - pn.position.x).abs() > f32::EPSILON
-                                        || (cn.position.y - pn.position.y).abs() > f32::EPSILON
-                                })
-                        });
-                        if moved {
-                            this.push_graph_undo(prev);
-                        }
-                        if let Some(ref nid) = dragged_id
-                            && !curr.node_groups.iter().any(|g| g.node_ids.contains(nid))
-                            && let Some(node) = curr.nodes.iter().find(|n| &n.id == nid)
-                        {
-                            let cx_world = node.position.x + NODE_WIDTH * 0.5;
-                            let cy_world = node.position.y + estimate_node_height(node.kind) * 0.5;
-                            let target_gid = curr.node_groups.iter().find_map(|g| {
-                                let (gx, gy, gw, gh) = compute_group_bounds(g, &curr.nodes)?;
-                                (cx_world >= gx
-                                    && cx_world <= gx + gw
-                                    && cy_world >= gy
-                                    && cy_world <= gy + gh)
-                                    .then(|| g.id.clone())
-                            });
-                            if let Some(gid) = target_gid {
-                                this.add_node_to_group_with_undo(&gid, nid);
-                            }
-                        }
-                    }
-                    this.dragging_node = None;
-                    this.dragging_node_raw = None;
-                    this.panning_canvas = None;
-                    this.active_snap_guides = (None, None);
-                    cx.notify();
+                    this.handle_node_canvas_mouse_up(ev, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                    this.handle_node_canvas_mouse_up(ev, cx);
                 }),
             )
             .on_mouse_up(

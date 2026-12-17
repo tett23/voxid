@@ -11,6 +11,7 @@ use voxid::fs::{load_config, save_config};
 use voxid::ui_state::{ChannelId, WaveformBucket};
 use voxid::web_trial::RuntimeTarget;
 use voxid_gui::app::{UI_TICK_INTERVAL_MS, VoxidApp};
+use voxid_gui::bridge::SAVE_DEBOUNCE;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -145,8 +146,9 @@ fn adr0033_i1_i3_a3_ipc_save_and_loading_or_recording_dirty_flag(cx: &mut gpui::
             .loading_tracker
             .start("Scanning assets", 0, false);
         this.apply_channel_gain_db(ChannelId(0), -6.0);
-        // Wait past both SAVE_DEBOUNCE (50 ms) and LOADING_THRESHOLD_MS (500 ms).
+        // Wait past LOADING_THRESHOLD_MS (500 ms), then backdate past SAVE_DEBOUNCE (5 s).
         std::thread::sleep(Duration::from_millis(520));
+        this.backdate_dirty_for_test(SAVE_DEBOUNCE);
         assert!(!this.tick_waveform());
         let saved = load_config(&cfg_path).unwrap().unwrap();
         assert!((saved.inputs[0].gain_db - (-6.0)).abs() < 1e-4);

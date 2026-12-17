@@ -61,9 +61,9 @@ use voxid::ui_state::{WaveformConsumer, WaveformProducer, WaveformRing};
 /// Offset added to output bus indices to form distinct [`ChannelId`]s matching `AudioGraph`.
 pub const OUTPUT_CHANNEL_ID_OFFSET: u32 = 10_000;
 
-/// Debounce interval before flushing single-parameter edits to `config.toml`.
+/// Debounce interval before flushing single-parameter edits to `config.toml` (ADR 0072).
 #[cfg(all(unix, not(target_family = "wasm")))]
-const SAVE_DEBOUNCE: Duration = Duration::from_millis(50);
+pub const SAVE_DEBOUNCE: Duration = Duration::from_secs(5);
 
 /// Resolves the target category for an external file drop from UI state (ADR 0020).
 #[must_use]
@@ -122,6 +122,8 @@ pub struct GuiEngineBridge {
     pending_save: bool,
     #[cfg(all(unix, not(target_family = "wasm")))]
     last_dirty_at: Option<Instant>,
+    config_save_count: u64,
+    shut_down: bool,
     #[cfg(all(unix, not(target_family = "wasm")))]
     socket_path: PathBuf,
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -182,6 +184,8 @@ impl GuiEngineBridge {
                 config,
                 pending_save: false,
                 last_dirty_at: None,
+                config_save_count: 0,
+                shut_down: false,
                 socket_path,
                 _lock: None,
                 ipc_server: None,
@@ -228,6 +232,8 @@ impl GuiEngineBridge {
             config,
             pending_save: false,
             last_dirty_at: None,
+            config_save_count: 0,
+            shut_down: false,
             socket_path,
             _lock: Some(lock),
             ipc_server: Some(ipc_server),
@@ -266,6 +272,8 @@ impl GuiEngineBridge {
             pending_save: false,
             #[cfg(all(unix, not(target_family = "wasm")))]
             last_dirty_at: None,
+            config_save_count: 0,
+            shut_down: false,
             #[cfg(all(unix, not(target_family = "wasm")))]
             socket_path: PathBuf::new(),
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -309,6 +317,20 @@ impl GuiEngineBridge {
     #[must_use]
     pub const fn pending_save(&self) -> bool {
         self.pending_save
+    }
+
+    /// Returns the number of times `config.toml` has been persisted by this bridge.
+    #[must_use]
+    pub const fn config_save_count(&self) -> u64 {
+        self.config_save_count
+    }
+
+    /// Backdates `last_dirty_at` for tests so 5s debounce expiry can be verified without sleeping.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn backdate_dirty_for_test(&mut self, elapsed: Duration) {
+        if self.pending_save {
+            self.last_dirty_at = Instant::now().checked_sub(elapsed);
+        }
     }
 
     #[must_use]
@@ -807,7 +829,7 @@ impl GuiEngineBridge {
         self.handle_embedded_ipc(req)
     }
 
-    /// Flushes pending debounced `config.toml` saves if 50 ms have elapsed.
+    /// Flushes pending debounced `config.toml` saves if `SAVE_DEBOUNCE` (5 s) has elapsed.
     pub fn flush_debounced_save(&mut self) -> Result<(), EngineError> {
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
@@ -819,6 +841,7 @@ impl GuiEngineBridge {
                     .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
                 self.pending_save = false;
                 self.last_dirty_at = None;
+                self.config_save_count = self.config_save_count.saturating_add(1);
             }
         }
         Ok(())
@@ -833,6 +856,7 @@ impl GuiEngineBridge {
                     .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
                 self.pending_save = false;
                 self.last_dirty_at = None;
+                self.config_save_count = self.config_save_count.saturating_add(1);
             }
         }
         Ok(())
@@ -862,8 +886,12 @@ impl GuiEngineBridge {
     ///
     /// In `EmbeddedInGui`, stops `AudioEngineRuntime`, releases `engine.lock` and
     /// `engine.sock`, and flushes any pending `config.toml` save atomically.
-    /// In `AttachedClient`, leaves the background daemon running and only closes local state.
+    /// In `AttachedClient`, leaves the background daemon running and flushes any
+    /// pending `config.toml` save atomically before closing local state.
     pub fn shutdown(&mut self) -> Result<(), EngineError> {
+        if self.shut_down {
+            return Ok(());
+        }
         #[cfg(all(unix, not(target_family = "wasm")))]
         match self.mode {
             RuntimeMode::EmbeddedInGui => {
@@ -880,19 +908,14 @@ impl GuiEngineBridge {
                 self._lock.take();
                 let _ = fs_remove_if_exists(&socket_file_path_from_self(&self.socket_path));
                 let _ = self.runtime.take();
-                if self.pending_save {
-                    vfs::save_config(&self.config_path, &self.config)
-                        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-                    self.pending_save = false;
-                    self.last_dirty_at = None;
-                }
+                self.flush_pending_save()?;
             }
             RuntimeMode::AttachedClient => {
-                self.pending_save = false;
-                self.last_dirty_at = None;
+                self.flush_pending_save()?;
             }
             RuntimeMode::HeadlessDaemon | RuntimeMode::WasmInProcess => {}
         }
+        self.shut_down = true;
         Ok(())
     }
 
@@ -921,8 +944,8 @@ impl GuiEngineBridge {
                 id: GroupId(idx as u32),
                 name: g.name.clone(),
                 collapsed: false,
-                enabled: true,
-                solo: false,
+                enabled: g.enabled,
+                solo: g.solo,
                 gain_db: g.gain_db,
                 member_ids: Vec::new(),
             });
@@ -1382,6 +1405,13 @@ impl GuiEngineBridge {
     }
 
     pub fn set_group_enabled(&mut self, id: GroupId, enabled: bool) -> Result<(), EngineError> {
+        let Some(grp) = self.config.groups.get_mut(id.0 as usize) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown group {}",
+                id.0
+            )));
+        };
+        grp.enabled = enabled;
         self.mark_dirty();
         self.dispatch_command(EngineCommand::SetGroupEnabled {
             id: EngineGroupId(id.0),
@@ -1390,6 +1420,13 @@ impl GuiEngineBridge {
     }
 
     pub fn set_group_solo(&mut self, id: GroupId, solo: bool) -> Result<(), EngineError> {
+        let Some(grp) = self.config.groups.get_mut(id.0 as usize) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown group {}",
+                id.0
+            )));
+        };
+        grp.solo = solo;
         self.mark_dirty();
         self.dispatch_command(EngineCommand::SetGroupSolo {
             id: EngineGroupId(id.0),
@@ -2633,7 +2670,7 @@ impl GuiEngineBridge {
         self.persist_metadata_only(next)
     }
 
-    /// Persists updated desktop window bounds in `config.toml`.
+    /// Updates desktop window bounds in memory and schedules debounced save (ADR 0072).
     pub fn set_window_bounds(
         &mut self,
         bounds: voxid::config::WindowBoundsConfig,
@@ -2641,9 +2678,9 @@ impl GuiEngineBridge {
         if self.config.window_bounds.as_ref() == Some(&bounds) {
             return Ok(());
         }
-        let mut next = self.config.clone();
-        next.window_bounds = Some(bounds);
-        self.persist_metadata_only(next)
+        self.config.window_bounds = Some(bounds);
+        self.mark_dirty();
+        Ok(())
     }
 
     /// Updates `config.ui_layout` (clamped) and schedules async persistence via `pending_save` (ADR 0060).
@@ -2790,6 +2827,7 @@ impl GuiEngineBridge {
         {
             vfs::save_config(&self.config_path, &norm)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            self.config_save_count = self.config_save_count.saturating_add(1);
         }
 
         if let Some(rt) = &mut self.runtime {
@@ -2840,6 +2878,7 @@ impl GuiEngineBridge {
         {
             vfs::save_config(&self.config_path, &norm)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            self.config_save_count = self.config_save_count.saturating_add(1);
         }
         self.config = norm;
         self.pending_save = false;
@@ -2985,6 +3024,7 @@ impl GuiEngineBridge {
         {
             vfs::save_config(&self.config_path, &next)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            self.config_save_count = self.config_save_count.saturating_add(1);
             if let Some(rt) = self.runtime.as_mut() {
                 rt.set_recording_output_dir(output_dir)?;
                 rt.reload_config(next.clone())?;
@@ -3001,6 +3041,11 @@ impl GuiEngineBridge {
             }
         }
         self.config = next;
+        self.pending_save = false;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.last_dirty_at = None;
+        }
         Ok(())
     }
 
@@ -3173,6 +3218,12 @@ fn voice_conversion_node_matches_profile(
 #[allow(dead_code)]
 fn _unused_markers() -> (Option<InputDevice>, Option<OutputDevice>) {
     (None, None)
+}
+
+impl Drop for GuiEngineBridge {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
 }
 
 struct WasmNoopMicProvider;
