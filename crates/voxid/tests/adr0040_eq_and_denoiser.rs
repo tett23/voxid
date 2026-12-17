@@ -67,6 +67,7 @@ fn sample_eq_bands(count: usize) -> Vec<EqBandConfig> {
             freq_hz: 80.0 * 1.6_f32.powi(i as i32),
             gain_db: if i % 2 == 0 { 6.0 } else { -4.0 },
             q: 1.2,
+            ..EqBandConfig::default()
         })
         .collect()
 }
@@ -168,6 +169,7 @@ fn adr0040_i2_a1_eq_band_clamping_and_frequency_response() {
         freq_hz: 5.0,
         gain_db: 50.0,
         q: 100.0,
+        ..EqBandConfig::default()
     }
     .clamped();
     assert_eq!(clamped.freq_hz, 20.0);
@@ -180,6 +182,7 @@ fn adr0040_i2_a1_eq_band_clamping_and_frequency_response() {
         freq_hz: 50_000.0,
         gain_db: -50.0,
         q: 0.01,
+        ..EqBandConfig::default()
     }
     .clamped();
     assert_eq!(clamped_low.freq_hz, 20_000.0);
@@ -201,6 +204,7 @@ fn adr0040_i2_a1_eq_band_clamping_and_frequency_response() {
         freq_hz: 1000.0,
         gain_db: 12.0,
         q: 1.0,
+        ..EqBandConfig::default()
     }];
     assert!(eq_magnitude_db(&peaking, false, 1000.0, sr) > 10.0);
     assert!(eq_magnitude_db(&peaking, true, 1000.0, sr).abs() < 1e-4);
@@ -212,6 +216,7 @@ fn adr0040_i2_a1_eq_band_clamping_and_frequency_response() {
         freq_hz: 200.0,
         gain_db: 9.0,
         q: 0.707,
+        ..EqBandConfig::default()
     }];
     assert!(eq_magnitude_db(&low_shelf, false, 40.0, sr) > 7.0);
     assert!(eq_magnitude_db(&low_shelf, false, 10_000.0, sr).abs() < 0.5);
@@ -223,6 +228,7 @@ fn adr0040_i2_a1_eq_band_clamping_and_frequency_response() {
         freq_hz: 6000.0,
         gain_db: -9.0,
         q: 0.707,
+        ..EqBandConfig::default()
     }];
     assert!(eq_magnitude_db(&high_shelf, false, 15_000.0, sr) < -6.0);
     assert!(eq_magnitude_db(&high_shelf, false, 100.0, sr).abs() < 0.5);
@@ -234,6 +240,7 @@ fn adr0040_i2_a1_eq_band_clamping_and_frequency_response() {
         freq_hz: 500.0,
         gain_db: 0.0,
         q: 0.707,
+        ..EqBandConfig::default()
     }];
     assert!(eq_magnitude_db(&low_pass, false, 100.0, sr) > -1.0);
     assert!(eq_magnitude_db(&low_pass, false, 5000.0, sr) < -20.0);
@@ -245,6 +252,7 @@ fn adr0040_i2_a1_eq_band_clamping_and_frequency_response() {
         freq_hz: 1000.0,
         gain_db: 0.0,
         q: 0.707,
+        ..EqBandConfig::default()
     }];
     assert!(eq_magnitude_db(&high_pass, false, 100.0, sr) < -20.0);
     assert!(eq_magnitude_db(&high_pass, false, 8000.0, sr) > -1.0);
