@@ -328,6 +328,11 @@ async fn adr0038_a4_gpui_inspector_and_profile_cycle(cx: &mut gpui::TestAppConte
         click_count: 1,
     });
     vcx.run_until_parked();
+    window
+        .update(&mut vcx, |this, _, _| {
+            this.flush_pending_save().unwrap();
+        })
+        .unwrap();
 
     let loaded = vfs::load_config(&cfg_path).unwrap().unwrap();
     assert_eq!(loaded.active_profile.as_deref(), Some("p1"));

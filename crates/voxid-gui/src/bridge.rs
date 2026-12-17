@@ -296,6 +296,12 @@ impl GuiEngineBridge {
         &self.config
     }
 
+    /// Returns whether there are unsaved configuration edits pending debounced flush.
+    #[must_use]
+    pub const fn pending_save(&self) -> bool {
+        self.pending_save
+    }
+
     #[must_use]
     pub fn config_path(&self) -> &Path {
         &self.config_path
@@ -2272,8 +2278,8 @@ impl GuiEngineBridge {
         Ok(())
     }
 
-    /// Atomically switches `VoxidConfig::active_profile` to `id` and applies its
-    /// parameters to any `VoiceConversion` nodes in the graph.
+    /// Switches `VoxidConfig::active_profile` to `id` and applies its parameters to
+    /// `VoiceConversion` nodes via live parameter commands without restarting audio I/O (ADR 0059).
     pub fn switch_profile(&mut self, id: &str) -> Result<VoiceProfileConfig, EngineError> {
         #[cfg(all(unix, not(target_family = "wasm")))]
         let profile = vfs::load_profile(&self.config_path, id)
@@ -2286,16 +2292,95 @@ impl GuiEngineBridge {
             .cloned()
             .ok_or_else(|| EngineError::InvalidConfig(format!("voice profile `{id}` not found")))?;
 
+        let already_active_and_synced = self.config.active_profile.as_deref() == Some(id)
+            && self.config.graph.as_ref().is_none_or(|g| {
+                g.nodes
+                    .iter()
+                    .filter(|n| n.kind == GraphNodeKind::VoiceConversion)
+                    .all(|n| voice_conversion_node_matches_profile(n, &profile))
+            });
+        if already_active_and_synced {
+            return Ok(profile);
+        }
+
         let next = edit::apply_voice_profile_to_config(&self.config, &profile)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.apply_structural_config(next)?;
+        self.config = next.normalized();
+
+        let vc_node_ids: Vec<String> = self
+            .config
+            .graph
+            .as_ref()
+            .map(|g| {
+                g.nodes
+                    .iter()
+                    .filter(|n| n.kind == GraphNodeKind::VoiceConversion)
+                    .map(|n| n.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for node_id in vc_node_ids {
+            if let Some(node_index) = self.resolve_graph_node_index(&node_id) {
+                let mut params = Vec::with_capacity(7);
+                params.push((
+                    voxid::engine::GraphNodeParamKey::VoiceTuningMode,
+                    profile.mode.to_param_f32(),
+                ));
+                params.push((
+                    voxid::engine::GraphNodeParamKey::PitchSemitones,
+                    profile.params.pitch_semitones,
+                ));
+                params.push((
+                    voxid::engine::GraphNodeParamKey::FormantShiftSt,
+                    profile.params.formant_shift_st,
+                ));
+                params.push((
+                    voxid::engine::GraphNodeParamKey::StereoWidthPct,
+                    profile.params.stereo_width_pct,
+                ));
+                params.push((
+                    voxid::engine::GraphNodeParamKey::MixPct,
+                    profile.params.mix_pct,
+                ));
+                if let Some(target_f0) = profile.target_f0_hz {
+                    params.push((voxid::engine::GraphNodeParamKey::TargetF0Hz, target_f0));
+                }
+                if let Some(baseline) = profile.baseline {
+                    params.push((
+                        voxid::engine::GraphNodeParamKey::BaselineF0Hz,
+                        baseline.f0_median_hz,
+                    ));
+                }
+                for (key, value) in params {
+                    self.dispatch_command(EngineCommand::SetGraphNodeParam {
+                        node_index,
+                        key,
+                        value,
+                    })?;
+                }
+            }
+        }
+
         if let Some(slot) = self.profiles.iter_mut().find(|p| p.id == id) {
             *slot = profile.clone();
         } else {
             self.profiles.push(profile.clone());
             self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
         }
+        self.mark_dirty();
         Ok(profile)
+    }
+
+    fn resolve_graph_node_index(&self, node_id: &str) -> Option<usize> {
+        if let Some(rt) = &self.runtime {
+            return rt.graph_node_index(node_id);
+        }
+        let graph = self.config.graph.as_ref()?;
+        let sorted = graph
+            .validate_and_sort(&self.config.inputs, &self.config.outputs)
+            .ok()?;
+        sorted.iter().position(|id| id == node_id)
     }
 
     /// Runs speaker baseline calibration on `samples` and updates the node (and active profile if any).
@@ -2793,6 +2878,49 @@ fn toml_f32(val: &toml::Value) -> Option<f32> {
         toml::Value::Integer(i) => Some(*i as f32),
         _ => None,
     }
+}
+
+fn approx_eq_f32(actual: Option<f32>, expected: f32) -> bool {
+    actual.is_some_and(|v| (v - expected).abs() <= 1e-5)
+}
+
+fn node_voice_tuning_mode(node: &GraphNodeConfig) -> Option<VoiceTuningMode> {
+    match node.params.get("voice_tuning_mode")? {
+        toml::Value::String(s) => VoiceTuningMode::parse(s),
+        val => toml_f32(val).map(VoiceTuningMode::from_param_f32),
+    }
+}
+
+fn voice_conversion_node_matches_profile(
+    node: &GraphNodeConfig,
+    profile: &VoiceProfileConfig,
+) -> bool {
+    node_voice_tuning_mode(node) == Some(profile.mode)
+        && approx_eq_f32(
+            node.params.get("pitch_semitones").and_then(toml_f32),
+            profile.params.pitch_semitones,
+        )
+        && approx_eq_f32(
+            node.params.get("formant_shift_st").and_then(toml_f32),
+            profile.params.formant_shift_st,
+        )
+        && approx_eq_f32(
+            node.params.get("stereo_width_pct").and_then(toml_f32),
+            profile.params.stereo_width_pct,
+        )
+        && approx_eq_f32(
+            node.params.get("mix_pct").and_then(toml_f32),
+            profile.params.mix_pct,
+        )
+        && profile
+            .target_f0_hz
+            .is_none_or(|t| approx_eq_f32(node.params.get("target_f0_hz").and_then(toml_f32), t))
+        && profile.baseline.is_none_or(|b| {
+            approx_eq_f32(
+                node.params.get("baseline_f0_hz").and_then(toml_f32),
+                b.f0_median_hz,
+            )
+        })
 }
 
 // Keep unused imports silenced when building wasm32

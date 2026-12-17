@@ -185,17 +185,11 @@ impl VoiceConversionProcessor {
         if let Some(v) = get_f32("mix_pct") {
             proc.set_param(GraphNodeParamKey::MixPct, v);
         }
-        if let Some(v) = get_f32("target_f0_hz")
-            && v.is_finite()
-            && v > 0.0
-        {
-            proc.target_f0_hz = v;
+        if let Some(v) = get_f32("target_f0_hz") {
+            proc.set_param(GraphNodeParamKey::TargetF0Hz, v);
         }
-        if let Some(v) = get_f32("baseline_f0_hz")
-            && v.is_finite()
-            && v > 0.0
-        {
-            proc.baseline_f0_hz = v;
+        if let Some(v) = get_f32("baseline_f0_hz") {
+            proc.set_param(GraphNodeParamKey::BaselineF0Hz, v);
         }
         proc.recompute_effective_params();
         proc
@@ -263,6 +257,12 @@ impl VoiceConversionProcessor {
             }
             GraphNodeParamKey::VoiceTuningMode => {
                 self.mode = VoiceTuningMode::from_param_f32(value);
+            }
+            GraphNodeParamKey::TargetF0Hz if value > 0.0 => {
+                self.target_f0_hz = value;
+            }
+            GraphNodeParamKey::BaselineF0Hz if value > 0.0 => {
+                self.baseline_f0_hz = value;
             }
             _ => return,
         }
