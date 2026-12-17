@@ -1,6 +1,6 @@
 # ADR 0024: AudioWorkgroup とリアルタイムスレッド優先度制御によるスケジューリングジッタ抑制
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

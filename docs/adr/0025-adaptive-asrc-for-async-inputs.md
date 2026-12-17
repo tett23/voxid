@@ -1,6 +1,6 @@
 # ADR 0025: 異種クロック入力間の適応型サンプルレート追従 (ASRC) と最小リング充填量の維持
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

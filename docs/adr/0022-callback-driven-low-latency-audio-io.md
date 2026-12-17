@@ -1,6 +1,6 @@
 # ADR 0022: ハードウェアコールバック直接駆動と同一デバイス全二重 AUHAL による低遅延オーディオ I/O
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

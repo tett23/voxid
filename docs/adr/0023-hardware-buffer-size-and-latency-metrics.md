@@ -1,6 +1,6 @@
 # ADR 0023: ハードウェアバッファサイズ制御と実測推定遅延の可視化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
