@@ -2229,7 +2229,8 @@ impl VoxidApp {
                                             0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
                                         })
                                         .collect();
-                                    let _ = b.calibrate_voice_conversion_node(&cal_nid, &sample, sr);
+                                    let _ =
+                                        b.calibrate_voice_conversion_node(&cal_nid, &sample, sr);
                                 }
                                 cx.notify();
                             })),

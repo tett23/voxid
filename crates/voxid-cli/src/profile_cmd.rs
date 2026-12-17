@@ -3,7 +3,10 @@
 use std::path::Path;
 
 use clap::{Subcommand, ValueEnum};
-use voxid::config::{VoiceConversionParams, VoiceProfileConfig, VoiceTuningMode};
+use voxid::config::{
+    BUILT_IN_VOICE_PRESETS, BuiltInVoicePreset, VoiceConversionParams, VoiceProfileConfig,
+    VoiceTuningMode,
+};
 use voxid::edit;
 use voxid::engine::{IpcRequest, calibrate_speaker_baseline};
 use voxid::fs as vfs;
@@ -29,10 +32,26 @@ impl From<ModeArg> for VoiceTuningMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PresetArg {
+    #[value(name = "moe-voice")]
+    MoeVoice,
+}
+
+impl From<PresetArg> for BuiltInVoicePreset {
+    fn from(value: PresetArg) -> Self {
+        match value {
+            PresetArg::MoeVoice => Self::MoeVoice,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ProfileCommand {
     #[command(about = "List available voice profiles and mark the active profile")]
     List,
+    #[command(about = "List built-in voice profile presets")]
+    Presets,
     #[command(about = "Show details of a voice profile")]
     Show {
         #[arg(help = "Profile identifier")]
@@ -40,12 +59,14 @@ pub enum ProfileCommand {
     },
     #[command(about = "Create a new plain-text voice profile")]
     Create {
-        #[arg(help = "Profile identifier")]
-        id: String,
+        #[arg(help = "Profile identifier (optional when --preset is specified)")]
+        id: Option<String>,
         #[arg(long, help = "Human-readable profile name")]
         name: Option<String>,
-        #[arg(long, value_enum, default_value_t = ModeArg::Manual, help = "Initial tuning mode")]
-        mode: ModeArg,
+        #[arg(long, value_enum, help = "Initial tuning mode")]
+        mode: Option<ModeArg>,
+        #[arg(long, value_enum, help = "Built-in preset identifier")]
+        preset: Option<PresetArg>,
     },
     #[command(about = "Switch the active voice profile")]
     Use {
@@ -112,16 +133,68 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
             }
             Ok(())
         }
+        ProfileCommand::Presets => {
+            for &preset in BUILT_IN_VOICE_PRESETS {
+                let p = preset.default_params();
+                println!(
+                    "{}\t{}\tmode={}\tpitch={:+.1}st\tformant={:+.1}st\twidth={:.0}%\tmix={:.0}%",
+                    preset.id(),
+                    preset.display_name(),
+                    preset.default_mode(),
+                    p.pitch_semitones,
+                    p.formant_shift_st,
+                    p.stereo_width_pct,
+                    p.mix_pct,
+                );
+            }
+            Ok(())
+        }
         ProfileCommand::Show { id } => {
             let profile = vfs::load_profile(path, &id)?;
             print!("{}", profile.to_toml_string()?);
             Ok(())
         }
-        ProfileCommand::Create { id, name, mode } => {
-            if vfs::profile_path(path, &id)?.exists() {
-                return Err(vfs::FsError::ProfileAlreadyExists { id }.into());
-            }
-            let profile = edit::create_voice_profile(&id, name.as_deref(), mode.into())?;
+        ProfileCommand::Create {
+            id,
+            name,
+            mode,
+            preset,
+        } => {
+            let profile = match preset {
+                Some(preset_arg) => {
+                    let preset: BuiltInVoicePreset = preset_arg.into();
+                    let resolved_id = id.as_deref().unwrap_or(preset.id());
+                    if vfs::profile_path(path, resolved_id)?.exists() {
+                        return Err(vfs::FsError::ProfileAlreadyExists {
+                            id: resolved_id.to_string(),
+                        }
+                        .into());
+                    }
+                    let mut p = edit::create_voice_profile_from_preset(
+                        preset,
+                        Some(resolved_id),
+                        name.as_deref(),
+                    )?;
+                    if let Some(m) = mode {
+                        p.mode = m.into();
+                        p.validate().map_err(edit::EditError::Invalid)?;
+                    }
+                    p
+                }
+                None => {
+                    let Some(id) = id else {
+                        return Err(
+                            "profile identifier <ID> is required unless --preset is specified"
+                                .into(),
+                        );
+                    };
+                    if vfs::profile_path(path, &id)?.exists() {
+                        return Err(vfs::FsError::ProfileAlreadyExists { id }.into());
+                    }
+                    let resolved_mode = mode.map(Into::into).unwrap_or(VoiceTuningMode::Manual);
+                    edit::create_voice_profile(&id, name.as_deref(), resolved_mode)?
+                }
+            };
             vfs::save_profile(path, &profile)?;
             println!("created profile `{}` ({})", profile.id, profile.mode);
             Ok(())
