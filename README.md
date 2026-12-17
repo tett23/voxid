@@ -13,11 +13,25 @@ Details of the current state are in [docs/specifications.md](docs/specifications
 
 ## Getting Started
 
-Check and run the current Rust skeleton with Cargo.
+The repository is a Cargo workspace with three crates: the core library `voxid` (`crates/voxid`), the command line interface `voxid` (`crates/voxid-cli`), and a skeleton of the desktop application `voxid-gui` (`crates/voxid-gui`).
+Run the tests of the whole workspace with Cargo.
 
 ```sh
-cargo test
+cargo test --workspace
 ```
+
+The CLI stores its settings in a plain-text TOML file.
+It uses `config.toml` in the current directory unless `--config <PATH>` or the `VOXID_CONFIG` environment variable points elsewhere.
+The following commands add a device, list the devices, show the status, and start the headless loop after validating the configuration.
+
+```sh
+cargo run -p voxid-cli -- devices add --kind input --id mic-main --name "Main Mic"
+cargo run -p voxid-cli -- devices list
+cargo run -p voxid-cli -- status
+cargo run -p voxid-cli -- run
+```
+
+The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
 
 ## Development Setup
 

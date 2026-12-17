@@ -66,9 +66,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip2
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build -p voxid --target wasm32-unknown-unknown
+      - run: cargo build -p voxid --target wasm32-wasip2
 
   ci:
     needs: [changes, adr, build-and-test]
