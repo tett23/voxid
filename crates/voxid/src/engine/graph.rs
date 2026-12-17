@@ -14,9 +14,9 @@ use crate::mixer::{
 };
 use crate::profile_scope;
 use crate::profiler::span::{
-    SPAN_GRAPH_PROCESS_BLOCK, SPAN_GRAPH_STAGE1_COMMANDS, SPAN_GRAPH_STAGE2_INPUT,
-    SPAN_GRAPH_STAGE3_CONVERSION, SPAN_GRAPH_STAGE4_MIXER, SPAN_GRAPH_STAGE5_OUTPUT,
-    SPAN_GRAPH_STAGE6_METERING,
+    SPAN_DSP_BGM_SE_DECK, SPAN_GRAPH_PROCESS_BLOCK, SPAN_GRAPH_STAGE1_COMMANDS,
+    SPAN_GRAPH_STAGE2_INPUT, SPAN_GRAPH_STAGE3_CONVERSION, SPAN_GRAPH_STAGE4_MIXER,
+    SPAN_GRAPH_STAGE5_OUTPUT, SPAN_GRAPH_STAGE6_METERING,
 };
 use crate::recording::{RecordingProducer, RecordingTap};
 use crate::ui_state::{ChannelId, WaveformBucket, WaveformProducer};
@@ -692,31 +692,35 @@ impl AudioGraph {
         }
 
         // Render BGM deck and SE FIFO queues once per block (zero allocation).
-        let bgm_active = self.bgm_deck.is_playing();
-        if bgm_active {
-            self.bgm_deck.fill_block(&mut self.bgm_scratch[..n]);
-        } else {
-            self.bgm_scratch[..n].fill([0.0, 0.0]);
-        }
-        let bgm_target_input = self
-            .bgm_deck
-            .active_track_idx()
-            .and_then(|ti| self.bgm_track_input_indices.get(ti).copied())
-            .or_else(|| self.bgm_track_input_indices.first().copied());
-
-        for q in 0..self.se_queues.len() {
-            let slot = &mut self.se_queues[q];
-            let buf = &mut self.se_scratch_per_queue[q][..n];
-            if slot.active_count() > 0 || slot.queued_count() > 0 {
-                slot.fill_block(buf, &self.se_clips);
+        let (bgm_active, bgm_target_input) = {
+            profile_scope!(SPAN_DSP_BGM_SE_DECK);
+            let bgm_active = self.bgm_deck.is_playing();
+            if bgm_active {
+                self.bgm_deck.fill_block(&mut self.bgm_scratch[..n]);
             } else {
-                buf.fill([0.0, 0.0]);
+                self.bgm_scratch[..n].fill([0.0, 0.0]);
             }
-            if let Some(tel) = self.se_queue_telemetry.get(q) {
-                tel.active.store(slot.active_count(), Ordering::Relaxed);
-                tel.queued.store(slot.queued_count(), Ordering::Relaxed);
+            let bgm_target_input = self
+                .bgm_deck
+                .active_track_idx()
+                .and_then(|ti| self.bgm_track_input_indices.get(ti).copied())
+                .or_else(|| self.bgm_track_input_indices.first().copied());
+
+            for q in 0..self.se_queues.len() {
+                let slot = &mut self.se_queues[q];
+                let buf = &mut self.se_scratch_per_queue[q][..n];
+                if slot.active_count() > 0 || slot.queued_count() > 0 {
+                    slot.fill_block(buf, &self.se_clips);
+                } else {
+                    buf.fill([0.0, 0.0]);
+                }
+                if let Some(tel) = self.se_queue_telemetry.get(q) {
+                    tel.active.store(slot.active_count(), Ordering::Relaxed);
+                    tel.queued.store(slot.queued_count(), Ordering::Relaxed);
+                }
             }
-        }
+            (bgm_active, bgm_target_input)
+        };
 
         if let Some(mut cg) = self.compiled_graph.take() {
             let san = |x: f32| if x.is_finite() { x } else { 0.0 };

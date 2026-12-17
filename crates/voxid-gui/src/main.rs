@@ -31,6 +31,7 @@ pub fn wasm_main() {
     use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
     use voxid_gui::app::VoxidApp;
 
+    voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
     gpui_platform::web_init();
     gpui_platform::single_threaded_web().run(|cx| {
         let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
@@ -258,6 +259,7 @@ fn main() {
 
     let config_path = resolve_cli_config_path();
     application().run(move |cx| {
+        voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         cx.activate(true);
         #[cfg(target_os = "macos")]
         set_macos_dock_icon();

@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 
 use super::alloc::snapshot as memory_snapshot;
 use super::span::{
-    clear_global_samples, dropped_samples, is_enabled, lookup_span, pop_global_sample,
+    SPAN_GUI_RENDER_FRAME, clear_global_samples, dropped_samples, is_enabled, lookup_span,
+    pop_global_sample,
 };
 use super::{
     BlockTimeHistogram, ProfilerReport, ProfilerSampleConsumer, SpanId, SpanSample, SpanStats,
@@ -260,11 +261,16 @@ impl ProfilerAggregator {
         if top_n > 0 && hotspots.len() > top_n {
             hotspots.truncate(top_n);
         }
+        let gui_frame_count = self
+            .spans
+            .get(&SPAN_GUI_RENDER_FRAME.0)
+            .map_or(0, |s| s.call_count);
         ProfilerReport {
             enabled: is_enabled(),
             dropped_samples: dropped_samples(),
             memory: memory_snapshot(),
             block_histogram: self.block_histogram.clone(),
+            gui_frame_count,
             hotspots,
             rt_schedule: self.rt_schedule,
         }
@@ -341,6 +347,7 @@ impl ProfilerReport {
             self.block_histogram.p99_upper_ns(),
             self.block_histogram.overrun_count
         );
+        let _ = writeln!(out, "GuiFrames: total={}", self.gui_frame_count);
         match self.rt_schedule {
             Some(rt) => {
                 let reason = rt
@@ -358,21 +365,36 @@ impl ProfilerReport {
         }
         let _ = writeln!(
             out,
-            "{:<32} {:<12} {:>8} {:>12} {:>12} {:>10} {:>10} {:>8}",
-            "Span", "Category", "Calls", "Self(ns)", "Total(ns)", "p95(ns)", "p99(ns)", "Allocs"
+            "{:<32} {:<12} {:>8} {:>10} {:>10} {:>12} {:>12} {:>10} {:>10} {:>8}",
+            "Span",
+            "Category",
+            "Calls",
+            "Calls/Unit",
+            "Share(%)",
+            "Self(ns)",
+            "Total(ns)",
+            "p95(ns)",
+            "p99(ns)",
+            "Allocs"
         );
+        let total_self_ns: u64 = self.hotspots.iter().map(|s| s.self_ns).sum();
         let limit = if top_n == 0 {
             self.hotspots.len()
         } else {
             top_n.min(self.hotspots.len())
         };
         for s in &self.hotspots[..limit] {
+            let calls_per_unit = self.calls_per_unit(s);
+            let share_pct = share_percent(s.self_ns, total_self_ns);
+            let share_str = format!("{share_pct:.1}%");
             let _ = writeln!(
                 out,
-                "{:<32} {:<12} {:>8} {:>12} {:>12} {:>10} {:>10} {:>8}",
+                "{:<32} {:<12} {:>8} {:>10.2} {:>10} {:>12} {:>12} {:>10} {:>10} {:>8}",
                 s.name,
                 s.category,
                 s.call_count,
+                calls_per_unit,
+                share_str,
                 s.self_ns,
                 s.total_ns,
                 s.p95_ns,
@@ -425,7 +447,8 @@ impl ProfilerReport {
             self.block_histogram.p99_upper_ns(),
             self.block_histogram.overrun_count
         );
-        out.push_str("},\"rt_schedule\":");
+        let _ = write!(out, "}},\"gui_frame_count\":{}", self.gui_frame_count);
+        out.push_str(",\"rt_schedule\":");
         match self.rt_schedule {
             Some(rt) => {
                 let _ = write!(
@@ -453,8 +476,11 @@ impl ProfilerReport {
             }
             None => out.push_str("null"),
         }
+        let total_self_ns: u64 = self.hotspots.iter().map(|s| s.self_ns).sum();
         out.push_str(",\"hotspots\":[");
         for (i, s) in self.hotspots.iter().enumerate() {
+            let calls_per_unit = self.calls_per_unit(s);
+            let share_pct = share_percent(s.self_ns, total_self_ns);
             if i > 0 {
                 out.push(',');
             }
@@ -466,7 +492,7 @@ impl ProfilerReport {
             push_json_escaped(&mut out, &s.category);
             let _ = write!(
                 out,
-                "\",\"call_count\":{},\"total_ns\":{},\"self_ns\":{},\"min_ns\":{},\"max_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"alloc_count\":{},\"alloc_bytes\":{}}}",
+                "\",\"call_count\":{},\"calls_per_unit\":{calls_per_unit:.4},\"share_pct\":{share_pct:.4},\"total_ns\":{},\"self_ns\":{},\"min_ns\":{},\"max_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"alloc_count\":{},\"alloc_bytes\":{}}}",
                 s.call_count,
                 s.total_ns,
                 s.self_ns,
@@ -480,6 +506,27 @@ impl ProfilerReport {
         }
         out.push_str("]}");
         out
+    }
+
+    fn calls_per_unit(&self, stats: &SpanStats) -> f64 {
+        let unit = if stats.category == "gui" {
+            self.gui_frame_count
+        } else {
+            self.block_histogram.total_blocks
+        };
+        if unit == 0 {
+            0.0
+        } else {
+            stats.call_count as f64 / unit as f64
+        }
+    }
+}
+
+fn share_percent(self_ns: u64, total_self_ns: u64) -> f64 {
+    if total_self_ns == 0 {
+        0.0
+    } else {
+        (self_ns as f64 / total_self_ns as f64) * 100.0
     }
 }
 

@@ -649,9 +649,9 @@ impl GuiEngineBridge {
                 if let Some(rt) = self.runtime.as_mut() {
                     IpcResponse::ProfilerReport(rt.profiler_report(15))
                 } else {
-                    IpcResponse::ProfilerReport(
-                        voxid::profiler::ProfilerAggregator::new(2_666_667).report(15),
-                    )
+                    let mut agg = voxid::profiler::ProfilerAggregator::new(2_666_667);
+                    voxid::profiler::drain_global_samples(&mut agg);
+                    IpcResponse::ProfilerReport(agg.report(15))
                 }
             }
             IpcRequest::ProfilerControl { enabled, reset } => {
@@ -672,18 +672,18 @@ impl GuiEngineBridge {
                 if let Some(rt) = self.runtime.as_mut() {
                     IpcResponse::ProfilerReport(rt.profiler_report(top_n))
                 } else {
-                    IpcResponse::ProfilerReport(
-                        voxid::profiler::ProfilerAggregator::new(2_666_667).report(top_n),
-                    )
+                    let mut agg = voxid::profiler::ProfilerAggregator::new(2_666_667);
+                    voxid::profiler::drain_global_samples(&mut agg);
+                    IpcResponse::ProfilerReport(agg.report(top_n))
                 }
             }
             IpcRequest::ProfilerTrace => {
                 if let Some(rt) = self.runtime.as_mut() {
                     IpcResponse::ProfilerTraceJson(rt.profiler_trace_json())
                 } else {
-                    IpcResponse::ProfilerTraceJson(
-                        voxid::profiler::ProfilerAggregator::new(2_666_667).to_chrome_trace_json(),
-                    )
+                    let mut agg = voxid::profiler::ProfilerAggregator::new(2_666_667);
+                    voxid::profiler::drain_global_samples(&mut agg);
+                    IpcResponse::ProfilerTraceJson(agg.to_chrome_trace_json())
                 }
             }
             IpcRequest::SetHowlingProtectionMode { mode } => {

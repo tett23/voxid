@@ -19,7 +19,8 @@ use crate::profile_scope;
 use crate::profiler::span::{
     SPAN_COMPILED_GRAPH_BLOCK, SPAN_COMPILED_NODE_CONVERSION, SPAN_COMPILED_NODE_DELAY,
     SPAN_COMPILED_NODE_GAIN_PAN, SPAN_COMPILED_NODE_INPUT, SPAN_COMPILED_NODE_OUTPUT,
-    SPAN_COMPILED_NODE_SPLITTER, SPAN_COMPILED_NODE_SUM,
+    SPAN_COMPILED_NODE_SPLITTER, SPAN_COMPILED_NODE_SUM, SPAN_DSP_DUCKING,
+    SPAN_DSP_NOISE_SUPPRESSOR, SPAN_DSP_PARAMETRIC_EQ,
 };
 
 use super::EngineError;
@@ -378,6 +379,7 @@ impl ParametricEqProcessor {
     /// Processes a block of stereo frames in place without allocating.
     #[inline]
     pub fn process_block(&mut self, frames: &mut [StereoFrame]) {
+        profile_scope!(SPAN_DSP_PARAMETRIC_EQ);
         if self.bypass || self.band_count == 0 {
             for frame in frames.iter_mut() {
                 frame[0] = sanitize_sample(frame[0]);
@@ -792,6 +794,7 @@ pub(crate) fn compute_ducking_gains(
     output_gains: &mut [Vec<f32>],
     frames: usize,
 ) {
+    profile_scope!(SPAN_DSP_DUCKING);
     for g in input_gains.iter_mut() {
         let len = frames.min(g.len());
         g[..len].fill(1.0);
@@ -1461,7 +1464,7 @@ impl CompiledAudioGraph {
                     }
                 }
                 GraphNodeKind::Equalizer => {
-                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    profile_scope!(SPAN_DSP_PARAMETRIC_EQ);
                     if !node.enabled {
                         node.output_buffer[..n].fill([0.0, 0.0]);
                     } else if node.bypass {
@@ -1505,7 +1508,7 @@ impl CompiledAudioGraph {
                     }
                 }
                 GraphNodeKind::NoiseSuppressor => {
-                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    profile_scope!(SPAN_DSP_NOISE_SUPPRESSOR);
                     if !node.enabled {
                         node.output_buffer[..n].fill([0.0, 0.0]);
                     } else if node.bypass {
