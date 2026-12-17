@@ -22,10 +22,10 @@ use voxid::config::{
     DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX,
     DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX,
     DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ,
-    EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig,
-    EqFilterType, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputSourceKind,
-    MAX_EQ_BANDS, NodePosition, OutputTargetKind, ParametricEqConfig, RecordingTarget,
-    SidechainDuckingConfig, VoxidConfig,
+    EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType,
+    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS,
+    NodePosition, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
+    VoxidConfig,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
