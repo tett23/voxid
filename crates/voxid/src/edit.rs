@@ -903,6 +903,10 @@ pub fn remove_graph_node(config: &VoxidConfig, node_id: &str) -> Result<VoxidCon
     graph
         .edges
         .retain(|e| e.from.node_id != node_id && e.to.node_id != node_id);
+    for group in &mut graph.node_groups {
+        group.node_ids.retain(|id| id != node_id);
+    }
+    graph.node_groups.retain(|g| !g.node_ids.is_empty());
     next.graph = Some(graph);
     validated(next)
 }

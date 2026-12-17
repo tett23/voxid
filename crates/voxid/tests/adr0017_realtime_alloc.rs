@@ -84,6 +84,7 @@ fn make_graph_config() -> VoxidConfig {
                 enabled: true,
             },
         ],
+        node_groups: Vec::new(),
     });
     cfg
 }

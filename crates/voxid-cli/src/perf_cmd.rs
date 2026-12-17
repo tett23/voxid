@@ -392,6 +392,7 @@ fn benchmark_config(sample_rate: u32, frames: usize) -> VoxidConfig {
                 enabled: true,
             },
         ],
+        node_groups: Vec::new(),
     });
     cfg
 }

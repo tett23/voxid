@@ -75,6 +75,7 @@ fn sample_serial_config() -> VoxidConfig {
             edge_cfg("n-comp", "n-lim"),
             edge_cfg("n-lim", "n-out"),
         ],
+        node_groups: Vec::new(),
     });
     cfg.normalized()
 }
@@ -252,6 +253,7 @@ fn adr0045_i2_auto_align_layers_and_avoids_overlap() {
             edge_cfg("n-in", "n-mid-c"),
             edge_cfg("n-mid-c", "n-out"),
         ],
+        node_groups: Vec::new(),
     };
     let pos = compute_auto_align_positions(&parallel);
     // Same column X
