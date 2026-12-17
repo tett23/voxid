@@ -7,6 +7,7 @@
 //! for `wasm32-unknown-unknown` and `wasm32-wasip2`.
 //! Filesystem helpers live in the [`fs`] module behind the `fs` feature.
 
+pub mod backend;
 pub mod config;
 pub mod edit;
 #[cfg(feature = "fs")]
