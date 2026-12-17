@@ -59,9 +59,12 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|cx| VoxidApp::new_with_config(cx, config_path.clone())),
+            move |_, cx| {
+                let path = config_path.clone();
+                cx.new(|cx| VoxidApp::new_with_config(cx, path))
+            },
         )
-        .expect("failed to open voxid-gui window");
+        .detach();
     });
 }
 
