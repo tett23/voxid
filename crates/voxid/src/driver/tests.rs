@@ -383,6 +383,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
         recording: Default::default(),
         ducking: Vec::new(),
         master_eq: Default::default(),
+        ..VoxidConfig::default()
     };
 
     for perm in [

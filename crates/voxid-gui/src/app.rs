@@ -2,7 +2,7 @@
 //! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -23,9 +23,8 @@ use voxid::config::{
     DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX,
     DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ,
     EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType,
-    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS,
-    NodePosition, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
-    VoxidConfig,
+    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
+    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, VoxidConfig,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -35,17 +34,20 @@ use voxid::edit::DuckingRuleUpdate;
 use voxid::engine::compiled_graph::eq_magnitude_db;
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
-    ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, MAX_GAIN_DB,
-    MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, SelectionTarget, SidebarEmptyState,
-    SnapshotId, Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket,
-    WaveformConsumer, WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope,
-    picker_category_state,
+    ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
+    MAX_GAIN_DB, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, SelectionTarget,
+    SidebarEmptyState, SnapshotId, Timebase, TrackWaveformHistory, UiBlockingReason,
+    VoxidShellState, WaveformBucket, WaveformConsumer, WaveformEmptyState, WaveformProducer,
+    WaveformRing, WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
 };
 
 use crate::bridge::GuiEngineBridge;
+
+/// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
+pub const GRAPH_UNDO_LIMIT: usize = 64;
 
 /// Fixed upper bound of frequency response curve columns painted via `paint_quad` (ADR 0040).
 pub const MAX_EQ_CURVE_COLUMNS: usize = 256;
@@ -87,17 +89,209 @@ pub fn sample_eq_curve_columns(
     cols
 }
 
-pub(crate) const BG_WINDOW: u32 = 0x111318;
-pub(crate) const BG_PANEL: u32 = 0x181b22;
-pub(crate) const BG_CARD: u32 = 0x20242e;
+/// Threshold of SE buttons above which the SE pad switches to compact list / paged mode (ADR 0041).
+pub const SE_COMPACT_LIST_THRESHOLD: usize = 32;
+/// Maximum number of SE buttons rendered per page in compact/paged mode (ADR 0041).
+pub const SE_PAGE_SIZE: usize = 24;
+
+pub const BG_WINDOW: u32 = 0x111318;
+pub const BG_PANEL: u32 = 0x181b22;
+pub const BG_CARD: u32 = 0x20242e;
 pub(crate) const BG_TRACK: u32 = 0x14171d;
 pub(crate) const BORDER_SUBTLE: u32 = 0x2c3240;
 pub(crate) const TEXT_PRIMARY: u32 = 0xe6eaf2;
-pub(crate) const TEXT_MUTED: u32 = 0x8b93a7;
+pub const TEXT_MUTED: u32 = 0xa0a8bc;
+
+/// WCAG 2.2 SC 2.5.8 minimum pointer target dimension in CSS px (ADR 0056).
+pub const WCAG_TARGET_MIN_PX: f32 = 24.0;
+/// Minimum height for primary action buttons (`pill_button`) in CSS px (ADR 0056).
+pub const PRIMARY_ACTION_MIN_HEIGHT_PX: f32 = 28.0;
+/// Minimum contrast ratio for normal text under WCAG 2.2 Level AA (ADR 0056).
+pub const WCAG_AA_MIN_CONTRAST_RATIO: f64 = 4.5;
+/// Minimum width for `se-search-box` in CSS px (ADR 0056).
+pub const SE_SEARCH_BOX_MIN_WIDTH_PX: f32 = 160.0;
+
+/// Categories of interactive button primitives audited under ADR 0056.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveButtonKind {
+    SmallToggle,
+    SmallIconToggle,
+    PillButton,
+    SePadButton,
+    NodeCardToggle,
+}
+
+/// Minimum target geometry and layout flags for an interactive button (ADR 0056).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ButtonTargetSpec {
+    pub min_width_px: f32,
+    pub min_height_px: f32,
+    pub flex_shrink_zero: bool,
+}
+
+/// Returns the enforced minimum target specification for each button kind (ADR 0056).
+pub const fn button_target_spec(kind: InteractiveButtonKind) -> ButtonTargetSpec {
+    match kind {
+        InteractiveButtonKind::SmallToggle
+        | InteractiveButtonKind::SePadButton
+        | InteractiveButtonKind::NodeCardToggle => ButtonTargetSpec {
+            min_width_px: WCAG_TARGET_MIN_PX,
+            min_height_px: WCAG_TARGET_MIN_PX,
+            flex_shrink_zero: false,
+        },
+        InteractiveButtonKind::SmallIconToggle => ButtonTargetSpec {
+            min_width_px: WCAG_TARGET_MIN_PX,
+            min_height_px: WCAG_TARGET_MIN_PX,
+            flex_shrink_zero: true,
+        },
+        InteractiveButtonKind::PillButton => ButtonTargetSpec {
+            min_width_px: WCAG_TARGET_MIN_PX,
+            min_height_px: PRIMARY_ACTION_MIN_HEIGHT_PX,
+            flex_shrink_zero: false,
+        },
+    }
+}
+
+/// Computes WCAG 2.2 relative luminance for a 24-bit `0xRRGGBB` color (ADR 0056).
+pub fn wcag_relative_luminance(rgb: u32) -> f64 {
+    fn channel(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let r = channel(((rgb >> 16) & 0xff) as u8);
+    let g = channel(((rgb >> 8) & 0xff) as u8);
+    let b = channel((rgb & 0xff) as u8);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Computes WCAG 2.2 contrast ratio between two `0xRRGGBB` colors (ADR 0056).
+pub fn wcag_contrast_ratio(fg_rgb: u32, bg_rgb: u32) -> f64 {
+    let l1 = wcag_relative_luminance(fg_rgb);
+    let l2 = wcag_relative_luminance(bg_rgb);
+    let (lighter, darker) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+/// Pure layout plan for the bottom SE deck header (ADR 0056).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeHeaderLayoutPlan {
+    pub left_region_wraps: bool,
+    pub right_region_flex_shrink_zero: bool,
+    pub se_search_box_min_width_px: f32,
+    pub se_search_box_flex_shrink_zero: bool,
+    pub splits_into_two_rows: bool,
+    pub search_box_rendered_width_px: f32,
+}
+
+/// Computes the SE header layout plan for a given viewport width, queue count, and compact mode (ADR 0056).
+pub fn plan_se_header_layout(
+    viewport_width_px: f32,
+    queue_count: usize,
+    compact_mode: bool,
+) -> SeHeaderLayoutPlan {
+    let left_estimated_px = 180.0 + (queue_count as f32) * 145.0;
+    let right_estimated_px = if compact_mode {
+        SE_SEARCH_BOX_MIN_WIDTH_PX + 190.0
+    } else {
+        96.0
+    };
+    let splits_into_two_rows =
+        viewport_width_px < 800.0 || (left_estimated_px + right_estimated_px > viewport_width_px);
+    let search_box_rendered_width_px = if compact_mode {
+        SE_SEARCH_BOX_MIN_WIDTH_PX
+    } else {
+        0.0
+    };
+    SeHeaderLayoutPlan {
+        left_region_wraps: true,
+        right_region_flex_shrink_zero: true,
+        se_search_box_min_width_px: SE_SEARCH_BOX_MIN_WIDTH_PX,
+        se_search_box_flex_shrink_zero: true,
+        splits_into_two_rows,
+        search_box_rendered_width_px,
+    }
+}
 pub(crate) const ACCENT_BLUE: u32 = 0x3b82f6;
 pub(crate) const ACCENT_GREEN: u32 = 0x22c55e;
 pub(crate) const ACCENT_AMBER: u32 = 0xf59e0b;
-pub(crate) const ACCENT_RED: u32 = 0xef4444;
+pub const ACCENT_RED: u32 = 0xef4444;
+
+/// Visual state classification for the top-bar recording button (ADR 0047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingToggleStyle {
+    IdleOutlined,
+    RecordingFilled,
+    BrowserDemoDisabled,
+}
+
+/// Pure presentation model for the top-bar recording toggle button (ADR 0047).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingTogglePresentation {
+    pub label: String,
+    pub style: RecordingToggleStyle,
+    pub bg_color: u32,
+    pub border_color: u32,
+    pub text_color: u32,
+    pub hover_bg_color: u32,
+    pub hover_border_color: u32,
+}
+
+/// Computes label and colors for `recording-toggle` from runtime mode and recording state (ADR 0047).
+#[must_use]
+pub fn recording_toggle_presentation(
+    is_browser_demo: bool,
+    recording_active: bool,
+    elapsed_ms: u64,
+) -> RecordingTogglePresentation {
+    if is_browser_demo {
+        return RecordingTogglePresentation {
+            label: "REC (Desktop Only)".to_string(),
+            style: RecordingToggleStyle::BrowserDemoDisabled,
+            bg_color: BG_CARD,
+            border_color: 0x9f1239,
+            text_color: 0xfda4af,
+            hover_bg_color: 0x2b1720,
+            hover_border_color: 0xf43f5e,
+        };
+    }
+    if recording_active {
+        return RecordingTogglePresentation {
+            label: format!(
+                "■ Stop ({})",
+                VoxidApp::format_recording_elapsed(elapsed_ms)
+            ),
+            style: RecordingToggleStyle::RecordingFilled,
+            bg_color: ACCENT_RED,
+            border_color: 0xf87171,
+            text_color: 0xffffff,
+            hover_bg_color: 0xdc2626,
+            hover_border_color: 0xfca5a5,
+        };
+    }
+    RecordingTogglePresentation {
+        label: "● REC".to_string(),
+        style: RecordingToggleStyle::IdleOutlined,
+        bg_color: BG_CARD,
+        border_color: ACCENT_RED,
+        text_color: 0xfca5a5,
+        hover_bg_color: 0x3b1820,
+        hover_border_color: 0xf87171,
+    }
+}
+
+/// Formats a compact top-bar summary label for the active `RecordingTarget` (ADR 0047).
+#[must_use]
+pub fn recording_target_summary(target: &RecordingTarget) -> String {
+    match target {
+        RecordingTarget::MonitorOutput => "Target: Monitor".to_string(),
+        RecordingTarget::Input { id } => format!("Target: In {id}"),
+        RecordingTarget::OutputBus { id } => format!("Target: Bus {id}"),
+    }
+}
 const WAVE_PEAK_L: u32 = 0x38bdf8;
 const WAVE_PEAK_R: u32 = 0x34d399;
 
@@ -189,6 +383,14 @@ impl InlineRenameState {
     pub fn pop_char(&mut self) {
         self.buffer.pop();
     }
+}
+
+/// Inline rename state for a Conversion Pipeline stage card (ADR 0045).
+#[derive(Debug, Clone)]
+pub struct StageRenameState {
+    pub node_id: String,
+    pub buffer: String,
+    pub focus_handle: gpui::FocusHandle,
 }
 
 struct DragChannelGhost {
@@ -292,6 +494,19 @@ pub struct VoxidApp {
     pub show_eq_panel: bool,
     pub pipeline_add_kind: GraphNodeKind,
     pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
+    pub bgm_playing: bool,
+    pub bgm_selected_track_id: Option<String>,
+    pub bgm_transition_mode: voxid::config::BgmTransitionMode,
+    pub bgm_fade_seconds: f32,
+    pub se_selected_queue_id: Option<String>,
+    pub se_search_query: String,
+    pub se_search_focused: bool,
+    pub se_page_index: usize,
+    pub se_panel_collapsed: bool,
+    pub stage_rename: Option<StageRenameState>,
+    pub graph_undo_stack: VecDeque<AudioGraphConfig>,
+    pub graph_redo_stack: VecDeque<AudioGraphConfig>,
+    pub drag_start_graph_snapshot: Option<AudioGraphConfig>,
     window_activation_observed: bool,
     last_recording_elapsed_sec: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
@@ -321,6 +536,7 @@ impl VoxidApp {
         config_path: PathBuf,
         runtime_dir: PathBuf,
     ) -> Self {
+        voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         let mut state = VoxidShellState::new(
             SnapshotId("default".to_string()),
             vec![SnapshotId("default".to_string())],
@@ -460,6 +676,26 @@ impl VoxidApp {
             None
         };
 
+        let bgm_selected_track_id = bridge.as_ref().and_then(|b| {
+            b.config().bgm_deck.active_track_id.clone().or_else(|| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .find(|d| d.source_kind == InputSourceKind::LoopAudio)
+                    .map(|d| d.id.clone())
+            })
+        });
+        let bgm_transition_mode = bridge
+            .as_ref()
+            .map_or(voxid::config::BgmTransitionMode::Fade, |b| {
+                b.config().bgm_deck.transition_mode
+            });
+        let bgm_fade_seconds = bridge
+            .as_ref()
+            .map_or(voxid::config::DEFAULT_BGM_FADE_SECONDS, |b| {
+                b.config().bgm_deck.fade_seconds
+            });
+
         Self {
             state,
             trial_banner,
@@ -525,6 +761,19 @@ impl VoxidApp {
             show_eq_panel: true,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
+            bgm_playing: false,
+            bgm_selected_track_id,
+            bgm_transition_mode,
+            bgm_fade_seconds,
+            se_selected_queue_id: None,
+            se_search_query: String::new(),
+            se_search_focused: false,
+            se_page_index: 0,
+            se_panel_collapsed: false,
+            stage_rename: None,
+            graph_undo_stack: VecDeque::new(),
+            graph_redo_stack: VecDeque::new(),
+            drag_start_graph_snapshot: None,
             window_activation_observed: false,
             last_recording_elapsed_sec,
             #[cfg(not(target_family = "wasm"))]
@@ -784,6 +1033,21 @@ impl VoxidApp {
         warn_box
     }
 
+    /// Returns the label for the right-pane toggle button in the top bar (ADR 0048).
+    #[must_use]
+    pub fn right_pane_toggle_label(&self) -> &'static str {
+        if self.state.right_pane_collapsed {
+            "Show Voice >"
+        } else {
+            "< Hide Voice"
+        }
+    }
+
+    /// Returns a mutable reference to the engine bridge, if initialized.
+    pub fn bridge_mut(&mut self) -> Option<&mut GuiEngineBridge> {
+        self.bridge.as_mut()
+    }
+
     pub fn push_waveform_bucket_for_test(&mut self, bucket: WaveformBucket) -> bool {
         self.producer.push(bucket)
     }
@@ -808,6 +1072,7 @@ impl VoxidApp {
     }
 
     pub fn tick_waveform(&mut self) -> bool {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_TICK_WAVEFORM);
         let waveforms_visible = matches!(
             self.state.center_pane_mode,
             CenterPaneMode::Waveform2D | CenterPaneMode::Split
@@ -1832,7 +2097,7 @@ impl VoxidApp {
         }
     }
 
-    fn begin_profile_rename(
+    pub fn begin_profile_rename(
         &mut self,
         id: String,
         current_name: String,
@@ -1844,7 +2109,7 @@ impl VoxidApp {
         self.profile_rename = Some((id, current_name, focus_handle));
     }
 
-    fn commit_profile_rename(&mut self) {
+    pub fn commit_profile_rename(&mut self) {
         let Some((id, buf, _)) = self.profile_rename.take() else {
             return;
         };
@@ -1890,6 +2155,275 @@ impl VoxidApp {
                 }
             }
         }
+    }
+
+    pub fn current_graph_snapshot(&self) -> Option<AudioGraphConfig> {
+        self.bridge.as_ref().and_then(|b| b.config().graph.clone())
+    }
+
+    pub fn push_graph_undo(&mut self, prev: AudioGraphConfig) {
+        self.graph_redo_stack.clear();
+        while self.graph_undo_stack.len() >= GRAPH_UNDO_LIMIT {
+            self.graph_undo_stack.pop_front();
+        }
+        self.graph_undo_stack.push_back(prev);
+    }
+
+    pub fn undo_graph(&mut self) -> bool {
+        let Some(prev) = self.graph_undo_stack.pop_back() else {
+            return false;
+        };
+        let Some(current) = self.current_graph_snapshot() else {
+            self.graph_undo_stack.push_back(prev);
+            return false;
+        };
+        let Some(bridge) = &mut self.bridge else {
+            self.graph_undo_stack.push_back(prev);
+            return false;
+        };
+        match bridge.set_graph(prev.clone()) {
+            Ok(()) => {
+                while self.graph_redo_stack.len() >= GRAPH_UNDO_LIMIT {
+                    self.graph_redo_stack.pop_front();
+                }
+                self.graph_redo_stack.push_back(current);
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.graph_undo_stack.push_back(prev);
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn redo_graph(&mut self) -> bool {
+        let Some(next) = self.graph_redo_stack.pop_back() else {
+            return false;
+        };
+        let Some(current) = self.current_graph_snapshot() else {
+            self.graph_redo_stack.push_back(next);
+            return false;
+        };
+        let Some(bridge) = &mut self.bridge else {
+            self.graph_redo_stack.push_back(next);
+            return false;
+        };
+        match bridge.set_graph(next.clone()) {
+            Ok(()) => {
+                while self.graph_undo_stack.len() >= GRAPH_UNDO_LIMIT {
+                    self.graph_undo_stack.pop_front();
+                }
+                self.graph_undo_stack.push_back(current);
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.graph_redo_stack.push_back(next);
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn set_graph_node_enabled_with_undo(&mut self, node_id: &str, enabled: bool) -> bool {
+        let prev = self.current_graph_snapshot();
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph_node_enabled(node_id, enabled) {
+            Ok(()) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn set_graph_node_bypass_with_undo(&mut self, node_id: &str, bypass: bool) -> bool {
+        let prev = self.current_graph_snapshot();
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph_node_bypass(node_id, bypass) {
+            Ok(()) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn set_graph_node_param_with_undo(
+        &mut self,
+        node_id: &str,
+        key: &str,
+        value: toml::Value,
+    ) -> bool {
+        let prev = self.current_graph_snapshot();
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph_node_param(node_id, key, value) {
+            Ok(()) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn auto_align_graph(&mut self) -> bool {
+        let Some(prev) = self.current_graph_snapshot() else {
+            return false;
+        };
+        let positions = crate::node_editor::compute_auto_align_positions(&prev);
+        let mut next = prev.clone();
+        let mut changed = false;
+        for node in &mut next.nodes {
+            if let Some(&pos) = positions.get(&node.id)
+                && ((node.position.x - pos.x).abs() > f32::EPSILON
+                    || (node.position.y - pos.y).abs() > f32::EPSILON)
+            {
+                node.position = pos;
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph(next) {
+            Ok(()) => {
+                self.push_graph_undo(prev);
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn begin_stage_rename(
+        &mut self,
+        node_id: String,
+        current_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        self.stage_rename = Some(StageRenameState {
+            node_id,
+            buffer: current_name,
+            focus_handle,
+        });
+    }
+
+    pub fn commit_stage_rename(&mut self) {
+        let Some(rename) = self.stage_rename.take() else {
+            return;
+        };
+        let trimmed = rename.buffer.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let prev = self.current_graph_snapshot();
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.rename_graph_node(&rename.node_id, &trimmed) {
+                Ok(()) => {
+                    if let Some(prev) = prev {
+                        self.push_graph_undo(prev);
+                    }
+                    self.last_error = None;
+                }
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn cancel_stage_rename(&mut self) {
+        self.stage_rename = None;
+    }
+
+    #[allow(dead_code)]
+    fn handle_stage_rename_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(rename) = self.stage_rename.as_mut() else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                self.commit_stage_rename();
+                cx.notify();
+            }
+            "escape" => {
+                self.cancel_stage_rename();
+                cx.notify();
+            }
+            "backspace" => {
+                rename.buffer.pop();
+                cx.notify();
+            }
+            "space" => {
+                rename.buffer.push(' ');
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(char::is_control)
+                {
+                    rename.buffer.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn is_text_input_focused(&self) -> bool {
+        self.inline_rename.is_some()
+            || self.profile_rename.is_some()
+            || self.stage_rename.is_some()
+            || self.active_asset_text_field.is_some()
+            || self.active_picker.is_some()
+    }
+
+    pub fn is_panning_canvas(&self) -> bool {
+        self.panning_canvas.is_some()
+    }
+
+    pub fn profiles_snapshot(&self) -> Vec<voxid::config::VoiceProfileConfig> {
+        self.bridge
+            .as_ref()
+            .map(|b| b.profiles().to_vec())
+            .unwrap_or_default()
     }
 
     fn apply_send_update(
@@ -2159,6 +2693,19 @@ impl VoxidApp {
         }
     }
 
+    pub fn open_settings_panel(&mut self) {
+        if !self.show_settings_panel {
+            self.toggle_settings_panel();
+        }
+    }
+
+    fn current_recording_target(&self) -> RecordingTarget {
+        self.bridge
+            .as_ref()
+            .map(|b| b.config().recording.target.clone())
+            .unwrap_or_else(|| self.recording_target_draft.clone())
+    }
+
     pub fn toggle_settings_panel(&mut self) {
         self.show_settings_panel = !self.show_settings_panel;
         if self.show_settings_panel {
@@ -2267,11 +2814,7 @@ impl VoxidApp {
             lm.safety_offset_frames,
             lm.graph_latency_frames,
         );
-        let right_label = if self.state.right_pane_collapsed {
-            "Show Pipeline >"
-        } else {
-            "< Hide Pipeline"
-        };
+        let right_label = self.right_pane_toggle_label();
 
         let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
         let source_label = match &self.trial_banner.active_source {
@@ -2358,28 +2901,6 @@ impl VoxidApp {
                     )),
                 )
             })
-            .child({
-                let rec_active = status.recording_active;
-                let rec_label = if is_browser_demo {
-                    "REC (Desktop Only)".to_string()
-                } else if rec_active {
-                    format!(
-                        "Stop ({})",
-                        Self::format_recording_elapsed(status.recording_elapsed_ms)
-                    )
-                } else {
-                    "REC".to_string()
-                };
-                pill_button("recording-toggle", rec_label, rec_active).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.toggle_recording();
-                        cx.notify();
-                    },
-                ))
-            })
-            .when_some(self.recording_status_notice.clone(), |row, notice| {
-                row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
-            })
             .child(
                 pill_button("settings-toggle", "Settings", self.show_settings_panel).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -2443,6 +2964,75 @@ impl VoxidApp {
                 );
         }
 
+        let rec_presentation = recording_toggle_presentation(
+            is_browser_demo,
+            status.recording_active,
+            status.recording_elapsed_ms,
+        );
+        let target_summary = recording_target_summary(&self.current_recording_target());
+        let recording_transport = div()
+            .id("recording-transport")
+            .debug_selector(|| "recording-transport".to_string())
+            .px_2()
+            .py(px(3.0))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_TRACK))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id("recording-toggle")
+                    .debug_selector(|| "recording-toggle".to_string())
+                    .px_3()
+                    .py(px(5.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(rec_presentation.border_color))
+                    .bg(rgb(rec_presentation.bg_color))
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(rec_presentation.text_color))
+                    .hover(|style| {
+                        style
+                            .bg(rgb(rec_presentation.hover_bg_color))
+                            .border_color(rgb(rec_presentation.hover_border_color))
+                    })
+                    .child(rec_presentation.label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_recording();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("recording-target-link")
+                    .debug_selector(|| "recording-target-link".to_string())
+                    .px_2()
+                    .py(px(4.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_CARD))
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .hover(|style| {
+                        style
+                            .border_color(rgb(ACCENT_BLUE))
+                            .text_color(rgb(TEXT_PRIMARY))
+                    })
+                    .child(target_summary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings_panel();
+                        cx.notify();
+                    })),
+            )
+            .when_some(self.recording_status_notice.clone(), |row, notice| {
+                row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
+            });
+
         div()
             .h(px(44.0))
             .w_full()
@@ -2454,6 +3044,7 @@ impl VoxidApp {
             .border_b_1()
             .border_color(rgb(BORDER_SUBTLE))
             .child(left_controls)
+            .child(recording_transport)
             .child(
                 div()
                     .flex()
@@ -2498,12 +3089,12 @@ impl VoxidApp {
                             .child(status_label),
                     )
                     .child(
-                        pill_button("toggle-right-pane", right_label, false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        pill_button("toggle-right-pane", right_label, false)
+                            .debug_selector(|| "toggle-right-pane".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.toggle_right_pane();
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
             )
     }
@@ -3107,6 +3698,7 @@ impl VoxidApp {
                     "Recorded",
                     self.asset_filter.category == Some(AudioAssetCategory::Recorded),
                 )
+                .debug_selector(|| "asset-cat-rec".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.asset_filter.category = Some(AudioAssetCategory::Recorded);
                     cx.notify();
@@ -3376,10 +3968,11 @@ impl VoxidApp {
                                     .child(
                                         small_toggle(
                                             "manual-cat-rec",
-                                            "REC",
+                                            "Recorded",
                                             self.manual_asset_category
                                                 == AudioAssetCategory::Recorded,
                                         )
+                                        .debug_selector(|| "manual-cat-rec".to_string())
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
                                                 this.manual_asset_category =
@@ -4440,18 +5033,6 @@ impl VoxidApp {
     }
 
     fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(ref graph_target) = self.state.graph_selection {
-            return div()
-                .id("inspector-scroll")
-                .h(px(280.0))
-                .p_2()
-                .border_t_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .bg(rgb(BG_CARD))
-                .overflow_y_scroll()
-                .child(self.render_graph_inspector(graph_target, cx));
-        }
-
         let mut content = div().flex().flex_col().gap_2();
 
         match self.state.selected_target {
@@ -5630,6 +6211,7 @@ impl VoxidApp {
 
         div()
             .id("inspector-scroll")
+            .debug_selector(|| "inspector-scroll".to_string())
             .h(px(280.0))
             .p_2()
             .border_t_1()
@@ -5882,6 +6464,7 @@ impl VoxidApp {
         timebase: Timebase,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_WAVEFORM);
         let cid = ch.id;
         let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history.as_ref());
         let (true_peak, lufs, clip_latched, buckets) = match history {
@@ -5984,6 +6567,14 @@ impl VoxidApp {
             .as_ref()
             .map(|b| b.config().clone())
             .unwrap_or_default()
+    }
+
+    /// Flushes any pending debounced configuration save immediately (ADR 0041).
+    pub fn flush_pending_save(&mut self) -> Result<(), voxid::engine::EngineError> {
+        if let Some(ref mut bridge) = self.bridge {
+            bridge.flush_pending_save()?;
+        }
+        Ok(())
     }
 
     /// Switches the active EQ panel target between Selected Device EQ and Master EQ (ADR 0040).
@@ -6094,247 +6685,20 @@ impl VoxidApp {
         true
     }
 
-    /// Returns intermediate pipeline stage node IDs in topological order (ADR 0040).
+    /// Returns the active `VoiceConversion` node for the right-pane Voice Conversion panel (ADR 0046).
     #[must_use]
-    pub fn pipeline_stage_ids(&self) -> Vec<String> {
+    pub fn active_voice_conversion_node(&self) -> Option<voxid::config::GraphNodeConfig> {
         let cfg = self.config_snapshot();
-        let Some(ref graph) = cfg.graph else {
-            return Vec::new();
-        };
+        let graph = cfg.graph.as_ref()?;
         let ordered = graph
             .validate_and_sort(&cfg.inputs, &cfg.outputs)
             .unwrap_or_else(|_| graph.nodes.iter().map(|n| n.id.clone()).collect());
-        ordered
-            .into_iter()
-            .filter(|id| {
-                graph.nodes.iter().any(|n| {
-                    n.id == *id && !matches!(n.kind, GraphNodeKind::Input | GraphNodeKind::Output)
-                })
-            })
-            .collect()
-    }
-
-    fn rebuild_pipeline_chain(graph: &mut AudioGraphConfig, stage_ids: &[String]) {
-        let input_ids: Vec<String> = graph
-            .nodes
-            .iter()
-            .filter(|n| n.kind == GraphNodeKind::Input)
-            .map(|n| n.id.clone())
-            .collect();
-        let output_ids: Vec<String> = graph
-            .nodes
-            .iter()
-            .filter(|n| n.kind == GraphNodeKind::Output)
-            .map(|n| n.id.clone())
-            .collect();
-
-        // Preserve any non-linear/splitter/mixer edges, rebuild linear pipeline chain between inputs -> stages -> outputs
-        graph.edges.clear();
-        if stage_ids.is_empty() {
-            for in_id in &input_ids {
-                for out_id in &output_ids {
-                    graph.edges.push(GraphEdgeConfig {
-                        from: GraphPortRef {
-                            node_id: in_id.clone(),
-                            port: "out".to_string(),
-                        },
-                        to: GraphPortRef {
-                            node_id: out_id.clone(),
-                            port: "in".to_string(),
-                        },
-                        enabled: true,
-                    });
-                }
-            }
-            return;
-        }
-        let first = &stage_ids[0];
-        for in_id in &input_ids {
-            graph.edges.push(GraphEdgeConfig {
-                from: GraphPortRef {
-                    node_id: in_id.clone(),
-                    port: "out".to_string(),
-                },
-                to: GraphPortRef {
-                    node_id: first.clone(),
-                    port: "in".to_string(),
-                },
-                enabled: true,
-            });
-        }
-        for pair in stage_ids.windows(2) {
-            graph.edges.push(GraphEdgeConfig {
-                from: GraphPortRef {
-                    node_id: pair[0].clone(),
-                    port: "out".to_string(),
-                },
-                to: GraphPortRef {
-                    node_id: pair[1].clone(),
-                    port: "in".to_string(),
-                },
-                enabled: true,
-            });
-        }
-        let last = &stage_ids[stage_ids.len() - 1];
-        for out_id in &output_ids {
-            graph.edges.push(GraphEdgeConfig {
-                from: GraphPortRef {
-                    node_id: last.clone(),
-                    port: "out".to_string(),
-                },
-                to: GraphPortRef {
-                    node_id: out_id.clone(),
-                    port: "in".to_string(),
-                },
-                enabled: true,
-            });
-        }
-    }
-
-    /// Appends a new intermediate processing stage to the pipeline (ADR 0040).
-    pub fn add_pipeline_stage(&mut self, kind: GraphNodeKind) -> Option<String> {
-        if matches!(kind, GraphNodeKind::Input | GraphNodeKind::Output) {
-            return None;
-        }
-        self.ensure_graph_initialized();
-        let mut graph = self.config_snapshot().graph?;
-        self.next_node_seq += 1;
-        let id = format!(
-            "stage-{}-{:03}",
-            crate::node_editor::kind_slug_pub(kind),
-            self.next_node_seq
-        );
-        let mut stage_ids = self.pipeline_stage_ids();
-        let mut params = std::collections::BTreeMap::new();
-        if kind == GraphNodeKind::NoiseSuppressor {
-            params.insert("strength".to_string(), toml::Value::Float(0.7));
-            params.insert("threshold_db".to_string(), toml::Value::Float(-35.0));
-        }
-        let x = 200.0 + stage_ids.len() as f32 * 160.0;
-        graph.nodes.push(GraphNodeConfig {
-            id: id.clone(),
-            kind,
-            label: Some(kind.display_name().to_string()),
-            device_id: None,
-            enabled: true,
-            bypass: false,
-            position: NodePosition { x, y: 120.0 },
-            params,
-        });
-        stage_ids.push(id.clone());
-        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph(graph)
-        {
-            self.last_error = Some(err.to_string());
-            return None;
-        }
-        Some(id)
-    }
-
-    /// Removes an intermediate stage from the pipeline and reconnects neighbors (ADR 0040).
-    pub fn remove_pipeline_stage(&mut self, node_id: &str) -> bool {
-        let Some(mut graph) = self.config_snapshot().graph else {
-            return false;
-        };
-        let mut stage_ids = self.pipeline_stage_ids();
-        let Some(pos) = stage_ids.iter().position(|id| id == node_id) else {
-            return false;
-        };
-        stage_ids.remove(pos);
-        graph.nodes.retain(|n| n.id != node_id);
-        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph(graph)
-        {
-            self.last_error = Some(err.to_string());
-            return false;
-        }
-        true
-    }
-
-    /// Moves an intermediate pipeline stage up (`delta = -1`) or down (`delta = +1`) (ADR 0040).
-    pub fn move_pipeline_stage(&mut self, node_id: &str, delta: isize) -> bool {
-        let Some(mut graph) = self.config_snapshot().graph else {
-            return false;
-        };
-        let mut stage_ids = self.pipeline_stage_ids();
-        let Some(idx) = stage_ids.iter().position(|id| id == node_id) else {
-            return false;
-        };
-        let target_isize = idx as isize + delta;
-        if target_isize < 0 || target_isize >= stage_ids.len() as isize {
-            return false;
-        }
-        stage_ids.swap(idx, target_isize as usize);
-        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph(graph)
-        {
-            self.last_error = Some(err.to_string());
-            return false;
-        }
-        true
-    }
-
-    /// Toggles `enabled` on a pipeline stage (ADR 0040).
-    pub fn toggle_pipeline_stage_enabled(&mut self, node_id: &str) -> bool {
-        let Some(graph) = self.config_snapshot().graph else {
-            return false;
-        };
-        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
-            return false;
-        };
-        let next = !node.enabled;
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph_node_enabled(node_id, next)
-        {
-            self.last_error = Some(err.to_string());
-            return false;
-        }
-        true
-    }
-
-    /// Toggles `bypass` on a pipeline stage (ADR 0040).
-    pub fn toggle_pipeline_stage_bypass(&mut self, node_id: &str) -> bool {
-        let Some(graph) = self.config_snapshot().graph else {
-            return false;
-        };
-        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
-            return false;
-        };
-        let next = !node.bypass;
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph_node_bypass(node_id, next)
-        {
-            self.last_error = Some(err.to_string());
-            return false;
-        }
-        true
-    }
-
-    /// Adjusts a numeric parameter on a pipeline stage (e.g. `NoiseSuppressor` `strength` / `threshold_db`).
-    pub fn adjust_pipeline_stage_param(&mut self, node_id: &str, key: &str, delta: f32) {
-        let Some(graph) = self.config_snapshot().graph else {
-            return;
-        };
-        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
-            return;
-        };
-        let cur = crate::node_editor::node_param_f64(
-            node,
-            key,
-            if key == "strength" { 0.7 } else { -35.0 },
-        ) as f32;
-        let next = crate::node_editor::clamp_dsp_node_param(node.kind, key, f64::from(cur + delta));
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph_node_param(node_id, key, toml::Value::Float(next))
-        {
-            self.last_error = Some(err.to_string());
-        }
+        resolve_active_voice_conversion_node(graph, self.state.graph_selection.as_ref(), &ordered)
+            .cloned()
     }
 
     fn render_eq_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_EQ_PANEL);
         let eq = self.active_eq_config();
         let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
         let selected_band = self.eq_selected_band.min(eq.bands.len().saturating_sub(1));
@@ -6695,246 +7059,6 @@ impl VoxidApp {
         if self.state.right_pane_collapsed {
             return div().w(px(0.0)).h_full();
         }
-        let cfg = self.config_snapshot();
-        let stage_ids = self.pipeline_stage_ids();
-        let addable = [
-            GraphNodeKind::VoiceConversion,
-            GraphNodeKind::NoiseSuppressor,
-            GraphNodeKind::Equalizer,
-            GraphNodeKind::NoiseGate,
-            GraphNodeKind::Compressor,
-            GraphNodeKind::Limiter,
-            GraphNodeKind::GainPan,
-        ];
-
-        let mut add_row = div().flex().items_center().gap_1().flex_wrap();
-        for kind in addable {
-            let label = match kind {
-                GraphNodeKind::VoiceConversion => "+ VC",
-                GraphNodeKind::NoiseSuppressor => "+ Denoiser",
-                GraphNodeKind::Equalizer => "+ EQ",
-                GraphNodeKind::NoiseGate => "+ Gate",
-                GraphNodeKind::Compressor => "+ Comp",
-                GraphNodeKind::Limiter => "+ Limit",
-                GraphNodeKind::GainPan => "+ Gain",
-                _ => "+ Stage",
-            };
-            add_row = add_row.child(
-                small_toggle(
-                    SharedString::from(format!(
-                        "pipe-add-{}",
-                        crate::node_editor::kind_slug_pub(kind)
-                    )),
-                    label,
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.add_pipeline_stage(kind);
-                    cx.notify();
-                })),
-            );
-        }
-
-        let mut stage_list = div()
-            .id("pipeline-stages")
-            .flex()
-            .flex_col()
-            .gap_1()
-            .flex_1()
-            .overflow_y_scroll();
-        if stage_ids.is_empty() {
-            stage_list =
-                stage_list.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                    "No intermediate stages. Add Denoiser, EQ, Gate, Comp, Limiter, or Gain.",
-                ));
-        } else if let Some(ref graph) = cfg.graph {
-            for (idx, id) in stage_ids.iter().enumerate() {
-                let Some(node) = graph.nodes.iter().find(|n| n.id == *id) else {
-                    continue;
-                };
-                let id_en = id.clone();
-                let id_byp = id.clone();
-                let id_up = id.clone();
-                let id_dn = id.clone();
-                let id_rm = id.clone();
-                let title = node
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| node.kind.display_name().to_string());
-                let summary = crate::node_editor::dsp_node_param_summary(node);
-
-                let mut card = div()
-                    .p_2()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(BG_CARD))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(format!(
-                                "{}. {}",
-                                idx + 1,
-                                title
-                            )))
-                            .when_some(summary, |row, s| {
-                                row.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(s))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-en-{idx}")),
-                                    if node.enabled { "On" } else { "Off" },
-                                    node.enabled,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.toggle_pipeline_stage_enabled(&id_en);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-byp-{idx}")),
-                                    "Bypass",
-                                    node.bypass,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.toggle_pipeline_stage_bypass(&id_byp);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-up-{idx}")),
-                                    "Up",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.move_pipeline_stage(&id_up, -1);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-dn-{idx}")),
-                                    "Dn",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.move_pipeline_stage(&id_dn, 1);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-rm-{idx}")),
-                                    "Del",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.remove_pipeline_stage(&id_rm);
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    );
-
-                if node.kind == GraphNodeKind::NoiseSuppressor {
-                    let id_s1 = id.clone();
-                    let id_s2 = id.clone();
-                    let id_t1 = id.clone();
-                    let id_t2 = id.clone();
-                    card = card.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("ns-s-dn-{idx}")),
-                                    "Str-",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.adjust_pipeline_stage_param(&id_s1, "strength", -0.1);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("ns-s-up-{idx}")),
-                                    "Str+",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.adjust_pipeline_stage_param(&id_s2, "strength", 0.1);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("ns-t-dn-{idx}")),
-                                    "Thr-",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.adjust_pipeline_stage_param(
-                                            &id_t1,
-                                            "threshold_db",
-                                            -5.0,
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("ns-t-up-{idx}")),
-                                    "Thr+",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.adjust_pipeline_stage_param(
-                                            &id_t2,
-                                            "threshold_db",
-                                            5.0,
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    );
-                }
-
-                stage_list = stage_list.child(card);
-            }
-        }
-
         let (profiles, active_profile_id) = match &self.bridge {
             Some(b) => (
                 b.profiles().to_vec(),
@@ -6960,6 +7084,7 @@ impl VoxidApp {
                 let pid_sel = prof.id.clone();
                 let pid_ren = prof.id.clone();
                 let pname_ren = prof.name.clone();
+                let pname_dbl = prof.name.clone();
                 let pid_del = prof.id.clone();
 
                 if is_renaming && let Some((_, buf, focus_handle)) = &self.profile_rename {
@@ -7044,17 +7169,30 @@ impl VoxidApp {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("prof-row-{}", prof.id)))
+                                        .debug_selector({
+                                            let dbg_id = format!("prof-row-{}", prof.id);
+                                            move || dbg_id.clone()
+                                        })
                                         .flex_1()
                                         .overflow_hidden()
                                         .cursor_pointer()
                                         .text_xs()
                                         .text_color(rgb(TEXT_PRIMARY))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(b) = &mut this.bridge {
-                                                let _ = b.switch_profile(&pid_sel);
-                                            }
-                                            cx.notify();
-                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, window, cx| {
+                                                if event.click_count() >= 2 {
+                                                    this.begin_profile_rename(
+                                                        pid_sel.clone(),
+                                                        pname_dbl.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else if let Some(b) = &mut this.bridge {
+                                                    let _ = b.switch_profile(&pid_sel);
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
                                         .child(prof.name),
                                 )
                                 .child(
@@ -7101,6 +7239,63 @@ impl VoxidApp {
             }
         }
 
+        let active_vc_node = self.active_voice_conversion_node();
+        let vc_section = div()
+            .id("right-pane-vc")
+            .debug_selector(|| "right-pane-vc".to_string())
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .debug_selector(|| "right-pane-vc-header".to_string())
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Voice Conversion"),
+                    )
+                    .when_some(active_vc_node.as_ref(), |hdr, node| {
+                        let label = node.label.clone().unwrap_or_else(|| node.id.clone());
+                        hdr.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(label))
+                    }),
+            )
+            .child(match active_vc_node {
+                Some(vc_node) => self
+                    .render_voice_conversion_controls(&vc_node, "", "Calibrate 3s", cx)
+                    .into_any_element(),
+                None => div()
+                    .p_2()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_CARD))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("No Voice Conversion node in graph."),
+                    )
+                    .child(
+                        pill_button("vc-add-btn", "+ Add Voice Conversion", false)
+                            .debug_selector(|| "vc-add-btn".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.add_intermediate_node(GraphNodeKind::VoiceConversion);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            });
+
         div()
             .w(px(280.0))
             .h_full()
@@ -7118,36 +7313,28 @@ impl VoxidApp {
                     .justify_between()
                     .child(
                         div()
+                            .debug_selector(|| "right-pane-profiles-header".to_string())
                             .text_sm()
                             .text_color(rgb(TEXT_PRIMARY))
                             .child("Voice Profiles"),
                     )
                     .child(
-                        small_toggle("prof-add-btn", "+ New", false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        small_toggle("prof-add-btn", "+ New", false)
+                            .debug_selector(|| "prof-add-btn".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.create_next_voice_profile();
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
             )
             .child(profiles_list)
-            .child(
-                div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .text_sm()
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child("Conversion Pipeline"),
-            )
-            .child(add_row)
-            .child(stage_list)
+            .child(vc_section)
     }
 }
 
 impl Render for VoxidApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_FRAME);
         if !self.window_activation_observed {
             self.window_activation_observed = true;
             cx.observe_window_activation(window, |this, window, cx| {
@@ -7200,13 +7387,41 @@ impl Render for VoxidApp {
                         this.close_channel_context_menu();
                         changed = true;
                     }
+                    if this.stage_rename.is_some() {
+                        this.commit_stage_rename();
+                        changed = true;
+                    }
                     if changed {
                         cx.notify();
                     }
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key.as_str() == "escape" {
+                if is_settings_shortcut(&event.keystroke) {
+                    this.toggle_settings_panel();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let cmd_or_ctrl =
+                    event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+                if cmd_or_ctrl
+                    && !event.keystroke.modifiers.alt
+                    && event.keystroke.key.eq_ignore_ascii_case("z")
+                    && !this.is_text_input_focused()
+                {
+                    let changed = if event.keystroke.modifiers.shift {
+                        this.redo_graph()
+                    } else {
+                        this.undo_graph()
+                    };
+                    if changed {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key == "escape" {
                     let mut changed = false;
                     if this.active_picker.is_some() {
                         this.active_picker = None;
@@ -7217,9 +7432,38 @@ impl Render for VoxidApp {
                         this.close_channel_context_menu();
                         changed = true;
                     }
+                    if this.se_search_focused {
+                        this.se_search_focused = false;
+                        changed = true;
+                    }
                     if changed {
                         cx.notify();
                     }
+                    return;
+                }
+                if this.se_search_focused {
+                    if key == "backspace" {
+                        this.se_search_query.pop();
+                        this.se_page_index = 0;
+                        cx.notify();
+                    } else if let Some(ch) = &event.keystroke.key_char
+                        && !ch.is_empty()
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.platform
+                    {
+                        this.se_search_query.push_str(ch);
+                        this.se_page_index = 0;
+                        cx.notify();
+                    }
+                    return;
+                }
+                if this.active_picker.is_none()
+                    && this.inline_rename.is_none()
+                    && this.active_asset_text_field.is_none()
+                    && this.profile_rename.is_none()
+                    && this.handle_se_shortcut(key)
+                {
+                    cx.notify();
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -7247,7 +7491,8 @@ impl Render for VoxidApp {
                     .child(self.render_sidebar(cx))
                     .child(self.render_center_pane(cx))
                     .child(self.render_right_pane(cx)),
-            );
+            )
+            .child(self.render_bottom_bgm_se_deck(cx));
 
         if self.show_settings_panel {
             root = root.child(self.render_settings_panel(cx));
@@ -7270,6 +7515,507 @@ impl Render for VoxidApp {
 }
 
 impl VoxidApp {
+    /// Returns configured `LoopAudio` tracks as `(id, display_name)` pairs (ADR 0041).
+    #[must_use]
+    pub fn bgm_tracks(&self) -> Vec<(String, String)> {
+        self.bridge
+            .as_ref()
+            .map(|b| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .filter(|d| d.source_kind == InputSourceKind::LoopAudio)
+                    .map(|d| (d.id.clone(), d.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Starts or resumes the bottom BGM deck playback (ADR 0041).
+    pub fn bgm_play(&mut self) {
+        let track_id = self.bgm_selected_track_id.clone();
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.bgm_play(track_id.as_deref(), mode, fade) {
+                Ok(()) => {
+                    self.bgm_playing = true;
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Stops the bottom BGM deck using the active transition mode and fade duration (ADR 0041).
+    pub fn bgm_stop(&mut self) {
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.bgm_stop(mode, fade) {
+                Ok(()) => {
+                    self.bgm_playing = false;
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Switches the active BGM track on the bottom BGM deck (ADR 0041).
+    pub fn bgm_switch_track(&mut self, track_id: &str) {
+        self.bgm_selected_track_id = Some(track_id.to_string());
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.bgm_switch(track_id, mode, fade) {
+                Ok(()) => {
+                    self.bgm_playing = true;
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Sets the BGM deck transition mode (`Instant` or `Fade`) (ADR 0041).
+    pub fn bgm_set_transition_mode(&mut self, mode: voxid::config::BgmTransitionMode) {
+        self.bgm_transition_mode = mode;
+        if let Some(ref mut bridge) = self.bridge
+            && let Err(err) = bridge.bgm_set_transition_mode(mode)
+        {
+            self.last_error = Some(err.to_string());
+        }
+    }
+
+    /// Sets the BGM deck fade duration in seconds (clamped to `0.1..=10.0`) (ADR 0041).
+    pub fn bgm_set_fade_seconds(&mut self, seconds: f32) {
+        let clamped = voxid::config::BgmDeckConfig::clamp_fade_seconds(seconds);
+        self.bgm_fade_seconds = clamped;
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.bgm_set_fade(clamped) {
+                Ok(()) => self.last_error = None,
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Triggers an SE pad button by `button_id` and enqueues it on its target FIFO queue (ADR 0041).
+    pub fn trigger_se_button(&mut self, button_id: &str) -> bool {
+        let Some(btn) = self.bridge.as_ref().and_then(|b| {
+            b.config()
+                .se_buttons
+                .iter()
+                .find(|entry| entry.id == button_id)
+                .cloned()
+        }) else {
+            return false;
+        };
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.se_enqueue(&btn.queue_id, &btn.id) {
+                Ok(()) => {
+                    self.last_error = None;
+                    return true;
+                }
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    /// Clears queued waiting items in the given SE queue (ADR 0041).
+    pub fn clear_se_queue(&mut self, queue_id: &str) {
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.se_clear_queue(queue_id) {
+                Ok(()) => self.last_error = None,
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Returns live SE queue status entries (ADR 0041).
+    #[must_use]
+    pub fn se_queue_statuses(&self) -> Vec<voxid::engine::SeQueueStatusEntry> {
+        self.bridge
+            .as_ref()
+            .and_then(|b| b.se_queue_status(None).ok())
+            .unwrap_or_default()
+    }
+
+    /// Handles a global keyboard shortcut matching `SeButtonConfig.shortcut` (ADR 0041).
+    pub fn handle_se_shortcut(&mut self, key: &str) -> bool {
+        let normalized = key.trim();
+        if normalized.is_empty() {
+            return false;
+        }
+        let matched_id = self.bridge.as_ref().and_then(|b| {
+            b.config()
+                .se_buttons
+                .iter()
+                .find(|btn| {
+                    btn.shortcut
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(normalized))
+                })
+                .map(|btn| btn.id.clone())
+        });
+        if let Some(btn_id) = matched_id {
+            return self.trigger_se_button(&btn_id);
+        }
+        false
+    }
+
+    /// Returns `true` when registered SE buttons exceed `SE_COMPACT_LIST_THRESHOLD` (32) (ADR 0041).
+    #[must_use]
+    pub fn is_se_compact_mode(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().se_buttons.len() > SE_COMPACT_LIST_THRESHOLD)
+    }
+
+    /// Returns filtered SE buttons bounded to at most `SE_PAGE_SIZE` when in compact/paged mode (ADR 0041).
+    #[must_use]
+    pub fn visible_se_buttons(&self) -> (Vec<voxid::config::SeButtonConfig>, usize, usize) {
+        let Some(ref bridge) = self.bridge else {
+            return (Vec::new(), 0, 1);
+        };
+        let query = self.se_search_query.trim().to_ascii_lowercase();
+        let filtered: Vec<voxid::config::SeButtonConfig> = bridge
+            .config()
+            .se_buttons
+            .iter()
+            .filter(|b| {
+                self.se_selected_queue_id
+                    .as_deref()
+                    .is_none_or(|qid| b.queue_id == qid)
+            })
+            .filter(|b| {
+                query.is_empty()
+                    || b.label.to_ascii_lowercase().contains(&query)
+                    || b.id.to_ascii_lowercase().contains(&query)
+                    || b.queue_id.to_ascii_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+
+        let total = filtered.len();
+        if !self.is_se_compact_mode() && total <= SE_COMPACT_LIST_THRESHOLD {
+            return (filtered, 0, 1);
+        }
+        let total_pages = total.div_ceil(SE_PAGE_SIZE).max(1);
+        let page = self.se_page_index.min(total_pages - 1);
+        let start = page * SE_PAGE_SIZE;
+        let end = (start + SE_PAGE_SIZE).min(total);
+        (filtered[start..end].to_vec(), page, total_pages)
+    }
+
+    fn render_bottom_bgm_se_deck(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_BGM_SE_DECK);
+        let tracks = self.bgm_tracks();
+        let active_track = self.bgm_selected_track_id.clone();
+        let is_playing = self.bgm_playing;
+        let mode = self.bgm_transition_mode;
+        let fade_sec = self.bgm_fade_seconds;
+        let queues = self.se_queue_statuses();
+        let total_se_count = self
+            .bridge
+            .as_ref()
+            .map_or(0, |b| b.config().se_buttons.len());
+        let compact_mode = self.is_se_compact_mode();
+        let (visible_buttons, page, total_pages) = self.visible_se_buttons();
+
+        let mut track_row = div().flex().items_center().gap_1();
+        for (tid, tname) in tracks {
+            let selected = active_track.as_deref() == Some(tid.as_str());
+            let tid_click = tid.clone();
+            track_row = track_row.child(
+                small_toggle(format!("bgm-track-{tid}"), tname, selected).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.bgm_switch_track(&tid_click);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+
+        let bgm_bar = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("BGM Deck"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if is_playing { ACCENT_BLUE } else { TEXT_MUTED }))
+                            .child(if is_playing { "PLAYING" } else { "STOPPED" }),
+                    )
+                    .child(track_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        small_toggle(
+                            "bgm-deck-play",
+                            if is_playing { "Stop" } else { "Play" },
+                            is_playing,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.bgm_playing {
+                                this.bgm_stop();
+                            } else {
+                                this.bgm_play();
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle(
+                            "bgm-mode-instant",
+                            "Instant",
+                            mode == voxid::config::BgmTransitionMode::Instant,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Instant);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle(
+                            "bgm-mode-fade",
+                            "Fade",
+                            mode == voxid::config::BgmTransitionMode::Fade,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Fade);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle("bgm-fade-dec", "-0.5s", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("{fade_sec:.1}s")),
+                    )
+                    .child(
+                        small_toggle("bgm-fade-inc", "+0.5s", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+
+        let mut left_filter_region = div()
+            .flex_1()
+            .min_w(px(200.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child(format!("SE Queues ({total_se_count})")),
+            )
+            .child(
+                small_toggle("se-filter-all", "All", self.se_selected_queue_id.is_none()).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.se_selected_queue_id = None;
+                        this.se_page_index = 0;
+                        cx.notify();
+                    }),
+                ),
+            );
+
+        for q in queues {
+            let qid_sel = q.queue_id.clone();
+            let qid_clr = q.queue_id.clone();
+            let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
+            left_filter_region = left_filter_region.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        small_toggle(
+                            format!("se-q-{}", q.queue_id),
+                            format!("{} [{}+{}]", q.name, q.active, q.queued),
+                            is_sel,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.se_selected_queue_id = Some(qid_sel.clone());
+                            this.se_page_index = 0;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.clear_se_queue(&qid_clr);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
+
+        let mut right_control_region = div().flex().items_center().gap_2().flex_shrink_0();
+        if compact_mode {
+            let search_label = if self.se_search_query.is_empty() {
+                "Search SE...".to_string()
+            } else {
+                format!("Search: {}", self.se_search_query)
+            };
+            right_control_region = right_control_region.child(
+                small_toggle("se-search-box", search_label, self.se_search_focused)
+                    .min_w(px(SE_SEARCH_BOX_MIN_WIDTH_PX))
+                    .flex_shrink_0()
+                    .justify_start()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.se_search_focused = !this.se_search_focused;
+                        cx.notify();
+                    })),
+            );
+            if !self.se_search_query.is_empty() {
+                right_control_region = right_control_region.child(
+                    small_icon_toggle("se-search-clear", render_close_icon(TEXT_MUTED), false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.se_search_query.clear();
+                            this.se_page_index = 0;
+                            cx.notify();
+                        })),
+                );
+            }
+            right_control_region = right_control_region
+                .child(
+                    small_toggle("se-page-prev", "<", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.se_page_index = this.se_page_index.saturating_sub(1);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child(format!(
+                    "{}/{}",
+                    page + 1,
+                    total_pages
+                )))
+                .child(
+                    small_toggle("se-page-next", ">", false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if this.se_page_index + 1 < total_pages {
+                                this.se_page_index += 1;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                );
+        }
+
+        right_control_region = right_control_region.child(
+            small_toggle(
+                "se-panel-collapse",
+                if self.se_panel_collapsed {
+                    "Expand"
+                } else {
+                    "Collapse"
+                },
+                self.se_panel_collapsed,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.se_panel_collapsed = !this.se_panel_collapsed;
+                cx.notify();
+            })),
+        );
+
+        let queue_header = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(left_filter_region)
+            .child(right_control_region);
+
+        let mut se_container = div()
+            .id("bottom-bgm-se-deck")
+            .w_full()
+            .bg(rgb(BG_PANEL))
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(bgm_bar);
+
+        if !visible_buttons.is_empty() || total_se_count > 0 {
+            se_container = se_container.child(queue_header);
+            if !self.se_panel_collapsed {
+                let mut pad_list = if compact_mode {
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .max_h(px(72.0))
+                        .overflow_hidden()
+                } else {
+                    div().w_full().flex().flex_wrap().gap_1()
+                };
+                for btn in visible_buttons {
+                    let bid = btn.id.clone();
+                    let label = match btn.shortcut {
+                        Some(ref k) => format!("[{k}] {}", btn.label),
+                        None => btn.label.clone(),
+                    };
+                    pad_list = pad_list.child(
+                        small_toggle(format!("se-pad-{}", btn.id), label, false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.trigger_se_button(&bid);
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                se_container = se_container.child(pad_list);
+            }
+        }
+        se_container
+    }
+
     fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let effective_dir = self.bridge.as_ref().map_or_else(
             || "recordings".to_string(),
@@ -7824,15 +8570,21 @@ pub(crate) fn pill_button(
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let spec = button_target_spec(InteractiveButtonKind::PillButton);
     div()
         .id(id.into())
-        .px_2()
+        .min_w(px(spec.min_width_px))
+        .min_h(px(spec.min_height_px))
+        .px_3()
         .py_1()
         .rounded_sm()
         .border_1()
         .border_color(rgb(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
         .bg(rgb(if active { 0x1d4ed8 } else { BG_CARD }))
-        .text_xs()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
         .text_color(rgb(TEXT_PRIMARY))
         .child(label.into())
 }
@@ -7842,8 +8594,12 @@ pub(crate) fn small_icon_toggle(
     icon: impl IntoElement,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let spec = button_target_spec(InteractiveButtonKind::SmallIconToggle);
     div()
         .id(id.into())
+        .min_w(px(spec.min_width_px))
+        .min_h(px(spec.min_height_px))
+        .flex_shrink_0()
         .px_1()
         .py(px(3.0))
         .rounded_sm()
@@ -7911,15 +8667,21 @@ pub(crate) fn small_toggle(
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let spec = button_target_spec(InteractiveButtonKind::SmallToggle);
     div()
         .id(id.into())
-        .px(px(5.0))
-        .py(px(1.0))
+        .min_w(px(spec.min_width_px))
+        .min_h(px(spec.min_height_px))
+        .px(px(8.0))
+        .py(px(3.0))
         .rounded_sm()
         .border_1()
         .border_color(rgb(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
         .bg(rgb(if active { ACCENT_BLUE } else { 0x262c38 }))
-        .text_xs()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
         .text_color(rgb(if active { 0xffffff } else { TEXT_PRIMARY }))
         .cursor_pointer()
         .hover(|s| s.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x2d3544)))
@@ -7996,6 +8758,8 @@ pub const METER_MIN_DB: f32 = -48.0;
 pub const METER_MAX_DB: f32 = 0.0;
 /// dBFS 目盛り位置 (ADR 0028)。
 pub const METER_SCALE_TICKS_DB: [f32; 8] = [0.0, -3.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0];
+/// 縦型メーターのクリップ赤表示閾値 (dBFS / dBTP) (ADR 0049)。
+pub const METER_CLIP_THRESHOLD_DB: f32 = -0.1;
 
 /// dBFS 値を `[0.0, 1.0]` の縦型メーター高さ比率へ写像する (ADR 0028)。
 #[must_use]
@@ -8053,7 +8817,11 @@ impl TrackMeterLevels {
         let in_peak_l_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.peak_l_linear));
         let in_peak_r_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.peak_r_linear));
         let latched = history.is_some_and(|h| h.clip_latched);
-        let in_clipped = latched || in_peak_l_db >= 0.0 || in_peak_r_db >= 0.0;
+        let in_true_peak_hold_db = history.map_or(METER_MIN_DB, |h| h.true_peak_hold_dbtp);
+        let in_clipped = latched
+            || in_peak_l_db >= METER_CLIP_THRESHOLD_DB
+            || in_peak_r_db >= METER_CLIP_THRESHOLD_DB
+            || in_true_peak_hold_db >= METER_CLIP_THRESHOLD_DB;
 
         let gain_lin = if ch.enabled {
             10.0_f32.powf(ch.gain_db / 20.0)
@@ -8080,7 +8848,10 @@ impl TrackMeterLevels {
         } else {
             METER_MIN_DB
         };
-        let out_clipped = (ch.enabled && latched) || out_peak_l_db >= 0.0 || out_peak_r_db >= 0.0;
+        let out_clipped = (ch.enabled && latched)
+            || out_peak_l_db >= METER_CLIP_THRESHOLD_DB
+            || out_peak_r_db >= METER_CLIP_THRESHOLD_DB
+            || out_peak_hold_db >= METER_CLIP_THRESHOLD_DB;
 
         Self {
             in_l_ratio: meter_db_to_ratio(in_rms_l_db),
@@ -8662,10 +9433,109 @@ fn render_vertical_stereo_meters(levels: TrackMeterLevels) -> impl IntoElement {
         )
 }
 
+/// Resolves the active `VoiceConversion` node in `graph` for the right-pane panel.
+///
+/// Prefers `graph_selection` when it points to an existing `VoiceConversion` node;
+/// otherwise returns the first `VoiceConversion` node in `pipeline_order` (falling
+/// back to `graph.nodes` order). Returns `None` when no `VoiceConversion` node exists.
+#[must_use]
+pub fn resolve_active_voice_conversion_node<'a>(
+    graph: &'a voxid::config::AudioGraphConfig,
+    graph_selection: Option<&GraphSelectionTarget>,
+    pipeline_order: &[String],
+) -> Option<&'a voxid::config::GraphNodeConfig> {
+    if let Some(GraphSelectionTarget::GraphNode(selected_id)) = graph_selection
+        && let Some(node) = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == *selected_id && n.kind == GraphNodeKind::VoiceConversion)
+    {
+        return Some(node);
+    }
+
+    for stage_id in pipeline_order {
+        if let Some(node) = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == *stage_id && n.kind == GraphNodeKind::VoiceConversion)
+        {
+            return Some(node);
+        }
+    }
+
+    graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == GraphNodeKind::VoiceConversion)
+}
+
+/// Returns whether `keystroke` matches the OS-standard settings shortcut
+/// (`Cmd+,` on macOS, `Ctrl+,` on other platforms).
+#[must_use]
+pub fn is_settings_shortcut(keystroke: &gpui::Keystroke) -> bool {
+    if keystroke.key.as_str() != "," {
+        return false;
+    }
+    let modifiers = &keystroke.modifiers;
+    #[cfg(target_os = "macos")]
+    {
+        modifiers.platform && !modifiers.control && !modifiers.alt && !modifiers.shift
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        modifiers.control && !modifiers.platform && !modifiers.alt && !modifiers.shift
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{gain_bar_ratio, gain_db_from_bar_x, vox_monogram_color_at};
+    use super::{
+        BG_CARD, BG_PANEL, BG_WINDOW, InteractiveButtonKind, PRIMARY_ACTION_MIN_HEIGHT_PX,
+        SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+        button_target_spec, gain_bar_ratio, gain_db_from_bar_x, is_settings_shortcut,
+        plan_se_header_layout, vox_monogram_color_at, wcag_contrast_ratio,
+    };
     use voxid::ui_state::{MAX_GAIN_DB, MIN_GAIN_DB};
+
+    #[test]
+    fn adr0056_a1_interactive_button_specs_meet_wcag_minimum_sizes() {
+        for kind in [
+            InteractiveButtonKind::SmallToggle,
+            InteractiveButtonKind::SmallIconToggle,
+            InteractiveButtonKind::PillButton,
+            InteractiveButtonKind::SePadButton,
+            InteractiveButtonKind::NodeCardToggle,
+        ] {
+            let spec = button_target_spec(kind);
+            assert!(spec.min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(spec.min_height_px >= WCAG_TARGET_MIN_PX);
+        }
+        assert!(button_target_spec(InteractiveButtonKind::SmallIconToggle).flex_shrink_zero);
+        assert!(
+            button_target_spec(InteractiveButtonKind::PillButton).min_height_px
+                >= PRIMARY_ACTION_MIN_HEIGHT_PX
+        );
+    }
+
+    #[test]
+    fn adr0056_a2_text_muted_contrast_exceeds_wcag_aa_on_all_backgrounds() {
+        for bg in [BG_WINDOW, BG_PANEL, BG_CARD] {
+            assert!(wcag_contrast_ratio(TEXT_MUTED, bg) >= WCAG_AA_MIN_CONTRAST_RATIO);
+        }
+    }
+
+    #[test]
+    fn adr0056_i2_se_header_plan_preserves_search_box_width_across_widths() {
+        let std_plan = plan_se_header_layout(1280.0, 1, true);
+        assert!(!std_plan.splits_into_two_rows);
+        assert!(std_plan.se_search_box_min_width_px >= SE_SEARCH_BOX_MIN_WIDTH_PX);
+        assert!(std_plan.search_box_rendered_width_px >= 160.0);
+
+        let narrow_plan = plan_se_header_layout(760.0, 2, true);
+        assert!(narrow_plan.splits_into_two_rows);
+        assert!(narrow_plan.se_search_box_flex_shrink_zero);
+        assert!(narrow_plan.search_box_rendered_width_px >= 160.0);
+    }
 
     #[test]
     fn vox_monogram_gradient_endpoints_match_svg() {
@@ -8687,5 +9557,48 @@ mod tests {
         let snapped = gain_db_from_bar_x(near_unity_x, 120.0);
         assert_eq!(snapped, 0.0);
         assert!(!snapped.is_sign_negative());
+    }
+
+    #[test]
+    fn adr0052_i1_settings_shortcut_matches_os_modifier_only() {
+        let mut primary = gpui::Modifiers::default();
+        #[cfg(target_os = "macos")]
+        {
+            primary.platform = true;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            primary.control = true;
+        }
+
+        assert!(is_settings_shortcut(&gpui::Keystroke {
+            modifiers: primary,
+            key: ",".to_string(),
+            key_char: Some(",".to_string()),
+        }));
+        assert!(!is_settings_shortcut(&gpui::Keystroke {
+            modifiers: gpui::Modifiers::default(),
+            key: ",".to_string(),
+            key_char: Some(",".to_string()),
+        }));
+        let mut with_shift = primary;
+        with_shift.shift = true;
+        assert!(!is_settings_shortcut(&gpui::Keystroke {
+            modifiers: with_shift,
+            key: ",".to_string(),
+            key_char: Some(",".to_string()),
+        }));
+        let mut with_alt = primary;
+        with_alt.alt = true;
+        assert!(!is_settings_shortcut(&gpui::Keystroke {
+            modifiers: with_alt,
+            key: ",".to_string(),
+            key_char: Some(",".to_string()),
+        }));
+        assert!(!is_settings_shortcut(&gpui::Keystroke {
+            modifiers: primary,
+            key: ".".to_string(),
+            key_char: Some(".".to_string()),
+        }));
     }
 }

@@ -2,6 +2,7 @@
 
 mod driver_cmd;
 mod engine_cmd;
+mod help_cmd;
 mod mixer_cmd;
 mod perf_cmd;
 mod profile_cmd;
@@ -9,15 +10,17 @@ mod profile_cmd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use engine_cmd::{BusCommand, CliResult, MonitorCommand, ToggleState};
 use mixer_cmd::{
     DuckingCommand, GroupCommand, SendCommand, SnapshotCommand, SoloArg, modify_and_sync,
     reject_output_kind,
 };
-use voxid::config::{InputSourceKind, RecordingTarget, VoxidConfig};
+use voxid::config::{
+    BgmDeckConfig, BgmTransitionMode, InputSourceKind, RecordingTarget, VoxidConfig,
+};
 use voxid::edit::{self, DeviceKind};
-use voxid::engine::IpcRequest;
+use voxid::engine::{IpcRequest, IpcResponse};
 use voxid::fs as vfs;
 use voxid::ui_state::AudioEngineStatus;
 
@@ -28,7 +31,8 @@ const DEFAULT_CONFIG: &str = "config.toml";
 #[command(
     name = "voxid",
     version,
-    about = "Virtual audio device and mixer CLI for voxid"
+    about = "Virtual audio device and mixer CLI for voxid",
+    disable_help_subcommand = true
 )]
 struct Cli {
     #[arg(
@@ -41,7 +45,7 @@ struct Cli {
     config: Option<PathBuf>,
 
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -115,6 +119,100 @@ enum Command {
     Ducking {
         #[command(subcommand)]
         command: DuckingCommand,
+    },
+    #[command(about = "Control the BGM deck playback and fade transitions")]
+    Bgm {
+        #[command(subcommand)]
+        command: BgmCommand,
+    },
+    #[command(about = "Trigger and inspect independent FIFO SE queues")]
+    Se {
+        #[command(subcommand)]
+        command: SeCommand,
+    },
+    #[command(about = "Show human-readable or AI-structured help for voxid commands")]
+    Help(help_cmd::HelpArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum BgmModeArg {
+    Instant,
+    Fade,
+}
+
+impl From<BgmModeArg> for BgmTransitionMode {
+    fn from(arg: BgmModeArg) -> Self {
+        match arg {
+            BgmModeArg::Instant => Self::Instant,
+            BgmModeArg::Fade => Self::Fade,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum BgmCommand {
+    #[command(about = "Start or resume BGM playback")]
+    Play {
+        #[arg(long, value_name = "ID", help = "BGM track input id")]
+        track: Option<String>,
+        #[arg(long, value_enum, help = "Transition mode")]
+        mode: Option<BgmModeArg>,
+        #[arg(
+            long,
+            value_name = "SEC",
+            help = "Fade duration in seconds (0.1..=10.0)"
+        )]
+        fade_seconds: Option<f32>,
+    },
+    #[command(about = "Stop BGM playback (instant or fade out)")]
+    Stop {
+        #[arg(long, value_enum, help = "Transition mode")]
+        mode: Option<BgmModeArg>,
+        #[arg(
+            long,
+            value_name = "SEC",
+            help = "Fade duration in seconds (0.1..=10.0)"
+        )]
+        fade_seconds: Option<f32>,
+    },
+    #[command(about = "Switch active BGM track with instant or fade transition")]
+    Switch {
+        #[arg(value_name = "TRACK_ID", help = "Target BGM track input id")]
+        track_id: String,
+        #[arg(long, value_enum, help = "Transition mode")]
+        mode: Option<BgmModeArg>,
+        #[arg(
+            long,
+            value_name = "SEC",
+            help = "Fade duration in seconds (0.1..=10.0)"
+        )]
+        fade_seconds: Option<f32>,
+    },
+    #[command(about = "Set default fade duration in seconds (0.1..=10.0)")]
+    Fade {
+        #[arg(value_name = "SECONDS", help = "Fade duration in seconds")]
+        seconds: f32,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SeCommand {
+    #[command(about = "Enqueue an SE clip onto a target queue")]
+    Trigger {
+        #[arg(value_name = "QUEUE_ID", help = "Target SE queue id")]
+        queue_id: String,
+        #[arg(value_name = "BUTTON_OR_ASSET_ID", help = "SE button id or asset path")]
+        button_or_asset_id: String,
+    },
+    #[command(about = "Clear queued SE items in a queue")]
+    Clear {
+        #[arg(value_name = "QUEUE_ID", help = "Target SE queue id")]
+        queue_id: String,
+    },
+    #[command(about = "Show active and queued SE counts per queue")]
+    Status {
+        #[arg(long, value_name = "QUEUE_ID", help = "Filter by SE queue id")]
+        queue: Option<String>,
     },
 }
 
@@ -303,9 +401,11 @@ fn main() -> ExitCode {
         .clone()
         .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
     match cli.command {
-        Command::Driver { command } => driver_cmd::run_driver(command),
-        Command::Service { command } => driver_cmd::run_service(&path, command),
-        other => match run_command(&path, other) {
+        None => help_cmd::run_root_human_help(&mut Cli::command()),
+        Some(Command::Help(args)) => help_cmd::run_help(&mut Cli::command(), args),
+        Some(Command::Driver { command }) => driver_cmd::run_driver(command),
+        Some(Command::Service { command }) => driver_cmd::run_service(&path, command),
+        Some(other) => match run_command(&path, other) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("voxid: error: {error}");
@@ -317,6 +417,7 @@ fn main() -> ExitCode {
 
 fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
     match command {
+        Command::Help(_) => unreachable!("help command is handled before config loading"),
         Command::Status => {
             let (config, exists) = load_or_default(path)?;
             let live = engine_cmd::query_live_status();
@@ -334,7 +435,156 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Perf { command } => perf_cmd::run_perf(command),
         Command::Record { command } => run_record(path, command),
         Command::Ducking { command } => mixer_cmd::run_ducking(path, command),
+        Command::Bgm { command } => run_bgm(path, command),
+        Command::Se { command } => run_se(path, command),
         Command::Driver { .. } | Command::Service { .. } => unreachable!(),
+    }
+}
+
+fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
+    match command {
+        BgmCommand::Play {
+            track,
+            mode,
+            fade_seconds,
+        } => {
+            let req = IpcRequest::BgmPlay {
+                track_id: track.clone(),
+                mode: mode.map(Into::into),
+                fade_seconds,
+            };
+            modify_and_sync(
+                path,
+                |config| {
+                    let mut next = config.clone();
+                    if let Some(ref t) = track {
+                        next.bgm_deck.active_track_id = Some(t.clone());
+                    }
+                    if let Some(m) = mode {
+                        next.bgm_deck.transition_mode = m.into();
+                    }
+                    if let Some(sec) = fade_seconds {
+                        next.bgm_deck.fade_seconds = BgmDeckConfig::clamp_fade_seconds(sec);
+                    }
+                    Ok(next)
+                },
+                req,
+            )
+        }
+        BgmCommand::Stop { mode, fade_seconds } => {
+            let req = IpcRequest::BgmStop {
+                mode: mode.map(Into::into),
+                fade_seconds,
+            };
+            send_live_ipc_or_ok(req)
+        }
+        BgmCommand::Switch {
+            track_id,
+            mode,
+            fade_seconds,
+        } => {
+            let req = IpcRequest::BgmSwitch {
+                track_id: track_id.clone(),
+                mode: mode.map(Into::into),
+                fade_seconds,
+            };
+            modify_and_sync(
+                path,
+                |config| {
+                    let mut next = config.clone();
+                    next.bgm_deck.active_track_id = Some(track_id.clone());
+                    if let Some(m) = mode {
+                        next.bgm_deck.transition_mode = m.into();
+                    }
+                    if let Some(sec) = fade_seconds {
+                        next.bgm_deck.fade_seconds = BgmDeckConfig::clamp_fade_seconds(sec);
+                    }
+                    Ok(next)
+                },
+                req,
+            )
+        }
+        BgmCommand::Fade { seconds } => {
+            if !seconds.is_finite() {
+                return Err(format!("fade seconds must be finite, got {seconds}").into());
+            }
+            let clamped = BgmDeckConfig::clamp_fade_seconds(seconds);
+            modify_and_sync(
+                path,
+                |config| {
+                    let mut next = config.clone();
+                    next.bgm_deck.fade_seconds = clamped;
+                    Ok(next)
+                },
+                IpcRequest::BgmSetFade {
+                    fade_seconds: clamped,
+                },
+            )
+        }
+    }
+}
+
+fn run_se(path: &Path, command: SeCommand) -> CliResult<()> {
+    match command {
+        SeCommand::Trigger {
+            queue_id,
+            button_or_asset_id,
+        } => send_live_ipc_or_ok(IpcRequest::SeEnqueue {
+            queue_id,
+            button_or_asset_id,
+        }),
+        SeCommand::Clear { queue_id } => send_live_ipc_or_ok(IpcRequest::SeClearQueue { queue_id }),
+        SeCommand::Status { queue } => {
+            let sock = voxid::engine::socket_file_path(&voxid::engine::default_runtime_dir());
+            match voxid::engine::send_ipc_request(
+                &sock,
+                &IpcRequest::SeQueueStatus {
+                    queue_id: queue.clone(),
+                },
+            ) {
+                Ok(IpcResponse::SeQueueStatus(entries)) => {
+                    for entry in entries {
+                        println!(
+                            "{}\t{}\tactive={}\tqueued={}/{}\trejected={}",
+                            entry.queue_id,
+                            entry.name,
+                            entry.active,
+                            entry.queued,
+                            entry.capacity,
+                            entry.rejected
+                        );
+                    }
+                    Ok(())
+                }
+                Ok(IpcResponse::Error { code, message }) => {
+                    Err(format!("{code}: {message}").into())
+                }
+                Ok(other) => Err(format!("unexpected IPC response: {other:?}").into()),
+                Err(voxid::engine::EngineError::NotRunning) => {
+                    let (config, _) = load_or_default(path)?;
+                    for q in &config.se_queues {
+                        if queue.as_deref().is_none_or(|id| id == q.id) {
+                            println!(
+                                "{}\t{}\tactive=0\tqueued=0/{}\trejected=0 (offline)",
+                                q.id, q.name, q.max_queue_len
+                            );
+                        }
+                    }
+                    Ok(())
+                }
+                Err(err) => Err(err.into()),
+            }
+        }
+    }
+}
+
+fn send_live_ipc_or_ok(req: IpcRequest) -> CliResult<()> {
+    let sock = voxid::engine::socket_file_path(&voxid::engine::default_runtime_dir());
+    match voxid::engine::send_ipc_request(&sock, &req) {
+        Ok(IpcResponse::Ok) => Ok(()),
+        Ok(IpcResponse::Error { code, message }) => Err(format!("{code}: {message}").into()),
+        Ok(other) => Err(format!("unexpected IPC response: {other:?}").into()),
+        Err(err) => Err(err.into()),
     }
 }
 

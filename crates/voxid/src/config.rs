@@ -46,6 +46,119 @@ pub struct VoxidConfig {
     pub ducking: Vec<SidechainDuckingConfig>,
     #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
     pub master_eq: ParametricEqConfig,
+    #[serde(default)]
+    pub bgm_deck: BgmDeckConfig,
+    #[serde(default)]
+    pub se_queues: Vec<SeQueueConfig>,
+    #[serde(default)]
+    pub se_buttons: Vec<SeButtonConfig>,
+    #[serde(default)]
+    pub local_bridge: LocalBridgeConfig,
+}
+
+/// Minimum BGM fade duration in seconds (ADR 0041).
+pub const BGM_FADE_SECONDS_MIN: f32 = 0.1;
+/// Maximum BGM fade duration in seconds (ADR 0041).
+pub const BGM_FADE_SECONDS_MAX: f32 = 10.0;
+/// Default BGM fade duration in seconds (ADR 0041).
+pub const DEFAULT_BGM_FADE_SECONDS: f32 = 2.0;
+/// Default maximum queued clips per SE FIFO queue (ADR 0041).
+pub const DEFAULT_SE_QUEUE_CAPACITY: usize = 32;
+/// Hard upper bound for preallocated SE queue capacity on the audio thread (ADR 0041).
+pub const MAX_SE_QUEUE_CAPACITY: usize = 64;
+/// Default loopback port for the local HTTP/WebSocket bridge (ADR 0041).
+pub const DEFAULT_LOCAL_BRIDGE_PORT: u16 = 19_840;
+
+const fn default_bgm_fade_seconds() -> f32 {
+    DEFAULT_BGM_FADE_SECONDS
+}
+
+const fn default_se_queue_capacity() -> usize {
+    DEFAULT_SE_QUEUE_CAPACITY
+}
+
+const fn default_local_bridge_port() -> u16 {
+    DEFAULT_LOCAL_BRIDGE_PORT
+}
+
+/// Transition behavior when switching or stopping the BGM deck (ADR 0041).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BgmTransitionMode {
+    Instant,
+    #[default]
+    Fade,
+}
+
+/// Persistent configuration for the bottom BGM deck (ADR 0041).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BgmDeckConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_track_id: Option<String>,
+    #[serde(default)]
+    pub transition_mode: BgmTransitionMode,
+    #[serde(default = "default_bgm_fade_seconds")]
+    pub fade_seconds: f32,
+}
+
+impl Default for BgmDeckConfig {
+    fn default() -> Self {
+        Self {
+            active_track_id: None,
+            transition_mode: BgmTransitionMode::Fade,
+            fade_seconds: DEFAULT_BGM_FADE_SECONDS,
+        }
+    }
+}
+
+impl BgmDeckConfig {
+    /// Clamps `fade_seconds` into `[BGM_FADE_SECONDS_MIN, BGM_FADE_SECONDS_MAX]`.
+    #[must_use]
+    pub fn clamp_fade_seconds(seconds: f32) -> f32 {
+        if !seconds.is_finite() {
+            DEFAULT_BGM_FADE_SECONDS
+        } else {
+            seconds.clamp(BGM_FADE_SECONDS_MIN, BGM_FADE_SECONDS_MAX)
+        }
+    }
+}
+
+/// Configuration for an independent FIFO sound-effect queue (ADR 0041).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeQueueConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_se_queue_capacity")]
+    pub max_queue_len: usize,
+}
+
+/// Configuration for a triggerable SE pad button and optional shortcut (ADR 0041).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeButtonConfig {
+    pub id: String,
+    pub label: String,
+    pub queue_id: String,
+    pub asset_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
+}
+
+/// Loopback-only HTTP/WebSocket bridge settings for Stream Deck and local tools (ADR 0041).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalBridgeConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_local_bridge_port")]
+    pub port: u16,
+}
+
+impl Default for LocalBridgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_LOCAL_BRIDGE_PORT,
+        }
+    }
 }
 
 /// Minimum and maximum bounds for sidechain ducking parameters.
@@ -549,6 +662,7 @@ pub enum InputSourceKind {
     SystemAudio,
     LoopAudio,
     OneShotAudio,
+    SeQueue,
 }
 
 /// Configuration for a pre-decoded loop or one-shot audio file source (ADR 0015).
@@ -915,6 +1029,8 @@ pub enum Collection {
     Outputs,
     Groups,
     Ducking,
+    SeQueues,
+    SeButtons,
 }
 
 impl fmt::Display for Collection {
@@ -924,6 +1040,8 @@ impl fmt::Display for Collection {
             Collection::Outputs => "outputs",
             Collection::Groups => "groups",
             Collection::Ducking => "ducking",
+            Collection::SeQueues => "se_queues",
+            Collection::SeButtons => "se_buttons",
         })
     }
 }
@@ -1011,6 +1129,20 @@ pub enum ValidationError {
     },
     InvalidSpeakerBaseline {
         field: &'static str,
+    },
+    InvalidBgmFadeSeconds,
+    InvalidSeQueueCapacity {
+        id: String,
+    },
+    DanglingSeButtonQueue {
+        button_id: String,
+        queue_id: String,
+    },
+    EmptySeButtonAssetPath {
+        id: String,
+    },
+    InvalidLocalBridgePort {
+        port: u16,
     },
 }
 
@@ -1126,6 +1258,33 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidDuckingParam { rule_id, field } => {
                 write!(f, "ducking rule `{rule_id}` has invalid {field}")
             }
+            ValidationError::InvalidBgmFadeSeconds => {
+                write!(
+                    f,
+                    "bgm_deck.fade_seconds must be finite and within {BGM_FADE_SECONDS_MIN}..={BGM_FADE_SECONDS_MAX}"
+                )
+            }
+            ValidationError::InvalidSeQueueCapacity { id } => {
+                write!(
+                    f,
+                    "se_queue `{id}` max_queue_len must be within 1..={MAX_SE_QUEUE_CAPACITY}"
+                )
+            }
+            ValidationError::DanglingSeButtonQueue {
+                button_id,
+                queue_id,
+            } => {
+                write!(
+                    f,
+                    "se_button `{button_id}` refers to unknown se_queue `{queue_id}`"
+                )
+            }
+            ValidationError::EmptySeButtonAssetPath { id } => {
+                write!(f, "se_button `{id}` requires a non-empty asset_path")
+            }
+            ValidationError::InvalidLocalBridgePort { port } => {
+                write!(f, "local_bridge.port `{port}` must be non-zero")
+            }
         }
     }
 }
@@ -1230,6 +1389,10 @@ impl Default for VoxidConfig {
             recording: RecordingConfig::default(),
             ducking: Vec::new(),
             master_eq: ParametricEqConfig::default(),
+            bgm_deck: BgmDeckConfig::default(),
+            se_queues: Vec::new(),
+            se_buttons: Vec::new(),
+            local_bridge: LocalBridgeConfig::default(),
         }
     }
 }
@@ -1266,6 +1429,8 @@ impl VoxidConfig {
             graph: self.graph.as_ref().map(AudioGraphConfig::normalized),
             ducking: sorted_by_key(&self.ducking, |d| d.id.clone()),
             master_eq: self.master_eq.normalized(),
+            se_queues: sorted_by_key(&self.se_queues, |q| q.id.clone()),
+            se_buttons: sorted_by_key(&self.se_buttons, |b| b.id.clone()),
             ..self.clone()
         }
     }
@@ -1287,6 +1452,12 @@ impl VoxidConfig {
         check_howling_guard(&self.howling_guard)?;
         check_recording_config(&self.recording, &self.inputs, &self.outputs)?;
         check_ducking_rules(&self.ducking, &self.inputs, &self.outputs)?;
+        check_bgm_and_se_config(
+            &self.bgm_deck,
+            &self.se_queues,
+            &self.se_buttons,
+            &self.local_bridge,
+        )?;
         if let Some(ref profile_id) = self.active_profile
             && !is_valid_profile_id(profile_id)
         {
@@ -1591,6 +1762,49 @@ fn check_ducking_rules(
                 field: "release_ms",
             });
         }
+    }
+    Ok(())
+}
+
+fn check_bgm_and_se_config(
+    bgm_deck: &BgmDeckConfig,
+    se_queues: &[SeQueueConfig],
+    se_buttons: &[SeButtonConfig],
+    local_bridge: &LocalBridgeConfig,
+) -> Result<(), ValidationError> {
+    if !bgm_deck.fade_seconds.is_finite()
+        || !(BGM_FADE_SECONDS_MIN..=BGM_FADE_SECONDS_MAX).contains(&bgm_deck.fade_seconds)
+    {
+        return Err(ValidationError::InvalidBgmFadeSeconds);
+    }
+    let queue_ids = check_ids(
+        Collection::SeQueues,
+        se_queues.iter().map(|q| q.id.as_str()),
+    )?;
+    for q in se_queues {
+        if !(1..=MAX_SE_QUEUE_CAPACITY).contains(&q.max_queue_len) {
+            return Err(ValidationError::InvalidSeQueueCapacity { id: q.id.clone() });
+        }
+    }
+    check_ids(
+        Collection::SeButtons,
+        se_buttons.iter().map(|b| b.id.as_str()),
+    )?;
+    for b in se_buttons {
+        if b.queue_id.is_empty() || !queue_ids.contains(b.queue_id.as_str()) {
+            return Err(ValidationError::DanglingSeButtonQueue {
+                button_id: b.id.clone(),
+                queue_id: b.queue_id.clone(),
+            });
+        }
+        if b.asset_path.trim().is_empty() {
+            return Err(ValidationError::EmptySeButtonAssetPath { id: b.id.clone() });
+        }
+    }
+    if local_bridge.enabled && local_bridge.port == 0 {
+        return Err(ValidationError::InvalidLocalBridgePort {
+            port: local_bridge.port,
+        });
     }
     Ok(())
 }

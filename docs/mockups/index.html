@@ -805,12 +805,20 @@
       <div class="se-queues-row" id="se-queues-status"></div>
       <div class="se-pads-toolbar">
         <div class="tabs" id="se-filter-tabs">
-          <button class="active" data-se-filter="all">All (18)</button>
+          <button class="active" data-se-filter="all" id="se-filter-all-btn">All (18)</button>
           <button data-se-filter="q_jingle">Jingles</button>
           <button data-se-filter="q_react">Reactions</button>
           <button data-se-filter="q_foley">Foley</button>
         </div>
-        <input id="se-search" type="text" placeholder="Filter SE..." style="max-width:150px; padding:2px 6px; font-size:10px;" />
+        <div class="tabs" style="align-items:center;">
+          <button id="se-scale-toggle-btn" title="Toggle 18 SE grid vs 108 SE compact paged list">100+ SE Demo: OFF</button>
+          <div id="se-pager" style="display:none; align-items:center; gap:4px; font-size:10px;">
+            <button id="se-prev-page" style="padding:1px 6px;">&lt;</button>
+            <span id="se-page-label" style="color:var(--muted); font-family:ui-monospace,monospace;">1/1</span>
+            <button id="se-next-page" style="padding:1px 6px;">&gt;</button>
+          </div>
+          <input id="se-search" type="text" placeholder="Filter SE..." style="max-width:140px; padding:2px 6px; font-size:10px;" />
+        </div>
       </div>
       <div class="se-pads-grid" id="se-pads-grid"></div>
     </div>
@@ -931,6 +939,8 @@
       ],
       seFilterQueue: "all",
       seSearch: "",
+      seLargeMode: false,
+      sePageIndex: 0,
       seButtons: [
         { id: "se_fanfare", label: "Fanfare", queueId: "q_jingle", durationMs: 2200, shortcut: "F1" },
         { id: "se_levelup", label: "Level Up", queueId: "q_jingle", durationMs: 1400, shortcut: "F2" },
@@ -2158,6 +2168,31 @@
         }).join("");
       }
 
+      const allButtons = (() => {
+        if (!state.seLargeMode) return state.seButtons;
+        const extra = [];
+        const qs = ["q_jingle", "q_react", "q_foley"];
+        const prefixes = ["Stinger", "Chime", "Cheer", "Laugh", "Step", "Impact", "Whoosh", "Bell", "Click", "Amb"];
+        for (let i = state.seButtons.length + 1; i <= 108; i++) {
+          extra.push({
+            id: `se_extra_${i}`,
+            label: `${prefixes[i % prefixes.length]} #${String(i).padStart(3, "0")}`,
+            queueId: qs[i % qs.length],
+            durationMs: 800 + (i % 5) * 350,
+            shortcut: ""
+          });
+        }
+        return state.seButtons.concat(extra);
+      })();
+
+      const allBtn = document.getElementById("se-filter-all-btn");
+      if (allBtn) allBtn.textContent = `All (${allButtons.length})`;
+      const scaleBtn = document.getElementById("se-scale-toggle-btn");
+      if (scaleBtn) {
+        scaleBtn.classList.toggle("primary", state.seLargeMode);
+        scaleBtn.textContent = state.seLargeMode ? `100+ SE Demo: ON (${allButtons.length})` : "100+ SE Demo: OFF";
+      }
+
       const fHost = document.getElementById("se-filter-tabs");
       if (fHost) {
         fHost.querySelectorAll("[data-se-filter]").forEach((el) => {
@@ -2166,19 +2201,45 @@
       }
 
       const pHost = document.getElementById("se-pads-grid");
+      const pager = document.getElementById("se-pager");
+      const pageLbl = document.getElementById("se-page-label");
       if (pHost) {
         const qTerm = state.seSearch.trim().toLowerCase();
-        const filtered = state.seButtons.filter((b) => {
+        const filtered = allButtons.filter((b) => {
           if (state.seFilterQueue !== "all" && b.queueId !== state.seFilterQueue) return false;
           if (qTerm && !b.label.toLowerCase().includes(qTerm)) return false;
           return true;
         });
-        pHost.innerHTML = filtered.length === 0
+        const isCompactPaged = allButtons.length > 32;
+        const pageSize = 24;
+        const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+        state.sePageIndex = Math.min(state.sePageIndex, totalPages - 1);
+        const visible = isCompactPaged
+          ? filtered.slice(state.sePageIndex * pageSize, (state.sePageIndex + 1) * pageSize)
+          : filtered;
+
+        if (pager && pageLbl) {
+          pager.style.display = isCompactPaged ? "flex" : "none";
+          pageLbl.textContent = `${state.sePageIndex + 1}/${totalPages}`;
+        }
+        pHost.style.gridTemplateColumns = isCompactPaged
+          ? "repeat(auto-fill, minmax(145px, 1fr))"
+          : "repeat(auto-fill, minmax(116px, 1fr))";
+
+        pHost.innerHTML = visible.length === 0
           ? `<div style="grid-column:1/-1; font-size:10px; color:var(--muted); padding:6px;">No matching SE buttons.</div>`
-          : filtered.map((b) => {
+          : visible.map((b) => {
             const q = state.seQueues.find((x) => x.id === b.queueId);
             const isPlaying = q && q.active && q.active.id === b.id;
             const kbdHtml = b.shortcut ? `<span class="kbd-chip">${b.shortcut}</span>` : "";
+            if (isCompactPaged) {
+              return `
+                <button class="se-pad-btn ${isPlaying ? "active" : ""}" data-se-btn="${b.id}" style="flex-direction:row; align-items:center; justify-content:space-between; padding:3px 6px;">
+                  <span style="font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${b.label}</span>
+                  <span style="font-size:9px; color:var(--muted); flex-shrink:0;">${q ? q.name[0] : ""} ${kbdHtml}</span>
+                </button>
+              `;
+            }
             return `
               <button class="se-pad-btn ${isPlaying ? "active" : ""}" data-se-btn="${b.id}">
                 <div class="row" style="width:100%;">
@@ -2252,8 +2313,22 @@
       state.localBridge.enabled = !state.localBridge.enabled;
       renderBridgeStatus();
     };
+    document.getElementById("se-scale-toggle-btn").onclick = () => {
+      state.seLargeMode = !state.seLargeMode;
+      state.sePageIndex = 0;
+      renderSeDeck();
+    };
+    document.getElementById("se-prev-page").onclick = () => {
+      state.sePageIndex = Math.max(0, state.sePageIndex - 1);
+      renderSeDeck();
+    };
+    document.getElementById("se-next-page").onclick = () => {
+      state.sePageIndex += 1;
+      renderSeDeck();
+    };
     document.getElementById("se-search").addEventListener("input", (e) => {
       state.seSearch = e.target.value;
+      state.sePageIndex = 0;
       renderSeDeck();
     });
     document.getElementById("bgm-se-deck-bar").addEventListener("click", (e) => {

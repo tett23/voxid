@@ -14,6 +14,8 @@ path = "src/main.rs"
 default = []
 # Launches a native OS window via gpui_platform (requires MetalToolchain on macOS).
 native-window = ["dep:gpui_platform", "gpui_platform?/font-kit"]
+# Embedded profiler instrumentation.
+profiling = ["voxid/profiling"]
 
 [dependencies]
 voxid.workspace = true

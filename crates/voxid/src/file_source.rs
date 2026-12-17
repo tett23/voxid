@@ -8,6 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::backend::SAMPLE_RATE_HZ;
+use crate::config::{
+    BGM_FADE_SECONDS_MIN, BgmDeckConfig, BgmTransitionMode, DEFAULT_BGM_FADE_SECONDS,
+    DEFAULT_SE_QUEUE_CAPACITY, MAX_SE_QUEUE_CAPACITY,
+};
 use crate::engine::EngineError;
 use crate::mixer::StereoFrame;
 
@@ -464,5 +468,416 @@ impl FileClipReturnConsumer {
             self.inner.read_pos.store(r, Ordering::Release);
         }
         dropped
+    }
+}
+
+#[inline]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+impl FilePlaybackSlot {
+    /// Reads one stereo frame advancing the cursor, without allocating or locking.
+    #[inline]
+    fn next_frame(&mut self) -> StereoFrame {
+        let Some(ref clip) = self.clip else {
+            return [0.0, 0.0];
+        };
+        let frames = &clip.frames;
+        if !self.playing || frames.is_empty() {
+            return [0.0, 0.0];
+        }
+        let len = frames.len();
+        if self.cursor >= len {
+            match self.mode {
+                FilePlaybackMode::Loop => self.cursor = 0,
+                FilePlaybackMode::OneShot => {
+                    self.playing = false;
+                    self.cursor = 0;
+                    return [0.0, 0.0];
+                }
+            }
+        }
+        let raw = frames[self.cursor];
+        let frame = [sanitize_sample(raw[0]), sanitize_sample(raw[1])];
+        self.cursor += 1;
+        if self.cursor >= len {
+            match self.mode {
+                FilePlaybackMode::Loop => self.cursor = 0,
+                FilePlaybackMode::OneShot => {
+                    self.playing = false;
+                    self.cursor = 0;
+                }
+            }
+        }
+        frame
+    }
+}
+
+/// Dual-slot zero-allocation BGM deck with sample-accurate instant/fade transitions (ADR 0041).
+#[derive(Debug, Clone)]
+pub struct BgmDeckProcessor {
+    sample_rate_hz: u32,
+    default_fade_seconds: f32,
+    active_track_idx: Option<usize>,
+    next_track_idx: Option<usize>,
+    current: FilePlaybackSlot,
+    next: FilePlaybackSlot,
+    fade_remaining_samples: usize,
+    fade_total_samples: usize,
+    fading_out_only: bool,
+    track_clips: Vec<Option<DecodedAudioClip>>,
+}
+
+impl BgmDeckProcessor {
+    /// Preallocates track slots for `num_tracks` candidate BGM tracks.
+    #[must_use]
+    pub fn new(sample_rate_hz: u32, num_tracks: usize) -> Self {
+        Self {
+            sample_rate_hz: sample_rate_hz.max(1),
+            default_fade_seconds: DEFAULT_BGM_FADE_SECONDS,
+            active_track_idx: None,
+            next_track_idx: None,
+            current: FilePlaybackSlot::default(),
+            next: FilePlaybackSlot::default(),
+            fade_remaining_samples: 0,
+            fade_total_samples: 0,
+            fading_out_only: false,
+            track_clips: vec![None; num_tracks],
+        }
+    }
+
+    /// Installs a pre-decoded clip for `track_idx` off or on the audio thread (preallocated).
+    /// Returns any replaced clip so the caller can drop it off the audio thread.
+    pub fn load_track_clip(
+        &mut self,
+        track_idx: usize,
+        clip: DecodedAudioClip,
+    ) -> Option<DecodedAudioClip> {
+        let Some(slot) = self.track_clips.get_mut(track_idx) else {
+            return Some(clip);
+        };
+        let prev = slot.replace(clip.clone());
+        if self.active_track_idx == Some(track_idx) && self.current.clip.is_none() {
+            self.current.clip = Some(clip);
+        }
+        prev
+    }
+
+    /// Returns the currently active track index, if any.
+    #[must_use]
+    pub const fn active_track_idx(&self) -> Option<usize> {
+        self.active_track_idx
+    }
+
+    /// Returns `true` when audio is currently playing or fading out.
+    #[must_use]
+    pub const fn is_playing(&self) -> bool {
+        self.current.playing || self.next.playing || self.fade_remaining_samples > 0
+    }
+
+    /// Returns `true` when a sample-accurate fade transition is in progress.
+    #[must_use]
+    pub const fn is_fading(&self) -> bool {
+        self.fade_remaining_samples > 0
+    }
+
+    /// Returns the default fade duration in seconds (clamped to `[0.1, 10.0]`).
+    #[must_use]
+    pub const fn default_fade_seconds(&self) -> f32 {
+        self.default_fade_seconds
+    }
+
+    /// Sets the default fade duration in seconds, clamped to `[0.1, 10.0]`.
+    pub fn set_default_fade_seconds(&mut self, seconds: f32) {
+        self.default_fade_seconds = BgmDeckConfig::clamp_fade_seconds(seconds);
+    }
+
+    fn fade_samples(&self, fade_seconds: f32) -> usize {
+        let clamped = BgmDeckConfig::clamp_fade_seconds(fade_seconds);
+        let samples = (clamped * self.sample_rate_hz as f32).round() as usize;
+        let min_samples =
+            ((BGM_FADE_SECONDS_MIN * self.sample_rate_hz as f32).round() as usize).max(1);
+        samples.max(min_samples)
+    }
+
+    fn return_next_to_table(&mut self) {
+        if let Some(idx) = self.next_track_idx.take()
+            && let Some(clip) = self.next.clip.take()
+            && let Some(slot) = self.track_clips.get_mut(idx)
+            && slot.is_none()
+        {
+            *slot = Some(clip);
+        }
+        self.next.stop();
+        self.next.clip = None;
+    }
+
+    fn return_current_to_table(&mut self) {
+        if let Some(idx) = self.active_track_idx.take()
+            && let Some(clip) = self.current.clip.take()
+            && let Some(slot) = self.track_clips.get_mut(idx)
+            && slot.is_none()
+        {
+            *slot = Some(clip);
+        }
+        self.current.stop();
+        self.current.clip = None;
+    }
+
+    /// Starts or resumes playback on `track_idx` (or current track when `None`).
+    pub fn play(&mut self, track_idx: Option<usize>, mode: BgmTransitionMode, fade_seconds: f32) {
+        if let Some(idx) = track_idx {
+            self.switch(idx, mode, fade_seconds);
+            return;
+        }
+        if self.current.clip.is_none()
+            && let Some(idx) = self.active_track_idx
+            && let Some(clip) = self.track_clips.get(idx).and_then(Clone::clone)
+        {
+            self.current.clip = Some(clip);
+            self.current.mode = FilePlaybackMode::Loop;
+        }
+        if self.current.clip.is_some() {
+            self.current.mode = FilePlaybackMode::Loop;
+            self.current.playing = true;
+            self.fading_out_only = false;
+            self.fade_remaining_samples = 0;
+        }
+    }
+
+    /// Switches to `track_idx` using `Instant` or `Fade` transition without allocating.
+    pub fn switch(&mut self, track_idx: usize, mode: BgmTransitionMode, fade_seconds: f32) {
+        let Some(new_clip) = self.track_clips.get(track_idx).and_then(Clone::clone) else {
+            return;
+        };
+        match mode {
+            BgmTransitionMode::Instant => {
+                self.return_next_to_table();
+                self.return_current_to_table();
+                self.current.mode = FilePlaybackMode::Loop;
+                self.current.clip = Some(new_clip);
+                self.current.cursor = 0;
+                self.current.playing = true;
+                self.active_track_idx = Some(track_idx);
+                self.fade_remaining_samples = 0;
+                self.fade_total_samples = 0;
+                self.fading_out_only = false;
+            }
+            BgmTransitionMode::Fade => {
+                self.return_next_to_table();
+                let total = self.fade_samples(fade_seconds);
+                self.next.mode = FilePlaybackMode::Loop;
+                self.next.clip = Some(new_clip);
+                self.next.cursor = 0;
+                self.next.playing = true;
+                self.next_track_idx = Some(track_idx);
+                self.fade_total_samples = total;
+                self.fade_remaining_samples = total;
+                self.fading_out_only = false;
+            }
+        }
+    }
+
+    /// Stops playback immediately (`Instant`) or via sample-accurate fade-out (`Fade`).
+    pub fn stop(&mut self, mode: BgmTransitionMode, fade_seconds: f32) {
+        match mode {
+            BgmTransitionMode::Instant => {
+                self.return_next_to_table();
+                self.current.stop();
+                self.fade_remaining_samples = 0;
+                self.fade_total_samples = 0;
+                self.fading_out_only = false;
+            }
+            BgmTransitionMode::Fade => {
+                self.return_next_to_table();
+                if self.current.playing {
+                    let total = self.fade_samples(fade_seconds);
+                    self.fade_total_samples = total;
+                    self.fade_remaining_samples = total;
+                    self.fading_out_only = true;
+                } else {
+                    self.current.stop();
+                    self.fade_remaining_samples = 0;
+                    self.fade_total_samples = 0;
+                    self.fading_out_only = false;
+                }
+            }
+        }
+    }
+
+    /// Renders `out.len()` stereo frames without allocating, locking, or emitting non-finite floats.
+    pub fn fill_block(&mut self, out: &mut [StereoFrame]) {
+        for dst in out.iter_mut() {
+            if self.fade_remaining_samples > 0 && self.fade_total_samples > 0 {
+                let total = self.fade_total_samples as f32;
+                let remaining = self.fade_remaining_samples as f32;
+                let t = (1.0 - (remaining / total)).clamp(0.0, 1.0);
+                let cur = self.current.next_frame();
+                let frame = if self.fading_out_only {
+                    let g_out = 1.0 - t;
+                    [
+                        sanitize_sample(cur[0] * g_out),
+                        sanitize_sample(cur[1] * g_out),
+                    ]
+                } else {
+                    let nxt = self.next.next_frame();
+                    let g_out = 1.0 - t;
+                    let g_in = t;
+                    [
+                        sanitize_sample(cur[0] * g_out + nxt[0] * g_in),
+                        sanitize_sample(cur[1] * g_out + nxt[1] * g_in),
+                    ]
+                };
+                *dst = frame;
+                self.fade_remaining_samples -= 1;
+                if self.fade_remaining_samples == 0 {
+                    if self.fading_out_only {
+                        self.current.stop();
+                        self.fading_out_only = false;
+                    } else {
+                        self.return_current_to_table();
+                        std::mem::swap(&mut self.current, &mut self.next);
+                        self.active_track_idx = self.next_track_idx.take();
+                    }
+                }
+            } else {
+                *dst = self.current.next_frame();
+            }
+        }
+    }
+}
+
+/// Error returned when an SE FIFO queue has reached its fixed capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeQueueFullError;
+
+/// Fixed-capacity, zero-allocation FIFO sound-effect queue (ADR 0041).
+/// Plays at most 1 clip at a time and automatically advances on clip completion.
+#[derive(Debug, Clone)]
+pub struct SeQueueSlot {
+    capacity: usize,
+    ring: [usize; MAX_SE_QUEUE_CAPACITY],
+    head: usize,
+    len: usize,
+    active_clip_index: Option<usize>,
+    active_cursor: usize,
+}
+
+impl Default for SeQueueSlot {
+    fn default() -> Self {
+        Self::new(DEFAULT_SE_QUEUE_CAPACITY)
+    }
+}
+
+impl SeQueueSlot {
+    /// Creates a preallocated FIFO SE queue bounded to `1..=MAX_SE_QUEUE_CAPACITY`.
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.clamp(1, MAX_SE_QUEUE_CAPACITY),
+            ring: [0; MAX_SE_QUEUE_CAPACITY],
+            head: 0,
+            len: 0,
+            active_clip_index: None,
+            active_cursor: 0,
+        }
+    }
+
+    /// Returns the configured maximum number of queued waiting items.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Returns the currently playing clip index, if any.
+    #[must_use]
+    pub const fn active_clip_index(&self) -> Option<usize> {
+        self.active_clip_index
+    }
+
+    /// Returns `1` when an SE clip is actively playing, else `0`.
+    #[must_use]
+    pub const fn active_count(&self) -> usize {
+        if self.active_clip_index.is_some() {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Returns the number of queued waiting SE items.
+    #[must_use]
+    pub const fn queued_count(&self) -> usize {
+        self.len
+    }
+
+    /// Enqueues a clip index without allocating; starts immediately if idle.
+    pub fn enqueue(&mut self, clip_idx: usize) -> Result<(), SeQueueFullError> {
+        if self.active_clip_index.is_none() {
+            self.active_clip_index = Some(clip_idx);
+            self.active_cursor = 0;
+            return Ok(());
+        }
+        if self.len >= self.capacity {
+            return Err(SeQueueFullError);
+        }
+        let tail = (self.head + self.len) % MAX_SE_QUEUE_CAPACITY;
+        self.ring[tail] = clip_idx;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Clears all waiting items in the FIFO queue while letting the active clip finish.
+    pub fn clear_queued(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+
+    /// Stops the active clip and clears all waiting items.
+    pub fn clear_all(&mut self) {
+        self.clear_queued();
+        self.active_clip_index = None;
+        self.active_cursor = 0;
+    }
+
+    fn pop_next(&mut self) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        let item = self.ring[self.head];
+        self.head = (self.head + 1) % MAX_SE_QUEUE_CAPACITY;
+        self.len -= 1;
+        Some(item)
+    }
+
+    /// Renders `out.len()` stereo frames from the active SE and advances FIFO items seamlessly.
+    pub fn fill_block(&mut self, out: &mut [StereoFrame], clip_table: &[Option<DecodedAudioClip>]) {
+        for dst in out.iter_mut() {
+            loop {
+                let Some(idx) = self.active_clip_index else {
+                    *dst = [0.0, 0.0];
+                    break;
+                };
+                let Some(clip) = clip_table.get(idx).and_then(|c| c.as_ref()) else {
+                    self.active_clip_index = self.pop_next();
+                    self.active_cursor = 0;
+                    continue;
+                };
+                let frames = &clip.frames;
+                if self.active_cursor < frames.len() {
+                    let raw = frames[self.active_cursor];
+                    *dst = [sanitize_sample(raw[0]), sanitize_sample(raw[1])];
+                    self.active_cursor += 1;
+                    if self.active_cursor >= frames.len() {
+                        self.active_clip_index = self.pop_next();
+                        self.active_cursor = 0;
+                    }
+                    break;
+                }
+                self.active_clip_index = self.pop_next();
+                self.active_cursor = 0;
+            }
+        }
     }
 }

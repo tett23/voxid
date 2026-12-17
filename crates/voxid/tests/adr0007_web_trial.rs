@@ -73,6 +73,7 @@ fn sample_trial_config() -> VoxidConfig {
         recording: Default::default(),
         ducking: Vec::new(),
         master_eq: Default::default(),
+        ..Default::default()
     }
 }
 

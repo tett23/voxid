@@ -14,8 +14,9 @@ pub use clock::{now_ns, read_process_rss_bytes};
 pub use report::{ProfilerAggregator, drain_global_samples, reset_global_profiler};
 pub use span::{
     DEFAULT_SAMPLE_RING_CAPACITY, MAX_CALL_DEPTH, MAX_SPANS, ProfileScopeGuard,
-    ProfilerSampleConsumer, ProfilerSampleProducer, ProfilerSampleRing, dropped_samples,
-    enter_span, is_enabled, lookup_span, register_span, reset_dropped_samples, set_enabled,
+    ProfilerSampleConsumer, ProfilerSampleProducer, ProfilerSampleRing, SPAN_ID_COUNT,
+    dropped_samples, enter_span, is_enabled, lookup_span, register_span, reset_dropped_samples,
+    set_enabled,
 };
 
 /// Pre-registered instrumentation span identifier.
@@ -99,6 +100,8 @@ pub struct ProfilerReport {
     pub dropped_samples: u64,
     pub memory: MemorySnapshot,
     pub block_histogram: BlockTimeHistogram,
+    #[serde(default)]
+    pub gui_frame_count: u64,
     pub hotspots: Vec<SpanStats>,
     #[serde(default)]
     pub rt_schedule: Option<RtScheduleOutcome>,
