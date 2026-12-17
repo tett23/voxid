@@ -91,3 +91,9 @@ impl RuntimeLock {
         &self.lock_path
     }
 }
+
+impl Drop for RuntimeLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}

@@ -9,17 +9,24 @@
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+#[cfg(unix)]
+use core::sync::atomic::Ordering;
 use voxid::backend::{
     AudioBackend, AudioBackendError, BackendCapabilities, DeviceId, DeviceLifecycleState,
     MemoryAudioBackend, RealtimeAudioSlice, VirtualDeviceSpec,
 };
+#[cfg(unix)]
+use voxid::backend::{SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_OUTPUT_SLOTS, ShmArena};
+#[cfg(unix)]
+use voxid::driver::SHM_PROTOCOL_VERSION;
 
 /// In-driver slot and shared-ring state backing the HAL plug-in.
-///
-/// Shared-memory IPC mapping (`shm_open` / `mmap`) between `coreaudiod` and the
-/// `voxid` daemon is stubbed here via an in-process [`MemoryAudioBackend`].
 pub struct HalDriverState {
     inner: MemoryAudioBackend,
+    #[cfg(unix)]
+    shm_arena: Option<ShmArena>,
+    #[cfg(unix)]
+    expected_protocol: u32,
 }
 
 impl Default for HalDriverState {
@@ -34,11 +41,71 @@ impl HalDriverState {
     pub fn new() -> Self {
         Self {
             inner: MemoryAudioBackend::new(),
+            #[cfg(unix)]
+            shm_arena: None,
+            #[cfg(unix)]
+            expected_protocol: SHM_PROTOCOL_VERSION,
         }
+    }
+
+    /// Attaches to an existing POSIX `shm_open`/`mmap` arena by name (non-realtime).
+    #[cfg(unix)]
+    pub fn attach_shm(
+        &mut self,
+        name: &str,
+        expected_protocol: u32,
+    ) -> Result<(), AudioBackendError> {
+        self.expected_protocol = expected_protocol;
+        let arena = ShmArena::open_existing(name)?;
+        self.shm_arena = Some(arena);
+        Ok(())
     }
 
     /// Processes one real-time `DoIOOperation` audio block without allocating or locking.
     pub fn process_io_block(&self, slice: &mut RealtimeAudioSlice<'_>) {
+        #[cfg(unix)]
+        if let Some(arena) = &self.shm_arena {
+            let hdr = arena.header();
+            if hdr.magic != SHM_ARENA_MAGIC
+                || hdr.protocol_version != self.expected_protocol
+                || !hdr.peer_alive.load(Ordering::Acquire)
+                || !slice.enabled
+            {
+                slice.samples.fill(0.0_f32);
+                return;
+            }
+            let slot_idx = match slice.direction {
+                voxid::backend::DeviceDirection::Input => {
+                    let idx = slice.id.0 as usize;
+                    if idx < SHM_ARENA_INPUT_SLOTS {
+                        Some(idx)
+                    } else {
+                        None
+                    }
+                }
+                voxid::backend::DeviceDirection::Output => {
+                    let idx = slice.id.0 as usize;
+                    if idx < SHM_ARENA_OUTPUT_SLOTS {
+                        Some(SHM_ARENA_INPUT_SLOTS + idx)
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(slot) = slot_idx.and_then(|i| arena.slot(i)) {
+                match slice.direction {
+                    voxid::backend::DeviceDirection::Input => {
+                        let _ = slot.write_frames(slice.samples);
+                    }
+                    voxid::backend::DeviceDirection::Output => {
+                        let _ = slot.read_frames_or_silence(slice.samples);
+                    }
+                }
+                return;
+            }
+            slice.samples.fill(0.0_f32);
+            return;
+        }
         self.inner.process_realtime_slice(slice);
     }
 

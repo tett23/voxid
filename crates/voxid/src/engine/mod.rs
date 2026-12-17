@@ -20,7 +20,7 @@ use crate::config::{InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::ui_state::AudioEngineStatus;
 
-pub use graph::{AudioGraph, BasicWaveformTap, MeteringTap};
+pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 #[cfg(all(unix, feature = "ipc"))]
 pub use ipc::{IpcClient, IpcServer, send_ipc_request};
 #[cfg(all(unix, feature = "fs"))]
@@ -73,7 +73,7 @@ impl From<MixerError> for EngineError {
 }
 
 /// Lock-free commands sent from control/UI threads to the audio thread.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EngineCommand {
     SetMasterBypass(bool),
     SetInputEnabled {
@@ -145,6 +145,26 @@ pub enum EngineCommand {
     },
     SetMonitorDevice(Option<String>),
     ApplySnapshot(MixerSnapshot),
+    SetInputDelayMs {
+        id: InputId,
+        delay_ms: f32,
+    },
+    SetInputPhaseInvert {
+        id: InputId,
+        phase_invert: bool,
+    },
+    SetInputSolo {
+        id: InputId,
+        solo: SoloMode,
+    },
+    SetGroupEnabled {
+        id: GroupId,
+        enabled: bool,
+    },
+    SetGroupSolo {
+        id: GroupId,
+        solo: bool,
+    },
 }
 
 /// Execution counters of the real-time audio graph.
@@ -229,6 +249,8 @@ pub enum IpcRequest {
     },
     ReloadConfig,
     Shutdown,
+    GetConfig,
+    SendCommand(EngineCommand),
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.

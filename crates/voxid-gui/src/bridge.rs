@@ -1,0 +1,887 @@
+//! Integration bridge between `VoxidShellState`, `AudioEngineRuntime` / IPC,
+//! and atomic `config.toml` persistence (docs/adr/0009-gui-engine-and-metering-integration.md).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+#[cfg(all(unix, not(target_family = "wasm")))]
+use std::time::{Duration, Instant};
+
+use voxid::config::{
+    ChannelGroup, GroupKind, InputDevice, MixerSend, OutputDevice, SendTap as ConfigSendTap,
+    VoxidConfig,
+};
+use voxid::edit::{self, DeviceKind};
+use voxid::engine::{AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode};
+#[cfg(all(unix, not(target_family = "wasm")))]
+use voxid::engine::{
+    IpcRequest, IpcResponse, IpcServer, RuntimeLock, send_ipc_request, socket_file_path,
+};
+#[cfg(all(unix, not(target_family = "wasm")))]
+use voxid::fs as vfs;
+use voxid::mixer::{BusId as EngineBusId, GroupId as EngineGroupId, InputId, SendTap, SoloMode};
+use voxid::ui_state::{
+    AudioEngineStatus, BusId, BusSend, ChannelId, ChannelMixerState, GroupId, IoDirection, IoGroup,
+    PrePostMode, SnapshotId, VoxidShellState, WaveformBucket, clamp_delay_ms, clamp_gain_db,
+    clamp_pan,
+};
+#[cfg(all(unix, not(target_family = "wasm")))]
+use voxid::ui_state::{WaveformConsumer, WaveformProducer, WaveformRing};
+
+/// Offset added to output bus indices to form distinct [`ChannelId`]s matching `AudioGraph`.
+pub const OUTPUT_CHANNEL_ID_OFFSET: u32 = 10_000;
+
+/// Debounce interval before flushing single-parameter edits to `config.toml`.
+#[cfg(all(unix, not(target_family = "wasm")))]
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(50);
+
+/// Converts UI `ChannelMixerState::pan` (`[-1.0, 1.0]`) to config/mixer pan (`[-100.0, 100.0]`).
+#[must_use]
+pub fn ui_pan_to_config_pan(ui_pan: f32) -> f32 {
+    if !ui_pan.is_finite() {
+        return 0.0;
+    }
+    (clamp_pan(ui_pan) * 100.0).clamp(-100.0, 100.0)
+}
+
+/// Converts config/mixer pan (`[-100.0, 100.0]`) to UI `ChannelMixerState::pan` (`[-1.0, 1.0]`).
+#[must_use]
+pub fn config_pan_to_ui_pan(config_pan: f32) -> f32 {
+    if !config_pan.is_finite() {
+        return 0.0;
+    }
+    clamp_pan(config_pan / 100.0)
+}
+
+/// Resolves the `config.toml` path in order: CLI `--config`, `VOXID_CONFIG`, `./config.toml`.
+#[must_use]
+pub fn resolve_config_path(cli_arg: Option<&Path>, env_val: Option<&str>) -> PathBuf {
+    if let Some(p) = cli_arg {
+        return p.to_path_buf();
+    }
+    if let Some(s) = env_val
+        && !s.is_empty()
+    {
+        return PathBuf::from(s);
+    }
+    PathBuf::from("config.toml")
+}
+
+/// Unified control, persistence, and metering bridge for `voxid-gui`.
+pub struct GuiEngineBridge {
+    mode: RuntimeMode,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    config_path: PathBuf,
+    config: VoxidConfig,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pending_save: bool,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    last_dirty_at: Option<Instant>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    socket_path: PathBuf,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    _lock: Option<RuntimeLock>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    ipc_server: Option<IpcServer>,
+    runtime: Option<AudioEngineRuntime>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    attached_wf_tx: Option<WaveformProducer>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    attached_wf_rx: Option<WaveformConsumer>,
+}
+
+impl GuiEngineBridge {
+    /// Starts `voxid-gui` on native Unix: loads `config.toml`, attaches to an existing
+    /// `engine.sock` if responsive (`AttachedClient`), or starts an in-process runtime
+    /// with `engine.lock` + `engine.sock` (`EmbeddedInGui`).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn startup(config_path: PathBuf, runtime_dir: PathBuf) -> Result<Self, EngineError> {
+        let loaded = vfs::load_config(&config_path)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let mut config = loaded.unwrap_or_default().normalized();
+        config
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        let socket_path = socket_file_path(&runtime_dir);
+        if matches!(
+            send_ipc_request(&socket_path, &IpcRequest::Status),
+            Ok(IpcResponse::Status(_))
+        ) {
+            if let Ok(IpcResponse::Config(remote_cfg)) =
+                send_ipc_request(&socket_path, &IpcRequest::GetConfig)
+            {
+                config = remote_cfg.normalized();
+            }
+            let (wf_tx, wf_rx) = WaveformRing::new(4096);
+            return Ok(Self {
+                mode: RuntimeMode::AttachedClient,
+                config_path,
+                config,
+                pending_save: false,
+                last_dirty_at: None,
+                socket_path,
+                _lock: None,
+                ipc_server: None,
+                runtime: None,
+                attached_wf_tx: Some(wf_tx),
+                attached_wf_rx: Some(wf_rx),
+            });
+        }
+
+        let lock = RuntimeLock::acquire(&runtime_dir)?;
+        let ipc_server = IpcServer::bind(&socket_path)?;
+        let runtime =
+            AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::EmbeddedInGui)?;
+
+        Ok(Self {
+            mode: RuntimeMode::EmbeddedInGui,
+            config_path,
+            config,
+            pending_save: false,
+            last_dirty_at: None,
+            socket_path,
+            _lock: Some(lock),
+            ipc_server: Some(ipc_server),
+            runtime: Some(runtime),
+            attached_wf_tx: None,
+            attached_wf_rx: None,
+        })
+    }
+
+    /// Creates an in-process bridge for `wasm32` targets without filesystem or IPC.
+    pub fn new_wasm(config: VoxidConfig) -> Result<Self, EngineError> {
+        let config = config.normalized();
+        config
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let runtime =
+            AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::WasmInProcess)?;
+        Ok(Self {
+            mode: RuntimeMode::WasmInProcess,
+            config_path: PathBuf::from("config.toml"),
+            config,
+            pending_save: false,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            last_dirty_at: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            socket_path: PathBuf::new(),
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            _lock: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            ipc_server: None,
+            runtime: Some(runtime),
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            attached_wf_tx: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            attached_wf_rx: None,
+        })
+    }
+
+    #[must_use]
+    pub const fn mode(&self) -> RuntimeMode {
+        self.mode
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> &VoxidConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn status(&self) -> AudioEngineStatus {
+        if let Some(rt) = &self.runtime {
+            return rt.status();
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient
+            && let Ok(IpcResponse::Status(status)) =
+                send_ipc_request(&self.socket_path, &IpcRequest::Status)
+        {
+            return status;
+        }
+        let sr = self.config.audio.sample_rate.max(1);
+        let frames = self.config.audio.buffer_frames;
+        AudioEngineStatus {
+            running: true,
+            sample_rate_hz: sr,
+            block_size_frames: frames,
+            estimated_latency_ms: (frames as f32) * 1000.0 / (sr as f32),
+        }
+    }
+
+    /// Polls the embedded IPC server when running in `EmbeddedInGui` mode.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn poll_ipc(&mut self) {
+        let Some(server) = self.ipc_server.take() else {
+            return;
+        };
+        let _ = server.poll(|req| self.handle_embedded_ipc(req));
+        self.ipc_server = Some(server);
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn handle_embedded_ipc(&mut self, req: IpcRequest) -> IpcResponse {
+        match req {
+            IpcRequest::Status => IpcResponse::Status(self.status()),
+            IpcRequest::DevicesList { .. } | IpcRequest::GetConfig => {
+                IpcResponse::Config(self.config.clone())
+            }
+            IpcRequest::SendCommand(cmd) => match self.dispatch_command(cmd) {
+                Ok(()) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    code: "engine_error".to_string(),
+                    message: e.to_string(),
+                },
+            },
+            IpcRequest::ReloadConfig | IpcRequest::SnapshotApply { .. } => {
+                match vfs::load_config(&self.config_path) {
+                    Ok(Some(cfg)) => match self.apply_structural_config(cfg) {
+                        Ok(()) => IpcResponse::Ok,
+                        Err(e) => IpcResponse::Error {
+                            code: "reload_failed".to_string(),
+                            message: e.to_string(),
+                        },
+                    },
+                    Ok(None) => IpcResponse::Ok,
+                    Err(e) => IpcResponse::Error {
+                        code: "reload_failed".to_string(),
+                        message: e.to_string(),
+                    },
+                }
+            }
+            IpcRequest::DevicesGain { id, db } => {
+                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
+                    match self.set_input_gain_db(ChannelId(idx as u32), db) {
+                        Ok(()) => IpcResponse::Ok,
+                        Err(e) => IpcResponse::Error {
+                            code: "engine_error".to_string(),
+                            message: e.to_string(),
+                        },
+                    }
+                } else if let Some(idx) = self.config.outputs.iter().position(|d| d.id == id) {
+                    match self.set_bus_gain_db(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), db)
+                    {
+                        Ok(()) => IpcResponse::Ok,
+                        Err(e) => IpcResponse::Error {
+                            code: "engine_error".to_string(),
+                            message: e.to_string(),
+                        },
+                    }
+                } else {
+                    IpcResponse::Error {
+                        code: "device_not_found".to_string(),
+                        message: format!("unknown device `{id}`"),
+                    }
+                }
+            }
+            IpcRequest::MonitorSet { device } => match self.set_monitor_device(device) {
+                Ok(()) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    code: "engine_error".to_string(),
+                    message: e.to_string(),
+                },
+            },
+            IpcRequest::BusMonitor { id, enabled } => {
+                if let Some(idx) = self.config.outputs.iter().position(|d| d.id == id) {
+                    match self
+                        .set_bus_monitor(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), enabled)
+                    {
+                        Ok(()) => IpcResponse::Ok,
+                        Err(e) => IpcResponse::Error {
+                            code: "engine_error".to_string(),
+                            message: e.to_string(),
+                        },
+                    }
+                } else {
+                    IpcResponse::Error {
+                        code: "bus_not_found".to_string(),
+                        message: format!("unknown bus `{id}`"),
+                    }
+                }
+            }
+            IpcRequest::Shutdown => IpcResponse::Ok,
+        }
+    }
+
+    /// Flushes pending debounced `config.toml` saves if 50 ms have elapsed.
+    pub fn flush_debounced_save(&mut self) -> Result<(), EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if self.pending_save
+                && let Some(dirty_at) = self.last_dirty_at
+                && dirty_at.elapsed() >= SAVE_DEBOUNCE
+            {
+                vfs::save_config(&self.config_path, &self.config)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                self.pending_save = false;
+                self.last_dirty_at = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Pushes an externally received [`WaveformBucket`] into the attached client ring.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn push_attached_waveform_bucket(&mut self, bucket: WaveformBucket) -> bool {
+        self.attached_wf_tx
+            .as_mut()
+            .is_some_and(|tx| tx.try_push(bucket))
+    }
+
+    /// Drains all available [`WaveformBucket`]s from the active engine or attached ring.
+    pub fn drain_waveform_buckets(&mut self, mut f: impl FnMut(WaveformBucket)) {
+        if let Some(rt) = &mut self.runtime {
+            rt.drain_waveform_buckets(&mut f);
+            return;
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if let Some(rx) = &mut self.attached_wf_rx {
+            rx.drain_into(f);
+        }
+    }
+
+    /// Gracefully shuts down the bridge.
+    ///
+    /// In `EmbeddedInGui`, stops `AudioEngineRuntime`, releases `engine.lock` and
+    /// `engine.sock`, and flushes any pending `config.toml` save atomically.
+    /// In `AttachedClient`, leaves the background daemon running and only closes local state.
+    pub fn shutdown(&mut self) -> Result<(), EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        match self.mode {
+            RuntimeMode::EmbeddedInGui => {
+                if let Some(rt) = &mut self.runtime {
+                    rt.stop();
+                }
+                self.ipc_server.take();
+                self._lock.take();
+                let _ = fs_remove_if_exists(&socket_file_path_from_self(&self.socket_path));
+                let _ = self.runtime.take();
+                if self.pending_save {
+                    vfs::save_config(&self.config_path, &self.config)
+                        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                    self.pending_save = false;
+                    self.last_dirty_at = None;
+                }
+            }
+            RuntimeMode::AttachedClient => {
+                self.pending_save = false;
+                self.last_dirty_at = None;
+            }
+            RuntimeMode::HeadlessDaemon | RuntimeMode::WasmInProcess => {}
+        }
+        Ok(())
+    }
+
+    /// Populates `VoxidShellState` from the current `VoxidConfig`.
+    pub fn sync_into_shell_state(
+        &self,
+        state: &mut VoxidShellState,
+        output_monitor_enabled: &mut HashMap<ChannelId, bool>,
+    ) {
+        state.channels.clear();
+        state.groups.clear();
+        state.histories.clear();
+        output_monitor_enabled.clear();
+
+        let group_id_map: HashMap<&str, GroupId> = self
+            .config
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(idx, g)| (g.id.as_str(), GroupId(idx as u32)))
+            .collect();
+
+        for (idx, g) in self.config.groups.iter().enumerate() {
+            state.add_group(IoGroup {
+                id: GroupId(idx as u32),
+                name: g.name.clone(),
+                collapsed: false,
+                enabled: true,
+                solo: false,
+                gain_db: g.gain_db,
+                member_ids: Vec::new(),
+            });
+        }
+
+        let bus_id_map: HashMap<&str, BusId> = self
+            .config
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(idx, o)| (o.id.as_str(), BusId(idx as u32)))
+            .collect();
+
+        for (idx, inp) in self.config.inputs.iter().enumerate() {
+            let cid = ChannelId(idx as u32);
+            let gid = self
+                .config
+                .groups
+                .iter()
+                .find(|g| g.member_ids.contains(&inp.id))
+                .and_then(|g| group_id_map.get(g.id.as_str()).copied());
+            let bus_sends = self
+                .config
+                .sends
+                .iter()
+                .filter(|s| s.input_id == inp.id)
+                .filter_map(|s| {
+                    bus_id_map.get(s.output_id.as_str()).map(|&bus_id| BusSend {
+                        bus_id,
+                        level_db: s.level_db,
+                        mode: match s.tap {
+                            ConfigSendTap::PreFader => PrePostMode::PreFader,
+                            ConfigSendTap::PostFader => PrePostMode::PostFader,
+                        },
+                        enabled: s.enabled,
+                    })
+                })
+                .collect();
+
+            state.add_channel(ChannelMixerState {
+                id: cid,
+                name: inp.name.clone(),
+                direction: IoDirection::Input,
+                group_id: gid,
+                enabled: inp.enabled,
+                solo: inp.solo,
+                gain_db: inp.gain_db,
+                pan: config_pan_to_ui_pan(inp.pan),
+                delay_ms: inp.delay_ms,
+                phase_inverted: inp.phase_invert,
+                conversion_bypass: inp.bypass,
+                bus_sends,
+            });
+        }
+
+        for (idx, out) in self.config.outputs.iter().enumerate() {
+            let cid = ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32);
+            output_monitor_enabled.insert(cid, out.monitor);
+            state.add_channel(ChannelMixerState {
+                id: cid,
+                name: out.name.clone(),
+                direction: IoDirection::Output,
+                group_id: None,
+                enabled: out.enabled,
+                solo: false,
+                gain_db: out.gain_db,
+                pan: 0.0,
+                delay_ms: 0.0,
+                phase_inverted: false,
+                conversion_bypass: false,
+                bus_sends: Vec::new(),
+            });
+        }
+
+        if let Some(first) = state.channels.first() {
+            state.selected_target = Some(voxid::ui_state::SelectionTarget::Channel(first.id));
+        }
+        if let Some(active) = &self.config.active_snapshot {
+            state.active_snapshot = SnapshotId(active.clone());
+        }
+        state.audio_status = self.status();
+    }
+
+    pub fn set_master_bypass(&mut self, bypass: bool) -> Result<(), EngineError> {
+        self.dispatch_command(EngineCommand::SetMasterBypass(bypass))
+    }
+
+    pub fn set_input_enabled(&mut self, id: ChannelId, enabled: bool) -> Result<(), EngineError> {
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.enabled = enabled;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputEnabled {
+            id: InputId(id.0),
+            enabled,
+        })
+    }
+
+    pub fn set_input_gain_db(&mut self, id: ChannelId, gain_db: f32) -> Result<(), EngineError> {
+        let clamped = clamp_gain_db(gain_db);
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.gain_db = clamped;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputGainDb {
+            id: InputId(id.0),
+            gain_db: clamped,
+        })
+    }
+
+    pub fn set_input_pan(&mut self, id: ChannelId, ui_pan: f32) -> Result<(), EngineError> {
+        let cfg_pan = ui_pan_to_config_pan(ui_pan);
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.pan = cfg_pan;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputPan {
+            id: InputId(id.0),
+            pan: cfg_pan,
+        })
+    }
+
+    pub fn set_input_delay_ms(&mut self, id: ChannelId, delay_ms: f32) -> Result<(), EngineError> {
+        let clamped = clamp_delay_ms(delay_ms);
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.delay_ms = clamped;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputDelayMs {
+            id: InputId(id.0),
+            delay_ms: clamped,
+        })
+    }
+
+    pub fn set_input_phase_invert(
+        &mut self,
+        id: ChannelId,
+        phase_invert: bool,
+    ) -> Result<(), EngineError> {
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.phase_invert = phase_invert;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputPhaseInvert {
+            id: InputId(id.0),
+            phase_invert,
+        })
+    }
+
+    pub fn set_input_solo(&mut self, id: ChannelId, solo: bool) -> Result<(), EngineError> {
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.solo = solo;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputSolo {
+            id: InputId(id.0),
+            solo: if solo { SoloMode::Afl } else { SoloMode::Off },
+        })
+    }
+
+    pub fn set_input_bypass(&mut self, id: ChannelId, bypass: bool) -> Result<(), EngineError> {
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.bypass = bypass;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputBypass {
+            id: InputId(id.0),
+            bypass,
+        })
+    }
+
+    pub fn set_bus_enabled(&mut self, id: ChannelId, enabled: bool) -> Result<(), EngineError> {
+        let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        let Some(dev) = self.config.outputs.get_mut(bus_idx as usize) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        dev.enabled = enabled;
+        let muted = !enabled || dev.mute;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetBusMute {
+            id: EngineBusId(bus_idx),
+            muted,
+        })
+    }
+
+    pub fn set_bus_gain_db(&mut self, id: ChannelId, gain_db: f32) -> Result<(), EngineError> {
+        let clamped = clamp_gain_db(gain_db);
+        let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        let Some(dev) = self.config.outputs.get_mut(bus_idx as usize) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        dev.gain_db = clamped;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetBusGainDb {
+            id: EngineBusId(bus_idx),
+            gain_db: clamped,
+        })
+    }
+
+    pub fn set_bus_monitor(&mut self, id: ChannelId, monitor: bool) -> Result<(), EngineError> {
+        let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        let Some(dev) = self.config.outputs.get_mut(bus_idx as usize) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        dev.monitor = monitor;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetBusMonitor {
+            id: EngineBusId(bus_idx),
+            monitor,
+        })
+    }
+
+    pub fn set_send(
+        &mut self,
+        input_id: ChannelId,
+        bus_id: BusId,
+        level_db: f32,
+        mode: PrePostMode,
+        enabled: bool,
+    ) -> Result<(), EngineError> {
+        let clamped = clamp_gain_db(level_db);
+        let Some(inp_str) = self
+            .config
+            .inputs
+            .get(input_id.0 as usize)
+            .map(|d| d.id.clone())
+        else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                input_id.0
+            )));
+        };
+        let Some(out_str) = self
+            .config
+            .outputs
+            .get(bus_id.0 as usize)
+            .map(|d| d.id.clone())
+        else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown bus {}",
+                bus_id.0
+            )));
+        };
+        let cfg_tap = match mode {
+            PrePostMode::PreFader => ConfigSendTap::PreFader,
+            PrePostMode::PostFader => ConfigSendTap::PostFader,
+        };
+        if let Some(existing) = self
+            .config
+            .sends
+            .iter_mut()
+            .find(|s| s.input_id == inp_str && s.output_id == out_str)
+        {
+            existing.level_db = clamped;
+            existing.tap = cfg_tap;
+            existing.enabled = enabled;
+        } else {
+            self.config.sends.push(MixerSend {
+                input_id: inp_str,
+                output_id: out_str,
+                level_db: clamped,
+                tap: cfg_tap,
+                enabled,
+            });
+        }
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetSend {
+            input_id: InputId(input_id.0),
+            bus_id: EngineBusId(bus_id.0),
+            level_db: clamped,
+            tap: match mode {
+                PrePostMode::PreFader => SendTap::PreFader,
+                PrePostMode::PostFader => SendTap::PostFader,
+            },
+            enabled,
+        })
+    }
+
+    pub fn set_group_enabled(&mut self, id: GroupId, enabled: bool) -> Result<(), EngineError> {
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetGroupEnabled {
+            id: EngineGroupId(id.0),
+            enabled,
+        })
+    }
+
+    pub fn set_group_solo(&mut self, id: GroupId, solo: bool) -> Result<(), EngineError> {
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetGroupSolo {
+            id: EngineGroupId(id.0),
+            solo,
+        })
+    }
+
+    pub fn set_group_gain_db(&mut self, id: GroupId, gain_db: f32) -> Result<(), EngineError> {
+        let clamped = clamp_gain_db(gain_db);
+        let Some(grp) = self.config.groups.get_mut(id.0 as usize) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown group {}",
+                id.0
+            )));
+        };
+        grp.gain_db = clamped;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetGroupGainDb {
+            id: EngineGroupId(id.0),
+            gain_db: clamped,
+        })
+    }
+
+    pub fn set_monitor_device(&mut self, device: Option<String>) -> Result<(), EngineError> {
+        self.config.monitor_device = device.clone();
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetMonitorDevice(device))
+    }
+
+    pub fn add_input_device(&mut self, id: &str, name: &str) -> Result<(), EngineError> {
+        let next = edit::add_device(&self.config, DeviceKind::Input, id, name)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn add_output_device(&mut self, id: &str, name: &str) -> Result<(), EngineError> {
+        let next = edit::add_device(&self.config, DeviceKind::Output, id, name)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn remove_device(&mut self, id: &str) -> Result<(), EngineError> {
+        let next = edit::remove_device(&self.config, None, id)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn add_group(&mut self, id: &str, name: &str) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.groups.push(ChannelGroup {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: GroupKind::Dca,
+            member_ids: Vec::new(),
+            gain_db: 0.0,
+            mute: false,
+        });
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn remove_group(&mut self, id: &str) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        let before = next.groups.len();
+        next.groups.retain(|g| g.id != id);
+        if next.groups.len() == before {
+            return Err(EngineError::InvalidConfig(format!("unknown group `{id}`")));
+        }
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn switch_snapshot(&mut self, snapshot_id: &str) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.active_snapshot = Some(snapshot_id.to_string());
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    fn apply_structural_config(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let norm = next.normalized();
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_config(&self.config_path, &norm)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+
+        if let Some(rt) = &mut self.runtime {
+            rt.reload_config(norm.clone())?;
+        } else {
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            if self.mode == RuntimeMode::AttachedClient {
+                match send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig)? {
+                    IpcResponse::Ok => {}
+                    IpcResponse::Error { message, .. } => {
+                        return Err(EngineError::Ipc(message));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        self.config = norm;
+        self.pending_save = false;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.last_dirty_at = None;
+        }
+        Ok(())
+    }
+
+    fn dispatch_command(&mut self, cmd: EngineCommand) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            return rt.send_command(cmd);
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            match send_ipc_request(&self.socket_path, &IpcRequest::SendCommand(cmd))? {
+                IpcResponse::Ok => return Ok(()),
+                IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                _ => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_dirty(&mut self) {
+        self.pending_save = true;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.last_dirty_at = Some(Instant::now());
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn socket_file_path_from_self(socket_path: &Path) -> PathBuf {
+    socket_path.to_path_buf()
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn fs_remove_if_exists(path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+// Keep unused imports silenced when building wasm32
+#[allow(dead_code)]
+fn _unused_markers() -> (Option<InputDevice>, Option<OutputDevice>) {
+    (None, None)
+}
