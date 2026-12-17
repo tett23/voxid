@@ -1,6 +1,6 @@
 # ADR 0001: クレート分割構成、プレーンテキスト TOML 設定管理、および CLI 基盤
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

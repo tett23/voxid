@@ -1,6 +1,6 @@
 # ADR 0003: ステレオ音声ミキサー、ルーティングエンジンおよびスナップショットの設計
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

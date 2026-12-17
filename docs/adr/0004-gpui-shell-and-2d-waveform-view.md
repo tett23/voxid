@@ -1,6 +1,6 @@
 # ADR 0004: GPUI アプリケーション骨格と縦並び 2D 波形ビュー
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

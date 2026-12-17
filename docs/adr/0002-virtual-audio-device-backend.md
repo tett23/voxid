@@ -1,6 +1,6 @@
 # ADR 0002: 仮想音声デバイスバックエンドの抽象化とプラットフォーム実装
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
