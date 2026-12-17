@@ -1,6 +1,6 @@
 # ADR 0064: バイノーラル定位ノードと空間音響処理（ITD、ILD、HRTF、および距離モデル）
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
