@@ -1,6 +1,6 @@
 # ADR 0058: 対応する LoopAudio / SeQueue 入力がない場合の BGM デッキ・SE パッド無効化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
