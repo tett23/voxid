@@ -1,6 +1,6 @@
 # ADR 0045: ノードエディタの Undo/Redo・自動整列・インラインパラメータ編集と UI 拡張
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

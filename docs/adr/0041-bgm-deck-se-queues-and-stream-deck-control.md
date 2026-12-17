@@ -1,6 +1,6 @@
 # ADR 0041: 下部 BGM デッキ・SE キュー再生および Stream Deck 等の外部制御連携
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
