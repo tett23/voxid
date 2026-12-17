@@ -1,6 +1,6 @@
 # ADR 0006: コアライブラリのレベルメーターとラウドネスメーターの DSP
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0008: ネイティブ仮想音声コンポーネントの導入、更新、削除とマイクの権限
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

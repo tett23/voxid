@@ -1,6 +1,6 @@
 # ADR 0007: ブラウザ試用向け Wasm ビルドおよび WASI ビルド
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0005: オーディオエンジンランタイムと制御プレーンの設計
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
