@@ -5728,18 +5728,18 @@ impl VoxidApp {
                             })),
                     )
                     .child(
-                        pill_button("mode-split", "Split", mode == CenterPaneMode::Split).on_click(
+                        pill_button("toggle-eq-panel", "EQ", self.show_eq_panel).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.ensure_graph_initialized();
-                                this.state.center_pane_mode = CenterPaneMode::Split;
+                                this.show_eq_panel = !this.show_eq_panel;
                                 cx.notify();
                             }),
                         ),
                     )
                     .child(
-                        pill_button("toggle-eq-panel", "EQ", self.show_eq_panel).on_click(
+                        pill_button("mode-split", "Split", mode == CenterPaneMode::Split).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.show_eq_panel = !this.show_eq_panel;
+                                this.ensure_graph_initialized();
+                                this.state.center_pane_mode = CenterPaneMode::Split;
                                 cx.notify();
                             }),
                         ),
