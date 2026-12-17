@@ -166,6 +166,9 @@ impl Render for DragChannelGhost {
     }
 }
 
+/// Background UI timer interval in milliseconds (~30 fps, ADR 0033).
+pub const UI_TICK_INTERVAL_MS: u64 = 33;
+
 /// サイドバーで開くソース・出力・モニター選択ピッカー種別 (ADR 0013)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
@@ -239,6 +242,7 @@ pub struct VoxidApp {
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     window_activation_observed: bool,
+    last_recording_elapsed_sec: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
     started_at: std::time::Instant,
     #[cfg(target_family = "wasm")]
@@ -280,16 +284,17 @@ impl VoxidApp {
         let mut output_monitor_enabled = HashMap::new();
         let (producer, consumer) = WaveformRing::new(4096);
 
-        // Periodic 16 ms frame tick to feed demo telemetry and drain the SPSC ring.
+        // Periodic 33 ms (~30 fps) frame tick to feed demo telemetry, poll IPC/saves,
+        // and drain the SPSC ring. Only notifies GPUI when UI-visible state changed.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(16))
+                    .timer(Duration::from_millis(UI_TICK_INTERVAL_MS))
                     .await;
                 let updated = this.update(cx, |app, cx| {
-                    app.tick_waveform();
-                    app.tick_loading();
-                    cx.notify();
+                    if app.tick_ui() {
+                        cx.notify();
+                    }
                 });
                 if updated.is_err() {
                     break;
@@ -387,6 +392,12 @@ impl VoxidApp {
             b.config().recording.target.clone()
         });
 
+        let last_recording_elapsed_sec = if state.audio_status.recording_active {
+            Some(state.audio_status.recording_elapsed_ms / 1000)
+        } else {
+            None
+        };
+
         Self {
             state,
             trial_banner,
@@ -446,6 +457,7 @@ impl VoxidApp {
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             window_activation_observed: false,
+            last_recording_elapsed_sec,
             #[cfg(not(target_family = "wasm"))]
             started_at: std::time::Instant::now(),
             #[cfg(target_family = "wasm")]
@@ -464,17 +476,36 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn tick_loading(&mut self) {
-        self.poll_asset_scan();
-        self.poll_external_asset_import();
+    pub fn tick_loading(&mut self) -> bool {
+        let mut dirty = self.poll_asset_scan();
+        dirty |= self.poll_external_asset_import();
         #[cfg(target_family = "wasm")]
         {
-            self.loading_tick_ms = self.loading_tick_ms.saturating_add(16);
+            self.loading_tick_ms = self.loading_tick_ms.saturating_add(UI_TICK_INTERVAL_MS);
         }
         let now_ms = self.now_ms();
         if self.state.loading_tracker.is_spinner_visible(now_ms) {
             self.state.loading_tracker.advance_frame();
+            dirty = true;
         }
+        dirty
+    }
+
+    /// Runs one periodic UI tick (waveform, loading, and recording clock checks)
+    /// and returns `true` when the view should be redrawn (`cx.notify()`).
+    pub fn tick_ui(&mut self) -> bool {
+        let mut dirty = self.tick_waveform();
+        dirty |= self.tick_loading();
+        let current_rec = if self.state.audio_status.recording_active {
+            Some(self.state.audio_status.recording_elapsed_ms / 1000)
+        } else {
+            None
+        };
+        if current_rec != self.last_recording_elapsed_sec {
+            self.last_recording_elapsed_sec = current_rec;
+            dirty = true;
+        }
+        dirty
     }
 
     pub fn refresh_preflight(&mut self) {
@@ -684,34 +715,52 @@ impl VoxidApp {
         warn_box
     }
 
-    fn tick_waveform(&mut self) {
+    pub fn push_waveform_bucket_for_test(&mut self, bucket: WaveformBucket) -> bool {
+        self.producer.push(bucket)
+    }
+
+    pub fn tick_waveform(&mut self) -> bool {
+        let mut got_real = false;
         if let Some(bridge) = &mut self.bridge {
             #[cfg(all(unix, not(target_family = "wasm")))]
             bridge.poll_ipc();
             if let Err(err) = bridge.flush_debounced_save() {
                 self.last_error = Some(err.to_string());
             }
-            let mut got_real = false;
             bridge.drain_waveform_buckets(|bucket| {
                 got_real = true;
                 let _ = self.producer.push(bucket);
             });
-            if got_real {
-                self.state.drain_waveform_ring(&mut self.consumer);
-                return;
+        }
+
+        let mut drained_any = got_real;
+        let frozen = self.state.frozen;
+        while let Some(bucket) = self.consumer.pop() {
+            drained_any = true;
+            if !frozen {
+                self.state
+                    .histories
+                    .entry(bucket.channel_id)
+                    .or_insert_with(|| TrackWaveformHistory::new(bucket.channel_id))
+                    .push_bucket(bucket);
             }
+        }
+        if drained_any {
+            return !frozen;
         }
 
         if self.trial_banner.target != RuntimeTarget::BrowserDemo {
-            return;
+            return false;
         }
 
         self.sim_seq = self.sim_seq.wrapping_add(1);
         let t = self.sim_seq as f32 * 0.12;
+        let mut pushed_sim = false;
         for ch in &self.state.channels {
             if !ch.enabled {
                 continue;
             }
+            pushed_sim = true;
             let phase = t + ch.id.0 as f32 * 0.7;
             let amp = (phase.sin() * 0.5 + 0.5) * 0.55 + 0.05;
             let amp_r = ((phase + 0.4).cos() * 0.5 + 0.5) * 0.5 + 0.05;
@@ -729,6 +778,7 @@ impl VoxidApp {
             });
         }
         self.state.drain_waveform_ring(&mut self.consumer);
+        !self.state.frozen && pushed_sim
     }
 
     fn cycle_snapshot(&mut self) {
@@ -1022,7 +1072,7 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn poll_asset_scan(&mut self) {
+    pub(crate) fn poll_asset_scan(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         if let Some(rx) = &self.asset_scan_rx
             && let Ok(catalog) = rx.try_recv()
@@ -1032,7 +1082,9 @@ impl VoxidApp {
                 self.state.loading_tracker.finish(op_id);
             }
             self.asset_scan_rx = None;
+            return true;
         }
+        false
     }
 
     pub(crate) fn start_external_asset_import(
@@ -1091,7 +1143,7 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn poll_external_asset_import(&mut self) {
+    pub(crate) fn poll_external_asset_import(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         if let Some(rx) = &self.asset_import_rx
             && let Ok((result, catalog)) = rx.try_recv()
@@ -1110,7 +1162,9 @@ impl VoxidApp {
                     self.asset_import_status = Some(format!("Asset import failed: {err}"));
                 }
             }
+            return true;
         }
+        false
     }
 
     pub(crate) fn register_manual_asset_from_form(&mut self) {
@@ -1691,7 +1745,7 @@ impl VoxidApp {
         }
     }
 
-    fn apply_channel_gain_db(&mut self, cid: ChannelId, gain_db: f32) {
+    pub fn apply_channel_gain_db(&mut self, cid: ChannelId, gain_db: f32) {
         self.state.set_channel_gain_db(cid, gain_db);
         if let Some(bridge) = &mut self.bridge {
             if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
