@@ -197,12 +197,14 @@ pub struct VoxidApp {
     pub(crate) active_snap_guides: (Option<f32>, Option<f32>),
     pub(crate) node_context_menu: Option<(String, f32, f32)>,
     pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
+    pub channel_context_menu: Option<(ChannelId, f32, f32)>,
     pub(crate) pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
     pub active_picker: Option<PickerKind>,
     pub picker_search_query: String,
     pub picker_focus: gpui::FocusHandle,
+    pub root_focus: gpui::FocusHandle,
     pub catalog_snapshot: CatalogSnapshot,
     pub preflight_report: PreflightReport,
     pub preflight_status_message: Option<String>,
@@ -407,12 +409,14 @@ impl VoxidApp {
             active_snap_guides: (None, None),
             node_context_menu: None,
             edge_context_menu: None,
+            channel_context_menu: None,
             pending_wire_from: None,
             next_node_seq: 1,
             inline_rename: None,
             active_picker: None,
             picker_search_query: String::new(),
             picker_focus: cx.focus_handle(),
+            root_focus: cx.focus_handle(),
             catalog_snapshot,
             preflight_report,
             preflight_status_message: None,
@@ -1492,6 +1496,15 @@ impl VoxidApp {
         self.state.selected_target = Some(target);
     }
 
+    pub fn open_channel_context_menu(&mut self, cid: ChannelId, x: f32, y: f32) {
+        self.select_target(SelectionTarget::Channel(cid));
+        self.channel_context_menu = Some((cid, x, y));
+    }
+
+    pub fn close_channel_context_menu(&mut self) {
+        self.channel_context_menu = None;
+    }
+
     pub fn assign_channel_group(&mut self, cid: ChannelId, gid: Option<GroupId>) {
         if let Some(bridge) = &mut self.bridge {
             if let Err(err) = bridge.assign_device_group(cid, gid) {
@@ -2265,10 +2278,48 @@ impl VoxidApp {
                                                 })),
                                             )
                                             .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(TEXT_PRIMARY))
-                                                    .child(group.name.clone()),
+                                                if let Some(rename) =
+                                                    self.inline_rename.as_ref().filter(|r| {
+                                                        r.target == SelectionTarget::Group(gid)
+                                                    })
+                                                {
+                                                    self.render_inline_rename_row_with_prefix(
+                                                        "sb", rename, cx,
+                                                    )
+                                                    .into_any_element()
+                                                } else {
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "grp-name-{}",
+                                                            gid.0
+                                                        )))
+                                                        .debug_selector(move || {
+                                                            format!("grp-name-{}", gid.0)
+                                                        })
+                                                        .text_xs()
+                                                        .text_color(rgb(TEXT_PRIMARY))
+                                                        .on_click(cx.listener(
+                                                            move |this,
+                                                                  event: &ClickEvent,
+                                                                  window,
+                                                                  cx| {
+                                                                if event.click_count() >= 2 {
+                                                                    this.begin_inline_rename(
+                                                                        SelectionTarget::Group(gid),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                } else {
+                                                                    this.select_target(
+                                                                        SelectionTarget::Group(gid),
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(group.name.clone())
+                                                        .into_any_element()
+                                                },
                                             ),
                                     )
                                     .child(
@@ -3636,6 +3687,7 @@ impl VoxidApp {
 
         div()
             .id(SharedString::from(format!("ch-row-{}", cid.0)))
+            .debug_selector(move || format!("ch-row-{}", cid.0))
             .ml(px(if indented { 12.0 } else { 0.0 }))
             .px_2()
             .py_1()
@@ -3648,6 +3700,17 @@ impl VoxidApp {
                 this.select_target(SelectionTarget::Channel(cid));
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.root_focus.focus(window, cx);
+                    let x: f32 = event.position.x.into();
+                    let y: f32 = event.position.y.into();
+                    this.open_channel_context_menu(cid, x, y);
+                    cx.notify();
+                }),
+            )
             .on_drag(DraggedChannel { channel_id: cid }, move |_, _, _, cx| {
                 cx.new(|_| DragChannelGhost {
                     label: drag_label.clone(),
@@ -3675,14 +3738,42 @@ impl VoxidApp {
                                     })),
                             )
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(if ch.enabled {
-                                        TEXT_PRIMARY
-                                    } else {
-                                        TEXT_MUTED
-                                    }))
-                                    .child(ch.name.clone()),
+                                if let Some(rename) = self
+                                    .inline_rename
+                                    .as_ref()
+                                    .filter(|r| r.target == SelectionTarget::Channel(cid))
+                                {
+                                    self.render_inline_rename_row_with_prefix("sb", rename, cx)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .id(SharedString::from(format!("ch-name-{}", cid.0)))
+                                        .debug_selector(move || format!("ch-name-{}", cid.0))
+                                        .text_xs()
+                                        .text_color(rgb(if ch.enabled {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_MUTED
+                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, window, cx| {
+                                                if event.click_count() >= 2 {
+                                                    this.begin_inline_rename(
+                                                        SelectionTarget::Channel(cid),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    this.select_target(SelectionTarget::Channel(
+                                                        cid,
+                                                    ));
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(ch.name.clone())
+                                        .into_any_element()
+                                },
                             ),
                     )
                     .child(
@@ -3794,6 +3885,17 @@ impl VoxidApp {
         rename: &InlineRenameState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.render_inline_rename_row_with_prefix("insp", rename, cx)
+    }
+
+    fn render_inline_rename_row_with_prefix(
+        &self,
+        id_prefix: &str,
+        rename: &InlineRenameState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let rename_input_id = format!("{id_prefix}-rename-input");
+        let rename_input_dbg = rename_input_id.clone();
         div()
             .flex()
             .items_center()
@@ -3801,7 +3903,8 @@ impl VoxidApp {
             .gap_1()
             .child(
                 div()
-                    .id("insp-rename-input")
+                    .id(SharedString::from(rename_input_id))
+                    .debug_selector(move || rename_input_dbg.clone())
                     .flex_1()
                     .px_2()
                     .py_1()
@@ -3823,22 +3926,142 @@ impl VoxidApp {
                     .items_center()
                     .gap_1()
                     .child(
-                        small_toggle("insp-rename-save", "Save", true).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        small_toggle(format!("{id_prefix}-rename-save"), "Save", true).on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.commit_inline_rename();
                                 cx.notify();
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .child(
-                        small_toggle("insp-rename-cancel", "Cancel", false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        small_toggle(format!("{id_prefix}-rename-cancel"), "Cancel", false)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel_inline_rename();
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
             )
+    }
+
+    fn render_channel_context_menu(
+        &self,
+        cid: ChannelId,
+        x: f32,
+        y: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let ch = self.state.channel(cid)?;
+        let is_output = ch.direction == IoDirection::Output;
+        let is_mon = self
+            .output_monitor_enabled
+            .get(&cid)
+            .copied()
+            .unwrap_or(false);
+        let vp = window.viewport_size();
+        let vw: f32 = vp.width.into();
+        let vh: f32 = vp.height.into();
+        let menu_w = 156.0_f32;
+        let menu_h = if is_output { 200.0_f32 } else { 168.0_f32 };
+        let mx = x.clamp(4.0, (vw - menu_w - 4.0).max(4.0));
+        let my = y.clamp(4.0, (vh - menu_h - 4.0).max(4.0));
+
+        Some(
+            div()
+                .id("channel-context-menu")
+                .debug_selector(|| "channel-context-menu".to_string())
+                .absolute()
+                .left(px(mx))
+                .top(px(my))
+                .w(px(menu_w))
+                .p_1()
+                .rounded_md()
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(ACCENT_BLUE))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    pill_button("ctx-ch-rename", "Rename", false)
+                        .debug_selector(|| "ctx-ch-rename".to_string())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_channel_context_menu();
+                            this.begin_inline_rename(SelectionTarget::Channel(cid), window, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    pill_button(
+                        "ctx-ch-enable",
+                        if ch.enabled { "Disable" } else { "Enable" },
+                        false,
+                    )
+                    .debug_selector(|| "ctx-ch-enable".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
+                        this.apply_channel_enabled(cid, !cur);
+                        this.close_channel_context_menu();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    pill_button(
+                        "ctx-ch-mute",
+                        if ch.enabled { "Mute" } else { "Unmute" },
+                        false,
+                    )
+                    .debug_selector(|| "ctx-ch-mute".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
+                        this.apply_channel_enabled(cid, !cur);
+                        this.close_channel_context_menu();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    pill_button(
+                        "ctx-ch-solo",
+                        if ch.solo { "Unsolo" } else { "Solo" },
+                        ch.solo,
+                    )
+                    .debug_selector(|| "ctx-ch-solo".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let cur = this.state.channel(cid).is_some_and(|c| c.solo);
+                        this.apply_channel_solo(cid, !cur);
+                        this.close_channel_context_menu();
+                        cx.notify();
+                    })),
+                )
+                .when(is_output, |menu| {
+                    menu.child(
+                        pill_button("ctx-ch-monitor", "Monitor", is_mon)
+                            .debug_selector(|| "ctx-ch-monitor".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let cur = this
+                                    .output_monitor_enabled
+                                    .get(&cid)
+                                    .copied()
+                                    .unwrap_or(false);
+                                this.apply_output_monitor(cid, !cur);
+                                this.close_channel_context_menu();
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    pill_button("ctx-ch-delete", "Delete", true)
+                        .debug_selector(|| "ctx-ch-delete".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_channel_context_menu();
+                            this.request_delete_channel_consent(cid);
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5005,21 +5228,40 @@ impl Render for VoxidApp {
             .flex_col()
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(TEXT_PRIMARY))
+            .track_focus(&self.root_focus)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    let mut changed = false;
                     if this.active_picker.is_some() {
                         this.active_picker = None;
                         this.picker_search_query.clear();
+                        changed = true;
+                    }
+                    if this.channel_context_menu.is_some() {
+                        this.close_channel_context_menu();
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.active_picker.is_some() && event.keystroke.key.as_str() == "escape" {
-                    this.active_picker = None;
-                    this.picker_search_query.clear();
-                    cx.notify();
+                if event.keystroke.key.as_str() == "escape" {
+                    let mut changed = false;
+                    if this.active_picker.is_some() {
+                        this.active_picker = None;
+                        this.picker_search_query.clear();
+                        changed = true;
+                    }
+                    if this.channel_context_menu.is_some() {
+                        this.close_channel_context_menu();
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -5051,6 +5293,12 @@ impl Render for VoxidApp {
 
         if self.show_settings_panel {
             root = root.child(self.render_settings_panel(cx));
+        }
+
+        if let Some((cid, mx, my)) = self.channel_context_menu
+            && let Some(menu) = self.render_channel_context_menu(cid, mx, my, window, cx)
+        {
+            root = root.child(menu);
         }
 
         if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired)
