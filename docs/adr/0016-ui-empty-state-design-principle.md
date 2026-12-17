@@ -1,6 +1,6 @@
 # ADR 0016: UI のデザイン原則と Empty State の仕様
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

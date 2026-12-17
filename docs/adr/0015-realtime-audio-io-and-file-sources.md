@@ -1,6 +1,6 @@
 # ADR 0015: リアルタイム音声入出力ランタイムとファイル音源入力（ループおよびワンショット）
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
