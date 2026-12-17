@@ -718,45 +718,6 @@ impl AudioGraph {
                     }
                 }
                 EngineCommand::SetMonitorDevice(_) => {}
-                EngineCommand::SetInputDelayMs { id, delay_ms } => {
-                    let sr = self.sample_rate_hz;
-                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
-                        let max_samples = input.delay_ring.len().saturating_sub(1);
-                        let clamped_ms = if delay_ms.is_finite() {
-                            delay_ms.clamp(0.0, 500.0)
-                        } else {
-                            0.0
-                        };
-                        let samples = ((clamped_ms * sr as f32) / 1000.0).round() as usize;
-                        input.delay_samples = samples.min(max_samples);
-                    }
-                }
-                EngineCommand::SetInputPhaseInvert { id, phase_invert } => {
-                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
-                        input.phase_sign = if phase_invert { -1.0 } else { 1.0 };
-                    }
-                }
-                EngineCommand::SetInputSolo { id, solo } => {
-                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
-                        input.solo = solo;
-                    }
-                }
-                EngineCommand::SetGroupEnabled { id, enabled } => {
-                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
-                        group.enabled = enabled;
-                        let target = if group.enabled && !group.muted {
-                            group.master_gain_linear
-                        } else {
-                            0.0
-                        };
-                        group.gain.set_target(target, ramp);
-                    }
-                }
-                EngineCommand::SetGroupSolo { id, solo } => {
-                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
-                        group.solo = solo;
-                    }
-                }
                 EngineCommand::ApplySnapshot(snapshot) => {
                     for snap_in in &snapshot.inputs {
                         if let Some(input) = self.inputs.iter_mut().find(|i| i.id == snap_in.id) {

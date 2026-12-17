@@ -145,26 +145,6 @@ pub enum EngineCommand {
     },
     SetMonitorDevice(Option<String>),
     ApplySnapshot(MixerSnapshot),
-    SetInputDelayMs {
-        id: InputId,
-        delay_ms: f32,
-    },
-    SetInputPhaseInvert {
-        id: InputId,
-        phase_invert: bool,
-    },
-    SetInputSolo {
-        id: InputId,
-        solo: SoloMode,
-    },
-    SetGroupEnabled {
-        id: GroupId,
-        enabled: bool,
-    },
-    SetGroupSolo {
-        id: GroupId,
-        solo: bool,
-    },
 }
 
 /// Execution counters of the real-time audio graph.
