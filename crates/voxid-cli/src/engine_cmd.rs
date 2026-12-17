@@ -75,6 +75,21 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let config = vfs::load_config(path)?
         .ok_or_else(|| format!("config file {} does not exist", path.display()))?;
 
+    let hal_dir = std::env::var_os("VOXID_HAL_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(voxid::driver::HAL_PLUGIN_DIR));
+    let driver_status = voxid::driver::inspect::collect_status(
+        voxid::driver::Platform::current(),
+        &hal_dir,
+        &voxid::driver::inspect::SystemMicrophonePermissionProvider,
+        voxid::driver::inspect::inspect_pipewire_status(),
+    );
+    let preflight = voxid::driver::evaluate_preflight(&driver_status, &config);
+    for warning in &preflight.warnings {
+        eprintln!("{}", voxid::driver::format_preflight_warning(warning));
+    }
+
     let runtime_dir = default_runtime_dir();
     let _lock = RuntimeLock::acquire(&runtime_dir)?;
     let sock_path = socket_file_path(&runtime_dir);
@@ -206,6 +221,11 @@ fn handle_ipc_request(
             stop_flag.store(true, Ordering::SeqCst);
             IpcResponse::Ok
         }
+        IpcRequest::GetConfig => IpcResponse::Config(runtime.config().clone()),
+        IpcRequest::SendCommand(cmd) => match runtime.send_command(cmd) {
+            Ok(()) => IpcResponse::Ok,
+            Err(err) => engine_err_response(err),
+        },
     }
 }
 

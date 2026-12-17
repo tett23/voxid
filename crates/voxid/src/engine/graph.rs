@@ -1,6 +1,9 @@
 //! Real-time 6-stage audio graph execution with zero heap allocations and zero locks.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use crate::config::VoxidConfig;
+use crate::metering::{LevelMeter, METER_SAMPLE_RATE_HZ};
 use crate::mixer::{
     BusId, ConversionStage, GroupId, InputId, MixerSnapshot, SendTap, SoloMode, StereoFrame,
     db_to_linear, pan_gains,
@@ -134,6 +137,70 @@ impl MeteringTap for BasicWaveformTap {
     }
 }
 
+/// BS.1770-4 metering tap wrapping [`LevelMeter`] with zero audio-thread allocations.
+pub struct Bs1770MeteringTap {
+    meters: Vec<LevelMeter>,
+    dropped_buckets: AtomicU64,
+}
+
+impl Default for Bs1770MeteringTap {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl Bs1770MeteringTap {
+    /// Creates a preallocated BS.1770-4 metering tap for `num_channels`.
+    #[must_use]
+    pub fn new(num_channels: usize) -> Self {
+        let mut meters = Vec::with_capacity(num_channels);
+        for _ in 0..num_channels {
+            meters.push(LevelMeter::new(METER_SAMPLE_RATE_HZ).expect("48 kHz is supported"));
+        }
+        Self {
+            meters,
+            dropped_buckets: AtomicU64::new(0),
+        }
+    }
+
+    /// Returns the number of [`WaveformBucket`]s dropped because the ring was full.
+    #[must_use]
+    pub fn dropped_buckets(&self) -> u64 {
+        self.dropped_buckets.load(Ordering::Relaxed)
+    }
+}
+
+impl MeteringTap for Bs1770MeteringTap {
+    fn reset(&mut self, num_channels: usize) {
+        self.meters.clear();
+        self.meters.reserve(num_channels);
+        for _ in 0..num_channels {
+            self.meters
+                .push(LevelMeter::new(METER_SAMPLE_RATE_HZ).expect("48 kHz is supported"));
+        }
+    }
+
+    fn process_channel(
+        &mut self,
+        channel_index: usize,
+        channel_id: ChannelId,
+        samples: &[StereoFrame],
+        _sample_rate_hz: u32,
+        producer: &mut WaveformProducer,
+    ) {
+        let Some(meter) = self.meters.get_mut(channel_index) else {
+            return;
+        };
+        let dropped = &self.dropped_buckets;
+        meter.process_frames(samples, |frame| {
+            let bucket = WaveformBucket::from_level_frame(channel_id, frame);
+            if !producer.try_push(bucket) {
+                dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    }
+}
+
 #[derive(Debug, Clone)]
 struct GraphSend {
     bus_idx: usize,
@@ -168,6 +235,7 @@ struct GraphGroup {
     enabled: bool,
     muted: bool,
     solo: bool,
+    master_gain_linear: f32,
     gain: SmoothedParam,
 }
 
@@ -235,16 +303,16 @@ impl AudioGraph {
         let groups: Vec<GraphGroup> = snapshot
             .groups
             .iter()
-            .map(|g| GraphGroup {
-                id: g.id,
-                enabled: g.enabled,
-                muted: g.muted,
-                solo: g.solo,
-                gain: SmoothedParam::new(if g.enabled && !g.muted {
-                    db_to_linear(g.master_gain_db)
-                } else {
-                    0.0
-                }),
+            .map(|g| {
+                let linear = db_to_linear(g.master_gain_db);
+                GraphGroup {
+                    id: g.id,
+                    enabled: g.enabled,
+                    muted: g.muted,
+                    solo: g.solo,
+                    master_gain_linear: linear,
+                    gain: SmoothedParam::new(if g.enabled && !g.muted { linear } else { 0.0 }),
+                }
             })
             .collect();
 
@@ -331,7 +399,7 @@ impl AudioGraph {
             cmd_rx,
             waveform_tx,
             conversion_stage: None,
-            metering_tap: Box::new(BasicWaveformTap::new(total_meter_channels)),
+            metering_tap: Box::new(Bs1770MeteringTap::new(total_meter_channels)),
             stats: AudioGraphStats::default(),
         })
     }
@@ -595,8 +663,10 @@ impl AudioGraph {
                 }
                 EngineCommand::SetGroupGainDb { id, gain_db } => {
                     if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+                        let linear = db_to_linear(gain_db);
+                        group.master_gain_linear = linear;
                         let target = if group.enabled && !group.muted {
-                            db_to_linear(gain_db)
+                            linear
                         } else {
                             0.0
                         };
@@ -606,12 +676,54 @@ impl AudioGraph {
                 EngineCommand::SetGroupMute { id, muted } => {
                     if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
                         group.muted = muted;
-                        if muted {
-                            group.gain.set_target(0.0, ramp);
-                        }
+                        let target = if group.enabled && !group.muted {
+                            group.master_gain_linear
+                        } else {
+                            0.0
+                        };
+                        group.gain.set_target(target, ramp);
                     }
                 }
                 EngineCommand::SetMonitorDevice(_) => {}
+                EngineCommand::SetInputDelayMs { id, delay_ms } => {
+                    let sr = self.sample_rate_hz;
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        let max_samples = input.delay_ring.len().saturating_sub(1);
+                        let clamped_ms = if delay_ms.is_finite() {
+                            delay_ms.clamp(0.0, 500.0)
+                        } else {
+                            0.0
+                        };
+                        let samples = ((clamped_ms * sr as f32) / 1000.0).round() as usize;
+                        input.delay_samples = samples.min(max_samples);
+                    }
+                }
+                EngineCommand::SetInputPhaseInvert { id, phase_invert } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.phase_sign = if phase_invert { -1.0 } else { 1.0 };
+                    }
+                }
+                EngineCommand::SetInputSolo { id, solo } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.solo = solo;
+                    }
+                }
+                EngineCommand::SetGroupEnabled { id, enabled } => {
+                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+                        group.enabled = enabled;
+                        let target = if group.enabled && !group.muted {
+                            group.master_gain_linear
+                        } else {
+                            0.0
+                        };
+                        group.gain.set_target(target, ramp);
+                    }
+                }
+                EngineCommand::SetGroupSolo { id, solo } => {
+                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+                        group.solo = solo;
+                    }
+                }
                 EngineCommand::ApplySnapshot(snapshot) => {
                     for snap_in in &snapshot.inputs {
                         if let Some(input) = self.inputs.iter_mut().find(|i| i.id == snap_in.id) {

@@ -3,6 +3,7 @@
 
 pub mod memory;
 pub mod ring;
+pub mod shm;
 
 #[cfg(all(target_arch = "wasm32", feature = "web-audio"))]
 pub mod web_audio;
@@ -12,6 +13,12 @@ use std::fmt;
 pub use memory::MemoryAudioBackend;
 pub use ring::{
     OwnedSharedRing, SHARED_RING_MAGIC, SHARED_RING_VERSION, SharedRing, SharedRingHeader,
+};
+#[cfg(unix)]
+pub use shm::ShmArena;
+pub use shm::{
+    SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_OUTPUT_SLOTS, SHM_ARENA_TOTAL_SLOTS,
+    SHM_SLOT_FRAMES, ShmArenaHeader, ShmArenaLayout, ShmSlotRegion, shm_name_for_uid,
 };
 
 /// Required sample rate in Hz (48 kHz).

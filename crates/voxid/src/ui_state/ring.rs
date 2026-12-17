@@ -74,6 +74,11 @@ impl WaveformProducer {
         self.inner.tail.store(next_tail, Ordering::Release);
         true
     }
+
+    /// Alias for [`Self::push`] matching non-blocking SPSC naming.
+    pub fn try_push(&mut self, bucket: WaveformBucket) -> bool {
+        self.push(bucket)
+    }
 }
 
 /// Consumer half of the SPSC waveform ring buffer (used by the UI thread).

@@ -579,3 +579,63 @@ pub fn render_systemd_unit(voxid_bin: &Path, config_path: &Path) -> String {
         config_path.display()
     )
 }
+
+/// Warning emitted by `voxid run` pre-flight diagnostics (ADR 0009).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreflightWarning {
+    DriverNotInstalled,
+    DriverProtocolMismatch { driver: u32, engine: u32 },
+    MicrophonePermissionNotAuthorized(MicrophonePermission),
+}
+
+/// Result of `voxid run` pre-flight driver and permission diagnostics (ADR 0009).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightReport {
+    pub compatibility: Compatibility,
+    pub microphone: MicrophonePermission,
+    pub warnings: Vec<PreflightWarning>,
+    pub virtual_routing_ready: bool,
+}
+
+/// Evaluates driver compatibility and microphone permission without blocking virtual routing.
+#[must_use]
+pub fn evaluate_preflight(status: &DriverStatus, _config: &VoxidConfig) -> PreflightReport {
+    let mut warnings = Vec::new();
+    match status.compatibility {
+        Compatibility::NotInstalled => warnings.push(PreflightWarning::DriverNotInstalled),
+        Compatibility::ProtocolMismatch { driver, engine } => {
+            warnings.push(PreflightWarning::DriverProtocolMismatch { driver, engine });
+        }
+        Compatibility::Compatible | Compatibility::NotApplicable => {}
+    }
+
+    if status.platform == Platform::MacOs && status.microphone != MicrophonePermission::Authorized {
+        warnings.push(PreflightWarning::MicrophonePermissionNotAuthorized(
+            status.microphone,
+        ));
+    }
+
+    PreflightReport {
+        compatibility: status.compatibility,
+        microphone: status.microphone,
+        warnings,
+        virtual_routing_ready: true,
+    }
+}
+
+/// Formats a [`PreflightWarning`] as a `voxid: warning:` diagnostic line for stderr.
+#[must_use]
+pub fn format_preflight_warning(warning: &PreflightWarning) -> String {
+    match warning {
+        PreflightWarning::DriverNotInstalled => {
+            "voxid: warning: Voxid.driver is not installed; run `sudo voxid driver install --bundle <PATH>` to enable CoreAudio virtual devices".to_string()
+        }
+        PreflightWarning::DriverProtocolMismatch { driver, engine } => format!(
+            "voxid: warning: Voxid.driver protocol version {driver} mismatches engine {engine}; rebuild and reinstall with `sudo voxid driver install --bundle <PATH>`"
+        ),
+        PreflightWarning::MicrophonePermissionNotAuthorized(perm) => format!(
+            "voxid: warning: macOS microphone permission is `{}` (allow microphone access in System Settings -> Privacy & Security -> Microphone)",
+            perm.as_str()
+        ),
+    }
+}
