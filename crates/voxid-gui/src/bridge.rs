@@ -12,11 +12,12 @@ use voxid::catalog::{
     add_output_from_catalog,
 };
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, ChannelGroup,
-    DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
-    HowlingProtectionMode, InputDevice, InputSoloMode, InputSourceKind, MixerSend, NodePosition,
-    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap,
-    SidechainDuckingConfig, SpeakerBaseline, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+    AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, BgmDeckConfig,
+    BgmTransitionMode, ChannelGroup, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
+    GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputDevice, InputSoloMode,
+    InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget,
+    SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline, VoiceProfileConfig,
+    VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -31,10 +32,13 @@ use voxid::driver::{
     SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane, evaluate_preflight,
 };
 use voxid::edit::{self, DeviceKind, DuckingRuleUpdate};
-use voxid::engine::{AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode};
+use voxid::engine::{
+    AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode, SeQueueStatusEntry,
+};
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::engine::{
-    IpcRequest, IpcResponse, IpcServer, RuntimeLock, send_ipc_request, socket_file_path,
+    IpcRequest, IpcResponse, IpcServer, LocalBridgeServer, RuntimeLock, send_ipc_request,
+    socket_file_path,
 };
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::file_source::{AudioFileDecoder, WavFileDecoder};
@@ -119,6 +123,8 @@ pub struct GuiEngineBridge {
     _lock: Option<RuntimeLock>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     ipc_server: Option<IpcServer>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    local_bridge: Option<LocalBridgeServer>,
     runtime: Option<AudioEngineRuntime>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     io_driver: Option<voxid::io::PlatformAudioIoDriver>,
@@ -172,6 +178,7 @@ impl GuiEngineBridge {
                 socket_path,
                 _lock: None,
                 ipc_server: None,
+                local_bridge: None,
                 runtime: None,
                 io_driver: None,
                 attached_wf_tx: Some(wf_tx),
@@ -200,6 +207,12 @@ impl GuiEngineBridge {
             // Keep embedded runtime usable if audio device start fails.
         }
 
+        let local_bridge = if config.local_bridge.enabled {
+            LocalBridgeServer::start(config.local_bridge.port).ok()
+        } else {
+            None
+        };
+
         Ok(Self {
             mode: RuntimeMode::EmbeddedInGui,
             config_path,
@@ -209,6 +222,7 @@ impl GuiEngineBridge {
             socket_path,
             _lock: Some(lock),
             ipc_server: Some(ipc_server),
+            local_bridge,
             runtime: Some(runtime),
             io_driver: Some(io_driver),
             attached_wf_tx: None,
@@ -233,6 +247,7 @@ impl GuiEngineBridge {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::WasmInProcess)?;
+
         Ok(Self {
             mode: RuntimeMode::WasmInProcess,
             config_path: PathBuf::from("config.toml"),
@@ -246,6 +261,8 @@ impl GuiEngineBridge {
             _lock: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             ipc_server: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            local_bridge: None,
             runtime: Some(runtime),
             #[cfg(all(unix, not(target_family = "wasm")))]
             io_driver: None,
@@ -485,18 +502,28 @@ impl GuiEngineBridge {
         Ok(self.status())
     }
 
-    /// Polls the embedded IPC server when running in `EmbeddedInGui` mode.
+    /// Polls the embedded IPC server and local HTTP/WebSocket bridge when running in `EmbeddedInGui` mode.
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub fn poll_ipc(&mut self) {
-        let Some(server) = self.ipc_server.take() else {
-            return;
-        };
-        let _ = server.poll(|req| self.handle_embedded_ipc(req));
-        self.ipc_server = Some(server);
+        if let Some(server) = self.ipc_server.take() {
+            let _ = server.poll(|req| self.handle_embedded_ipc(req));
+            self.ipc_server = Some(server);
+        }
+        if let Some(bridge) = self.local_bridge.take() {
+            let _ = bridge.poll(|req| self.handle_embedded_ipc(req));
+            self.local_bridge = Some(bridge);
+        }
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]
     fn handle_embedded_ipc(&mut self, req: IpcRequest) -> IpcResponse {
+        if let Some(rt) = self.runtime.as_mut()
+            && let Some(resp) = rt.handle_bgm_se_ipc_request(&req)
+        {
+            self.config.bgm_deck = rt.config().bgm_deck.clone();
+            self.mark_dirty();
+            return resp;
+        }
         match req {
             IpcRequest::Status => IpcResponse::Status(self.status()),
             IpcRequest::DevicesList { .. } | IpcRequest::GetConfig => {
@@ -727,6 +754,16 @@ impl GuiEngineBridge {
                 self.config = next;
                 IpcResponse::Ok
             }
+            IpcRequest::BgmPlay { .. }
+            | IpcRequest::BgmStop { .. }
+            | IpcRequest::BgmSwitch { .. }
+            | IpcRequest::BgmSetFade { .. }
+            | IpcRequest::SeEnqueue { .. }
+            | IpcRequest::SeClearQueue { .. }
+            | IpcRequest::SeQueueStatus { .. } => IpcResponse::Error {
+                code: "not_running".to_string(),
+                message: "audio engine runtime is not active".to_string(),
+            },
         }
     }
 
@@ -1685,6 +1722,227 @@ impl GuiEngineBridge {
             };
         }
         Ok(())
+    }
+
+    /// Starts or resumes BGM deck playback and persists active track/mode/fade settings (ADR 0041).
+    pub fn bgm_play(
+        &mut self,
+        track_id: Option<&str>,
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    ) -> Result<(), EngineError> {
+        if let Some(id) = track_id {
+            self.config.bgm_deck.active_track_id = Some(id.to_string());
+        }
+        if let Some(m) = mode {
+            self.config.bgm_deck.transition_mode = m;
+        }
+        if let Some(sec) = fade_seconds {
+            self.config.bgm_deck.fade_seconds = BgmDeckConfig::clamp_fade_seconds(sec);
+        }
+        if let Some(rt) = &mut self.runtime {
+            rt.bgm_play(track_id, mode, fade_seconds)?;
+            self.config.bgm_deck = rt.config().bgm_deck.clone();
+            self.mark_dirty();
+            return Ok(());
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::BgmPlay {
+                    track_id: track_id.map(str::to_string),
+                    mode,
+                    fade_seconds,
+                },
+            )? {
+                IpcResponse::Ok => {}
+                IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                _ => {}
+            }
+        }
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Stops BGM deck playback (instant or fade out) (ADR 0041).
+    pub fn bgm_stop(
+        &mut self,
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    ) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            return rt.bgm_stop(mode, fade_seconds);
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::BgmStop { mode, fade_seconds },
+            )? {
+                IpcResponse::Ok => Ok(()),
+                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+                _ => Ok(()),
+            };
+        }
+        Ok(())
+    }
+
+    /// Switches the active BGM track and persists config (ADR 0041).
+    pub fn bgm_switch(
+        &mut self,
+        track_id: &str,
+        mode: Option<BgmTransitionMode>,
+        fade_seconds: Option<f32>,
+    ) -> Result<(), EngineError> {
+        self.config.bgm_deck.active_track_id = Some(track_id.to_string());
+        if let Some(m) = mode {
+            self.config.bgm_deck.transition_mode = m;
+        }
+        if let Some(sec) = fade_seconds {
+            self.config.bgm_deck.fade_seconds = BgmDeckConfig::clamp_fade_seconds(sec);
+        }
+        if let Some(rt) = &mut self.runtime {
+            rt.bgm_switch(track_id, mode, fade_seconds)?;
+            self.config.bgm_deck = rt.config().bgm_deck.clone();
+            self.mark_dirty();
+            return Ok(());
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::BgmSwitch {
+                    track_id: track_id.to_string(),
+                    mode,
+                    fade_seconds,
+                },
+            )? {
+                IpcResponse::Ok => {}
+                IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                _ => {}
+            }
+        }
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Sets the BGM fade duration (clamped to `0.1..=10.0`s) and persists config (ADR 0041).
+    pub fn bgm_set_fade(&mut self, fade_seconds: f32) -> Result<(), EngineError> {
+        let clamped = BgmDeckConfig::clamp_fade_seconds(fade_seconds);
+        self.config.bgm_deck.fade_seconds = clamped;
+        if let Some(rt) = &mut self.runtime {
+            rt.bgm_set_fade(clamped)?;
+            self.config.bgm_deck = rt.config().bgm_deck.clone();
+            self.mark_dirty();
+            return Ok(());
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::BgmSetFade {
+                    fade_seconds: clamped,
+                },
+            )? {
+                IpcResponse::Ok => {}
+                IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                _ => {}
+            }
+        }
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Sets the BGM transition mode (`Instant` or `Fade`) and persists config (ADR 0041).
+    pub fn bgm_set_transition_mode(&mut self, mode: BgmTransitionMode) -> Result<(), EngineError> {
+        self.config.bgm_deck.transition_mode = mode;
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// Enqueues an SE clip onto `queue_id` by button id or asset path (ADR 0041).
+    pub fn se_enqueue(
+        &mut self,
+        queue_id: &str,
+        button_or_asset_id: &str,
+    ) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            return rt.se_enqueue(queue_id, button_or_asset_id);
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::SeEnqueue {
+                    queue_id: queue_id.to_string(),
+                    button_or_asset_id: button_or_asset_id.to_string(),
+                },
+            )? {
+                IpcResponse::Ok => Ok(()),
+                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+                _ => Ok(()),
+            };
+        }
+        Ok(())
+    }
+
+    /// Clears queued waiting SE items in `queue_id` (ADR 0041).
+    pub fn se_clear_queue(&mut self, queue_id: &str) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            return rt.se_clear_queue(queue_id);
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::SeClearQueue {
+                    queue_id: queue_id.to_string(),
+                },
+            )? {
+                IpcResponse::Ok => Ok(()),
+                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+                _ => Ok(()),
+            };
+        }
+        Ok(())
+    }
+
+    /// Returns live SE queue status entries (active + queued counts) (ADR 0041).
+    pub fn se_queue_status(
+        &self,
+        queue_id: Option<&str>,
+    ) -> Result<Vec<SeQueueStatusEntry>, EngineError> {
+        if let Some(rt) = &self.runtime {
+            return rt.se_queue_status(queue_id);
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::SeQueueStatus {
+                    queue_id: queue_id.map(str::to_string),
+                },
+            )? {
+                IpcResponse::SeQueueStatus(entries) => Ok(entries),
+                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+                _ => Ok(Vec::new()),
+            };
+        }
+        Ok(self
+            .config
+            .se_queues
+            .iter()
+            .filter(|q| queue_id.is_none_or(|id| id == q.id))
+            .map(|q| SeQueueStatusEntry {
+                queue_id: q.id.clone(),
+                name: q.name.clone(),
+                active: 0,
+                queued: 0,
+                capacity: q.max_queue_len,
+                rejected: 0,
+            })
+            .collect())
     }
 
     /// Starts or stops loop playback for a `LoopAudio` input.

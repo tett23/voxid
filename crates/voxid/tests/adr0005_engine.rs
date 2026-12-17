@@ -85,6 +85,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
         recording: Default::default(),
         ducking: Vec::new(),
         master_eq: Default::default(),
+        ..Default::default()
     }
 }
 

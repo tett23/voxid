@@ -115,6 +115,17 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let sock_path = socket_file_path(&runtime_dir);
     let server = voxid::engine::IpcServer::bind(&sock_path)?;
 
+    let local_bridge = if config.local_bridge.enabled {
+        let bridge = voxid::engine::LocalBridgeServer::start(config.local_bridge.port)?;
+        eprintln!(
+            "voxid: local HTTP/WebSocket bridge listening on http://{}",
+            bridge.local_addr()
+        );
+        Some(bridge)
+    } else {
+        None
+    };
+
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
     for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
         eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
@@ -150,6 +161,9 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
 
     while !stop_flag.load(Ordering::SeqCst) {
         let _ = server.poll(|req| handle_ipc_request(path, &mut runtime, req, &stop_flag));
+        if let Some(ref bridge) = local_bridge {
+            let _ = bridge.poll(|req| handle_ipc_request(path, &mut runtime, req, &stop_flag));
+        }
 
         let current_config_mtime = file_mtime(path);
         let current_snap_mtime =
@@ -189,6 +203,9 @@ fn handle_ipc_request(
     req: IpcRequest,
     stop_flag: &AtomicBool,
 ) -> IpcResponse {
+    if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
+        return resp;
+    }
     match req {
         IpcRequest::Status => IpcResponse::Status(runtime.status()),
         IpcRequest::DevicesList { .. } => IpcResponse::Config(runtime.config().clone()),
@@ -596,6 +613,13 @@ fn handle_ipc_request(
                 Err(err) => engine_err_response(err),
             }
         }
+        IpcRequest::BgmPlay { .. }
+        | IpcRequest::BgmStop { .. }
+        | IpcRequest::BgmSwitch { .. }
+        | IpcRequest::BgmSetFade { .. }
+        | IpcRequest::SeEnqueue { .. }
+        | IpcRequest::SeClearQueue { .. }
+        | IpcRequest::SeQueueStatus { .. } => unreachable!("handled above"),
     }
 }
 
@@ -656,6 +680,7 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
         | Ok(IpcResponse::Catalog(_))
+        | Ok(IpcResponse::SeQueueStatus(_))
         | Ok(IpcResponse::ProfilerReport(_))
         | Ok(IpcResponse::ProfilerTraceJson(_)) => Ok(()),
         Ok(IpcResponse::Error { message, .. }) => Err(message.into()),
@@ -679,6 +704,7 @@ pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
         | Ok(IpcResponse::Catalog(_))
+        | Ok(IpcResponse::SeQueueStatus(_))
         | Ok(IpcResponse::ProfilerReport(_))
         | Ok(IpcResponse::ProfilerTraceJson(_)) => Ok(()),
         Ok(IpcResponse::Error { message, .. }) => Err(message.into()),

@@ -1,10 +1,12 @@
 //! Real-time 6-stage audio graph execution with zero heap allocations and zero locks.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use crate::config::{HowlingGuardConfig, VoxidConfig};
-use crate::file_source::{FileClipReturnProducer, FilePlaybackSlot};
+use crate::config::{HowlingGuardConfig, InputSourceKind, VoxidConfig};
+use crate::file_source::{
+    BgmDeckProcessor, DecodedAudioClip, FileClipReturnProducer, FilePlaybackSlot, SeQueueSlot,
+};
 use crate::metering::{LevelMeter, METER_SAMPLE_RATE_HZ};
 use crate::mixer::{
     BusId, ConversionStage, GroupId, InputId, MixerSnapshot, SendTap, SoloMode, StereoFrame,
@@ -266,6 +268,14 @@ struct GraphBus {
     master_eq: ParametricEqProcessor,
 }
 
+/// Lock-free telemetry counters for a single SE FIFO queue (ADR 0041).
+#[derive(Debug, Default)]
+pub struct SeQueueTelemetry {
+    pub active: AtomicUsize,
+    pub queued: AtomicUsize,
+    pub rejected: AtomicUsize,
+}
+
 /// Real-time 6-stage audio graph processor.
 pub struct AudioGraph {
     sample_rate_hz: u32,
@@ -275,6 +285,14 @@ pub struct AudioGraph {
     inputs: Vec<GraphInput>,
     file_slots: Vec<FilePlaybackSlot>,
     file_scratch: Vec<StereoFrame>,
+    bgm_deck: BgmDeckProcessor,
+    bgm_track_input_indices: Vec<usize>,
+    bgm_scratch: Vec<StereoFrame>,
+    se_queues: Vec<SeQueueSlot>,
+    se_queue_input_indices: Vec<Option<usize>>,
+    se_queue_telemetry: Vec<Arc<SeQueueTelemetry>>,
+    se_clips: Vec<Option<DecodedAudioClip>>,
+    se_scratch_per_queue: Vec<Vec<StereoFrame>>,
     groups: Vec<GraphGroup>,
     buses: Vec<GraphBus>,
     scratch: Vec<StereoFrame>,
@@ -316,6 +334,43 @@ impl AudioGraph {
             waveform_tx,
         )?;
         graph.howling_guard = HowlingGuard::new(&config.howling_guard, config.audio.sample_rate);
+        graph.bgm_track_input_indices = config
+            .inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.source_kind == InputSourceKind::LoopAudio)
+            .map(|(i, _)| i)
+            .collect();
+        graph.bgm_deck = BgmDeckProcessor::new(
+            config.audio.sample_rate,
+            graph.bgm_track_input_indices.len().max(1),
+        );
+        graph
+            .bgm_deck
+            .set_default_fade_seconds(config.bgm_deck.fade_seconds);
+        graph.se_queues = config
+            .se_queues
+            .iter()
+            .map(|q| SeQueueSlot::new(q.max_queue_len))
+            .collect();
+        graph.se_queue_input_indices = config
+            .se_queues
+            .iter()
+            .map(|q| {
+                config
+                    .inputs
+                    .iter()
+                    .position(|d| d.id == q.id && d.source_kind == InputSourceKind::SeQueue)
+            })
+            .collect();
+        graph.se_queue_telemetry = config
+            .se_queues
+            .iter()
+            .map(|_| Arc::new(SeQueueTelemetry::default()))
+            .collect();
+        graph.se_scratch_per_queue =
+            vec![vec![[0.0, 0.0]; graph.max_block_frames]; graph.se_queues.len()];
+        graph.se_clips = vec![None; config.se_buttons.len().max(256)];
         for rule in compile_ducking_rules(&config.normalized()) {
             if graph.ducking_rules.len() < graph.ducking_rules.capacity() {
                 graph.ducking_rules.push(rule);
@@ -448,6 +503,13 @@ impl AudioGraph {
         let num_inputs = inputs.len();
         let num_buses = buses.len();
         let file_slots = vec![FilePlaybackSlot::default(); num_inputs];
+        let bgm_track_input_indices = Vec::new();
+        let bgm_deck = BgmDeckProcessor::new(sample_rate_hz, 1);
+        let se_queues = Vec::new();
+        let se_queue_input_indices = Vec::new();
+        let se_queue_telemetry = Vec::new();
+        let se_scratch_per_queue = Vec::new();
+        let se_clips = vec![None; 256];
         Ok(Self {
             sample_rate_hz,
             max_block_frames,
@@ -456,6 +518,14 @@ impl AudioGraph {
             inputs,
             file_slots,
             file_scratch: vec![[0.0, 0.0]; max_block_frames],
+            bgm_deck,
+            bgm_track_input_indices,
+            bgm_scratch: vec![[0.0, 0.0]; max_block_frames],
+            se_queues,
+            se_queue_input_indices,
+            se_queue_telemetry,
+            se_clips,
+            se_scratch_per_queue,
             groups,
             buses,
             scratch: vec![[0.0, 0.0]; max_block_frames],
@@ -541,6 +611,18 @@ impl AudioGraph {
         self.howling_guard.telemetry()
     }
 
+    /// Returns shared handles to lock-free SE queue telemetry counters (ADR 0041).
+    #[must_use]
+    pub fn se_queue_telemetry(&self) -> &[Arc<SeQueueTelemetry>] {
+        &self.se_queue_telemetry
+    }
+
+    /// Returns a reference to the BGM deck processor (for diagnostics/tests).
+    #[must_use]
+    pub const fn bgm_deck(&self) -> &BgmDeckProcessor {
+        &self.bgm_deck
+    }
+
     /// Returns execution counters for processed blocks and xruns.
     #[must_use]
     pub const fn stats(&self) -> AudioGraphStats {
@@ -553,6 +635,14 @@ impl AudioGraph {
         self.max_block_frames = max_block_frames;
         if self.file_scratch.len() < max_block_frames {
             self.file_scratch.resize(max_block_frames, [0.0, 0.0]);
+        }
+        if self.bgm_scratch.len() < max_block_frames {
+            self.bgm_scratch.resize(max_block_frames, [0.0, 0.0]);
+        }
+        for buf in &mut self.se_scratch_per_queue {
+            if buf.len() < max_block_frames {
+                buf.resize(max_block_frames, [0.0, 0.0]);
+            }
         }
         if self.scratch.len() < max_block_frames {
             self.scratch.resize(max_block_frames, [0.0, 0.0]);
@@ -601,6 +691,33 @@ impl AudioGraph {
             self.drain_commands();
         }
 
+        // Render BGM deck and SE FIFO queues once per block (zero allocation).
+        let bgm_active = self.bgm_deck.is_playing();
+        if bgm_active {
+            self.bgm_deck.fill_block(&mut self.bgm_scratch[..n]);
+        } else {
+            self.bgm_scratch[..n].fill([0.0, 0.0]);
+        }
+        let bgm_target_input = self
+            .bgm_deck
+            .active_track_idx()
+            .and_then(|ti| self.bgm_track_input_indices.get(ti).copied())
+            .or_else(|| self.bgm_track_input_indices.first().copied());
+
+        for q in 0..self.se_queues.len() {
+            let slot = &mut self.se_queues[q];
+            let buf = &mut self.se_scratch_per_queue[q][..n];
+            if slot.active_count() > 0 || slot.queued_count() > 0 {
+                slot.fill_block(buf, &self.se_clips);
+            } else {
+                buf.fill([0.0, 0.0]);
+            }
+            if let Some(tel) = self.se_queue_telemetry.get(q) {
+                tel.active.store(slot.active_count(), Ordering::Relaxed);
+                tel.queued.store(slot.queued_count(), Ordering::Relaxed);
+            }
+        }
+
         if let Some(mut cg) = self.compiled_graph.take() {
             let san = |x: f32| if x.is_finite() { x } else { 0.0 };
             let count = self.inputs.len().min(32);
@@ -610,6 +727,7 @@ impl AudioGraph {
                 if file_active {
                     self.file_slots[i].fill_block(&mut self.file_scratch[..n]);
                 }
+                let bgm_for_input = bgm_active && bgm_target_input == Some(i);
                 let input = &mut self.inputs[i];
                 for f in 0..n {
                     let base = if f < raw_in.len() {
@@ -617,7 +735,7 @@ impl AudioGraph {
                     } else {
                         [0.0, 0.0]
                     };
-                    let src = if file_active {
+                    let mut src = if file_active {
                         [
                             san(base[0] + self.file_scratch[f][0]),
                             san(base[1] + self.file_scratch[f][1]),
@@ -625,6 +743,16 @@ impl AudioGraph {
                     } else {
                         base
                     };
+                    if bgm_for_input {
+                        src[0] = san(src[0] + self.bgm_scratch[f][0]);
+                        src[1] = san(src[1] + self.bgm_scratch[f][1]);
+                    }
+                    for (q, target_idx) in self.se_queue_input_indices.iter().enumerate() {
+                        if *target_idx == Some(i) {
+                            src[0] = san(src[0] + self.se_scratch_per_queue[q][f][0]);
+                            src[1] = san(src[1] + self.se_scratch_per_queue[q][f][1]);
+                        }
+                    }
                     let act = input.active_gain.next_sample();
                     let fad = input.fader_gain.next_sample();
                     let pl = input.pan_left.next_sample();
@@ -714,12 +842,25 @@ impl AudioGraph {
                 };
                 let ring_len = input.delay_ring.len();
 
+                let bgm_for_input = bgm_active && bgm_target_input == Some(idx);
                 for (f, slot) in scratch.iter_mut().enumerate() {
-                    let raw = if input.enabled {
+                    let mut raw = if input.enabled {
                         src.get(f).copied().unwrap_or([0.0, 0.0])
                     } else {
                         [0.0, 0.0]
                     };
+                    if input.enabled && bgm_for_input {
+                        raw[0] += self.bgm_scratch[f][0];
+                        raw[1] += self.bgm_scratch[f][1];
+                    }
+                    if input.enabled {
+                        for (q, target_idx) in self.se_queue_input_indices.iter().enumerate() {
+                            if *target_idx == Some(idx) {
+                                raw[0] += self.se_scratch_per_queue[q][f][0];
+                                raw[1] += self.se_scratch_per_queue[q][f][1];
+                            }
+                        }
+                    }
                     let l = if raw[0].is_finite() { raw[0] } else { 0.0 };
                     let r = if raw[1].is_finite() { raw[1] } else { 0.0 };
                     let phased = [l * input.phase_sign, r * input.phase_sign];
@@ -1197,6 +1338,65 @@ impl AudioGraph {
                     }
                     if let Some(ref mut cg) = self.compiled_graph {
                         cg.set_master_eq(&eq);
+                    }
+                }
+                EngineCommand::BgmLoadClip { track_idx, clip } => {
+                    if let Some(old_clip) = self.bgm_deck.load_track_clip(track_idx, clip)
+                        && let Some(tx) = &self.file_return_tx
+                    {
+                        let _ = tx.push(old_clip);
+                    }
+                }
+                EngineCommand::BgmPlay {
+                    track_idx,
+                    mode,
+                    fade_seconds,
+                } => {
+                    self.bgm_deck.play(track_idx, mode, fade_seconds);
+                }
+                EngineCommand::BgmStop { mode, fade_seconds } => {
+                    self.bgm_deck.stop(mode, fade_seconds);
+                }
+                EngineCommand::BgmSwitch {
+                    track_idx,
+                    mode,
+                    fade_seconds,
+                } => {
+                    self.bgm_deck.switch(track_idx, mode, fade_seconds);
+                }
+                EngineCommand::BgmSetFade { fade_seconds } => {
+                    self.bgm_deck.set_default_fade_seconds(fade_seconds);
+                }
+                EngineCommand::SeLoadClip { clip_idx, clip } => {
+                    if let Some(slot) = self.se_clips.get_mut(clip_idx)
+                        && let Some(old_clip) = slot.replace(clip)
+                        && let Some(tx) = &self.file_return_tx
+                    {
+                        let _ = tx.push(old_clip);
+                    }
+                }
+                EngineCommand::SeEnqueue {
+                    queue_idx,
+                    clip_idx,
+                } => {
+                    if let Some(q) = self.se_queues.get_mut(queue_idx) {
+                        if q.enqueue(clip_idx).is_err()
+                            && let Some(tel) = self.se_queue_telemetry.get(queue_idx)
+                        {
+                            tel.rejected.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if let Some(tel) = self.se_queue_telemetry.get(queue_idx) {
+                            tel.active.store(q.active_count(), Ordering::Relaxed);
+                            tel.queued.store(q.queued_count(), Ordering::Relaxed);
+                        }
+                    }
+                }
+                EngineCommand::SeClearQueue { queue_idx } => {
+                    if let Some(q) = self.se_queues.get_mut(queue_idx) {
+                        q.clear_queued();
+                        if let Some(tel) = self.se_queue_telemetry.get(queue_idx) {
+                            tel.queued.store(q.queued_count(), Ordering::Relaxed);
+                        }
                     }
                 }
             }

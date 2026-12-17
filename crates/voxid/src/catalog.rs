@@ -44,7 +44,8 @@ impl CatalogCapabilities {
         match kind {
             InputSourceKind::Virtual
             | InputSourceKind::LoopAudio
-            | InputSourceKind::OneShotAudio => true,
+            | InputSourceKind::OneShotAudio
+            | InputSourceKind::SeQueue => true,
             InputSourceKind::PhysicalDevice => self.supports_physical_inputs,
             InputSourceKind::Application => self.supports_application_audio,
             InputSourceKind::SystemAudio => self.supports_system_audio,
