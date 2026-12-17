@@ -117,7 +117,7 @@ fn adr0010_a1_cli_help_outputs_match_spec() {
         "\
 Virtual audio device and mixer CLI for voxid
 
-Usage: voxid [OPTIONS] <COMMAND>
+Usage: voxid [OPTIONS] [COMMAND]
 
 Commands:
   status    Show current configuration and device status
@@ -126,6 +126,7 @@ Commands:
   send      Manage sends from inputs to output buses
   bus       Manage output bus routing and monitoring
   snapshot  Manage and apply mixer snapshots
+  profile   Manage voice conversion profiles (profiles/<id>.toml)
   monitor   Manage physical monitor output device
   run       Run the headless audio routing daemon
   driver    Install, update, and remove the native virtual audio driver
@@ -133,7 +134,9 @@ Commands:
   perf      Inspect embedded profiler metrics, hotspots, and run offline benchmarks
   record    Manage audio recording and output directory
   ducking   Manage sidechain ducking rules
-  help      Print this message or the help of the given subcommand(s)
+  bgm       Control the BGM deck playback and fade transitions
+  se        Trigger and inspect independent FIFO SE queues
+  help      Show human-readable or AI-structured help for voxid commands
 
 Options:
   -c, --config <PATH>  Path to config.toml [env: VOXID_CONFIG=]
@@ -168,7 +171,6 @@ Commands:
   trigger  Trigger playback from the beginning of a file audio source
   stop     Stop playback of a file audio source
   play     Start or stop a loop audio source
-  help     Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -194,7 +196,6 @@ Commands:
   disable        Disable a channel group
   gain           Set channel group master gain in dB
   solo           Toggle channel group solo
-  help           Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -214,7 +215,6 @@ Commands:
   list    List configured mixer sends
   set     Create or update a send from an input to an output bus
   remove  Remove a send between an input and an output bus
-  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -235,7 +235,6 @@ Commands:
   mute     Mute an output bus
   unmute   Unmute an output bus
   monitor  Toggle monitor routing for an output bus
-  help     Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -255,7 +254,6 @@ Commands:
   list   List saved mixer snapshots
   save   Save current mixer state as a snapshot
   apply  Apply a saved snapshot to the current configuration
-  help   Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help

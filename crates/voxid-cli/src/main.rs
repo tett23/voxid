@@ -2,6 +2,7 @@
 
 mod driver_cmd;
 mod engine_cmd;
+mod help_cmd;
 mod mixer_cmd;
 mod perf_cmd;
 mod profile_cmd;
@@ -9,7 +10,7 @@ mod profile_cmd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use engine_cmd::{BusCommand, CliResult, MonitorCommand, ToggleState};
 use mixer_cmd::{
     DuckingCommand, GroupCommand, SendCommand, SnapshotCommand, SoloArg, modify_and_sync,
@@ -30,7 +31,8 @@ const DEFAULT_CONFIG: &str = "config.toml";
 #[command(
     name = "voxid",
     version,
-    about = "Virtual audio device and mixer CLI for voxid"
+    about = "Virtual audio device and mixer CLI for voxid",
+    disable_help_subcommand = true
 )]
 struct Cli {
     #[arg(
@@ -43,7 +45,7 @@ struct Cli {
     config: Option<PathBuf>,
 
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -128,6 +130,8 @@ enum Command {
         #[command(subcommand)]
         command: SeCommand,
     },
+    #[command(about = "Show human-readable or AI-structured help for voxid commands")]
+    Help(help_cmd::HelpArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -397,9 +401,11 @@ fn main() -> ExitCode {
         .clone()
         .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
     match cli.command {
-        Command::Driver { command } => driver_cmd::run_driver(command),
-        Command::Service { command } => driver_cmd::run_service(&path, command),
-        other => match run_command(&path, other) {
+        None => help_cmd::run_root_human_help(&mut Cli::command()),
+        Some(Command::Help(args)) => help_cmd::run_help(&mut Cli::command(), args),
+        Some(Command::Driver { command }) => driver_cmd::run_driver(command),
+        Some(Command::Service { command }) => driver_cmd::run_service(&path, command),
+        Some(other) => match run_command(&path, other) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("voxid: error: {error}");
@@ -411,6 +417,7 @@ fn main() -> ExitCode {
 
 fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
     match command {
+        Command::Help(_) => unreachable!("help command is handled before config loading"),
         Command::Status => {
             let (config, exists) = load_or_default(path)?;
             let live = engine_cmd::query_live_status();

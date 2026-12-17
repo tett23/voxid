@@ -173,7 +173,6 @@ Usage: voxid monitor <COMMAND>
 Commands:
   set    Set the physical monitor output device
   clear  Disable physical monitor output
-  help   Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -194,7 +193,6 @@ Commands:
   mute     Mute an output bus
   unmute   Unmute an output bus
   monitor  Toggle monitor routing for an output bus
-  help     Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
