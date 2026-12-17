@@ -290,6 +290,24 @@ impl PlatformAudioIoDriver {
         };
 
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
+        let mut phys_output_rings: Vec<Option<Arc<OwnedSharedRing>>> = vec![None; out_count];
+        #[cfg(target_os = "macos")]
+        let mut phys_output_streams = Vec::new();
+        #[cfg(target_os = "macos")]
+        for (idx, out) in config.outputs.iter().enumerate().take(out_count) {
+            if out.enabled && out.target_kind == crate::config::OutputTargetKind::PhysicalDevice {
+                let ring = Arc::new(OwnedSharedRing::new(n * 16));
+                ring.reset(true);
+                let uid_opt = out.driver_device.as_deref().filter(|s| !s.is_empty());
+                if let Ok(stream) =
+                    crate::io_macos::MacOsOutputStream::open(uid_opt, Arc::clone(&ring))
+                {
+                    phys_output_rings[idx] = Some(ring);
+                    phys_output_streams.push(stream);
+                }
+            }
+        }
+
         let handle = std::thread::Builder::new()
             .name("voxid-audio-io".to_string())
             .spawn(move || {
@@ -297,9 +315,12 @@ impl PlatformAudioIoDriver {
                 let _keep_inputs = input_streams;
                 #[cfg(target_os = "macos")]
                 let _keep_output = _output_stream;
+                #[cfg(target_os = "macos")]
+                let _keep_phys_outputs = phys_output_streams;
 
                 let mut monitor = vec![[0.0_f32, 0.0_f32]; n];
                 let mut monitor_interleaved = vec![0.0_f32; n * 2];
+                let mut out_interleaved = vec![0.0_f32; n * 2];
                 let mut out_bufs = vec![vec![[0.0_f32, 0.0_f32]; n]; out_count];
                 let mut next_tick = std::time::Instant::now();
                 while !stop.load(Ordering::Acquire) {
@@ -314,6 +335,15 @@ impl PlatformAudioIoDriver {
                         &mut monitor[..n],
                         n,
                     );
+                    for (idx, ring_opt) in phys_output_rings.iter().enumerate() {
+                        if let Some(ring) = ring_opt {
+                            for (f, &[l, r]) in out_bufs[idx][..n].iter().enumerate() {
+                                out_interleaved[f * 2] = if l.is_finite() { l } else { 0.0 };
+                                out_interleaved[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+                            }
+                            let _ = ring.as_view().write_frames(&out_interleaved);
+                        }
+                    }
                     for (f, &[l, r]) in monitor[..n].iter().enumerate() {
                         monitor_interleaved[f * 2] = if l.is_finite() { l } else { 0.0 };
                         monitor_interleaved[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };

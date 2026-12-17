@@ -487,6 +487,7 @@ impl AudioGraph {
 
         if let Some(ref mut cg) = self.compiled_graph {
             let processed = cg.process_block(inputs, outputs, n);
+            monitor[..processed].fill([0.0, 0.0]);
             for (i, input_buf) in inputs.iter().enumerate().take(self.inputs.len()) {
                 let len = processed.min(input_buf.len());
                 self.metering_tap.process_channel(
@@ -499,6 +500,18 @@ impl AudioGraph {
             }
             for (i, out_buf) in outputs.iter().enumerate().take(self.buses.len()) {
                 let len = processed.min(out_buf.len());
+                if !self.buses[i].muted && self.buses[i].monitor {
+                    for f in 0..len {
+                        let l = out_buf[f][0];
+                        let r = out_buf[f][1];
+                        if l.is_finite() {
+                            monitor[f][0] += l;
+                        }
+                        if r.is_finite() {
+                            monitor[f][1] += r;
+                        }
+                    }
+                }
                 self.metering_tap.process_channel(
                     self.inputs.len() + i,
                     ChannelId(10_000 + self.buses[i].id.0),
