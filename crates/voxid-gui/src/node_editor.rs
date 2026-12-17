@@ -21,13 +21,13 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    empty_state_card, pill_button, render_close_icon, small_toggle,
+    WCAG_TARGET_MIN_PX, empty_state_card, pill_button, render_close_icon, small_toggle,
 };
 use crate::bridge::GuiEngineBridge;
 
 const NODE_WIDTH: f32 = 176.0;
-const NODE_HEADER_HEIGHT: f32 = 26.0;
-const PORT_ROW_HEIGHT: f32 = 22.0;
+const NODE_HEADER_HEIGHT: f32 = 30.0;
+const PORT_ROW_HEIGHT: f32 = 24.0;
 const NODE_GRID_SNAP_PX: f32 = 16.0;
 const NODE_ALIGN_THRESHOLD_PX: f32 = 10.0;
 const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
@@ -995,11 +995,14 @@ impl VoxidApp {
                 in_col = in_col.child(
                     div()
                         .id(format!("port-in-{}-{port_name}", node.id))
+                        .min_h(px(WCAG_TARGET_MIN_PX))
                         .px_1()
                         .py(px(2.0))
                         .rounded_sm()
                         .bg(rgb(if can_connect { ACCENT_GREEN } else { BG_TRACK }))
-                        .text_xs()
+                        .flex()
+                        .items_center()
+                        .text_sm()
                         .text_color(rgb(TEXT_PRIMARY))
                         .child(format!("o {port_name}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1019,11 +1022,14 @@ impl VoxidApp {
                 out_col = out_col.child(
                     div()
                         .id(format!("port-out-{}-{port_name}", node.id))
+                        .min_h(px(WCAG_TARGET_MIN_PX))
                         .px_1()
                         .py(px(2.0))
                         .rounded_sm()
                         .bg(rgb(if is_pending { ACCENT_AMBER } else { BG_TRACK }))
-                        .text_xs()
+                        .flex()
+                        .items_center()
+                        .text_sm()
                         .text_color(rgb(TEXT_PRIMARY))
                         .child(format!("{port_name} o"))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1108,7 +1114,7 @@ impl VoxidApp {
                             div()
                                 .flex_1()
                                 .overflow_hidden()
-                                .text_xs()
+                                .text_sm()
                                 .text_color(rgb(if node.enabled {
                                     TEXT_PRIMARY
                                 } else {
@@ -1120,7 +1126,7 @@ impl VoxidApp {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(2.0))
+                                .gap_1()
                                 .child(
                                     small_toggle(
                                         format!("card-en-{}", node.id),
@@ -1534,7 +1540,7 @@ impl VoxidApp {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(
+                                    .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child(
                                         format!("{}: {}", node.kind.display_name(), node.id),
                                     ))
                                     .child(
@@ -1571,7 +1577,7 @@ impl VoxidApp {
                 } else {
                     content = content.child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .text_color(rgb(TEXT_MUTED))
                             .child("Node not found"),
                     );
@@ -1579,7 +1585,7 @@ impl VoxidApp {
             }
             GraphSelectionTarget::GraphEdge { from, to } => {
                 content = content
-                    .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(format!(
+                    .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child(format!(
                         "Edge: {}.{} -> {}.{}",
                         from.node_id, from.port, to.node_id, to.port
                     )))
@@ -1631,7 +1637,7 @@ impl VoxidApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(rgb(TEXT_MUTED))
                                     .child(format!("Gain: {gain_db:.1} dB")),
                             )
@@ -1674,7 +1680,7 @@ impl VoxidApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(rgb(TEXT_MUTED))
                                     .child(format!("Pan: {pan:.2}")),
                             )
@@ -1726,7 +1732,7 @@ impl VoxidApp {
                         .justify_between()
                         .child(
                             div()
-                                .text_xs()
+                                .text_sm()
                                 .text_color(rgb(TEXT_MUTED))
                                 .child(format!("Delay: {delay_ms:.0} ms")),
                         )
