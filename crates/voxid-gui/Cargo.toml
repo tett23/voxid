@@ -10,5 +10,12 @@ repository.workspace = true
 name = "voxid-gui"
 path = "src/main.rs"
 
+[features]
+default = []
+# Launches a native OS window via gpui_platform (requires MetalToolchain on macOS).
+native-window = ["dep:gpui_platform"]
+
 [dependencies]
 voxid.workspace = true
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", optional = true }
