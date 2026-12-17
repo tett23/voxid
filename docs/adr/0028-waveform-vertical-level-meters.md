@@ -1,6 +1,6 @@
 # ADR 0028: 波形モニター右側の縦型ステレオレベルメーター
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
