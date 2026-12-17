@@ -33,6 +33,19 @@ const NODE_WIDTH: f32 = 176.0;
 const NODE_HEADER_HEIGHT: f32 = 30.0;
 const PORT_ROW_HEIGHT: f32 = 24.0;
 const NODE_GRID_SNAP_PX: f32 = 16.0;
+const CANVAS_GRID_STEP_PX: f32 = 32.0;
+
+const AUTO_ALIGN_START_X: f32 = 32.0;
+const AUTO_ALIGN_START_Y: f32 = 32.0;
+const AUTO_ALIGN_COL_PITCH_X: f32 = NODE_WIDTH + 64.0;
+const AUTO_ALIGN_MIN_VERTICAL_GAP_PX: f32 = CANVAS_GRID_STEP_PX;
+
+const NODE_CARD_BORDER_Y: f32 = 2.0;
+const NODE_CARD_HEADER_HEIGHT: f32 = 38.0;
+const NODE_PARAM_BADGE_HEIGHT: f32 = 20.0;
+const NODE_PORTS_PADDING_Y: f32 = 8.0;
+const PORT_ROW_GAP_Y: f32 = 4.0;
+const NODE_CARD_HEIGHT_MARGIN: f32 = 4.0;
 const NODE_ALIGN_THRESHOLD_PX: f32 = 10.0;
 const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
 const EDGE_CONTEXT_MENU_WIDTH: f32 = 140.0;
@@ -474,26 +487,29 @@ pub fn snap_node_position(
     )
 }
 
-fn estimated_node_card_height(node: &GraphNodeConfig) -> f32 {
+/// Conservative upper-bound rendered height of a node card in canvas world pixels (ADR 0065).
+#[must_use]
+pub fn node_card_height(node: &GraphNodeConfig) -> f32 {
     let (in_ports, out_ports) = node.kind.ports();
     let port_rows = in_ports.len().max(out_ports.len()).max(1) as f32;
     let badge_h = if dsp_node_param_summary(node).is_some() {
-        18.0
+        NODE_PARAM_BADGE_HEIGHT
     } else {
         0.0
     };
-    NODE_HEADER_HEIGHT + badge_h + port_rows * PORT_ROW_HEIGHT + 12.0
+    let ports_h =
+        NODE_PORTS_PADDING_Y + port_rows * WCAG_TARGET_MIN_PX + (port_rows - 1.0) * PORT_ROW_GAP_Y;
+    NODE_CARD_BORDER_Y + NODE_CARD_HEADER_HEIGHT + badge_h + ports_h + NODE_CARD_HEIGHT_MARGIN
+}
+
+fn ceil_to_grid(value: f32, grid: f32) -> f32 {
+    (value / grid).ceil() * grid
 }
 
 /// Computes a non-overlapping layered layout for `graph`:
 /// `Input` nodes in column 0, intermediate nodes in topological columns `1..=max_mid_col`,
-/// and `Output` nodes in column `max_mid_col + 1` (ADR 0045).
+/// and `Output` nodes in column `max_mid_col + 1` (ADR 0045, ADR 0065).
 pub fn compute_auto_align_positions(graph: &AudioGraphConfig) -> BTreeMap<String, NodePosition> {
-    const START_X: f32 = 40.0;
-    const START_Y: f32 = 40.0;
-    const COL_PITCH_X: f32 = NODE_WIDTH + 64.0;
-    const ROW_GAP_Y: f32 = 28.0;
-
     let mut node_map: BTreeMap<&str, &GraphNodeConfig> = BTreeMap::new();
     let mut mid_ids: BTreeSet<&str> = BTreeSet::new();
     for node in &graph.nodes {
@@ -564,11 +580,12 @@ pub fn compute_auto_align_positions(graph: &AudioGraphConfig) -> BTreeMap<String
                 .total_cmp(&b.position.y)
                 .then_with(|| a.id.cmp(&b.id))
         });
-        let x = START_X + col as f32 * COL_PITCH_X;
-        let mut y = START_Y;
+        let x = AUTO_ALIGN_START_X + col as f32 * AUTO_ALIGN_COL_PITCH_X;
+        let mut y = AUTO_ALIGN_START_Y;
         for node in nodes_in_col {
             result.insert(node.id.clone(), NodePosition { x, y });
-            y += estimated_node_card_height(node) + ROW_GAP_Y;
+            let y_raw = y + node_card_height(node) + AUTO_ALIGN_MIN_VERTICAL_GAP_PX;
+            y = ceil_to_grid(y_raw, NODE_GRID_SNAP_PX);
         }
     }
     result
@@ -1168,7 +1185,7 @@ impl VoxidApp {
                 let bw: f32 = bounds.size.width.into();
                 let bh: f32 = bounds.size.height.into();
                 canvas_bounds_cell.set((bw, bh));
-                let step = (32.0 * zoom).max(12.0);
+                let step = (CANVAS_GRID_STEP_PX * zoom).max(12.0);
                 let mut gx = ox;
                 while gx < ox + bw {
                     window.paint_quad(quad(
@@ -1824,7 +1841,8 @@ impl VoxidApp {
                         .child(
                             div()
                                 .flex_1()
-                                .overflow_hidden()
+                                .min_w(px(0.0))
+                                .truncate()
                                 .text_sm()
                                 .text_color(rgb(if node.enabled {
                                     TEXT_PRIMARY
@@ -1876,6 +1894,7 @@ impl VoxidApp {
                             .debug_selector(move || badge_id.clone())
                             .px_2()
                             .pb_1()
+                            .truncate()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
                             .child(badge),
@@ -3549,6 +3568,174 @@ mod tests {
         assert_eq!(grid_snapped.y, 80.0);
         assert_eq!(gx2, None);
         assert_eq!(gy2, None);
+    }
+
+    fn test_node_with_kind(id: &str, kind: GraphNodeKind, x: f32, y: f32) -> GraphNodeConfig {
+        GraphNodeConfig {
+            id: id.to_string(),
+            kind,
+            label: None,
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x, y },
+            params: BTreeMap::new(),
+        }
+    }
+
+    fn test_edge(from_id: &str, from_port: &str, to_id: &str, to_port: &str) -> GraphEdgeConfig {
+        GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: from_id.to_string(),
+                port: from_port.to_string(),
+            },
+            to: GraphPortRef {
+                node_id: to_id.to_string(),
+                port: to_port.to_string(),
+            },
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn adr0065_i1_auto_align_preserves_one_grid_vertical_gap() {
+        let empty = AudioGraphConfig::default();
+        assert!(compute_auto_align_positions(&empty).is_empty());
+
+        let gain = test_node_with_kind("gain", GraphNodeKind::GainPan, 0.0, 10.0);
+        let comp = test_node_with_kind("comp", GraphNodeKind::Compressor, 0.0, 20.0);
+        let vc = test_node_with_kind("vc", GraphNodeKind::VoiceConversion, 0.0, 30.0);
+        let split = test_node_with_kind("split", GraphNodeKind::Splitter, 0.0, 40.0);
+        let mix = test_node_with_kind("mix", GraphNodeKind::Mixer, 0.0, 50.0);
+
+        assert_eq!(node_card_height(&gain), 76.0);
+        assert_eq!(node_card_height(&comp), 96.0);
+        assert_eq!(node_card_height(&vc), 96.0);
+        assert_eq!(node_card_height(&split), 132.0);
+        assert_eq!(node_card_height(&mix), 132.0);
+
+        let graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("in", GraphNodeKind::Input, 0.0, 0.0),
+                gain,
+                comp,
+                vc,
+                split,
+                mix,
+                test_node_with_kind("out", GraphNodeKind::Output, 500.0, 0.0),
+            ],
+            edges: vec![
+                test_edge("in", "out", "gain", "in"),
+                test_edge("gain", "out", "out", "in"),
+                test_edge("in", "out", "comp", "in"),
+                test_edge("comp", "out", "out", "in"),
+                test_edge("in", "out", "vc", "in"),
+                test_edge("vc", "out", "out", "in"),
+                test_edge("in", "out", "split", "in"),
+                test_edge("split", "out1", "out", "in"),
+                test_edge("in", "out", "mix", "in1"),
+                test_edge("mix", "out", "out", "in"),
+            ],
+            node_groups: Vec::new(),
+        };
+
+        let aligned = compute_auto_align_positions(&graph);
+        let mut col1: Vec<(&GraphNodeConfig, f32)> = graph
+            .nodes
+            .iter()
+            .filter(|n| !matches!(n.kind, GraphNodeKind::Input | GraphNodeKind::Output))
+            .map(|n| (n, aligned[&n.id].y))
+            .collect();
+        col1.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+        for pair in col1.windows(2) {
+            let (u_node, y_u) = pair[0];
+            let (_v_node, y_v) = pair[1];
+            let gap = y_v - (y_u + node_card_height(u_node));
+            assert!(
+                gap >= AUTO_ALIGN_MIN_VERTICAL_GAP_PX,
+                "gap after {} too small: {gap}",
+                u_node.id
+            );
+            assert!(gap >= NODE_GRID_SNAP_PX);
+        }
+    }
+
+    #[test]
+    fn adr0065_i2_auto_align_coordinates_are_grid_snapped() {
+        let single = AudioGraphConfig {
+            nodes: vec![test_node_with_kind(
+                "g1",
+                GraphNodeKind::GainPan,
+                13.0,
+                17.0,
+            )],
+            edges: Vec::new(),
+            node_groups: Vec::new(),
+        };
+        let single_aligned = compute_auto_align_positions(&single);
+        assert_eq!(single_aligned["g1"], NodePosition { x: 272.0, y: 32.0 });
+
+        let mut graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("in", GraphNodeKind::Input, 5.0, 9.0),
+                test_node_with_kind("gain", GraphNodeKind::GainPan, 11.0, 15.0),
+                test_node_with_kind("comp", GraphNodeKind::Compressor, 13.0, 25.0),
+                test_node_with_kind("split", GraphNodeKind::Splitter, 17.0, 35.0),
+                test_node_with_kind("out", GraphNodeKind::Output, 503.0, 19.0),
+            ],
+            edges: vec![
+                test_edge("in", "out", "gain", "in"),
+                test_edge("gain", "out", "out", "in"),
+                test_edge("in", "out", "comp", "in"),
+                test_edge("comp", "out", "out", "in"),
+                test_edge("in", "out", "split", "in"),
+                test_edge("split", "out1", "out", "in"),
+            ],
+            node_groups: Vec::new(),
+        };
+
+        let aligned = compute_auto_align_positions(&graph);
+        for (id, pos) in &aligned {
+            assert_eq!(pos.x % NODE_GRID_SNAP_PX, 0.0, "x not snapped for {id}");
+            assert_eq!(pos.y % NODE_GRID_SNAP_PX, 0.0, "y not snapped for {id}");
+        }
+
+        for node in &mut graph.nodes {
+            node.position = aligned[&node.id];
+        }
+        for node in &graph.nodes {
+            let (snapped, _, _) = snap_node_position(node.position, Some(&node.id), &graph.nodes);
+            assert_eq!(
+                snapped, node.position,
+                "snap_node_position changed aligned coordinate for {}",
+                node.id
+            );
+        }
+    }
+
+    #[test]
+    fn adr0065_i3_auto_align_keeps_horizontal_layer_pitch() {
+        let serial = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("in", GraphNodeKind::Input, 0.0, 0.0),
+                test_node_with_kind("a", GraphNodeKind::GainPan, 0.0, 0.0),
+                test_node_with_kind("b", GraphNodeKind::Compressor, 0.0, 0.0),
+                test_node_with_kind("out", GraphNodeKind::Output, 0.0, 0.0),
+            ],
+            edges: vec![
+                test_edge("in", "out", "a", "in"),
+                test_edge("a", "out", "b", "in"),
+                test_edge("b", "out", "out", "in"),
+            ],
+            node_groups: Vec::new(),
+        };
+
+        let aligned = compute_auto_align_positions(&serial);
+        assert_eq!(aligned["in"].x, AUTO_ALIGN_START_X);
+        assert_eq!(aligned["a"].x - aligned["in"].x, 240.0);
+        assert_eq!(aligned["b"].x - aligned["a"].x, 240.0);
+        assert_eq!(aligned["out"].x - aligned["b"].x, 240.0);
     }
 
     #[test]
