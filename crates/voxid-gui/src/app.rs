@@ -2,6 +2,7 @@
 //! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
@@ -9,6 +10,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb,
     size,
 };
+#[cfg(target_family = "wasm")]
+use voxid::config::VoxidConfig;
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, ChannelId, ChannelMixerState, GroupId, IoDirection, IoGroup,
     PrePostMode, SelectionTarget, SnapshotId, Timebase, TrackWaveformHistory, VoxidShellState,
@@ -17,6 +20,8 @@ use voxid::ui_state::{
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
 };
+
+use crate::bridge::GuiEngineBridge;
 
 const BG_WINDOW: u32 = 0x111318;
 const BG_PANEL: u32 = 0x181b22;
@@ -46,11 +51,19 @@ pub struct VoxidApp {
     sim_seq: u64,
     producer: WaveformProducer,
     consumer: WaveformConsumer,
+    bridge: Option<GuiEngineBridge>,
+    last_error: Option<String>,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
 impl VoxidApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let env_val = std::env::var("VOXID_CONFIG").ok();
+        let config_path = crate::bridge::resolve_config_path(None, env_val.as_deref());
+        Self::new_with_config(cx, config_path)
+    }
+
+    pub fn new_with_config(cx: &mut Context<Self>, config_path: PathBuf) -> Self {
         let mut state = VoxidShellState::new(
             SnapshotId("default".to_string()),
             vec![
@@ -171,6 +184,33 @@ impl VoxidApp {
         };
         let trial_banner = BrowserTrialBannerState::new(target);
 
+        let mut last_error = None;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let bridge =
+            match GuiEngineBridge::startup(config_path, voxid::engine::default_runtime_dir()) {
+                Ok(b) => {
+                    if !b.config().inputs.is_empty() || !b.config().outputs.is_empty() {
+                        b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
+                    }
+                    Some(b)
+                }
+                Err(err) => {
+                    last_error = Some(err.to_string());
+                    None
+                }
+            };
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        let bridge = {
+            let _ = config_path;
+            match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
+                Ok(b) => Some(b),
+                Err(err) => {
+                    last_error = Some(err.to_string());
+                    None
+                }
+            }
+        };
+
         Self {
             state,
             trial_banner,
@@ -186,10 +226,29 @@ impl VoxidApp {
             sim_seq: 0,
             producer,
             consumer,
+            bridge,
+            last_error,
         }
     }
 
     fn tick_waveform(&mut self) {
+        if let Some(bridge) = &mut self.bridge {
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            bridge.poll_ipc();
+            if let Err(err) = bridge.flush_debounced_save() {
+                self.last_error = Some(err.to_string());
+            }
+            let mut got_real = false;
+            bridge.drain_waveform_buckets(|bucket| {
+                got_real = true;
+                let _ = self.producer.push(bucket);
+            });
+            if got_real {
+                self.state.drain_waveform_ring(&mut self.consumer);
+                return;
+            }
+        }
+
         self.sim_seq = self.sim_seq.wrapping_add(1);
         let t = self.sim_seq as f32 * 0.12;
         for ch in &self.state.channels {
@@ -227,6 +286,12 @@ impl VoxidApp {
             .unwrap_or(0);
         let next = (cur + 1) % self.state.snapshots.len();
         let target = self.state.snapshots[next].clone();
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.switch_snapshot(&target.0)
+        {
+            self.last_error = Some(err.to_string());
+            return;
+        }
         self.state.switch_snapshot(target);
     }
 
@@ -237,6 +302,17 @@ impl VoxidApp {
             IoDirection::Input => format!("Input {:02}", id.0),
             IoDirection::Output => format!("Output Bus {:02}", id.0),
         };
+        let str_id = format!("ch-{}", id.0);
+        if let Some(bridge) = &mut self.bridge {
+            let res = match direction {
+                IoDirection::Input => bridge.add_input_device(&str_id, &label),
+                IoDirection::Output => bridge.add_output_device(&str_id, &label),
+            };
+            if let Err(err) = res {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+        }
         if direction == IoDirection::Output {
             self.output_monitor_enabled.insert(id, false);
         }
@@ -260,9 +336,16 @@ impl VoxidApp {
     fn add_new_group(&mut self) {
         let gid = GroupId(self.next_group_id);
         self.next_group_id += 1;
+        let name = format!("Group {}", gid.0);
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.add_group(&format!("grp-{}", gid.0), &name)
+        {
+            self.last_error = Some(err.to_string());
+            return;
+        }
         self.state.add_group(IoGroup {
             id: gid,
-            name: format!("Group {}", gid.0),
+            name,
             collapsed: false,
             enabled: true,
             solo: false,
@@ -270,6 +353,98 @@ impl VoxidApp {
             member_ids: Vec::new(),
         });
         self.state.selected_target = Some(SelectionTarget::Group(gid));
+    }
+
+    fn apply_master_bypass(&mut self) {
+        self.state.toggle_master_bypass();
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_master_bypass(self.state.master_bypass);
+        }
+    }
+
+    fn apply_channel_enabled(&mut self, cid: ChannelId, enabled: bool) {
+        self.state.set_channel_enabled(cid, enabled);
+        if let Some(bridge) = &mut self.bridge {
+            if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
+                let _ = bridge.set_bus_enabled(cid, enabled);
+            } else {
+                let _ = bridge.set_input_enabled(cid, enabled);
+            }
+        }
+    }
+
+    fn apply_channel_solo(&mut self, cid: ChannelId, solo: bool) {
+        self.state.set_channel_solo(cid, solo);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_input_solo(cid, solo);
+        }
+    }
+
+    fn apply_channel_gain_db(&mut self, cid: ChannelId, gain_db: f32) {
+        self.state.set_channel_gain_db(cid, gain_db);
+        if let Some(bridge) = &mut self.bridge {
+            if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
+                let _ = bridge.set_bus_gain_db(cid, gain_db);
+            } else {
+                let _ = bridge.set_input_gain_db(cid, gain_db);
+            }
+        }
+    }
+
+    fn apply_channel_pan(&mut self, cid: ChannelId, pan: f32) {
+        self.state.set_channel_pan(cid, pan);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_input_pan(cid, pan);
+        }
+    }
+
+    fn apply_channel_delay_ms(&mut self, cid: ChannelId, delay_ms: f32) {
+        self.state.set_channel_delay_ms(cid, delay_ms);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_input_delay_ms(cid, delay_ms);
+        }
+    }
+
+    fn apply_channel_phase_inverted(&mut self, cid: ChannelId, phase_inverted: bool) {
+        self.state.set_channel_phase_inverted(cid, phase_inverted);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_input_phase_invert(cid, phase_inverted);
+        }
+    }
+
+    fn apply_channel_conversion_bypass(&mut self, cid: ChannelId, bypass: bool) {
+        self.state.set_channel_conversion_bypass(cid, bypass);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_input_bypass(cid, bypass);
+        }
+    }
+
+    fn apply_output_monitor(&mut self, cid: ChannelId, monitor: bool) {
+        self.output_monitor_enabled.insert(cid, monitor);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_bus_monitor(cid, monitor);
+        }
+    }
+
+    fn apply_group_enabled(&mut self, gid: GroupId, enabled: bool) {
+        self.state.set_group_enabled(gid, enabled);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_group_enabled(gid, enabled);
+        }
+    }
+
+    fn apply_group_solo(&mut self, gid: GroupId, solo: bool) {
+        self.state.set_group_solo(gid, solo);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_group_solo(gid, solo);
+        }
+    }
+
+    fn apply_group_gain_db(&mut self, gid: GroupId, gain_db: f32) {
+        self.state.set_group_gain_db(gid, gain_db);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_group_gain_db(gid, gain_db);
+        }
     }
 
     fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -321,7 +496,7 @@ impl VoxidApp {
                     bypass_active,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.toggle_master_bypass();
+                    this.apply_master_bypass();
                     cx.notify();
                 })),
             );
@@ -489,7 +664,7 @@ impl VoxidApp {
                                 small_toggle(format!("grp-en-{}", gid.0), "ON", group.enabled)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let cur = this.state.group(gid).is_some_and(|g| g.enabled);
-                                        this.state.set_group_enabled(gid, !cur);
+                                        this.apply_group_enabled(gid, !cur);
                                         cx.notify();
                                     })),
                             )
@@ -497,7 +672,7 @@ impl VoxidApp {
                                 small_toggle(format!("grp-solo-{}", gid.0), "S", group.solo)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let cur = this.state.group(gid).is_some_and(|g| g.solo);
-                                        this.state.set_group_solo(gid, !cur);
+                                        this.apply_group_solo(gid, !cur);
                                         cx.notify();
                                     })),
                             )
@@ -698,7 +873,7 @@ impl VoxidApp {
                         small_toggle(format!("ch-en-{}", cid.0), "ON", ch.enabled).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
-                                this.state.set_channel_enabled(cid, !cur);
+                                this.apply_channel_enabled(cid, !cur);
                                 cx.notify();
                             }),
                         ),
@@ -726,7 +901,7 @@ impl VoxidApp {
                             small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     let cur = this.state.channel(cid).is_some_and(|c| c.solo);
-                                    this.state.set_channel_solo(cid, !cur);
+                                    this.apply_channel_solo(cid, !cur);
                                     cx.notify();
                                 }),
                             )
@@ -739,7 +914,7 @@ impl VoxidApp {
                                         .get(&cid)
                                         .copied()
                                         .unwrap_or(false);
-                                    this.output_monitor_enabled.insert(cid, !cur);
+                                    this.apply_output_monitor(cid, !cur);
                                     cx.notify();
                                 }),
                             )
@@ -796,7 +971,7 @@ impl VoxidApp {
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(c) = this.state.channel(cid) {
                                                     let v = c.gain_db - 3.0;
-                                                    this.state.set_channel_gain_db(cid, v);
+                                                    this.apply_channel_gain_db(cid, v);
                                                     cx.notify();
                                                 }
                                             }),
@@ -805,7 +980,7 @@ impl VoxidApp {
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(c) = this.state.channel(cid) {
                                                     let v = c.gain_db + 3.0;
-                                                    this.state.set_channel_gain_db(cid, v);
+                                                    this.apply_channel_gain_db(cid, v);
                                                     cx.notify();
                                                 }
                                             }),
@@ -831,7 +1006,7 @@ impl VoxidApp {
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(c) = this.state.channel(cid) {
                                                     let v = c.pan - 0.25;
-                                                    this.state.set_channel_pan(cid, v);
+                                                    this.apply_channel_pan(cid, v);
                                                     cx.notify();
                                                 }
                                             }),
@@ -840,7 +1015,7 @@ impl VoxidApp {
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(c) = this.state.channel(cid) {
                                                     let v = c.pan + 0.25;
-                                                    this.state.set_channel_pan(cid, v);
+                                                    this.apply_channel_pan(cid, v);
                                                     cx.notify();
                                                 }
                                             }),
@@ -866,7 +1041,7 @@ impl VoxidApp {
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(c) = this.state.channel(cid) {
                                                     let v = c.delay_ms - 5.0;
-                                                    this.state.set_channel_delay_ms(cid, v);
+                                                    this.apply_channel_delay_ms(cid, v);
                                                     cx.notify();
                                                 }
                                             }),
@@ -875,7 +1050,7 @@ impl VoxidApp {
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(c) = this.state.channel(cid) {
                                                     let v = c.delay_ms + 5.0;
-                                                    this.state.set_channel_delay_ms(cid, v);
+                                                    this.apply_channel_delay_ms(cid, v);
                                                     cx.notify();
                                                 }
                                             }),
@@ -894,7 +1069,7 @@ impl VoxidApp {
                                                 .state
                                                 .channel(cid)
                                                 .is_some_and(|c| c.phase_inverted);
-                                            this.state.set_channel_phase_inverted(cid, !cur);
+                                            this.apply_channel_phase_inverted(cid, !cur);
                                             cx.notify();
                                         }),
                                     ),
@@ -906,7 +1081,7 @@ impl VoxidApp {
                                                 .state
                                                 .channel(cid)
                                                 .is_some_and(|c| c.conversion_bypass);
-                                            this.state.set_channel_conversion_bypass(cid, !cur);
+                                            this.apply_channel_conversion_bypass(cid, !cur);
                                             cx.notify();
                                         })),
                                 ),
@@ -942,7 +1117,7 @@ impl VoxidApp {
                                     cx.listener(move |this, _, _, cx| {
                                         if let Some(g) = this.state.group(gid) {
                                             let v = g.gain_db - 3.0;
-                                            this.state.set_group_gain_db(gid, v);
+                                            this.apply_group_gain_db(gid, v);
                                             cx.notify();
                                         }
                                     }),
@@ -951,7 +1126,7 @@ impl VoxidApp {
                                     cx.listener(move |this, _, _, cx| {
                                         if let Some(g) = this.state.group(gid) {
                                             let v = g.gain_db + 3.0;
-                                            this.state.set_group_gain_db(gid, v);
+                                            this.apply_group_gain_db(gid, v);
                                             cx.notify();
                                         }
                                     }),

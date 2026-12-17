@@ -25,6 +25,7 @@
 | `.githooks/pre-commit` | `adr-guard pre-commit` を実行する Git フック |
 | `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルド、および WASI テストを実行する CI ワークフロー |
 | `scripts/ci-docs-only.sh` | 文書のみの変更を判定するスクリプト |
+| `scripts/macos/build-driver-bundle.sh` | macOS 用の `Voxid.driver` バンドルを組み立てるスクリプト |
 | `scripts/serve-web-demo.sh` | ブラウザ試用版を `trunk serve` でローカル配信するスクリプト |
 
 ## コアライブラリ
@@ -58,7 +59,9 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 オーディオスレッドの `AudioGraph::process_block` は、動的メモリ確保とブロッキングロックを行わずに 6 段階の固定順序で処理する。
 第 1 段階で SPSC キュー `EngineCommandQueue`（既定容量 1024 件、満杯時は `EngineError::CommandQueueFull`）をドレインし、第 2 段階で入力バッファを取得する。
 第 3 段階で非有限値のサニタイズ、有効化、位相反転、ディレイ補正、および変換バイパスフックを適用し、第 4 段階で `SmoothedParam`（時定数 10 ms、48 kHz で 480 サンプル）を用いたミキサー処理を行う。
-第 5 段階で出力バスとモニターミックスを書き出し、第 6 段階で `MeteringTap` へブロックを供給して 480 フレームごとに `WaveformBucket` を `WaveformRing` へ送る。
+第 5 段階で出力バスとモニターミックスを書き出し、第 6 段階で `Bs1770MeteringTap` へブロックを供給して 480 フレームごとに `WaveformBucket` を `WaveformRing` へ送る（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。
+`EngineCommand` はゲインやミュートに加えて、入力のディレイ補正（`SetInputDelayMs`）、位相反転（`SetInputPhaseInvert`）、ソロモード（`SetInputSolo`）、グループの有効化（`SetGroupEnabled`）、およびグループソロ（`SetGroupSolo`）を受け付ける。
+ローカル IPC の `IpcRequest` は設定取得の `GetConfig` と指令転送の `SendCommand` を備え、外部クライアントからの状態取得とリアルタイム指令を受け付ける。
 
 ネイティブの制御スレッドは `config.toml` と適用中スナップショットの更新を 50 ms のデバウンスで監視し、検証に成功した場合のみ設定をホットリロードする。
 構文エラーや未定義の参照を含む不正な設定が検出された場合は、エラーを報告して直前の有効なエンジン状態を維持する。
@@ -122,7 +125,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 | --- | --- | --- |
 | `voxid::backend::MemoryAudioBackend` | テストおよび WASI | 実装済みであり、単体テストで不変条件とゼロアロケーションを検証している |
 | `voxid::backend::web_audio::WebAudioBackend` | ブラウザ（`wasm32` かつ `web-audio` フィーチャー） | コンパイル可能だが、実ブラウザでの動作は未確認である |
-| `voxid-hal-driver` | macOS（`AudioServerPlugIn` の `cdylib`） | COM vtable、`voxid_hal_plugin_factory`、および `DoIOOperation` がビルド可能だが、共有メモリ IPC 接続と実機導入は未確認である |
+| `voxid-hal-driver` | macOS（`AudioServerPlugIn` の `cdylib`） | POSIX `shm_open` と `mmap` による `/voxid-shm-<uid>-v1`（31 バイト未満）の共有メモリアリーナ接続と `scripts/macos/build-driver-bundle.sh` を実装済みである（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。実機 `coreaudiod` への導入と署名公証は未実施である |
 | `voxid-pipewire` | Linux（`target_os = "linux"`） | スロット管理と `media.class` 対応付けを持つが、Linux 実機および `pipewire-rs` 連携は未確認である |
 
 ## 設定ファイル
@@ -184,7 +187,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid monitor set <DEVICE>` | 物理モニター出力先デバイスを設定して `config.toml` へ保存し、稼働中エンジンへ即時反映する |
 | `voxid monitor clear` | 物理モニター出力先デバイスの設定を解除し、稼働中エンジンへ即時反映する |
 | `voxid bus monitor --id <ID> <on\|off>` | 指定した出力バスのモニター聴取を切り替え、`config.toml` の保存と稼働中エンジンへの反映を行う |
-| `voxid run [--foreground]` | 設定ファイルを読み込んで検証し、単一インスタンスロックとローカル IPC サーバーを伴うヘッドレス実行ループを開始する。`SIGINT`、`SIGTERM`、`SIGHUP` または IPC の停止要求を受けると終了コード 0 で終了する |
+| `voxid run [--foreground]` | 起動前にドライバ互換性とマイク権限を検査し、警告があれば標準エラー出力へ `voxid: warning:` 行を出しつつ、設定ファイルを読み込んで単一インスタンスロックとローカル IPC サーバーを伴うヘッドレス実行ループを開始する（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。`SIGINT`、`SIGTERM`、`SIGHUP` または IPC の停止要求を受けると終了コード 0 で終了する |
 | `voxid driver status [--format <text\|json>]` | ドライバの導入状態、共有メモリプロトコルの互換性、およびマイク権限の状態を読み取り専用で表示する |
 | `voxid driver install --bundle <PATH> [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを検証して配置し、プロトコル不一致時は終了コード 76、権限不足時は終了コード 77 で終了する |
 | `voxid driver uninstall [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを削除する。未導入のときは何も変更せず終了コード 0 で終了する |
@@ -211,7 +214,10 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 
 ## GUI
 
-`voxid-gui` は、GPUI を用いた 3 ペイン構成のデスクトップアプリケーション骨格と縦並び 2D 波形ビューを実装する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。
+`voxid-gui` は、GPUI を用いた 3 ペイン構成のデスクトップアプリケーション骨格、縦並び 2D 波形ビュー、および `GuiEngineBridge` によるエンジン統合を実装する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。
+起動時は `--config`（または `-c`）、環境変数 `VOXID_CONFIG`、カレントディレクトリの `config.toml` の順に設定を解決して読み込み、`engine.sock` が応答すれば `RuntimeMode::AttachedClient`、未応答であれば `RuntimeMode::EmbeddedInGui` として `AudioEngineRuntime` を起動する。
+単一パラメータの編集は即座に `EngineCommand` または IPC へ送りつつ 50 ms デバウンスで `config.toml` へアトミック保存し、構造変更は検証成功時のみ即時保存とスナップショット再読込を行う。
+`ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行い、`EmbeddedInGui` の終了時はエンジン停止、ロックとソケット解放、および保留中設定の保存を完了してから終了する。
 状態モデルとスレッド間データ境界は `voxid::ui_state` に分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` を含むプラットフォーム非依存環境で検証できる。
 
 ウィンドウ上部には上部バーを配置し、スナップショット切り替え、マスターバイパストグル、オーディオエンジン稼働状態表示、および右ペインの折りたたみ切り替えを提供する。
