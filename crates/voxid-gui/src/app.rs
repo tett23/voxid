@@ -19,13 +19,12 @@ use voxid::asset_catalog::{
 use voxid::catalog::CatalogSnapshot;
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioGraphConfig, DUCKING_ATTACK_MS_MAX,
-    DUCKING_ATTACK_MS_MIN,
-    DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
-    DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
-    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
-    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType, GraphNodeKind,
-    GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
-    RecordingTarget, SidechainDuckingConfig, VoxidConfig,
+    DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX,
+    DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX,
+    DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ,
+    EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType,
+    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
+    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, VoxidConfig,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -95,13 +94,127 @@ pub const SE_COMPACT_LIST_THRESHOLD: usize = 32;
 /// Maximum number of SE buttons rendered per page in compact/paged mode (ADR 0041).
 pub const SE_PAGE_SIZE: usize = 24;
 
-pub(crate) const BG_WINDOW: u32 = 0x111318;
-pub(crate) const BG_PANEL: u32 = 0x181b22;
-pub(crate) const BG_CARD: u32 = 0x20242e;
+pub const BG_WINDOW: u32 = 0x111318;
+pub const BG_PANEL: u32 = 0x181b22;
+pub const BG_CARD: u32 = 0x20242e;
 pub(crate) const BG_TRACK: u32 = 0x14171d;
 pub(crate) const BORDER_SUBTLE: u32 = 0x2c3240;
 pub(crate) const TEXT_PRIMARY: u32 = 0xe6eaf2;
-pub(crate) const TEXT_MUTED: u32 = 0x8b93a7;
+pub const TEXT_MUTED: u32 = 0xa0a8bc;
+
+/// WCAG 2.2 SC 2.5.8 minimum pointer target dimension in CSS px (ADR 0056).
+pub const WCAG_TARGET_MIN_PX: f32 = 24.0;
+/// Minimum height for primary action buttons (`pill_button`) in CSS px (ADR 0056).
+pub const PRIMARY_ACTION_MIN_HEIGHT_PX: f32 = 28.0;
+/// Minimum contrast ratio for normal text under WCAG 2.2 Level AA (ADR 0056).
+pub const WCAG_AA_MIN_CONTRAST_RATIO: f64 = 4.5;
+/// Minimum width for `se-search-box` in CSS px (ADR 0056).
+pub const SE_SEARCH_BOX_MIN_WIDTH_PX: f32 = 160.0;
+
+/// Categories of interactive button primitives audited under ADR 0056.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveButtonKind {
+    SmallToggle,
+    SmallIconToggle,
+    PillButton,
+    SePadButton,
+    NodeCardToggle,
+}
+
+/// Minimum target geometry and layout flags for an interactive button (ADR 0056).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ButtonTargetSpec {
+    pub min_width_px: f32,
+    pub min_height_px: f32,
+    pub flex_shrink_zero: bool,
+}
+
+/// Returns the enforced minimum target specification for each button kind (ADR 0056).
+pub const fn button_target_spec(kind: InteractiveButtonKind) -> ButtonTargetSpec {
+    match kind {
+        InteractiveButtonKind::SmallToggle
+        | InteractiveButtonKind::SePadButton
+        | InteractiveButtonKind::NodeCardToggle => ButtonTargetSpec {
+            min_width_px: WCAG_TARGET_MIN_PX,
+            min_height_px: WCAG_TARGET_MIN_PX,
+            flex_shrink_zero: false,
+        },
+        InteractiveButtonKind::SmallIconToggle => ButtonTargetSpec {
+            min_width_px: WCAG_TARGET_MIN_PX,
+            min_height_px: WCAG_TARGET_MIN_PX,
+            flex_shrink_zero: true,
+        },
+        InteractiveButtonKind::PillButton => ButtonTargetSpec {
+            min_width_px: WCAG_TARGET_MIN_PX,
+            min_height_px: PRIMARY_ACTION_MIN_HEIGHT_PX,
+            flex_shrink_zero: false,
+        },
+    }
+}
+
+/// Computes WCAG 2.2 relative luminance for a 24-bit `0xRRGGBB` color (ADR 0056).
+pub fn wcag_relative_luminance(rgb: u32) -> f64 {
+    fn channel(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let r = channel(((rgb >> 16) & 0xff) as u8);
+    let g = channel(((rgb >> 8) & 0xff) as u8);
+    let b = channel((rgb & 0xff) as u8);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Computes WCAG 2.2 contrast ratio between two `0xRRGGBB` colors (ADR 0056).
+pub fn wcag_contrast_ratio(fg_rgb: u32, bg_rgb: u32) -> f64 {
+    let l1 = wcag_relative_luminance(fg_rgb);
+    let l2 = wcag_relative_luminance(bg_rgb);
+    let (lighter, darker) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+/// Pure layout plan for the bottom SE deck header (ADR 0056).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeHeaderLayoutPlan {
+    pub left_region_wraps: bool,
+    pub right_region_flex_shrink_zero: bool,
+    pub se_search_box_min_width_px: f32,
+    pub se_search_box_flex_shrink_zero: bool,
+    pub splits_into_two_rows: bool,
+    pub search_box_rendered_width_px: f32,
+}
+
+/// Computes the SE header layout plan for a given viewport width, queue count, and compact mode (ADR 0056).
+pub fn plan_se_header_layout(
+    viewport_width_px: f32,
+    queue_count: usize,
+    compact_mode: bool,
+) -> SeHeaderLayoutPlan {
+    let left_estimated_px = 180.0 + (queue_count as f32) * 145.0;
+    let right_estimated_px = if compact_mode {
+        SE_SEARCH_BOX_MIN_WIDTH_PX + 190.0
+    } else {
+        96.0
+    };
+    let splits_into_two_rows =
+        viewport_width_px < 800.0 || (left_estimated_px + right_estimated_px > viewport_width_px);
+    let search_box_rendered_width_px = if compact_mode {
+        SE_SEARCH_BOX_MIN_WIDTH_PX
+    } else {
+        0.0
+    };
+    SeHeaderLayoutPlan {
+        left_region_wraps: true,
+        right_region_flex_shrink_zero: true,
+        se_search_box_min_width_px: SE_SEARCH_BOX_MIN_WIDTH_PX,
+        se_search_box_flex_shrink_zero: true,
+        splits_into_two_rows,
+        search_box_rendered_width_px,
+    }
+}
 pub(crate) const ACCENT_BLUE: u32 = 0x3b82f6;
 pub(crate) const ACCENT_GREEN: u32 = 0x22c55e;
 pub(crate) const ACCENT_AMBER: u32 = 0xf59e0b;
@@ -2256,6 +2369,7 @@ impl VoxidApp {
         self.stage_rename = None;
     }
 
+    #[allow(dead_code)]
     fn handle_stage_rename_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let Some(rename) = self.stage_rename.as_mut() else {
             return;
@@ -7634,7 +7748,7 @@ impl VoxidApp {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT_PRIMARY))
                             .child("BGM Deck"),
@@ -7651,7 +7765,7 @@ impl VoxidApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .child(
                         small_toggle(
                             "bgm-deck-play",
@@ -7699,7 +7813,7 @@ impl VoxidApp {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .text_color(rgb(TEXT_MUTED))
                             .child(format!("{fade_sec:.1}s")),
                     )
@@ -7713,108 +7827,116 @@ impl VoxidApp {
                     ),
             );
 
-        let mut queue_header = div()
-            .w_full()
+        let mut left_filter_region = div()
+            .flex_1()
+            .min_w(px(200.0))
             .flex()
+            .flex_wrap()
             .items_center()
-            .justify_between()
             .gap_2()
             .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child(format!("SE Queues ({total_se_count})")),
+            )
+            .child(
+                small_toggle("se-filter-all", "All", self.se_selected_queue_id.is_none()).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.se_selected_queue_id = None;
+                        this.se_page_index = 0;
+                        cx.notify();
+                    }),
+                ),
+            );
+
+        for q in queues {
+            let qid_sel = q.queue_id.clone();
+            let qid_clr = q.queue_id.clone();
+            let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
+            left_filter_region = left_filter_region.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("SE Queues ({total_se_count})")),
+                        small_toggle(
+                            format!("se-q-{}", q.queue_id),
+                            format!("{} [{}+{}]", q.name, q.active, q.queued),
+                            is_sel,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.se_selected_queue_id = Some(qid_sel.clone());
+                            this.se_page_index = 0;
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        small_toggle("se-filter-all", "All", self.se_selected_queue_id.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.se_selected_queue_id = None;
-                                this.se_page_index = 0;
+                        small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.clear_se_queue(&qid_clr);
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     ),
             );
-
-        let mut queue_badges = div().flex().items_center().gap_1();
-        for q in queues {
-            let qid_sel = q.queue_id.clone();
-            let qid_clr = q.queue_id.clone();
-            let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
-            queue_badges = queue_badges
-                .child(
-                    small_toggle(
-                        format!("se-q-{}", q.queue_id),
-                        format!("{} [{}+{}]", q.name, q.active, q.queued),
-                        is_sel,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.se_selected_queue_id = Some(qid_sel.clone());
-                        this.se_page_index = 0;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.clear_se_queue(&qid_clr);
-                            cx.notify();
-                        }),
-                    ),
-                );
         }
-        queue_header = queue_header.child(queue_badges);
 
+        let mut right_control_region = div().flex().items_center().gap_2().flex_shrink_0();
         if compact_mode {
             let search_label = if self.se_search_query.is_empty() {
                 "Search SE...".to_string()
             } else {
                 format!("Search: {}", self.se_search_query)
             };
-            queue_header = queue_header.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        small_toggle("se-search-box", search_label, self.se_search_focused)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.se_search_focused = !this.se_search_focused;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        small_toggle("se-page-prev", "<", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.se_page_index = this.se_page_index.saturating_sub(1);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
-                        "{}/{}",
-                        page + 1,
-                        total_pages
-                    )))
-                    .child(
-                        small_toggle("se-page-next", ">", false).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                if this.se_page_index + 1 < total_pages {
-                                    this.se_page_index += 1;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    ),
+            right_control_region = right_control_region.child(
+                small_toggle("se-search-box", search_label, self.se_search_focused)
+                    .min_w(px(SE_SEARCH_BOX_MIN_WIDTH_PX))
+                    .flex_shrink_0()
+                    .justify_start()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.se_search_focused = !this.se_search_focused;
+                        cx.notify();
+                    })),
             );
+            if !self.se_search_query.is_empty() {
+                right_control_region = right_control_region.child(
+                    small_icon_toggle("se-search-clear", render_close_icon(TEXT_MUTED), false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.se_search_query.clear();
+                            this.se_page_index = 0;
+                            cx.notify();
+                        })),
+                );
+            }
+            right_control_region = right_control_region
+                .child(
+                    small_toggle("se-page-prev", "<", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.se_page_index = this.se_page_index.saturating_sub(1);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child(format!(
+                    "{}/{}",
+                    page + 1,
+                    total_pages
+                )))
+                .child(
+                    small_toggle("se-page-next", ">", false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if this.se_page_index + 1 < total_pages {
+                                this.se_page_index += 1;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                );
         }
 
-        queue_header = queue_header.child(
+        right_control_region = right_control_region.child(
             small_toggle(
                 "se-panel-collapse",
                 if self.se_panel_collapsed {
@@ -7829,6 +7951,16 @@ impl VoxidApp {
                 cx.notify();
             })),
         );
+
+        let queue_header = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(left_filter_region)
+            .child(right_control_region);
 
         let mut se_container = div()
             .id("bottom-bgm-se-deck")
@@ -8432,15 +8564,21 @@ pub(crate) fn pill_button(
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let spec = button_target_spec(InteractiveButtonKind::PillButton);
     div()
         .id(id.into())
-        .px_2()
+        .min_w(px(spec.min_width_px))
+        .min_h(px(spec.min_height_px))
+        .px_3()
         .py_1()
         .rounded_sm()
         .border_1()
         .border_color(rgb(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
         .bg(rgb(if active { 0x1d4ed8 } else { BG_CARD }))
-        .text_xs()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
         .text_color(rgb(TEXT_PRIMARY))
         .child(label.into())
 }
@@ -8450,8 +8588,12 @@ pub(crate) fn small_icon_toggle(
     icon: impl IntoElement,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let spec = button_target_spec(InteractiveButtonKind::SmallIconToggle);
     div()
         .id(id.into())
+        .min_w(px(spec.min_width_px))
+        .min_h(px(spec.min_height_px))
+        .flex_shrink_0()
         .px_1()
         .py(px(3.0))
         .rounded_sm()
@@ -8519,15 +8661,21 @@ pub(crate) fn small_toggle(
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let spec = button_target_spec(InteractiveButtonKind::SmallToggle);
     div()
         .id(id.into())
-        .px(px(5.0))
-        .py(px(1.0))
+        .min_w(px(spec.min_width_px))
+        .min_h(px(spec.min_height_px))
+        .px(px(8.0))
+        .py(px(3.0))
         .rounded_sm()
         .border_1()
         .border_color(rgb(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
         .bg(rgb(if active { ACCENT_BLUE } else { 0x262c38 }))
-        .text_xs()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
         .text_color(rgb(if active { 0xffffff } else { TEXT_PRIMARY }))
         .cursor_pointer()
         .hover(|s| s.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x2d3544)))
@@ -9335,8 +9483,53 @@ pub fn is_settings_shortcut(keystroke: &gpui::Keystroke) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{gain_bar_ratio, gain_db_from_bar_x, is_settings_shortcut, vox_monogram_color_at};
+    use super::{
+        BG_CARD, BG_PANEL, BG_WINDOW, InteractiveButtonKind, PRIMARY_ACTION_MIN_HEIGHT_PX,
+        SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+        button_target_spec, gain_bar_ratio, gain_db_from_bar_x, is_settings_shortcut,
+        plan_se_header_layout, vox_monogram_color_at, wcag_contrast_ratio,
+    };
     use voxid::ui_state::{MAX_GAIN_DB, MIN_GAIN_DB};
+
+    #[test]
+    fn adr0056_a1_interactive_button_specs_meet_wcag_minimum_sizes() {
+        for kind in [
+            InteractiveButtonKind::SmallToggle,
+            InteractiveButtonKind::SmallIconToggle,
+            InteractiveButtonKind::PillButton,
+            InteractiveButtonKind::SePadButton,
+            InteractiveButtonKind::NodeCardToggle,
+        ] {
+            let spec = button_target_spec(kind);
+            assert!(spec.min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(spec.min_height_px >= WCAG_TARGET_MIN_PX);
+        }
+        assert!(button_target_spec(InteractiveButtonKind::SmallIconToggle).flex_shrink_zero);
+        assert!(
+            button_target_spec(InteractiveButtonKind::PillButton).min_height_px
+                >= PRIMARY_ACTION_MIN_HEIGHT_PX
+        );
+    }
+
+    #[test]
+    fn adr0056_a2_text_muted_contrast_exceeds_wcag_aa_on_all_backgrounds() {
+        for bg in [BG_WINDOW, BG_PANEL, BG_CARD] {
+            assert!(wcag_contrast_ratio(TEXT_MUTED, bg) >= WCAG_AA_MIN_CONTRAST_RATIO);
+        }
+    }
+
+    #[test]
+    fn adr0056_i2_se_header_plan_preserves_search_box_width_across_widths() {
+        let std_plan = plan_se_header_layout(1280.0, 1, true);
+        assert!(!std_plan.splits_into_two_rows);
+        assert!(std_plan.se_search_box_min_width_px >= SE_SEARCH_BOX_MIN_WIDTH_PX);
+        assert!(std_plan.search_box_rendered_width_px >= 160.0);
+
+        let narrow_plan = plan_se_header_layout(760.0, 2, true);
+        assert!(narrow_plan.splits_into_two_rows);
+        assert!(narrow_plan.se_search_box_flex_shrink_zero);
+        assert!(narrow_plan.search_box_rendered_width_px >= 160.0);
+    }
 
     #[test]
     fn vox_monogram_gradient_endpoints_match_svg() {
