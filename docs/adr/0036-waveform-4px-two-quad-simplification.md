@@ -1,6 +1,6 @@
 # ADR 0036: 波形の 4 px 列集約と 2 quad 描画への簡素化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
