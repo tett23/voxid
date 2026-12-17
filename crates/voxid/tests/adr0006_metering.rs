@@ -1,8 +1,8 @@
 use std::f64::consts::PI;
 
 use voxid::metering::{
-    BUCKET_FRAMES, LevelFrame, LevelMeter, METER_FLOOR_DB, METER_SAMPLE_RATE_HZ, MeterError,
-    linear_to_dbfs,
+    BUCKET_FRAMES, CLIP_THRESHOLD_LINEAR, LevelFrame, LevelMeter, METER_FLOOR_DB,
+    METER_SAMPLE_RATE_HZ, MeterError, TRUE_PEAK_CLIP_THRESHOLD_LINEAR, linear_to_dbfs,
 };
 use voxid::mixer::StereoFrame;
 use voxid::profiler::alloc::{
@@ -154,16 +154,16 @@ fn adr0006_i4_i5_clip_threshold_and_latch() {
     let mut meter = LevelMeter::new(METER_SAMPLE_RATE_HZ).unwrap();
     let mut out = Vec::new();
 
-    // 0.9999 does not clip
+    // 0.98 does not clip under ADR 0049 (-0.1 dBFS threshold)
     let mut b_sub = vec![[0.0_f32, 0.0_f32]; BUCKET_FRAMES];
-    b_sub[10][0] = 0.9999;
+    b_sub[10][0] = 0.98;
     meter.process_frames(&b_sub, |f| out.push(*f));
     assert!(!out.last().unwrap().clipped);
     assert!(!meter.clip_latched());
 
-    // 1.0 clips and latches
+    // -0.1 dBFS (CLIP_THRESHOLD_LINEAR = 0.9885531) clips and latches
     let mut b_pos = vec![[0.0_f32, 0.0_f32]; BUCKET_FRAMES];
-    b_pos[0][0] = 1.0;
+    b_pos[0][0] = CLIP_THRESHOLD_LINEAR;
     meter.process_frames(&b_pos, |f| out.push(*f));
     assert!(out.last().unwrap().clipped);
     assert!(meter.clip_latched());
@@ -180,9 +180,9 @@ fn adr0006_i4_i5_clip_threshold_and_latch() {
     meter.reset_clip();
     assert!(!meter.clip_latched());
 
-    // -1.0 clips and latches
+    // Negative -0.1 dBFS clips and latches
     let mut b_neg = vec![[0.0_f32, 0.0_f32]; BUCKET_FRAMES];
-    b_neg[5][1] = -1.0;
+    b_neg[5][1] = -CLIP_THRESHOLD_LINEAR;
     meter.process_frames(&b_neg, |f| out.push(*f));
     assert!(out.last().unwrap().clipped);
     assert!(meter.clip_latched());
@@ -195,6 +195,58 @@ fn adr0006_i4_i5_clip_threshold_and_latch() {
     b_nan[7][1] = f32::NAN;
     meter.process_frames(&b_nan, |f| out.push(*f));
     assert!(out.last().unwrap().clipped);
+    assert!(meter.clip_latched());
+}
+
+#[test]
+fn adr0049_i1_clip_threshold_and_true_peak_latch() {
+    assert_eq!(CLIP_THRESHOLD_LINEAR, 0.988_553_1);
+    assert_eq!(TRUE_PEAK_CLIP_THRESHOLD_LINEAR, 1.0);
+
+    let mut meter = LevelMeter::new(METER_SAMPLE_RATE_HZ).unwrap();
+    let mut out = Vec::new();
+
+    // 16-bit PCM max positive value (32767 / 32768) clips and latches
+    let mut b_pcm16 = vec![[0.0_f32, 0.0_f32]; BUCKET_FRAMES];
+    b_pcm16[4][0] = 32767.0_f32 / 32768.0_f32;
+    meter.process_frames(&b_pcm16, |f| out.push(*f));
+    assert!(out.last().unwrap().clipped);
+    assert!(meter.clip_latched());
+    meter.reset_clip();
+
+    // +/- inf clips and latches
+    let mut b_inf = vec![[0.0_f32, 0.0_f32]; BUCKET_FRAMES];
+    b_inf[8][0] = f32::INFINITY;
+    meter.process_frames(&b_inf, |f| out.push(*f));
+    assert!(out.last().unwrap().clipped);
+    assert!(meter.clip_latched());
+    meter.reset_clip();
+
+    let mut b_ninf = vec![[0.0_f32, 0.0_f32]; BUCKET_FRAMES];
+    b_ninf[8][1] = f32::NEG_INFINITY;
+    meter.process_frames(&b_ninf, |f| out.push(*f));
+    assert!(out.last().unwrap().clipped);
+    assert!(meter.clip_latched());
+    meter.reset_clip();
+
+    // Intersample clip: 12 kHz sine at fs/4 with pi/4 phase has sample peak ~0.742 < 0.98,
+    // while 4x oversampled True Peak >= 1.0 (0.0 dBTP).
+    let frames: Vec<StereoFrame> = (0..BUCKET_FRAMES * 2)
+        .map(|i| sine_frame(i, 12_000.0, 1.05, PI / 4.0))
+        .collect();
+    let max_sample = frames
+        .iter()
+        .flat_map(|f| f.iter())
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    assert!(max_sample < 0.98);
+
+    let mut tp_out = Vec::new();
+    meter.process_frames(&frames, |f| tp_out.push(*f));
+    assert!(
+        tp_out.iter().any(|f| f.true_peak_dbtp >= 0.0 && f.clipped),
+        "expected intersample True Peak >= 0.0 dBTP to set clipped"
+    );
     assert!(meter.clip_latched());
 }
 
@@ -486,7 +538,10 @@ fn adr0006_i11_ebu3341_cases_15_to_19_true_peak() {
             "case {id}: true_peak_dbtp={max_tp}, expected [{min_db}, {max_db}]"
         );
         if expect_over_zero {
-            assert!(!any_clipped, "case {id}: sample values < 1.0 must not clip");
+            assert!(
+                any_clipped,
+                "case {id}: True Peak >= 0 dBTP and sample >= -0.1 dBFS must clip (ADR 0049)"
+            );
             assert!(max_tp > 0.0, "case {id}: true peak must exceed 0 dBTP");
         }
     }
