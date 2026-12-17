@@ -478,19 +478,23 @@ impl AudioEngineRuntime {
         let snapshot = config_to_snapshot(&next)?;
         let norm = next.normalized();
         let next_node_map = build_graph_node_index_map(&norm);
-        if norm.graph.is_some() {
-            let compiled =
-                CompiledAudioGraph::compile(&norm, norm.audio.buffer_frames.max(1) as usize)?;
-            self.cmd_tx
-                .push(EngineCommand::SwapCompiledGraph(compiled))?;
+        if let Some(ref mut g) = self.graph {
+            g.rebuild_from_config(&norm)?;
         } else {
-            self.cmd_tx.push(EngineCommand::ClearCompiledGraph)?;
-        }
-        self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
-        self.cmd_tx.push(EngineCommand::ClearDuckingRules)?;
-        for (index, rule) in super::compile_ducking_rules(&norm).into_iter().enumerate() {
-            self.cmd_tx
-                .push(EngineCommand::SetDuckingRule { index, rule })?;
+            if norm.graph.is_some() {
+                let compiled =
+                    CompiledAudioGraph::compile(&norm, norm.audio.buffer_frames.max(1) as usize)?;
+                self.cmd_tx
+                    .push(EngineCommand::SwapCompiledGraph(compiled))?;
+            } else {
+                self.cmd_tx.push(EngineCommand::ClearCompiledGraph)?;
+            }
+            self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
+            self.cmd_tx.push(EngineCommand::ClearDuckingRules)?;
+            for (index, rule) in super::compile_ducking_rules(&norm).into_iter().enumerate() {
+                self.cmd_tx
+                    .push(EngineCommand::SetDuckingRule { index, rule })?;
+            }
         }
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         self.input_id_map = input_id_map;

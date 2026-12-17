@@ -479,6 +479,30 @@ impl AudioGraph {
         })
     }
 
+    /// Rebuilds the graph structure (`inputs`, `buses`, `groups`, `metering_tap`,
+    /// `compiled_graph`, `ducking_rules`, and `howling_guard`) from `config`
+    /// while preserving existing lock-free channel endpoints and custom hooks.
+    /// Must be called off the audio thread (for example while `AudioIoDriver` is stopped).
+    pub fn rebuild_from_config(&mut self, config: &VoxidConfig) -> Result<(), EngineError> {
+        let (_, dummy_cmd_rx) = super::queue::EngineCommandQueue::new(1);
+        let (dummy_wf_tx, _) = crate::ui_state::WaveformRing::new(1);
+        let mut rebuilt = Self::from_config(config, dummy_cmd_rx, dummy_wf_tx)?;
+        std::mem::swap(&mut self.cmd_rx, &mut rebuilt.cmd_rx);
+        std::mem::swap(&mut self.waveform_tx, &mut rebuilt.waveform_tx);
+        std::mem::swap(&mut self.conversion_stage, &mut rebuilt.conversion_stage);
+        std::mem::swap(&mut self.graph_return_tx, &mut rebuilt.graph_return_tx);
+        std::mem::swap(&mut self.file_return_tx, &mut rebuilt.file_return_tx);
+        std::mem::swap(&mut self.recording_tx, &mut rebuilt.recording_tx);
+        rebuilt.recording_active = self.recording_active;
+        rebuilt.recording_tap = self.recording_tap;
+        rebuilt.stats = self.stats;
+        self.metering_tap
+            .reset(rebuilt.inputs.len() + rebuilt.buses.len());
+        std::mem::swap(&mut self.metering_tap, &mut rebuilt.metering_tap);
+        *self = rebuilt;
+        Ok(())
+    }
+
     /// Installs the SPSC return producer used to send replaced [`CompiledAudioGraph`]s
     /// back to the control thread for deallocation.
     pub fn set_graph_return_producer(&mut self, tx: GraphReturnProducer) {

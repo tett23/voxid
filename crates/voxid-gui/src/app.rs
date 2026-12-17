@@ -5713,17 +5713,23 @@ impl VoxidApp {
                 .into_any_element(),
             CenterPaneMode::NodeEditor => div()
                 .flex_1()
+                .min_h(px(0.0))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .child(self.render_node_editor(cx))
                 .into_any_element(),
             CenterPaneMode::Split => div()
                 .flex_1()
+                .min_h(px(0.0))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .child(
                     div()
                         .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
                         .border_b_1()
@@ -5734,6 +5740,7 @@ impl VoxidApp {
                     div()
                         .id("waveform-scroll-split")
                         .flex_1()
+                        .min_h(px(0.0))
                         .overflow_y_scroll()
                         .child(tracks),
                 )
@@ -6465,6 +6472,7 @@ impl VoxidApp {
             };
 
         div()
+            .flex_shrink_0()
             .border_t_1()
             .border_color(rgb(BORDER_SUBTLE))
             .bg(rgb(BG_PANEL))
@@ -7508,12 +7516,16 @@ pub(crate) fn small_toggle(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id.into())
-        .px_1()
+        .px(px(5.0))
         .py(px(1.0))
         .rounded_sm()
-        .bg(rgb(if active { ACCENT_BLUE } else { BG_CARD }))
+        .border_1()
+        .border_color(rgb(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
+        .bg(rgb(if active { ACCENT_BLUE } else { 0x262c38 }))
         .text_xs()
-        .text_color(rgb(if active { 0xffffff } else { TEXT_MUTED }))
+        .text_color(rgb(if active { 0xffffff } else { TEXT_PRIMARY }))
+        .cursor_pointer()
+        .hover(|s| s.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x2d3544)))
         .child(label.into())
 }
 

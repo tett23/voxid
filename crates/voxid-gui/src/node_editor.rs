@@ -21,7 +21,7 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    empty_state_card, pill_button, render_close_icon, small_icon_toggle, small_toggle,
+    empty_state_card, pill_button, render_close_icon, small_toggle,
 };
 use crate::bridge::GuiEngineBridge;
 
@@ -1165,77 +1165,16 @@ impl VoxidApp {
             );
         }
 
-        // Edge selector strip at the bottom for easy inspection/deletion
-        let mut edge_strip = div()
-            .px_3()
-            .py_1()
-            .border_t_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_PANEL))
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_wrap()
-            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Edges:"));
-        for (idx, edge) in graph.edges.iter().enumerate() {
-            let from = edge.from.clone();
-            let to = edge.to.clone();
-            let from_del = from.clone();
-            let to_del = to.clone();
-            let is_sel = matches!(
-                &selected,
-                Some(GraphSelectionTarget::GraphEdge { from: f, to: t })
-                    if f == &from && t == &to
-            );
-            edge_strip = edge_strip.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(
-                        pill_button(
-                            format!("edge-chip-{idx}"),
-                            format!(
-                                "{}.{} -> {}.{}",
-                                from.node_id, from.port, to.node_id, to.port
-                            ),
-                            is_sel,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                                from: from.clone(),
-                                to: to.clone(),
-                            });
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        small_icon_toggle(
-                            format!("edge-del-{idx}"),
-                            render_close_icon(TEXT_MUTED),
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                                from: from_del.clone(),
-                                to: to_del.clone(),
-                            });
-                            this.delete_selected_graph_target();
-                            cx.notify();
-                        })),
-                    ),
-            );
-        }
-
         let _ = PORT_ROW_HEIGHT;
         div()
             .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
             .h_full()
             .flex()
             .flex_col()
             .child(sub_toolbar)
             .child(canvas_area)
-            .child(edge_strip)
     }
 
     pub(crate) fn render_graph_inspector(
