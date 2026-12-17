@@ -1061,6 +1061,9 @@ impl VoxidApp {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.pane_height_drag.is_some() {
+                    return;
+                }
                 let cur_x: f32 = ev.position.x.into();
                 let cur_y: f32 = ev.position.y.into();
                 if let Some((node_id, last_x, last_y)) = this.dragging_node.clone() {
@@ -1228,6 +1231,9 @@ impl VoxidApp {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
+                        if this.pane_height_drag.is_some() {
+                            return;
+                        }
                         this.node_context_menu = None;
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();

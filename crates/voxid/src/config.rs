@@ -41,6 +41,8 @@ pub struct VoxidConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<WindowBoundsConfig>,
     #[serde(default)]
+    pub ui_layout: UiLayoutConfig,
+    #[serde(default)]
     pub recording: RecordingConfig,
     #[serde(default)]
     pub ducking: Vec<SidechainDuckingConfig>,
@@ -429,6 +431,94 @@ impl WindowBoundsConfig {
             let overlap_h = wy2.min(dy + dh) - self.y.max(dy);
             overlap_w >= 64.0 && overlap_h >= 48.0 && self.y >= dy && self.y < dy + dh - 32.0
         })
+    }
+}
+
+/// Minimum split ratio between node editor and waveform view in `Split` mode (ADR 0060).
+pub const SPLIT_RATIO_MIN: f32 = 0.2;
+/// Maximum split ratio between node editor and waveform view in `Split` mode (ADR 0060).
+pub const SPLIT_RATIO_MAX: f32 = 0.8;
+/// Default split ratio between node editor and waveform view in `Split` mode (ADR 0060).
+pub const SPLIT_RATIO_DEFAULT: f32 = 0.5;
+
+/// Minimum height of the EQ panel in logical pixels (ADR 0060).
+pub const EQ_PANEL_HEIGHT_MIN_PX: f32 = 160.0;
+/// Maximum height of the EQ panel in logical pixels (ADR 0060).
+pub const EQ_PANEL_HEIGHT_MAX_PX: f32 = 420.0;
+/// Default height of the EQ panel in logical pixels (ADR 0060).
+pub const EQ_PANEL_HEIGHT_DEFAULT_PX: f32 = 220.0;
+
+/// Minimum height of the bottom BGM/SE deck in logical pixels (ADR 0060).
+pub const DECK_HEIGHT_MIN_PX: f32 = 96.0;
+/// Maximum height of the bottom BGM/SE deck in logical pixels (ADR 0060).
+pub const DECK_HEIGHT_MAX_PX: f32 = 320.0;
+/// Default height of the bottom BGM/SE deck in logical pixels (ADR 0060).
+pub const DECK_HEIGHT_DEFAULT_PX: f32 = 148.0;
+
+fn clamp_finite(value: f32, min: f32, max: f32, default: f32) -> f32 {
+    if !value.is_finite() {
+        default
+    } else {
+        value.clamp(min, max)
+    }
+}
+
+/// Persistent GUI pane split ratios and panel heights in logical pixels (ADR 0060).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiLayoutConfig {
+    pub split_ratio: f32,
+    pub eq_panel_height_px: f32,
+    pub deck_height_px: f32,
+}
+
+impl Default for UiLayoutConfig {
+    fn default() -> Self {
+        Self {
+            split_ratio: SPLIT_RATIO_DEFAULT,
+            eq_panel_height_px: EQ_PANEL_HEIGHT_DEFAULT_PX,
+            deck_height_px: DECK_HEIGHT_DEFAULT_PX,
+        }
+    }
+}
+
+impl UiLayoutConfig {
+    /// Clamps `split_ratio` into `[SPLIT_RATIO_MIN, SPLIT_RATIO_MAX]`.
+    #[must_use]
+    pub fn clamp_split_ratio(ratio: f32) -> f32 {
+        clamp_finite(ratio, SPLIT_RATIO_MIN, SPLIT_RATIO_MAX, SPLIT_RATIO_DEFAULT)
+    }
+
+    /// Clamps `eq_panel_height_px` into `[EQ_PANEL_HEIGHT_MIN_PX, EQ_PANEL_HEIGHT_MAX_PX]`.
+    #[must_use]
+    pub fn clamp_eq_panel_height_px(height_px: f32) -> f32 {
+        clamp_finite(
+            height_px,
+            EQ_PANEL_HEIGHT_MIN_PX,
+            EQ_PANEL_HEIGHT_MAX_PX,
+            EQ_PANEL_HEIGHT_DEFAULT_PX,
+        )
+    }
+
+    /// Clamps `deck_height_px` into `[DECK_HEIGHT_MIN_PX, DECK_HEIGHT_MAX_PX]`.
+    #[must_use]
+    pub fn clamp_deck_height_px(height_px: f32) -> f32 {
+        clamp_finite(
+            height_px,
+            DECK_HEIGHT_MIN_PX,
+            DECK_HEIGHT_MAX_PX,
+            DECK_HEIGHT_DEFAULT_PX,
+        )
+    }
+
+    /// Returns a copy with all fields clamped to their valid ranges.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        Self {
+            split_ratio: Self::clamp_split_ratio(self.split_ratio),
+            eq_panel_height_px: Self::clamp_eq_panel_height_px(self.eq_panel_height_px),
+            deck_height_px: Self::clamp_deck_height_px(self.deck_height_px),
+        }
     }
 }
 
@@ -1386,6 +1476,7 @@ impl Default for VoxidConfig {
             assets: AudioAssetLibraryConfig::default(),
             howling_guard: HowlingGuardConfig::default(),
             window_bounds: None,
+            ui_layout: UiLayoutConfig::default(),
             recording: RecordingConfig::default(),
             ducking: Vec::new(),
             master_eq: ParametricEqConfig::default(),

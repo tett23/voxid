@@ -28,6 +28,7 @@ fn empty_config() -> VoxidConfig {
         assets: Default::default(),
         howling_guard: Default::default(),
         window_bounds: None,
+        ui_layout: Default::default(),
         recording: Default::default(),
         ducking: Vec::new(),
         master_eq: Default::default(),
