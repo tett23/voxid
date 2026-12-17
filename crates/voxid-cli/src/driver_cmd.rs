@@ -1,16 +1,24 @@
 //! `voxid driver` and `voxid service` subcommands
 //! (docs/adr/0008-native-driver-install-and-permissions.md).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::env;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+#[cfg(not(target_arch = "wasm32"))]
+use std::process::Command;
+use std::process::ExitCode;
 
 use clap::{Subcommand, ValueEnum};
+#[cfg(target_arch = "wasm32")]
+use voxid::driver::EXIT_UNAVAILABLE;
+#[cfg(not(target_arch = "wasm32"))]
 use voxid::driver::inspect::{
     RealPrivilegedOps, SystemMicrophonePermissionProvider, collect_status, current_privilege,
     inspect_bundle, inspect_installed_bundle, inspect_pipewire_status,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use voxid::driver::{
     Compatibility, DriverInstallState, DriverStatus, EXIT_IOERR, EXIT_NOPERM, HAL_PLUGIN_DIR,
     PipeWireStatus, Platform, Privilege, execute, plan_install, plan_uninstall,
@@ -86,6 +94,7 @@ pub enum ServiceCommand {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_hal_dir() -> (PathBuf, bool) {
     match env::var_os("VOXID_HAL_DIR") {
         Some(val) if !val.is_empty() => (PathBuf::from(val), true),
@@ -93,6 +102,7 @@ fn resolve_hal_dir() -> (PathBuf, bool) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn current_exe_abs() -> PathBuf {
     env::current_exe()
         .ok()
@@ -100,6 +110,7 @@ fn current_exe_abs() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("voxid"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn abs_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
         if path.is_absolute() {
@@ -112,6 +123,7 @@ fn abs_path(path: &Path) -> PathBuf {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_driver(command: DriverCommand) -> ExitCode {
     let (hal_dir, hal_overridden) = resolve_hal_dir();
     let platform = if hal_overridden {
@@ -240,6 +252,19 @@ pub fn run_driver(command: DriverCommand) -> ExitCode {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn run_driver(_command: DriverCommand) -> ExitCode {
+    eprintln!("error: native driver management is not supported on WASI/wasm targets");
+    ExitCode::from(EXIT_UNAVAILABLE)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn run_service(_config_path: &Path, _command: ServiceCommand) -> ExitCode {
+    eprintln!("error: systemd service management is not supported on WASI/wasm targets");
+    ExitCode::from(EXIT_UNAVAILABLE)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_service(config_path: &Path, command: ServiceCommand) -> ExitCode {
     if current_privilege() == Privilege::Root {
         eprintln!("error: voxid service does not require root and refuses to run as root.");
@@ -314,6 +339,7 @@ pub fn run_service(config_path: &Path, command: ServiceCommand) -> ExitCode {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn render_status_text(status: &DriverStatus) -> String {
     let install_line = match &status.install {
         DriverInstallState::NotInstalled => "not_installed".to_string(),
@@ -353,6 +379,7 @@ fn render_status_text(status: &DriverStatus) -> String {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn render_status_json(status: &DriverStatus) -> String {
     let install = match &status.install {
         DriverInstallState::NotInstalled => "\"not_installed\"".to_string(),
@@ -390,6 +417,7 @@ fn render_status_json(status: &DriverStatus) -> String {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn json_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }

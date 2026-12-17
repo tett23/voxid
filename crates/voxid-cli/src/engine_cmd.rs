@@ -1,19 +1,29 @@
 //! Engine daemon runner, hot-reload watcher, and local IPC client routing
 //! for `voxid` CLI (docs/adr/0005-audio-engine-runtime-and-control-plane.md).
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::fs;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+use std::path::PathBuf;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::sync::Arc;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Subcommand, ValueEnum};
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use voxid::config::VoxidConfig;
 use voxid::edit::{self, DeviceKind};
+use voxid::engine::IpcRequest;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use voxid::engine::{
-    AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse, RuntimeLock,
-    RuntimeMode, default_runtime_dir, send_ipc_request, socket_file_path,
+    AudioEngineRuntime, EngineCommand, EngineError, IpcResponse, RuntimeLock, RuntimeMode,
+    default_runtime_dir, send_ipc_request, socket_file_path,
 };
 use voxid::fs as vfs;
 use voxid::ui_state::AudioEngineStatus;
@@ -60,6 +70,7 @@ impl ToggleState {
 
 /// Runs the headless audio engine daemon (`voxid run [--foreground]`),
 /// holding `engine.lock`, serving `engine.sock`, and hot-reloading `config.toml`.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let config = vfs::load_config(path)?
         .ok_or_else(|| format!("config file {} does not exist", path.display()))?;
@@ -124,6 +135,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     Ok(())
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn handle_ipc_request(
     config_path: &Path,
     runtime: &mut AudioEngineRuntime,
@@ -197,6 +209,7 @@ fn handle_ipc_request(
     }
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn engine_err_response(err: EngineError) -> IpcResponse {
     IpcResponse::Error {
         code: "engine_error".to_string(),
@@ -204,16 +217,19 @@ fn engine_err_response(err: EngineError) -> IpcResponse {
     }
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn reload_from_disk(path: &Path, runtime: &mut AudioEngineRuntime) -> CliResult<()> {
     let text = fs::read_to_string(path)?;
     runtime.reload_config_str(&text)?;
     Ok(())
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn file_mtime(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn active_snapshot_path(config_path: &Path, config: &VoxidConfig) -> Option<PathBuf> {
     let id = config.active_snapshot.as_deref()?;
     let parent = config_path.parent().unwrap_or_else(|| Path::new("."));
@@ -221,6 +237,7 @@ fn active_snapshot_path(config_path: &Path, config: &VoxidConfig) -> Option<Path
 }
 
 /// Queries the running engine over IPC if available.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 #[must_use]
 pub fn query_live_status() -> Option<AudioEngineStatus> {
     let sock = socket_file_path(&default_runtime_dir());
@@ -230,7 +247,15 @@ pub fn query_live_status() -> Option<AudioEngineStatus> {
     }
 }
 
+/// Queries the running engine over IPC if available.
+#[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+#[must_use]
+pub fn query_live_status() -> Option<AudioEngineStatus> {
+    None
+}
+
 /// Notifies a running engine (if any) after a config mutation.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
     let sock = socket_file_path(&default_runtime_dir());
     match send_ipc_request(&sock, &request) {
@@ -239,6 +264,18 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
         Err(EngineError::NotRunning) => Ok(()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Notifies a running engine (if any) after a config mutation.
+#[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+pub fn notify_live_engine(_request: IpcRequest) -> CliResult<()> {
+    Ok(())
+}
+
+/// Runs the headless audio engine daemon (`voxid run [--foreground]`).
+#[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+pub fn run_daemon(_path: &Path, _foreground: bool) -> CliResult<()> {
+    Err("headless daemon (`voxid run`) is not supported on this target".into())
 }
 
 /// Runs `voxid monitor <set|clear>`, persisting to `config.toml` and notifying the live engine.

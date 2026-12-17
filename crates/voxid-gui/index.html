@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>voxid - ブラウザ試用モード (WebGPU / WebAudio)</title>
+  <link data-trunk rel="rust" data-cargo-no-default-features />
+  <link data-trunk rel="copy-file" href="audio-worklet.js" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111318;
+      color: #e6eaf2;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <script type="module">
+    // WebAudio 48 kHz AudioWorklet bridge helper exposed for user-gesture start.
+    window.voxidWebAudio = {
+      context: null,
+      workletNode: null,
+      micStream: null,
+      async start(sourceKind = "bundled") {
+        if (!this.context) {
+          const ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+          if (ctx.sampleRate !== 48000) {
+            await ctx.close();
+            throw new Error(`Unsupported AudioContext sampleRate: ${ctx.sampleRate} Hz (expected 48000 Hz)`);
+          }
+          await ctx.audioWorklet.addModule("./audio-worklet.js");
+          const node = new AudioWorkletNode(ctx, "voxid-worklet-processor", {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+          node.connect(ctx.destination);
+          this.context = ctx;
+          this.workletNode = node;
+        }
+        await this.context.resume();
+        this.workletNode.port.postMessage({ type: "setSource", source: sourceKind });
+        if (sourceKind === "microphone" && !this.micStream) {
+          this.micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { sampleRate: 48000, channelCount: 2, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          });
+          const srcNode = this.context.createMediaStreamSource(this.micStream);
+          srcNode.connect(this.workletNode);
+        }
+        return {
+          sampleRate: this.context.sampleRate,
+          crossOriginIsolated: Boolean(window.crossOriginIsolated),
+        };
+      },
+      async stop() {
+        if (this.context) {
+          await this.context.suspend();
+        }
+      },
+    };
+  </script>
+</body>
+</html>

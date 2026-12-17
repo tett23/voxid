@@ -1,6 +1,7 @@
 //! Tests for ADR 0001 (docs/adr/0001-crate-layout-cli-and-plaintext-config.md):
 //! configuration model, deterministic TOML serialization, and validation.
 
+#[cfg(not(target_os = "wasi"))]
 use std::process::Command;
 
 use voxid::config::{
@@ -222,6 +223,7 @@ fn adr0001_i5_rejects_dangling_group_member_references() {
     ));
 }
 
+#[cfg(not(target_os = "wasi"))]
 #[test]
 fn adr0001_a1_a2_core_library_without_gui_dependencies() {
     // A2: the configuration API is usable from the library alone.
