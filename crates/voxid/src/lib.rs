@@ -19,6 +19,7 @@ pub mod fs;
 pub mod metering;
 pub mod mixer;
 pub mod ui_state;
+pub mod web_trial;
 
 /// Version of the `voxid` crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
