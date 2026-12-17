@@ -1,6 +1,6 @@
 # ADR 0056: WCAG 2.2 準拠の最小ターゲットサイズ・タイポグラフィ改善および SE フィルタ領域のレイアウト整理
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

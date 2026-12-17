@@ -1,6 +1,6 @@
 # ADR 0057: EQ の急峻な HPF/LPF スロープ対応および直接操作 UI の導入
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
