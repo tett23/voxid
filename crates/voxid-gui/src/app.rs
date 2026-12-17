@@ -8,8 +8,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    canvas, div, point, px, quad, rgb, size,
+    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, point, px, quad, rgb, rgba, size,
 };
 use voxid::catalog::CatalogSnapshot;
 #[cfg(target_family = "wasm")]
@@ -20,11 +20,11 @@ use voxid::driver::{
     PreflightWarning, SystemAudioPermission, format_preflight_warning,
 };
 use voxid::ui_state::{
-    AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, GroupId,
-    InspectorEmptyState, IoDirection, IoGroup, PickerCategoryState, PrePostMode, SelectionTarget,
-    SidebarEmptyState, SnapshotId, Timebase, TrackWaveformHistory, VoxidShellState, WaveformBucket,
-    WaveformConsumer, WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope,
-    picker_category_state,
+    AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
+    ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, PickerCategoryState,
+    PrePostMode, SelectionTarget, SidebarEmptyState, SnapshotId, Timebase, TrackWaveformHistory,
+    UiBlockingReason, VoxidShellState, WaveformBucket, WaveformConsumer, WaveformEmptyState,
+    WaveformProducer, WaveformRing, WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -142,6 +142,10 @@ pub struct VoxidApp {
     pub preflight_status_message: Option<String>,
     pub file_loop_playing: HashMap<String, bool>,
     window_activation_observed: bool,
+    #[cfg(not(target_family = "wasm"))]
+    started_at: std::time::Instant,
+    #[cfg(target_family = "wasm")]
+    loading_tick_ms: u64,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -175,6 +179,7 @@ impl VoxidApp {
                     .await;
                 let updated = this.update(cx, |app, cx| {
                     app.tick_waveform();
+                    app.tick_loading();
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -286,6 +291,32 @@ impl VoxidApp {
             preflight_status_message: None,
             file_loop_playing: HashMap::new(),
             window_activation_observed: false,
+            #[cfg(not(target_family = "wasm"))]
+            started_at: std::time::Instant::now(),
+            #[cfg(target_family = "wasm")]
+            loading_tick_ms: 0,
+        }
+    }
+
+    pub(crate) fn now_ms(&self) -> u64 {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.started_at.elapsed().as_millis() as u64
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.loading_tick_ms
+        }
+    }
+
+    pub(crate) fn tick_loading(&mut self) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.loading_tick_ms = self.loading_tick_ms.saturating_add(16);
+        }
+        let now_ms = self.now_ms();
+        if self.state.loading_tracker.is_spinner_visible(now_ms) {
+            self.state.loading_tracker.advance_frame();
         }
     }
 
@@ -296,51 +327,69 @@ impl VoxidApp {
     }
 
     pub fn handle_install_or_update_driver(&mut self) {
-        let Some(bridge) = &mut self.bridge else {
-            return;
-        };
-        match bridge.install_or_update_driver() {
-            GuiDriverInstallOutcome::Installed(_) => {
-                self.preflight_status_message = None;
-                self.last_error = None;
-            }
-            GuiDriverInstallOutcome::Cancelled => {
-                self.preflight_status_message = Some("Driver installation cancelled.".to_string());
-            }
-            GuiDriverInstallOutcome::BundleMissing { searched_paths } => {
-                let first = searched_paths
-                    .first()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "Voxid.driver".to_string());
-                self.preflight_status_message = Some(format!(
-                    "Voxid.driver bundle not found (checked {first} and {} other locations).",
-                    searched_paths.len().saturating_sub(1)
-                ));
-            }
-            GuiDriverInstallOutcome::Failed(err) => {
-                self.preflight_status_message = Some(format!("Driver install failed: {err}"));
+        let now_ms = self.now_ms();
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Installing driver", now_ms, false);
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.install_or_update_driver() {
+                GuiDriverInstallOutcome::Installed(_) => {
+                    self.preflight_status_message = None;
+                    self.last_error = None;
+                }
+                GuiDriverInstallOutcome::Cancelled => {
+                    self.preflight_status_message =
+                        Some("Driver installation cancelled.".to_string());
+                }
+                GuiDriverInstallOutcome::BundleMissing { searched_paths } => {
+                    let first = searched_paths
+                        .first()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "Voxid.driver".to_string());
+                    self.preflight_status_message = Some(format!(
+                        "Voxid.driver bundle not found (checked {first} and {} other locations).",
+                        searched_paths.len().saturating_sub(1)
+                    ));
+                }
+                GuiDriverInstallOutcome::Failed(err) => {
+                    self.preflight_status_message = Some(format!("Driver install failed: {err}"));
+                }
             }
         }
+        self.state.loading_tracker.finish(op_id);
         self.refresh_preflight();
     }
 
     pub fn handle_request_microphone_access(&mut self) {
+        let now_ms = self.now_ms();
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Requesting microphone access", now_ms, false);
         if let Some(bridge) = &mut self.bridge {
             let perm = bridge.request_microphone_access();
             if perm == MicrophonePermission::Authorized {
                 self.preflight_status_message = None;
             }
         }
+        self.state.loading_tracker.finish(op_id);
         self.refresh_preflight();
     }
 
     pub fn handle_request_system_audio_access(&mut self) {
+        let now_ms = self.now_ms();
+        let op_id =
+            self.state
+                .loading_tracker
+                .start("Requesting system audio access", now_ms, false);
         if let Some(bridge) = &mut self.bridge {
             let perm = bridge.request_system_audio_access();
             if perm == SystemAudioPermission::Authorized {
                 self.preflight_status_message = None;
             }
         }
+        self.state.loading_tracker.finish(op_id);
         self.refresh_preflight();
     }
 
@@ -831,6 +880,37 @@ impl VoxidApp {
         self.state.selected_target = Some(SelectionTarget::Channel(id));
     }
 
+    fn request_delete_channel_consent(&mut self, cid: ChannelId) {
+        if let Some(ch) = self.state.channel(cid) {
+            let name = ch.name.clone();
+            self.state.request_delete_channel_consent(cid, name);
+        }
+    }
+
+    fn request_delete_group_consent(&mut self, gid: GroupId) {
+        if let Some(grp) = self.state.group(gid) {
+            let name = grp.name.clone();
+            self.state.request_delete_group_consent(gid, name);
+        }
+    }
+
+    fn confirm_consent_prompt(&mut self) {
+        let Some(action) = self.state.confirm_consent() else {
+            return;
+        };
+        match action {
+            ConsentAction::DeleteChannel { channel_id, .. } => self.remove_channel(channel_id),
+            ConsentAction::DeleteGroup { group_id, .. } => self.remove_group(group_id),
+            ConsentAction::OverwritePreset { .. }
+            | ConsentAction::PrivilegedDriverInstall
+            | ConsentAction::RequestPermission { .. } => {}
+        }
+    }
+
+    fn cancel_consent_prompt(&mut self) {
+        self.state.cancel_consent();
+    }
+
     fn remove_channel(&mut self, cid: ChannelId) {
         if let Some(bridge) = &mut self.bridge {
             let Some(str_id) = bridge.channel_config_id(cid) else {
@@ -1289,6 +1369,9 @@ impl VoxidApp {
                     .flex()
                     .items_center()
                     .gap_3()
+                    .when_some(self.render_loading_indicator(cx), |row, indicator| {
+                        row.child(indicator)
+                    })
                     .child(
                         div()
                             .text_xs()
@@ -1468,7 +1551,7 @@ impl VoxidApp {
                                                     false,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.remove_group(gid);
+                                                    this.request_delete_group_consent(gid);
                                                     cx.notify();
                                                 })),
                                             ),
@@ -2168,7 +2251,7 @@ impl VoxidApp {
                     .child(
                         small_toggle(format!("ch-del-{}", cid.0), "x", false).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.state.remove_channel(cid);
+                                this.request_delete_channel_consent(cid);
                                 cx.notify();
                             }),
                         ),
@@ -2294,7 +2377,7 @@ impl VoxidApp {
                                     .child(
                                         small_toggle("insp-remove-dev", "Remove", false).on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                this.remove_channel(cid);
+                                                this.request_delete_channel_consent(cid);
                                                 cx.notify();
                                             }),
                                         ),
@@ -2858,7 +2941,7 @@ impl VoxidApp {
                                     .child(
                                         small_toggle("insp-remove-grp", "Remove", false).on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                this.remove_group(gid);
+                                                this.request_delete_group_consent(gid);
                                                 cx.notify();
                                             }),
                                         ),
@@ -3389,7 +3472,8 @@ impl Render for VoxidApp {
             })
             .detach();
         }
-        div()
+        let mut root = div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -3406,8 +3490,184 @@ impl Render for VoxidApp {
                     .child(self.render_sidebar(cx))
                     .child(self.render_center_pane(cx))
                     .child(self.render_right_pane()),
+            );
+
+        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired)
+            && let Some(prompt) = &self.state.consent_prompt
+        {
+            root = root.child(self.render_consent_modal(prompt, cx));
+        }
+
+        root
+    }
+}
+
+impl VoxidApp {
+    /// 500 ms 以上経過した非ブロッキング操作があるときのみ上部バーにスピナーを描画する (ADR 0018 A3, A4)。
+    fn render_loading_indicator(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let now_ms = self.now_ms();
+        if !self.state.loading_tracker.is_spinner_visible(now_ms) {
+            return None;
+        }
+        let visible = self.state.loading_tracker.visible_operations(now_ms);
+        let first = visible.first()?;
+        let label = if visible.len() > 1 {
+            format!("{} (+{})", first.label, visible.len() - 1)
+        } else {
+            first.label.clone()
+        };
+        let cancel_id = first.cancellable.then_some(first.id);
+        let frame = self.state.loading_tracker.animation_frame();
+
+        Some(
+            div()
+                .id("nonblocking-loading-indicator")
+                .px_2()
+                .py(px(2.0))
+                .rounded_sm()
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(render_loading_spinner(frame, 12.0))
+                .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(label))
+                .when_some(cancel_id, |row, op_id| {
+                    row.child(
+                        small_toggle("loading-cancel-btn", "×", false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.state.loading_tracker.finish(op_id);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                }),
+        )
+    }
+
+    /// 同意取得が必要な操作でのみ背景操作を遮断するモーダルを描画する (ADR 0018 I1, A2)。
+    fn render_consent_modal(
+        &self,
+        prompt: &ConsentPromptState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("consent-modal-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x090d16cc))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .id("consent-modal-card")
+                    .w(px(380.0))
+                    .p_4()
+                    .rounded_md()
+                    .bg(rgb(BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(ACCENT_RED))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(prompt.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(prompt.message.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                pill_button(
+                                    "consent-cancel-btn",
+                                    prompt.cancel_label.clone(),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.cancel_consent_prompt();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .id("consent-confirm-btn")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(rgb(ACCENT_RED))
+                                    .bg(rgb(0x991b1b))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(prompt.confirm_label.clone())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_consent_prompt();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             )
     }
+}
+
+/// 16 ms tick の `animation_frame` に応じて回転するローディングスピナーを描画する。
+fn render_loading_spinner(frame: u64, size_px: f32) -> impl IntoElement {
+    div().size(px(size_px)).child(
+        canvas(
+            move |_, _, _| {},
+            move |bounds, _, window, _| {
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                let r = (w.min(h) * 0.5 - 1.5).max(2.0);
+                let cx_pos: f32 = bounds.origin.x.into();
+                let cy_pos: f32 = bounds.origin.y.into();
+                let center_x = cx_pos + w * 0.5;
+                let center_y = cy_pos + h * 0.5;
+
+                let base_angle = (frame % 36) as f32 * (std::f32::consts::TAU / 36.0);
+                const SEGMENTS: usize = 8;
+                let sweep = std::f32::consts::TAU * 0.65;
+                let mut pb = gpui::PathBuilder::stroke(px(1.75));
+                for i in 0..=SEGMENTS {
+                    let angle = base_angle + sweep * (i as f32 / SEGMENTS as f32);
+                    let p = point(
+                        px(center_x + r * angle.cos()),
+                        px(center_y + r * angle.sin()),
+                    );
+                    if i == 0 {
+                        pb.move_to(p);
+                    } else {
+                        pb.line_to(p);
+                    }
+                }
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgb(ACCENT_BLUE));
+                }
+            },
+        )
+        .size_full(),
+    )
 }
 
 pub(crate) fn empty_state_card(title: &str, description: &str) -> gpui::Div {
