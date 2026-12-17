@@ -2,6 +2,7 @@
 //! parameter smoothing, hot reload, and native IPC/locking
 //! (docs/adr/0005-audio-engine-runtime-and-control-plane.md).
 
+pub mod compiled_graph;
 pub mod graph;
 #[cfg(all(unix, feature = "ipc"))]
 pub mod ipc;
@@ -20,6 +21,10 @@ use crate::config::{InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::ui_state::AudioEngineStatus;
 
+pub use compiled_graph::{
+    CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnProducer,
+    GraphReturnQueue,
+};
 pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 #[cfg(all(unix, feature = "ipc"))]
 pub use ipc::{IpcClient, IpcServer, send_ipc_request};
@@ -145,6 +150,26 @@ pub enum EngineCommand {
     },
     SetMonitorDevice(Option<String>),
     ApplySnapshot(MixerSnapshot),
+    #[serde(skip)]
+    SwapCompiledGraph(Box<CompiledAudioGraph>),
+    ClearCompiledGraph,
+    SetGraphNodeEnabled {
+        node_index: usize,
+        enabled: bool,
+    },
+    SetGraphNodeBypass {
+        node_index: usize,
+        bypass: bool,
+    },
+    SetGraphNodeGainPan {
+        node_index: usize,
+        gain_db: f32,
+        pan: f32,
+    },
+    SetGraphNodeDelayMs {
+        node_index: usize,
+        delay_ms: f32,
+    },
 }
 
 /// Execution counters of the real-time audio graph.

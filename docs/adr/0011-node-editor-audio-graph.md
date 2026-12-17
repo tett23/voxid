@@ -1,6 +1,6 @@
 # ADR 0011: ノードエディタおよび編集可能オーディオグラフの設計
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

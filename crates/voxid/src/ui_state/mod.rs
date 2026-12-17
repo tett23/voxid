@@ -6,6 +6,7 @@ pub mod ring;
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::config::GraphPortRef;
 pub use ring::{WaveformConsumer, WaveformProducer, WaveformRing};
 
 /// Maximum number of 10 ms waveform buckets retained per track (10 s).
@@ -91,6 +92,27 @@ pub struct IoGroup {
 pub enum SelectionTarget {
     Channel(ChannelId),
     Group(GroupId),
+}
+
+/// Center pane display mode (ADR 0011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CenterPaneMode {
+    #[default]
+    Waveform2D,
+    NodeEditor,
+    Split,
+}
+
+/// Extended inspector selection target supporting graph nodes and edges (ADR 0011).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphSelectionTarget {
+    Channel(ChannelId),
+    Group(GroupId),
+    GraphNode(String),
+    GraphEdge {
+        from: GraphPortRef,
+        to: GraphPortRef,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -201,6 +223,8 @@ pub struct VoxidShellState {
     pub groups: Vec<IoGroup>,
     pub channels: Vec<ChannelMixerState>,
     pub selected_target: Option<SelectionTarget>,
+    pub graph_selection: Option<GraphSelectionTarget>,
+    pub center_pane_mode: CenterPaneMode,
     pub sidebar_filter: SidebarFilter,
     pub waveform_scope: WaveformScope,
     pub timebase: Timebase,
@@ -255,6 +279,8 @@ impl VoxidShellState {
             groups: Vec::new(),
             channels: Vec::new(),
             selected_target: None,
+            graph_selection: None,
+            center_pane_mode: CenterPaneMode::default(),
             sidebar_filter: SidebarFilter::default(),
             waveform_scope: WaveformScope::All,
             timebase: Timebase::Sec2,

@@ -99,6 +99,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
         outputs,
         groups: Vec::new(),
         sends,
+        graph: None,
     }
 }
 

@@ -9,6 +9,9 @@ use crate::mixer::{
 };
 use crate::ui_state::{AudioEngineStatus, WaveformBucket, WaveformConsumer, WaveformRing};
 
+use super::compiled_graph::{
+    CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnQueue,
+};
 use super::graph::AudioGraph;
 use super::queue::{DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandProducer, EngineCommandQueue};
 use super::{AudioGraphStats, EngineCommand, EngineError, RuntimeMode};
@@ -140,7 +143,9 @@ pub struct AudioEngineRuntime {
     input_id_map: BTreeMap<String, InputId>,
     bus_id_map: BTreeMap<String, BusId>,
     group_id_map: BTreeMap<String, GroupId>,
+    graph_node_index_map: BTreeMap<String, usize>,
     cmd_tx: EngineCommandProducer,
+    graph_return_rx: GraphReturnConsumer,
     wf_rx: WaveformConsumer,
     graph: AudioGraph,
 }
@@ -153,9 +158,12 @@ impl AudioEngineRuntime {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = config.normalized();
         let (cmd_tx, cmd_rx) = EngineCommandQueue::new(DEFAULT_COMMAND_QUEUE_CAPACITY);
+        let (return_tx, graph_return_rx) = GraphReturnQueue::new(DEFAULT_GRAPH_RETURN_CAPACITY);
         let (wf_tx, wf_rx) = WaveformRing::new(4096);
-        let graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
+        let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
+        graph.set_graph_return_producer(return_tx);
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
+        let graph_node_index_map = build_graph_node_index_map(&norm);
 
         Ok(Self {
             mode,
@@ -164,7 +172,9 @@ impl AudioEngineRuntime {
             input_id_map,
             bus_id_map,
             group_id_map,
+            graph_node_index_map,
             cmd_tx,
+            graph_return_rx,
             wf_rx,
             graph,
         })
@@ -219,8 +229,20 @@ impl AudioEngineRuntime {
         self.group_id_map.get(id).copied()
     }
 
+    /// Looks up the topological node index for a graph node id.
+    #[must_use]
+    pub fn graph_node_index(&self, node_id: &str) -> Option<usize> {
+        self.graph_node_index_map.get(node_id).copied()
+    }
+
+    /// Reclaims and drops any old [`CompiledAudioGraph`]s returned by the audio thread.
+    pub fn drain_returned_graphs(&mut self) -> usize {
+        self.graph_return_rx.drain_drop()
+    }
+
     /// Enqueues a lock-free [`EngineCommand`] for the audio thread.
     pub fn send_command(&mut self, cmd: EngineCommand) -> Result<(), EngineError> {
+        self.drain_returned_graphs();
         self.cmd_tx.push(cmd)
     }
 
@@ -251,15 +273,26 @@ impl AudioEngineRuntime {
 
     /// Validates `next` and applies it to the running graph without dropping previous state on error.
     pub fn reload_config(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
+        self.drain_returned_graphs();
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let snapshot = config_to_snapshot(&next)?;
-        self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
         let norm = next.normalized();
+        let next_node_map = build_graph_node_index_map(&norm);
+        if norm.graph.is_some() {
+            let compiled =
+                CompiledAudioGraph::compile(&norm, norm.audio.buffer_frames.max(1) as usize)?;
+            self.cmd_tx
+                .push(EngineCommand::SwapCompiledGraph(compiled))?;
+        } else {
+            self.cmd_tx.push(EngineCommand::ClearCompiledGraph)?;
+        }
+        self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         self.input_id_map = input_id_map;
         self.bus_id_map = bus_id_map;
         self.group_id_map = group_id_map;
+        self.graph_node_index_map = next_node_map;
         self.config = norm;
         Ok(())
     }
@@ -296,4 +329,18 @@ fn build_id_maps(
         .map(|(i, g)| (g.id.clone(), GroupId(i as u32)))
         .collect();
     (input_id_map, bus_id_map, group_id_map)
+}
+
+fn build_graph_node_index_map(config: &VoxidConfig) -> BTreeMap<String, usize> {
+    let Some(ref graph) = config.graph else {
+        return BTreeMap::new();
+    };
+    let Ok(sorted) = graph.validate_and_sort(&config.inputs, &config.outputs) else {
+        return BTreeMap::new();
+    };
+    sorted
+        .into_iter()
+        .enumerate()
+        .map(|(idx, id)| (id, idx))
+        .collect()
 }

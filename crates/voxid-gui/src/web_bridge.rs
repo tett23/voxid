@@ -148,5 +148,6 @@ fn default_trial_config() -> VoxidConfig {
             tap: SendTap::PostFader,
             enabled: true,
         }],
+        graph: None,
     }
 }
