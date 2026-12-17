@@ -467,6 +467,95 @@
       color: #cbd5e1;
       line-height: 1.5;
     }
+    footer.deck-bar {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 8px 14px;
+      display: grid;
+      grid-template-columns: 1.05fr 1.65fr;
+      gap: 12px;
+      align-items: stretch;
+    }
+    .deck-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .deck-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .bgm-progress {
+      flex: 1;
+      min-width: 90px;
+      height: 6px;
+      background: #0b0e14;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .bgm-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--cyan), var(--emerald));
+      transition: width 60ms linear;
+    }
+    .se-queues-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .se-queue-pill {
+      background: #0b0e14;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 10px;
+    }
+    .se-queue-pill.playing {
+      border-color: var(--emerald);
+      background: rgba(52, 211, 153, 0.08);
+    }
+    .se-pads-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .se-pad-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 5px 7px;
+      background: #0b0e14;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      text-align: left;
+    }
+    .se-pad-btn:hover { border-color: var(--amber); }
+    .se-pad-btn.active {
+      border-color: var(--emerald);
+      background: rgba(52, 211, 153, 0.14);
+    }
+    .kbd-chip {
+      font-family: ui-monospace, monospace;
+      font-size: 9px;
+      padding: 1px 4px;
+      border-radius: 3px;
+      background: rgba(148, 163, 184, 0.15);
+      color: var(--amber);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+    }
   </style>
 </head>
 <body>
@@ -667,6 +756,47 @@
     </aside>
   </main>
 
+  <footer class="deck-bar" id="bgm-se-deck-bar">
+    <div class="deck-card">
+      <div class="section-head" style="margin-bottom:0;">
+        <span>BGM Deck (ADR 0041)</span>
+        <span id="bgm-status-text" style="color:var(--emerald); font-family:ui-monospace,monospace;">Playing · 100%</span>
+      </div>
+      <div class="deck-row">
+        <select id="bgm-track-select" style="flex:1; min-width:120px; background:#0b0e14; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 6px; font-size:11px;">
+          <option value="bgm_lofi">BGM: Chill Lo-Fi</option>
+          <option value="bgm_battle">BGM: Battle Theme</option>
+          <option value="bgm_rain">BGM: Ambient Rain</option>
+          <option value="bgm_ending">BGM: Ending Credits</option>
+        </select>
+        <button id="bgm-play-btn" class="active">Play</button>
+        <button id="bgm-stop-btn" class="danger">Stop</button>
+        <button id="bgm-mode-instant" title="Switch or stop immediately">Instant</button>
+        <button id="bgm-mode-fade" class="primary" title="Crossfade / ramp over fade_seconds">Fade</button>
+        <label style="display:flex; align-items:center; gap:4px; font-size:10px; color:var(--muted);">
+          <input id="bgm-fade-sec" type="number" min="0.1" max="10.0" step="0.1" value="2.0" style="width:52px; background:#0b0e14; color:var(--text); border:1px solid var(--border); border-radius:5px; padding:3px 5px; font-size:11px;" />
+          <span>s</span>
+        </label>
+      </div>
+      <div class="deck-row">
+        <span style="font-size:10px; color:var(--muted);" id="bgm-track-label">Active: Chill Lo-Fi (Loop)</span>
+        <div class="bgm-progress"><div class="bgm-progress-fill" id="bgm-progress-fill" style="width:100%;"></div></div>
+      </div>
+    </div>
+
+    <div class="deck-card">
+      <div class="section-head" style="margin-bottom:0;">
+        <span>SE Queues (1 Active / Queue, Parallel Across Queues)</span>
+        <div class="tabs" style="align-items:center;">
+          <span id="bridge-last-event" style="font-size:10px; color:var(--muted); font-family:ui-monospace,monospace;">127.0.0.1:19840</span>
+          <button id="bridge-toggle-btn" class="active" title="Stream Deck / Local HTTP-WS Bridge (127.0.0.1 only)">Stream Deck Bridge: ON</button>
+        </div>
+      </div>
+      <div class="se-queues-row" id="se-queues-status"></div>
+      <div class="se-pads-grid" id="se-pads-grid"></div>
+    </div>
+  </footer>
+
   <div class="modal-backdrop" id="toml-modal">
     <div class="modal">
       <div class="row">
@@ -722,7 +852,9 @@
         { id: 9, name: "Game Capture Ch2", enabled: false, solo: false, phase: false, delayMs: 25, group: "Game", duckBy: "Mic 1", duckDb: -6, bypass: true, pan: 0, gain: -3, sends: [{ busId: 108, db: 0, pre: false }] },
         { id: 10, name: "Sampler Deck", enabled: true, solo: false, phase: false, delayMs: 0, group: "Foley", duckBy: "", duckDb: 0, bypass: false, pan: 0, gain: -5, sends: [{ busId: 103, db: 0, pre: false }] },
         { id: 11, name: "Guest Mic 1", enabled: false, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "", duckDb: 0, bypass: false, pan: -45, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
-        { id: 12, name: "Guest Mic 2", enabled: false, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "", duckDb: 0, bypass: false, pan: 45, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] }
+        { id: 12, name: "Guest Mic 2", enabled: false, solo: false, phase: false, delayMs: 0, group: "Comms", duckBy: "", duckDb: 0, bypass: false, pan: 45, gain: 0, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 13, name: "SE Queue: Jingles", sourceKind: "se_queue", enabled: true, solo: false, phase: false, delayMs: 0, group: "Game", duckBy: "", duckDb: 0, bypass: true, pan: 0, gain: -2, sends: [{ busId: 103, db: 0, pre: false }] },
+        { id: 14, name: "SE Queue: Reactions", sourceKind: "se_queue", enabled: true, solo: false, phase: false, delayMs: 0, group: "Game", duckBy: "", duckDb: 0, bypass: true, pan: 0, gain: -3, sends: [{ busId: 103, db: 0, pre: false }] }
       ],
       outputs: [
         { id: 101, name: "voxid Virtual Mic 1", enabled: true, monitor: false, gain: 0 },
@@ -758,6 +890,39 @@
         }
       ],
       activeProfileId: 1,
+      bgm: {
+        tracks: [
+          { id: "bgm_lofi", name: "Chill Lo-Fi" },
+          { id: "bgm_battle", name: "Battle Theme" },
+          { id: "bgm_rain", name: "Ambient Rain" },
+          { id: "bgm_ending", name: "Ending Credits" }
+        ],
+        activeTrackId: "bgm_lofi",
+        playing: true,
+        mode: "fade",
+        fadeSeconds: 2.0,
+        gain: 1.0,
+        targetGain: 1.0,
+        pendingTrackId: null
+      },
+      seQueues: [
+        { id: "q_jingle", name: "Jingles", maxLen: 32, active: null, queue: [] },
+        { id: "q_react", name: "Reactions", maxLen: 32, active: null, queue: [] },
+        { id: "q_foley", name: "Foley", maxLen: 32, active: null, queue: [] }
+      ],
+      seButtons: [
+        { id: "se_fanfare", label: "Fanfare", queueId: "q_jingle", durationMs: 2200, shortcut: "F1" },
+        { id: "se_levelup", label: "Level Up", queueId: "q_jingle", durationMs: 1400, shortcut: "F2" },
+        { id: "se_clap", label: "Applause", queueId: "q_react", durationMs: 2400, shortcut: "F3" },
+        { id: "se_laugh", label: "Laugh", queueId: "q_react", durationMs: 1600, shortcut: "F4" },
+        { id: "se_step", label: "Footstep", queueId: "q_foley", durationMs: 900, shortcut: "F5" },
+        { id: "se_door", label: "Door Slam", queueId: "q_foley", durationMs: 1200, shortcut: "F6" }
+      ],
+      localBridge: {
+        enabled: true,
+        port: 19840,
+        lastEvent: "127.0.0.1:19840"
+      },
       nextId: 500,
       phase: 0,
       history3d: []
@@ -1174,7 +1339,31 @@
           `enabled = ${s.enabled}`,
           `value = ${s.value}`,
           ``
-        ])
+        ]),
+        `[bgm_deck]`,
+        `active_track_id = "${state.bgm.activeTrackId}"`,
+        `transition_mode = "${state.bgm.mode}"`,
+        `fade_seconds = ${state.bgm.fadeSeconds.toFixed(1)}`,
+        ``,
+        ...state.seQueues.flatMap((q) => [
+          `[[se_queues]]`,
+          `id = "${q.id}"`,
+          `name = "${q.name}"`,
+          `max_queue_len = ${q.maxLen}`,
+          ``
+        ]),
+        ...state.seButtons.flatMap((b) => [
+          `[[se_buttons]]`,
+          `id = "${b.id}"`,
+          `label = "${b.label}"`,
+          `queue_id = "${b.queueId}"`,
+          `shortcut = "${b.shortcut}"`,
+          ``
+        ]),
+        `[local_bridge]`,
+        `enabled = ${state.localBridge.enabled}`,
+        `port = ${state.localBridge.port}`,
+        ``
       ];
       return lines.join("\n");
     }
@@ -1824,8 +2013,234 @@
       requestAnimationFrame(draw);
     }
 
+    function renderBgmDeck() {
+      const b = state.bgm;
+      const track = b.tracks.find((t) => t.id === b.activeTrackId) || b.tracks[0];
+      const trackSel = document.getElementById("bgm-track-select");
+      if (trackSel && trackSel.value !== b.activeTrackId) trackSel.value = b.activeTrackId;
+      document.getElementById("bgm-play-btn").classList.toggle("active", b.playing && b.targetGain > 0.5);
+      document.getElementById("bgm-mode-instant").classList.toggle("primary", b.mode === "instant");
+      document.getElementById("bgm-mode-fade").classList.toggle("primary", b.mode === "fade");
+      document.getElementById("bgm-track-label").textContent = b.pendingTrackId
+        ? `Fading -> ${(b.tracks.find((t) => t.id === b.pendingTrackId) || track).name}`
+        : `Active: ${track.name} (Loop)`;
+      const pct = Math.round(b.gain * 100);
+      const statusEl = document.getElementById("bgm-status-text");
+      if (!b.playing && b.gain <= 0.001) {
+        statusEl.textContent = "Stopped · 0%";
+        statusEl.style.color = "var(--muted)";
+      } else if (Math.abs(b.gain - b.targetGain) > 0.01 || b.pendingTrackId) {
+        statusEl.textContent = `Fading (${b.fadeSeconds.toFixed(1)}s) · ${pct}%`;
+        statusEl.style.color = "var(--amber)";
+      } else {
+        statusEl.textContent = `Playing · ${pct}%`;
+        statusEl.style.color = "var(--emerald)";
+      }
+      document.getElementById("bgm-progress-fill").style.width = `${pct}%`;
+    }
+
+    function triggerBgmPlay() {
+      state.bgm.playing = true;
+      state.bgm.targetGain = 1.0;
+      if (state.bgm.mode === "instant") state.bgm.gain = 1.0;
+      state.localBridge.lastEvent = `bgm play (${state.bgm.mode})`;
+      renderBgmDeck();
+      renderBridgeStatus();
+    }
+
+    function triggerBgmStop() {
+      state.bgm.targetGain = 0.0;
+      state.bgm.pendingTrackId = null;
+      if (state.bgm.mode === "instant") {
+        state.bgm.gain = 0.0;
+        state.bgm.playing = false;
+      }
+      state.localBridge.lastEvent = `bgm stop (${state.bgm.mode})`;
+      renderBgmDeck();
+      renderBridgeStatus();
+    }
+
+    function triggerBgmSwitch(trackId) {
+      if (state.bgm.mode === "instant" || !state.bgm.playing) {
+        state.bgm.activeTrackId = trackId;
+        state.bgm.pendingTrackId = null;
+        if (state.bgm.playing) {
+          state.bgm.gain = 1.0;
+          state.bgm.targetGain = 1.0;
+        }
+      } else {
+        state.bgm.pendingTrackId = trackId;
+        state.bgm.targetGain = 0.0;
+      }
+      state.localBridge.lastEvent = `bgm switch -> ${trackId}`;
+      renderBgmDeck();
+      renderBridgeStatus();
+    }
+
+    function enqueueSeButton(btnId, sourceLabel = "GUI") {
+      const btn = state.seButtons.find((b) => b.id === btnId);
+      if (!btn) return;
+      const q = state.seQueues.find((x) => x.id === btn.queueId);
+      if (!q) return;
+      if (!q.active) {
+        q.active = { id: btn.id, label: btn.label, remainingMs: btn.durationMs, totalMs: btn.durationMs };
+      } else if (q.queue.length < q.maxLen) {
+        q.queue.push({ id: btn.id, label: btn.label, durationMs: btn.durationMs });
+      }
+      state.localBridge.lastEvent = `${sourceLabel}: se trigger ${q.id}/${btn.label}`;
+      renderSeDeck();
+      renderBridgeStatus();
+    }
+
+    function renderBridgeStatus() {
+      const btn = document.getElementById("bridge-toggle-btn");
+      const lbl = document.getElementById("bridge-last-event");
+      if (btn) {
+        btn.classList.toggle("active", state.localBridge.enabled);
+        btn.textContent = state.localBridge.enabled ? "Stream Deck Bridge: ON" : "Stream Deck Bridge: OFF";
+      }
+      if (lbl) {
+        lbl.textContent = state.localBridge.enabled
+          ? `${state.localBridge.lastEvent}`
+          : "Bridge disabled";
+      }
+    }
+
+    function renderSeDeck() {
+      const qHost = document.getElementById("se-queues-status");
+      if (qHost) {
+        qHost.innerHTML = state.seQueues.map((q) => {
+          const playing = Boolean(q.active);
+          const title = playing ? `${q.active.label} (${(q.active.remainingMs / 1000).toFixed(1)}s)` : "Idle";
+          return `
+            <div class="se-queue-pill ${playing ? "playing" : ""}">
+              <div class="row">
+                <strong style="color:${playing ? "var(--emerald)" : "var(--text)"};">${q.name}</strong>
+                <span style="color:var(--muted);">Q:${q.queue.length}</span>
+                <button data-se-clear="${q.id}" style="padding:1px 5px; font-size:9px;">Clear</button>
+              </div>
+              <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:${playing ? "var(--cyan)" : "var(--muted)"};">${title}</div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      const pHost = document.getElementById("se-pads-grid");
+      if (pHost) {
+        pHost.innerHTML = state.seButtons.map((b) => {
+          const q = state.seQueues.find((x) => x.id === b.queueId);
+          const isPlaying = q && q.active && q.active.id === b.id;
+          return `
+            <button class="se-pad-btn ${isPlaying ? "active" : ""}" data-se-btn="${b.id}">
+              <div class="row" style="width:100%;">
+                <span style="font-weight:600; font-size:11px;">${b.label}</span>
+                <span class="kbd-chip">${b.shortcut}</span>
+              </div>
+              <span style="font-size:9px; color:var(--muted);">${q ? q.name : b.queueId}</span>
+            </button>
+          `;
+        }).join("");
+      }
+    }
+
+    let lastDeckTickMs = performance.now();
+    function tickBgmAndSe(nowMs) {
+      const dtMs = Math.min(100, Math.max(1, nowMs - lastDeckTickMs));
+      lastDeckTickMs = nowMs;
+
+      // BGM sample-accurate fade simulation
+      const b = state.bgm;
+      if (Math.abs(b.gain - b.targetGain) > 0.001) {
+        const step = dtMs / (Math.max(0.1, b.fadeSeconds) * 1000);
+        if (b.gain < b.targetGain) b.gain = Math.min(b.targetGain, b.gain + step);
+        else b.gain = Math.max(b.targetGain, b.gain - step);
+        if (b.gain <= 0.001) {
+          if (b.pendingTrackId) {
+            b.activeTrackId = b.pendingTrackId;
+            b.pendingTrackId = null;
+            b.targetGain = 1.0;
+          } else {
+            b.playing = false;
+          }
+        }
+        renderBgmDeck();
+      }
+
+      // Independent FIFO SE queues (1 active clip per queue, parallel across queues)
+      let seChanged = false;
+      state.seQueues.forEach((q) => {
+        if (!q.active) return;
+        q.active.remainingMs -= dtMs;
+        seChanged = true;
+        if (q.active.remainingMs <= 0) {
+          const next = q.queue.shift();
+          q.active = next
+            ? { id: next.id, label: next.label, remainingMs: next.durationMs, totalMs: next.durationMs }
+            : null;
+        }
+      });
+      if (seChanged) renderSeDeck();
+    }
+
+    document.getElementById("bgm-track-select").addEventListener("change", (e) => {
+      triggerBgmSwitch(e.target.value);
+    });
+    document.getElementById("bgm-play-btn").onclick = triggerBgmPlay;
+    document.getElementById("bgm-stop-btn").onclick = triggerBgmStop;
+    document.getElementById("bgm-mode-instant").onclick = () => {
+      state.bgm.mode = "instant";
+      renderBgmDeck();
+    };
+    document.getElementById("bgm-mode-fade").onclick = () => {
+      state.bgm.mode = "fade";
+      renderBgmDeck();
+    };
+    document.getElementById("bgm-fade-sec").addEventListener("input", (e) => {
+      const v = Number(e.target.value);
+      if (Number.isFinite(v)) state.bgm.fadeSeconds = Math.min(10.0, Math.max(0.1, v));
+    });
+    document.getElementById("bridge-toggle-btn").onclick = () => {
+      state.localBridge.enabled = !state.localBridge.enabled;
+      renderBridgeStatus();
+    };
+    document.getElementById("bgm-se-deck-bar").addEventListener("click", (e) => {
+      const pad = e.target.closest("[data-se-btn]");
+      if (pad) {
+        enqueueSeButton(pad.dataset.seBtn, "GUI");
+        return;
+      }
+      const clr = e.target.closest("[data-se-clear]");
+      if (clr) {
+        const q = state.seQueues.find((x) => x.id === clr.dataset.seClear);
+        if (q) {
+          q.queue = [];
+          q.active = null;
+          state.localBridge.lastEvent = `se clear ${q.id}`;
+          renderSeDeck();
+          renderBridgeStatus();
+        }
+      }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+      const btn = state.seButtons.find((b) => b.shortcut.toLowerCase() === e.key.toLowerCase());
+      if (btn) {
+        e.preventDefault();
+        enqueueSeButton(btn.id, `Key(${btn.shortcut})`);
+      }
+    });
+
+    const _origDraw = draw;
+    draw = function () {
+      tickBgmAndSe(performance.now());
+      _origDraw();
+    };
+
     renderDevices();
     renderProfiles();
+    renderBgmDeck();
+    renderSeDeck();
+    renderBridgeStatus();
     requestAnimationFrame(draw);
   </script>
 </body>
