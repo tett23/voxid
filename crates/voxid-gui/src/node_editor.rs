@@ -223,8 +223,26 @@ impl VoxidApp {
             GraphNodeKind::Delay => {
                 params.insert("delay_ms".to_string(), toml::Value::Float(0.0));
             }
-            GraphNodeKind::NoiseGate | GraphNodeKind::Compressor | GraphNodeKind::Limiter => {
+            GraphNodeKind::Compressor => {
+                params.insert("threshold_db".to_string(), toml::Value::Float(-18.0));
+                params.insert("ratio".to_string(), toml::Value::Float(4.0));
+                params.insert("attack_ms".to_string(), toml::Value::Float(10.0));
+                params.insert("release_ms".to_string(), toml::Value::Float(100.0));
+                params.insert("makeup_db".to_string(), toml::Value::Float(0.0));
+            }
+            GraphNodeKind::Limiter => {
+                params.insert("ceiling_db".to_string(), toml::Value::Float(-1.0));
+                params.insert("release_ms".to_string(), toml::Value::Float(50.0));
+            }
+            GraphNodeKind::NoiseGate => {
                 params.insert("threshold_db".to_string(), toml::Value::Float(-40.0));
+                params.insert("attack_ms".to_string(), toml::Value::Float(2.0));
+                params.insert("release_ms".to_string(), toml::Value::Float(100.0));
+            }
+            GraphNodeKind::Equalizer => {
+                params.insert("low_gain_db".to_string(), toml::Value::Float(0.0));
+                params.insert("mid_gain_db".to_string(), toml::Value::Float(0.0));
+                params.insert("high_gain_db".to_string(), toml::Value::Float(0.0));
             }
             _ => {}
         }
@@ -855,8 +873,12 @@ impl VoxidApp {
 
             ports_row = ports_row.child(in_col).child(out_col);
 
+            let param_badge = dsp_node_param_summary(node);
+            let card_debug_id = format!("graph-node-{}", node.id);
+            let badge_debug_id = format!("node-param-badge-{}", node.id);
             let card = div()
-                .id(format!("graph-node-{}", node.id))
+                .id(card_debug_id.clone())
+                .debug_selector(move || card_debug_id.clone())
                 .absolute()
                 .left(px(nx))
                 .top(px(ny))
@@ -885,6 +907,9 @@ impl VoxidApp {
                             .map(|n| n.position);
                         this.state.graph_selection =
                             Some(GraphSelectionTarget::GraphNode(node_id.clone()));
+                        if ev.click_count >= 2 {
+                            this.state.right_pane_collapsed = false;
+                        }
                         cx.notify();
                     }),
                 )
@@ -925,6 +950,19 @@ impl VoxidApp {
                             d.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child("BYP"))
                         }),
                 )
+                .when_some(param_badge, |d, badge| {
+                    let badge_id = badge_debug_id.clone();
+                    d.child(
+                        div()
+                            .id(badge_id.clone())
+                            .debug_selector(move || badge_id.clone())
+                            .px_2()
+                            .pb_1()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(badge),
+                    )
+                })
                 .child(ports_row);
 
             canvas_area = canvas_area.child(card);
@@ -1026,7 +1064,8 @@ impl VoxidApp {
                 .is_none_or(|n| n.enabled);
             let id_del = ctx_node_id.clone();
             let id_byp = ctx_node_id.clone();
-            let id_en = ctx_node_id;
+            let id_en = ctx_node_id.clone();
+            let id_edit = ctx_node_id;
             canvas_area = canvas_area.child(
                 div()
                     .id("node-context-menu")
@@ -1045,6 +1084,17 @@ impl VoxidApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
+                    .child(
+                        pill_button("ctx-node-edit-params", "Edit Parameters", false)
+                            .debug_selector(|| "ctx-node-edit-params".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.graph_selection =
+                                    Some(GraphSelectionTarget::GraphNode(id_edit.clone()));
+                                this.state.right_pane_collapsed = false;
+                                this.node_context_menu = None;
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         pill_button(
                             "ctx-node-enable",
@@ -1451,62 +1501,220 @@ impl VoxidApp {
                         ),
                 );
             }
-            _ => {
-                let threshold = node
-                    .params
-                    .get("threshold_db")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(-40.0);
-                let nid_t1 = node.id.clone();
-                let nid_t2 = node.id.clone();
-                box_el = box_el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(format!("Threshold: {threshold:.0} dB")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .child(pill_button("th-minus", "-5 dB", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(b) = &mut this.bridge {
-                                            let _ = b.set_graph_node_param(
-                                                &nid_t1,
-                                                "threshold_db",
-                                                toml::Value::Float(
-                                                    (threshold - 5.0).clamp(-90.0, 0.0),
-                                                ),
-                                            );
-                                        }
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(pill_button("th-plus", "+5 dB", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(b) = &mut this.bridge {
-                                            let _ = b.set_graph_node_param(
-                                                &nid_t2,
-                                                "threshold_db",
-                                                toml::Value::Float(
-                                                    (threshold + 5.0).clamp(-90.0, 0.0),
-                                                ),
-                                            );
-                                        }
-                                        cx.notify();
-                                    }),
-                                )),
-                        ),
-                );
+            GraphNodeKind::Compressor => {
+                let specs = [
+                    ("Threshold", "threshold_db", -18.0, 3.0, "dB", 0),
+                    ("Ratio", "ratio", 4.0, 0.5, ":1", 1),
+                    ("Attack", "attack_ms", 10.0, 5.0, "ms", 1),
+                    ("Release", "release_ms", 100.0, 25.0, "ms", 0),
+                    ("Makeup", "makeup_db", 0.0, 1.0, "dB", 1),
+                ];
+                for (label, key, default, step, unit, decimals) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = format!("{label}: {val:.decimals$} {unit}");
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, key, display, val, step, default, cx,
+                    ));
+                }
             }
+            GraphNodeKind::Limiter => {
+                let specs = [
+                    ("Ceiling", "ceiling_db", -1.0, 0.5, "dB", 1),
+                    ("Release", "release_ms", 50.0, 10.0, "ms", 0),
+                ];
+                for (label, key, default, step, unit, decimals) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = format!("{label}: {val:.decimals$} {unit}");
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, key, display, val, step, default, cx,
+                    ));
+                }
+            }
+            GraphNodeKind::NoiseGate => {
+                let specs = [
+                    ("Threshold", "threshold_db", -40.0, 5.0, "dB", 0),
+                    ("Attack", "attack_ms", 2.0, 1.0, "ms", 1),
+                    ("Release", "release_ms", 100.0, 25.0, "ms", 0),
+                ];
+                for (label, key, default, step, unit, decimals) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = format!("{label}: {val:.decimals$} {unit}");
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, key, display, val, step, default, cx,
+                    ));
+                }
+            }
+            GraphNodeKind::Equalizer => {
+                let specs = [
+                    ("Low", "low_gain_db", 0.0, 1.0, "dB", 1),
+                    ("Mid", "mid_gain_db", 0.0, 1.0, "dB", 1),
+                    ("High", "high_gain_db", 0.0, 1.0, "dB", 1),
+                ];
+                for (label, key, default, step, unit, decimals) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = format!("{label}: {val:+.decimals$} {unit}");
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, key, display, val, step, default, cx,
+                    ));
+                }
+            }
+            _ => {}
         }
         box_el
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_dsp_param_row(
+        &self,
+        node_id: &str,
+        kind: GraphNodeKind,
+        key: &'static str,
+        display: String,
+        value: f64,
+        step: f64,
+        default: f64,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let nid_m = node_id.to_string();
+        let nid_p = node_id.to_string();
+        let nid_r = node_id.to_string();
+        let id_m = format!("dsp-{key}-minus");
+        let id_p = format!("dsp-{key}-plus");
+        let id_r = format!("dsp-{key}-reset");
+
+        let dbg_m = id_m.clone();
+        let dbg_p = id_p.clone();
+        let dbg_r = id_r.clone();
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(display))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        pill_button(id_m, "-", false)
+                            .debug_selector(move || dbg_m.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let next = clamp_dsp_node_param(kind, key, value - step);
+                                    let _ = b.set_graph_node_param(
+                                        &nid_m,
+                                        key,
+                                        toml::Value::Float(next),
+                                    );
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button(id_p, "+", false)
+                            .debug_selector(move || dbg_p.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let next = clamp_dsp_node_param(kind, key, value + step);
+                                    let _ = b.set_graph_node_param(
+                                        &nid_p,
+                                        key,
+                                        toml::Value::Float(next),
+                                    );
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button(id_r, "Reset", false)
+                            .debug_selector(move || dbg_r.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let next = clamp_dsp_node_param(kind, key, default);
+                                    let _ = b.set_graph_node_param(
+                                        &nid_r,
+                                        key,
+                                        toml::Value::Float(next),
+                                    );
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+}
+
+fn node_param_f64(node: &GraphNodeConfig, key: &str, default: f64) -> f64 {
+    node.params
+        .get(key)
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        .filter(|v| v.is_finite())
+        .unwrap_or(default)
+}
+
+/// Clamps a DSP node parameter to its valid ADR 0037 range.
+#[must_use]
+pub fn clamp_dsp_node_param(kind: GraphNodeKind, key: &str, value: f64) -> f64 {
+    let v = if value.is_finite() { value } else { 0.0 };
+    match (kind, key) {
+        (GraphNodeKind::GainPan, "gain_db") => v.clamp(-120.0, 24.0),
+        (GraphNodeKind::GainPan, "pan") => v.clamp(-1.0, 1.0),
+        (GraphNodeKind::Delay, "delay_ms") => v.clamp(0.0, 500.0),
+        (GraphNodeKind::Compressor, "threshold_db") => v.clamp(-60.0, 0.0),
+        (GraphNodeKind::Compressor, "ratio") => v.clamp(1.0, 20.0),
+        (GraphNodeKind::Compressor, "attack_ms") => v.clamp(0.1, 200.0),
+        (GraphNodeKind::Compressor, "release_ms") => v.clamp(5.0, 1000.0),
+        (GraphNodeKind::Compressor, "makeup_db") => v.clamp(-12.0, 24.0),
+        (GraphNodeKind::Limiter, "ceiling_db") => v.clamp(-24.0, 0.0),
+        (GraphNodeKind::Limiter, "release_ms") => v.clamp(5.0, 500.0),
+        (GraphNodeKind::NoiseGate, "threshold_db") => v.clamp(-90.0, 0.0),
+        (GraphNodeKind::NoiseGate, "attack_ms") => v.clamp(0.1, 100.0),
+        (GraphNodeKind::NoiseGate, "release_ms") => v.clamp(5.0, 1000.0),
+        (GraphNodeKind::Equalizer, "low_gain_db" | "mid_gain_db" | "high_gain_db") => {
+            v.clamp(-18.0, 18.0)
+        }
+        _ => v,
+    }
+}
+
+/// Formats a concise parameter summary badge for DSP node cards (ADR 0037).
+#[must_use]
+pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
+    match node.kind {
+        GraphNodeKind::Compressor => {
+            let thresh = node_param_f64(node, "threshold_db", -18.0);
+            let ratio = node_param_f64(node, "ratio", 4.0);
+            let ratio_str = if (ratio - ratio.round()).abs() < 0.05 {
+                format!("{:.0}", ratio.round())
+            } else {
+                format!("{ratio:.1}")
+            };
+            Some(format!("{thresh:.0}dB {ratio_str}:1"))
+        }
+        GraphNodeKind::Limiter => {
+            let ceiling = node_param_f64(node, "ceiling_db", -1.0);
+            Some(format!("{ceiling:.1}dB"))
+        }
+        GraphNodeKind::NoiseGate => {
+            let thresh = node_param_f64(node, "threshold_db", -40.0);
+            Some(format!("{thresh:.0}dB"))
+        }
+        GraphNodeKind::Equalizer => {
+            let fmt_band = |val: f64| -> String {
+                let r = val.round() as i32;
+                if r == 0 {
+                    "0".to_string()
+                } else {
+                    format!("{r:+}")
+                }
+            };
+            let low = fmt_band(node_param_f64(node, "low_gain_db", 0.0));
+            let mid = fmt_band(node_param_f64(node, "mid_gain_db", 0.0));
+            let high = fmt_band(node_param_f64(node, "high_gain_db", 0.0));
+            Some(format!("L{low}/M{mid}/H{high}"))
+        }
+        _ => None,
     }
 }
 

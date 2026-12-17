@@ -1790,6 +1790,8 @@ impl GuiEngineBridge {
         key: &str,
         value: toml::Value,
     ) -> Result<(), EngineError> {
+        let param_val = toml_f32(&value);
+        let param_key = voxid::engine::GraphNodeParamKey::parse(key);
         let next = edit::set_graph_node_param(&self.config, node_id, key, value)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let node = next
@@ -1826,6 +1828,18 @@ impl GuiEngineBridge {
                         node_index,
                         delay_ms,
                     })?;
+                }
+                GraphNodeKind::Compressor
+                | GraphNodeKind::Limiter
+                | GraphNodeKind::NoiseGate
+                | GraphNodeKind::Equalizer => {
+                    if let (Some(key), Some(value)) = (param_key, param_val) {
+                        self.dispatch_command(EngineCommand::SetGraphNodeParam {
+                            node_index,
+                            key,
+                            value,
+                        })?;
+                    }
                 }
                 _ => {}
             }

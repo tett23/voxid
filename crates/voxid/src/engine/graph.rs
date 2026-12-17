@@ -1010,6 +1010,15 @@ impl AudioGraph {
                         cg.set_node_delay_ms(node_index, delay_ms);
                     }
                 }
+                EngineCommand::SetGraphNodeParam {
+                    node_index,
+                    key,
+                    value,
+                } => {
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_node_param(node_index, key, value);
+                    }
+                }
                 EngineCommand::LoadFileClip {
                     id,
                     mode,
