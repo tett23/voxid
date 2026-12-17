@@ -21,6 +21,10 @@ pub const METER_FLOOR_DB: f32 = -120.0;
 pub const CLIP_THRESHOLD_LINEAR: f32 = 1.0;
 /// Loudness offset constant from ITU-R BS.1770-4 Eq. (2).
 pub const LOUDNESS_OFFSET_DB: f64 = -0.691;
+/// Input sample magnitude at or below which a block is eligible for the silence fast-path.
+const SILENCE_INPUT_THRESHOLD: f32 = 1e-7;
+/// Filter/FIR state magnitude at or below which internal history is considered settled.
+const STATE_SETTLED_THRESHOLD: f64 = 1e-12;
 
 /// Second-order IIR biquad filter coefficients normalized with `a0 = 1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,6 +137,11 @@ impl Biquad {
     }
 
     #[inline]
+    fn is_settled(&self, threshold: f64) -> bool {
+        self.s1.abs() <= threshold && self.s2.abs() <= threshold
+    }
+
+    #[inline]
     fn process(&mut self, x: f64) -> f64 {
         let c = &self.coefficients;
         let y = c.b0 * x + self.s1;
@@ -145,7 +154,8 @@ impl Biquad {
 /// Per-channel True Peak estimator using 4x oversampling FIR interpolation.
 #[derive(Debug, Clone, Copy)]
 struct TruePeakDetector {
-    history: [f32; 12],
+    /// Doubled 12-tap ring buffer so FIR windows are contiguous without `% 12`.
+    history: [f32; 24],
     position: usize,
     bucket_max: f32,
 }
@@ -153,30 +163,45 @@ struct TruePeakDetector {
 impl TruePeakDetector {
     const fn new() -> Self {
         Self {
-            history: [0.0; 12],
+            history: [0.0; 24],
             position: 0,
             bucket_max: 0.0,
         }
     }
 
     fn reset(&mut self) {
-        self.history = [0.0; 12];
+        self.history = [0.0; 24];
         self.position = 0;
         self.bucket_max = 0.0;
     }
 
     #[inline]
+    fn is_settled(&self, threshold: f32) -> bool {
+        self.history[..12].iter().all(|&s| s.abs() <= threshold)
+    }
+
+    #[inline]
     fn process_sample(&mut self, sample: f32) {
-        self.history[self.position] = sample;
+        let pos = self.position;
+        self.history[pos] = sample;
+        self.history[pos + 12] = sample;
+        let win = &self.history[pos + 1..pos + 13];
         for coeffs in &TRUE_PEAK_FIR_48K {
-            let mut acc = 0.0_f32;
-            for (tap, &coeff) in coeffs.iter().enumerate() {
-                let idx = (self.position + 12 - tap) % 12;
-                acc += coeff * self.history[idx];
-            }
+            let acc = coeffs[0] * win[11]
+                + coeffs[1] * win[10]
+                + coeffs[2] * win[9]
+                + coeffs[3] * win[8]
+                + coeffs[4] * win[7]
+                + coeffs[5] * win[6]
+                + coeffs[6] * win[5]
+                + coeffs[7] * win[4]
+                + coeffs[8] * win[3]
+                + coeffs[9] * win[2]
+                + coeffs[10] * win[1]
+                + coeffs[11] * win[0];
             self.bucket_max = self.bucket_max.max(acc.abs());
         }
-        self.position = (self.position + 1) % 12;
+        self.position = if pos == 11 { 0 } else { pos + 1 };
     }
 
     #[inline]
@@ -217,6 +242,13 @@ impl ChannelMeterState {
         self.bucket_peak = 0.0;
         self.bucket_sum_squares = 0.0;
         self.bucket_k_energy = 0.0;
+    }
+
+    #[inline]
+    fn is_settled(&self) -> bool {
+        self.k_stage1.is_settled(STATE_SETTLED_THRESHOLD)
+            && self.k_stage2.is_settled(STATE_SETTLED_THRESHOLD)
+            && self.true_peak.is_settled(STATE_SETTLED_THRESHOLD as f32)
     }
 
     #[inline]
@@ -334,6 +366,16 @@ impl LevelMeter {
 
     /// Processes stereo frames and invokes `emit` whenever a 480-frame bucket completes.
     pub fn process_frames<F: FnMut(&LevelFrame)>(&mut self, frames: &[StereoFrame], mut emit: F) {
+        if frames.is_empty() {
+            return;
+        }
+        if self.channels[0].is_settled()
+            && self.channels[1].is_settled()
+            && Self::is_frames_silent(frames)
+        {
+            self.skip_silent_frames(frames.len(), &mut emit);
+            return;
+        }
         for &frame in frames {
             self.push_frame(frame, &mut emit);
         }
@@ -345,16 +387,36 @@ impl LevelMeter {
     pub fn process_interleaved<F: FnMut(&LevelFrame)>(
         &mut self,
         samples: &[f32],
-        mut emit: F,
+        emit: F,
     ) -> Result<(), MeterError> {
         if !samples.len().is_multiple_of(2) {
             return Err(MeterError::OddInterleavedLength(samples.len()));
         }
         let (pairs, _) = samples.as_chunks::<2>();
-        for &pair in pairs {
-            self.push_frame(pair, &mut emit);
-        }
+        self.process_frames(pairs, emit);
         Ok(())
+    }
+
+    #[inline]
+    fn is_frames_silent(frames: &[StereoFrame]) -> bool {
+        frames.iter().all(|&[l, r]| {
+            l.is_finite()
+                && r.is_finite()
+                && l.abs() <= SILENCE_INPUT_THRESHOLD
+                && r.abs() <= SILENCE_INPUT_THRESHOLD
+        })
+    }
+
+    fn skip_silent_frames<F: FnMut(&LevelFrame)>(&mut self, mut remaining: usize, emit: &mut F) {
+        let mut needed = BUCKET_FRAMES - self.frames_in_bucket;
+        while remaining >= needed {
+            self.frames_in_bucket = BUCKET_FRAMES;
+            let level_frame = self.finish_bucket();
+            emit(&level_frame);
+            remaining -= needed;
+            needed = BUCKET_FRAMES;
+        }
+        self.frames_in_bucket += remaining;
     }
 
     /// Returns whether clipping has occurred since the last `reset_clip` or `reset`.
