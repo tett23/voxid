@@ -580,6 +580,22 @@ fn handle_ipc_request(
                 Err(err) => engine_err_response(err),
             }
         }
+        IpcRequest::StartRecording { target } => {
+            match runtime.start_recording(config_path, target) {
+                Ok(_path) => IpcResponse::Status(runtime.status()),
+                Err(err) => engine_err_response(err),
+            }
+        }
+        IpcRequest::StopRecording => match runtime.stop_recording() {
+            Ok(_summary) => IpcResponse::Status(runtime.status()),
+            Err(err) => engine_err_response(err),
+        },
+        IpcRequest::SetRecordingOutputDir { output_dir } => {
+            match runtime.set_recording_output_dir(output_dir) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => engine_err_response(err),
+            }
+        }
     }
 }
 

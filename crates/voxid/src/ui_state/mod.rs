@@ -242,12 +242,36 @@ pub enum IoClockMode {
     TimerFallback,
 }
 
+/// ハードウェアおよびグラフから収集した遅延内訳（フレーム単位、ADR 0023）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct DeviceLatencyMetrics {
+    pub actual_buffer_frames: u32,
+    pub device_latency_frames: u32,
+    pub safety_offset_frames: u32,
+    pub graph_latency_frames: u32,
+}
+
+impl DeviceLatencyMetrics {
+    /// 指定されたサンプルレート（Hz）から総推定遅延（ms）を算出する。
+    #[must_use]
+    pub fn total_latency_ms(self, sample_rate_hz: u32) -> f32 {
+        let sr = f64::from(sample_rate_hz.max(1));
+        let total_frames = u64::from(self.actual_buffer_frames)
+            + u64::from(self.device_latency_frames)
+            + u64::from(self.safety_offset_frames)
+            + u64::from(self.graph_latency_frames);
+        ((total_frames as f64) * 1000.0 / sr) as f32
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioEngineStatus {
     pub running: bool,
     pub sample_rate_hz: u32,
     pub block_size_frames: u32,
     pub estimated_latency_ms: f32,
+    #[serde(default)]
+    pub latency_metrics: DeviceLatencyMetrics,
     #[serde(default)]
     pub clock_mode: IoClockMode,
     #[serde(default)]
@@ -256,6 +280,14 @@ pub struct AudioEngineStatus {
     pub howling_tripped: bool,
     #[serde(default)]
     pub current_attenuation_db: f32,
+    #[serde(default)]
+    pub recording_active: bool,
+    #[serde(default)]
+    pub recording_elapsed_ms: u64,
+    #[serde(default)]
+    pub recording_dropped_frames: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_output_path: Option<String>,
 }
 
 /// Fixed-size telemetry bucket sent from the audio thread over an SPSC ring buffer.
@@ -817,10 +849,15 @@ mod tests {
                 sample_rate_hz: 48_000,
                 block_size_frames: 256,
                 estimated_latency_ms: 5.33,
+                latency_metrics: DeviceLatencyMetrics::default(),
                 clock_mode: IoClockMode::default(),
                 howling_mode: HowlingProtectionMode::default(),
                 howling_tripped: false,
                 current_attenuation_db: 0.0,
+                recording_active: false,
+                recording_elapsed_ms: 0,
+                recording_dropped_frames: 0,
+                recording_output_path: None,
             },
         )
     }

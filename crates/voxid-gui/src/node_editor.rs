@@ -20,13 +20,125 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    empty_state_card, pill_button, small_toggle,
+    empty_state_card, pill_button, render_close_icon, small_icon_toggle, small_toggle,
 };
 use crate::bridge::GuiEngineBridge;
 
 const NODE_WIDTH: f32 = 176.0;
 const NODE_HEADER_HEIGHT: f32 = 26.0;
 const PORT_ROW_HEIGHT: f32 = 22.0;
+const NODE_GRID_SNAP_PX: f32 = 16.0;
+const NODE_ALIGN_THRESHOLD_PX: f32 = 10.0;
+const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
+
+type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
+
+fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
+    let start = (
+        from.0 + NODE_WIDTH * zoom,
+        from.1 + (NODE_HEADER_HEIGHT + 12.0) * zoom,
+    );
+    let end = (to.0, to.1 + (NODE_HEADER_HEIGHT + 12.0) * zoom);
+    let dx = ((end.0 - start.0).abs() * 0.5).max(40.0 * zoom);
+    let ctrl1 = (start.0 + dx, start.1);
+    let ctrl2 = (end.0 - dx, end.1);
+    (start, ctrl1, ctrl2, end)
+}
+
+fn eval_cubic_bezier(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+    t: f32,
+) -> (f32, f32) {
+    let u = 1.0 - t;
+    let uu = u * u;
+    let tt = t * t;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    let x = uuu * p0.0 + 3.0 * uu * t * p1.0 + 3.0 * u * tt * p2.0 + ttt * p3.0;
+    let y = uuu * p0.1 + 3.0 * uu * t * p1.1 + 3.0 * u * tt * p2.1 + ttt * p3.1;
+    (x, y)
+}
+
+/// Finds the closest edge within `EDGE_HIT_THRESHOLD_PX` of `cursor` (in canvas-local px),
+/// returning the matching edge and its cubic-bezier midpoint.
+pub fn hit_test_edge(
+    cursor: (f32, f32),
+    edges: &[GraphEdgeConfig],
+    node_positions: &BTreeMap<String, (f32, f32, usize, usize)>,
+    zoom: f32,
+) -> Option<(GraphEdgeConfig, (f32, f32))> {
+    let mut best_dist_sq = EDGE_HIT_THRESHOLD_PX * EDGE_HIT_THRESHOLD_PX;
+    let mut best: Option<(GraphEdgeConfig, (f32, f32))> = None;
+
+    for edge in edges {
+        let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
+            node_positions.get(&edge.from.node_id),
+            node_positions.get(&edge.to.node_id),
+        ) else {
+            continue;
+        };
+        let (p0, p1, p2, p3) = edge_bezier_geometry((fx, fy), (tx, ty), zoom);
+        let mut min_d2 = f32::MAX;
+        for step in 0..=24 {
+            let t = step as f32 / 24.0;
+            let pt = eval_cubic_bezier(p0, p1, p2, p3, t);
+            let dx = pt.0 - cursor.0;
+            let dy = pt.1 - cursor.1;
+            min_d2 = min_d2.min(dx * dx + dy * dy);
+        }
+        if min_d2 <= best_dist_sq {
+            best_dist_sq = min_d2;
+            let mid = eval_cubic_bezier(p0, p1, p2, p3, 0.5);
+            best = Some((edge.clone(), mid));
+        }
+    }
+    best
+}
+
+/// Snaps a node canvas position to nearby node X/Y alignments first,
+/// falling back to the 16px background grid, and returns active guide coordinates.
+pub fn snap_node_position(
+    raw: NodePosition,
+    moving_node_id: Option<&str>,
+    nodes: &[GraphNodeConfig],
+) -> (NodePosition, Option<f32>, Option<f32>) {
+    let mut snap_x = (raw.x / NODE_GRID_SNAP_PX).round() * NODE_GRID_SNAP_PX;
+    let mut snap_y = (raw.y / NODE_GRID_SNAP_PX).round() * NODE_GRID_SNAP_PX;
+    let mut guide_x = None;
+    let mut guide_y = None;
+    let mut best_dx = NODE_ALIGN_THRESHOLD_PX;
+    let mut best_dy = NODE_ALIGN_THRESHOLD_PX;
+
+    for other in nodes {
+        if moving_node_id.is_some_and(|id| id == other.id) {
+            continue;
+        }
+        let dx = (raw.x - other.position.x).abs();
+        if dx <= best_dx {
+            best_dx = dx;
+            snap_x = other.position.x;
+            guide_x = Some(other.position.x);
+        }
+        let dy = (raw.y - other.position.y).abs();
+        if dy <= best_dy {
+            best_dy = dy;
+            snap_y = other.position.y;
+            guide_y = Some(other.position.y);
+        }
+    }
+
+    (
+        NodePosition {
+            x: snap_x,
+            y: snap_y,
+        },
+        guide_x,
+        guide_y,
+    )
+}
 
 /// Places or moves an input or output channel's graph node at the given canvas coordinates
 /// and marks the configuration dirty for persistence (ADR 0019).
@@ -206,7 +318,13 @@ impl VoxidApp {
         else {
             return;
         };
-        match place_or_move_channel_node_at(bridge, &device_id, is_input, position) {
+        let snapped = bridge
+            .config()
+            .graph
+            .as_ref()
+            .map(|g| snap_node_position(position, None, &g.nodes).0)
+            .unwrap_or(position);
+        match place_or_move_channel_node_at(bridge, &device_id, is_input, snapped) {
             Ok(node_id) => {
                 self.last_error = None;
                 self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
@@ -230,9 +348,15 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
+        let snapped = bridge
+            .config()
+            .graph
+            .as_ref()
+            .map(|g| snap_node_position(position, None, &g.nodes).0)
+            .unwrap_or(position);
         match bridge.add_file_audio_input_from_asset(&entry, None, None) {
             Ok(input_id) => {
-                let node_res = place_or_move_channel_node_at(bridge, &input_id, true, position);
+                let node_res = place_or_move_channel_node_at(bridge, &input_id, true, snapped);
                 if entry.category == voxid::config::AudioAssetCategory::Bgm {
                     self.file_loop_playing.insert(input_id.clone(), true);
                 }
@@ -365,8 +489,10 @@ impl VoxidApp {
             .collect();
 
         let edges_for_canvas = graph.edges.clone();
+        let node_positions_for_canvas = node_positions.clone();
         let selected_for_canvas = selected.clone();
         let canvas_origin_cell = self.graph_canvas_origin.clone();
+        let snap_guides = self.active_snap_guides;
 
         let bg_and_edges_canvas = canvas(
             |_bounds, _window, _cx| {},
@@ -410,11 +536,41 @@ impl VoxidApp {
                     gy += step;
                 }
 
+                // Draw alignment snap guide lines when dragging a node
+                if let Some(gx_world) = snap_guides.0 {
+                    let gx_screen = ox + (gx_world + pan.0) * zoom;
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(px(gx_screen), bounds.origin.y),
+                            size: size(px(1.0), bounds.size.height),
+                        },
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+                if let Some(gy_world) = snap_guides.1 {
+                    let gy_screen = oy + (gy_world + pan.1) * zoom;
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(bounds.origin.x, px(gy_screen)),
+                            size: size(bounds.size.width, px(1.0)),
+                        },
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+
                 // Draw directed edges as cubic bezier curves
                 for edge in &edges_for_canvas {
                     let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
-                        node_positions.get(&edge.from.node_id),
-                        node_positions.get(&edge.to.node_id),
+                        node_positions_for_canvas.get(&edge.from.node_id),
+                        node_positions_for_canvas.get(&edge.to.node_id),
                     ) else {
                         continue;
                     };
@@ -456,6 +612,12 @@ impl VoxidApp {
         )
         .size_full();
 
+        let edges_for_left_hit = graph.edges.clone();
+        let node_pos_for_left_hit = node_positions.clone();
+        let edges_for_right_hit = graph.edges.clone();
+        let node_pos_for_right_hit = node_positions.clone();
+        let node_pos_for_selected_edge = node_positions.clone();
+
         let mut canvas_area = div()
             .id("node-editor-canvas")
             .relative()
@@ -478,27 +640,130 @@ impl VoxidApp {
                 this.drop_asset_on_node_editor(dragged, pos);
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.node_context_menu = None;
+                    this.edge_context_menu = None;
+                    if this.dragging_node.is_none() {
+                        let px_x: f32 = ev.position.x.into();
+                        let px_y: f32 = ev.position.y.into();
+                        let (ox, oy) = this.graph_canvas_origin.get();
+                        if let Some((edge, _)) = hit_test_edge(
+                            (px_x - ox, px_y - oy),
+                            &edges_for_left_hit,
+                            &node_pos_for_left_hit,
+                            this.graph_zoom,
+                        ) {
+                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                                from: edge.from,
+                                to: edge.to,
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        if matches!(
+                            this.state.graph_selection,
+                            Some(GraphSelectionTarget::GraphEdge { .. })
+                        ) {
+                            this.state.graph_selection = None;
+                        }
+                        this.panning_canvas = Some((px_x, px_y));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.node_context_menu = None;
+                    this.edge_context_menu = None;
+                    let px_x: f32 = ev.position.x.into();
+                    let px_y: f32 = ev.position.y.into();
+                    let (ox, oy) = this.graph_canvas_origin.get();
+                    let lx = px_x - ox;
+                    let ly = px_y - oy;
+                    if let Some((edge, _)) = hit_test_edge(
+                        (lx, ly),
+                        &edges_for_right_hit,
+                        &node_pos_for_right_hit,
+                        this.graph_zoom,
+                    ) {
+                        this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                            from: edge.from.clone(),
+                            to: edge.to.clone(),
+                        });
+                        this.edge_context_menu =
+                            Some((edge.from, edge.to, lx.max(4.0), ly.max(4.0)));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    let px_x: f32 = ev.position.x.into();
+                    let px_y: f32 = ev.position.y.into();
+                    this.panning_canvas = Some((px_x, px_y));
+                    cx.notify();
+                }),
+            )
+            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+                if delta_y.abs() < 0.01 {
+                    return;
+                }
+                let old_zoom = this.graph_zoom;
+                let factor = if delta_y > 0.0 { 1.08 } else { 1.0 / 1.08 };
+                let new_zoom = (old_zoom * factor).clamp(0.5, 2.0);
+                if (new_zoom - old_zoom).abs() < 1e-4 {
+                    return;
+                }
+                let (ox, oy) = this.graph_canvas_origin.get();
+                let cursor_x: f32 = ev.position.x.into();
+                let cursor_y: f32 = ev.position.y.into();
+                let world_x = (cursor_x - ox) / old_zoom - this.graph_pan.0;
+                let world_y = (cursor_y - oy) / old_zoom - this.graph_pan.1;
+                this.graph_zoom = new_zoom;
+                this.graph_pan = (
+                    (cursor_x - ox) / new_zoom - world_x,
+                    (cursor_y - oy) / new_zoom - world_y,
+                );
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                let cur_x: f32 = ev.position.x.into();
+                let cur_y: f32 = ev.position.y.into();
                 if let Some((node_id, last_x, last_y)) = this.dragging_node.clone() {
-                    let cur_x: f32 = ev.position.x.into();
-                    let cur_y: f32 = ev.position.y.into();
                     let dx = (cur_x - last_x) / this.graph_zoom;
                     let dy = (cur_y - last_y) / this.graph_zoom;
                     if let Some(bridge) = &mut this.bridge
-                        && let Some(pos) = bridge
-                            .config()
-                            .graph
-                            .as_ref()
-                            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id))
-                            .map(|n| n.position)
+                        && let Some(graph) = bridge.config().graph.as_ref()
                     {
-                        let next_pos = NodePosition {
-                            x: pos.x + dx,
-                            y: pos.y + dy,
+                        let base = this.dragging_node_raw.unwrap_or_else(|| {
+                            graph
+                                .nodes
+                                .iter()
+                                .find(|n| n.id == node_id)
+                                .map(|n| n.position)
+                                .unwrap_or(NodePosition { x: 0.0, y: 0.0 })
+                        });
+                        let raw = NodePosition {
+                            x: base.x + dx,
+                            y: base.y + dy,
                         };
-                        let _ = bridge.move_graph_node(&node_id, next_pos);
+                        this.dragging_node_raw = Some(raw);
+                        let (snapped, gx, gy) =
+                            snap_node_position(raw, Some(&node_id), &graph.nodes);
+                        this.active_snap_guides = (gx, gy);
+                        let _ = bridge.move_graph_node(&node_id, snapped);
                     }
                     this.dragging_node = Some((node_id, cur_x, cur_y));
+                    cx.notify();
+                } else if let Some((last_x, last_y)) = this.panning_canvas {
+                    this.graph_pan.0 += (cur_x - last_x) / this.graph_zoom;
+                    this.graph_pan.1 += (cur_y - last_y) / this.graph_zoom;
+                    this.panning_canvas = Some((cur_x, cur_y));
                     cx.notify();
                 }
             }))
@@ -506,6 +771,16 @@ impl VoxidApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.dragging_node = None;
+                    this.dragging_node_raw = None;
+                    this.panning_canvas = None;
+                    this.active_snap_guides = (None, None);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.panning_canvas = None;
                     cx.notify();
                 }),
             )
@@ -522,6 +797,7 @@ impl VoxidApp {
             let (in_ports, out_ports) = node.kind.ports();
             let node_id = node.id.clone();
             let node_id_drag = node.id.clone();
+            let node_id_ctx = node.id.clone();
             let title = node
                 .label
                 .clone()
@@ -596,11 +872,33 @@ impl VoxidApp {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.node_context_menu = None;
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         this.dragging_node = Some((node_id_drag.clone(), px_x, px_y));
+                        this.dragging_node_raw = this
+                            .bridge
+                            .as_ref()
+                            .and_then(|b| b.config().graph.as_ref())
+                            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id_drag))
+                            .map(|n| n.position);
                         this.state.graph_selection =
                             Some(GraphSelectionTarget::GraphNode(node_id.clone()));
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let (ox, oy) = this.graph_canvas_origin.get();
+                        let mx: f32 = ev.position.x.into();
+                        let my: f32 = ev.position.y.into();
+                        this.state.graph_selection =
+                            Some(GraphSelectionTarget::GraphNode(node_id_ctx.clone()));
+                        this.node_context_menu =
+                            Some((node_id_ctx.clone(), (mx - ox).max(4.0), (my - oy).max(4.0)));
                         cx.notify();
                     }),
                 )
@@ -630,6 +928,171 @@ impl VoxidApp {
                 .child(ports_row);
 
             canvas_area = canvas_area.child(card);
+        }
+
+        // Show floating Delete button at midpoint when an edge is selected
+        if let Some(GraphSelectionTarget::GraphEdge { from, to }) = &selected
+            && let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
+                node_pos_for_selected_edge.get(&from.node_id),
+                node_pos_for_selected_edge.get(&to.node_id),
+            )
+        {
+            let (p0, p1, p2, p3) = edge_bezier_geometry((fx, fy), (tx, ty), zoom);
+            let (mid_x, mid_y) = eval_cubic_bezier(p0, p1, p2, p3, 0.5);
+            let from_del = from.clone();
+            let to_del = to.clone();
+            canvas_area = canvas_area.child(
+                div()
+                    .id("selected-edge-delete-btn")
+                    .absolute()
+                    .left(px((mid_x - 36.0).max(4.0)))
+                    .top(px((mid_y - 12.0).max(4.0)))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(ACCENT_RED))
+                    .border_1()
+                    .border_color(rgb(0xffffff))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(rgb(0xffffff))
+                    .child(render_close_icon(0xffffff))
+                    .child("Delete")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                            from: from_del.clone(),
+                            to: to_del.clone(),
+                        });
+                        this.delete_selected_graph_target();
+                        this.edge_context_menu = None;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        if let Some((ctx_from, ctx_to, mx, my)) = self.edge_context_menu.clone() {
+            let from_del = ctx_from.clone();
+            let to_del = ctx_to.clone();
+            canvas_area = canvas_area.child(
+                div()
+                    .id("edge-context-menu")
+                    .absolute()
+                    .left(px(mx))
+                    .top(px(my))
+                    .w(px(140.0))
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        pill_button("ctx-edge-delete", "Delete Edge", true).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.state.graph_selection =
+                                    Some(GraphSelectionTarget::GraphEdge {
+                                        from: from_del.clone(),
+                                        to: to_del.clone(),
+                                    });
+                                this.delete_selected_graph_target();
+                                this.edge_context_menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+
+        if let Some((ctx_node_id, mx, my)) = self.node_context_menu.clone() {
+            let cur_bypass = graph
+                .nodes
+                .iter()
+                .find(|n| n.id == ctx_node_id)
+                .is_some_and(|n| n.bypass);
+            let cur_enabled = graph
+                .nodes
+                .iter()
+                .find(|n| n.id == ctx_node_id)
+                .is_none_or(|n| n.enabled);
+            let id_del = ctx_node_id.clone();
+            let id_byp = ctx_node_id.clone();
+            let id_en = ctx_node_id;
+            canvas_area = canvas_area.child(
+                div()
+                    .id("node-context-menu")
+                    .absolute()
+                    .left(px(mx))
+                    .top(px(my))
+                    .w(px(150.0))
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        pill_button(
+                            "ctx-node-enable",
+                            if cur_enabled {
+                                "Disable Node"
+                            } else {
+                                "Enable Node"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(bridge) = &mut this.bridge {
+                                let _ = bridge.set_graph_node_enabled(&id_en, !cur_enabled);
+                            }
+                            this.node_context_menu = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button(
+                            "ctx-node-bypass",
+                            if cur_bypass {
+                                "Unbypass Node"
+                            } else {
+                                "Bypass Node"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(bridge) = &mut this.bridge {
+                                let _ = bridge.set_graph_node_bypass(&id_byp, !cur_bypass);
+                            }
+                            this.node_context_menu = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button("ctx-node-delete", "Delete Node", true).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.state.graph_selection =
+                                    Some(GraphSelectionTarget::GraphNode(id_del.clone()));
+                                this.delete_selected_graph_target();
+                                this.node_context_menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
         }
 
         if node_editor_empty_state(&graph) == NodeEditorEmptyState::NoNodes {
@@ -666,27 +1129,50 @@ impl VoxidApp {
         for (idx, edge) in graph.edges.iter().enumerate() {
             let from = edge.from.clone();
             let to = edge.to.clone();
+            let from_del = from.clone();
+            let to_del = to.clone();
             let is_sel = matches!(
                 &selected,
                 Some(GraphSelectionTarget::GraphEdge { from: f, to: t })
                     if f == &from && t == &to
             );
             edge_strip = edge_strip.child(
-                pill_button(
-                    format!("edge-chip-{idx}"),
-                    format!(
-                        "{}.{} -> {}.{}",
-                        from.node_id, from.port, to.node_id, to.port
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        pill_button(
+                            format!("edge-chip-{idx}"),
+                            format!(
+                                "{}.{} -> {}.{}",
+                                from.node_id, from.port, to.node_id, to.port
+                            ),
+                            is_sel,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                                from: from.clone(),
+                                to: to.clone(),
+                            });
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_icon_toggle(
+                            format!("edge-del-{idx}"),
+                            render_close_icon(TEXT_MUTED),
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                                from: from_del.clone(),
+                                to: to_del.clone(),
+                            });
+                            this.delete_selected_graph_target();
+                            cx.notify();
+                        })),
                     ),
-                    is_sel,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                        from: from.clone(),
-                        to: to.clone(),
-                    });
-                    cx.notify();
-                })),
             );
         }
 
@@ -1038,5 +1524,77 @@ fn kind_slug(kind: GraphNodeKind) -> &'static str {
         GraphNodeKind::Limiter => "lim",
         GraphNodeKind::Splitter => "split",
         GraphNodeKind::Mixer => "mix",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_node(id: &str, x: f32, y: f32) -> GraphNodeConfig {
+        GraphNodeConfig {
+            id: id.to_string(),
+            kind: GraphNodeKind::GainPan,
+            label: None,
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x, y },
+            params: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn snap_node_position_aligns_to_existing_nodes_and_grid() {
+        let nodes = vec![test_node("a", 105.0, 203.0), test_node("b", 300.0, 400.0)];
+
+        // Near node "a" X and Y -> snaps to (105.0, 203.0) with guides
+        let (snapped, gx, gy) =
+            snap_node_position(NodePosition { x: 112.0, y: 196.0 }, Some("b"), &nodes);
+        assert_eq!(snapped.x, 105.0);
+        assert_eq!(snapped.y, 203.0);
+        assert_eq!(gx, Some(105.0));
+        assert_eq!(gy, Some(203.0));
+
+        // Far from other nodes -> snaps to 16px grid without guides
+        let (grid_snapped, gx2, gy2) =
+            snap_node_position(NodePosition { x: 53.0, y: 74.0 }, Some("b"), &nodes);
+        assert_eq!(grid_snapped.x, 48.0);
+        assert_eq!(grid_snapped.y, 80.0);
+        assert_eq!(gx2, None);
+        assert_eq!(gy2, None);
+    }
+
+    #[test]
+    fn hit_test_edge_detects_click_near_cubic_bezier() {
+        let mut node_positions = BTreeMap::new();
+        node_positions.insert("in-1".to_string(), (0.0, 0.0, 0, 1));
+        node_positions.insert("out-1".to_string(), (400.0, 100.0, 1, 0));
+
+        let edge = GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: "in-1".to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: "out-1".to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        };
+
+        let (p0, p1, p2, p3) = edge_bezier_geometry((0.0, 0.0), (400.0, 100.0), 1.0);
+        let mid = eval_cubic_bezier(p0, p1, p2, p3, 0.5);
+
+        let hit = hit_test_edge(
+            (mid.0, mid.1 + 3.0),
+            std::slice::from_ref(&edge),
+            &node_positions,
+            1.0,
+        );
+        assert!(hit.is_some());
+
+        let miss = hit_test_edge((mid.0, mid.1 + 60.0), &[edge], &node_positions, 1.0);
+        assert!(miss.is_none());
     }
 }

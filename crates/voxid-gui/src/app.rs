@@ -21,6 +21,7 @@ use voxid::catalog::CatalogSnapshot;
 use voxid::config::VoxidConfig;
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, GraphPortRef, InputSourceKind, OutputTargetKind,
+    RecordingTarget,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -78,6 +79,7 @@ pub enum AssetTextField {
     SearchQuery,
     ManualName,
     ManualPath,
+    RecordingOutputDir,
 }
 
 struct DragAssetGhost {
@@ -190,10 +192,17 @@ pub struct VoxidApp {
     pub(crate) graph_zoom: f32,
     pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
     pub(crate) dragging_node: Option<(String, f32, f32)>,
+    pub(crate) dragging_node_raw: Option<voxid::config::NodePosition>,
+    pub(crate) panning_canvas: Option<(f32, f32)>,
+    pub(crate) active_snap_guides: (Option<f32>, Option<f32>),
+    pub(crate) node_context_menu: Option<(String, f32, f32)>,
+    pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
     pub(crate) pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
     pub active_picker: Option<PickerKind>,
+    pub picker_search_query: String,
+    pub picker_focus: gpui::FocusHandle,
     pub catalog_snapshot: CatalogSnapshot,
     pub preflight_report: PreflightReport,
     pub preflight_status_message: Option<String>,
@@ -220,6 +229,11 @@ pub struct VoxidApp {
     pub active_asset_text_field: Option<AssetTextField>,
     pub asset_text_focus: gpui::FocusHandle,
     pub previewing_asset_input: Option<(String, String)>,
+    pub show_settings_panel: bool,
+    pub recording_dir_input: String,
+    pub recording_target_draft: RecordingTarget,
+    pub recording_settings_error: Option<String>,
+    pub recording_status_notice: Option<String>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     window_activation_observed: bool,
@@ -246,10 +260,18 @@ impl VoxidApp {
                 sample_rate_hz: 48_000,
                 block_size_frames: 256,
                 estimated_latency_ms: 5.33,
+                latency_metrics: voxid::ui_state::DeviceLatencyMetrics {
+                    actual_buffer_frames: 256,
+                    ..Default::default()
+                },
                 clock_mode: voxid::ui_state::IoClockMode::default(),
                 howling_mode: voxid::config::HowlingProtectionMode::default(),
                 howling_tripped: false,
                 current_attenuation_db: 0.0,
+                recording_active: false,
+                recording_elapsed_ms: 0,
+                recording_dropped_frames: 0,
+                recording_output_path: None,
             },
         );
 
@@ -355,6 +377,13 @@ impl VoxidApp {
             .as_ref()
             .map(GuiEngineBridge::scan_audio_assets)
             .unwrap_or_default();
+        let recording_dir_input = bridge
+            .as_ref()
+            .and_then(|b| b.config().recording.output_dir.clone())
+            .unwrap_or_default();
+        let recording_target_draft = bridge.as_ref().map_or_else(RecordingTarget::default, |b| {
+            b.config().recording.target.clone()
+        });
 
         Self {
             state,
@@ -373,10 +402,17 @@ impl VoxidApp {
             graph_zoom: 1.0,
             graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             dragging_node: None,
+            dragging_node_raw: None,
+            panning_canvas: None,
+            active_snap_guides: (None, None),
+            node_context_menu: None,
+            edge_context_menu: None,
             pending_wire_from: None,
             next_node_seq: 1,
             inline_rename: None,
             active_picker: None,
+            picker_search_query: String::new(),
+            picker_focus: cx.focus_handle(),
             catalog_snapshot,
             preflight_report,
             preflight_status_message: None,
@@ -398,6 +434,11 @@ impl VoxidApp {
             active_asset_text_field: None,
             asset_text_focus: cx.focus_handle(),
             previewing_asset_input: None,
+            show_settings_panel: false,
+            recording_dir_input,
+            recording_target_draft,
+            recording_settings_error: None,
+            recording_status_notice: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             window_activation_observed: false,
@@ -713,12 +754,46 @@ impl VoxidApp {
         {
             self.catalog_snapshot = snap;
         }
+        self.picker_search_query.clear();
         self.active_picker = Some(kind);
+    }
+
+    pub(crate) fn handle_picker_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.active_picker.is_none() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.active_picker = None;
+                self.picker_search_query.clear();
+                cx.notify();
+            }
+            "backspace" => {
+                self.picker_search_query.pop();
+                cx.notify();
+            }
+            "space" => {
+                self.picker_search_query.push(' ');
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(char::is_control)
+                {
+                    self.picker_search_query.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
     }
 
     fn toggle_picker(&mut self, kind: PickerKind) {
         if self.active_picker == Some(kind) {
             self.active_picker = None;
+            self.picker_search_query.clear();
             return;
         }
         self.open_picker(kind);
@@ -739,8 +814,12 @@ impl VoxidApp {
                     "+ Input",
                     self.active_picker == Some(PickerKind::InputSource),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.open_picker(PickerKind::InputSource);
+                    window.focus(&this.picker_focus, cx);
                     cx.notify();
                 })),
             )
@@ -750,8 +829,12 @@ impl VoxidApp {
                     "+ Output",
                     self.active_picker == Some(PickerKind::OutputTarget),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.open_picker(PickerKind::OutputTarget);
+                    window.focus(&this.picker_focus, cx);
                     cx.notify();
                 })),
             )
@@ -915,7 +998,7 @@ impl VoxidApp {
         let library = self
             .bridge
             .as_ref()
-            .map(|b| b.config().assets.clone())
+            .map(GuiEngineBridge::asset_library_with_recording_dir)
             .unwrap_or_default();
 
         #[cfg(not(target_family = "wasm"))]
@@ -1138,6 +1221,7 @@ impl VoxidApp {
             AssetTextField::SearchQuery => &mut self.asset_filter.query,
             AssetTextField::ManualName => &mut self.manual_asset_name,
             AssetTextField::ManualPath => &mut self.manual_asset_path,
+            AssetTextField::RecordingOutputDir => &mut self.recording_dir_input,
         };
         let key = event.keystroke.key.as_str();
         match key {
@@ -1148,6 +1232,8 @@ impl VoxidApp {
             "enter" => {
                 if field == AssetTextField::ManualPath || field == AssetTextField::ManualName {
                     self.register_manual_asset_from_form();
+                } else if field == AssetTextField::RecordingOutputDir {
+                    self.save_recording_settings();
                 } else {
                     self.active_asset_text_field = None;
                 }
@@ -1659,16 +1745,156 @@ impl VoxidApp {
         }
     }
 
+    fn apply_buffer_frames(&mut self, buffer_frames: u32) {
+        if let Some(bridge) = &mut self.bridge
+            && let Ok(status) = bridge.set_buffer_frames(buffer_frames)
+        {
+            self.state.audio_status = status;
+        }
+    }
+
+    #[must_use]
+    pub fn format_recording_elapsed(elapsed_ms: u64) -> String {
+        let total_secs = elapsed_ms / 1000;
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        format!("{mins:02}:{secs:02}")
+    }
+
+    pub fn toggle_recording(&mut self) {
+        if cfg!(target_family = "wasm") || self.trial_banner.target == RuntimeTarget::BrowserDemo {
+            self.recording_status_notice =
+                Some("ローカル WAV 録音はブラウザ試用モードでは利用できません".to_string());
+            return;
+        }
+        let Some(bridge) = &mut self.bridge else {
+            self.recording_status_notice = Some("audio bridge is unavailable".to_string());
+            return;
+        };
+        if self.state.audio_status.recording_active {
+            match bridge.stop_recording() {
+                Ok(status) => {
+                    self.state.audio_status = status;
+                    self.recording_status_notice = None;
+                    self.asset_catalog = bridge.scan_audio_assets();
+                }
+                Err(err) => {
+                    self.recording_status_notice = Some(err.to_string());
+                }
+            }
+        } else {
+            match bridge.start_recording() {
+                Ok(status) => {
+                    self.state.audio_status = status;
+                    self.recording_status_notice = None;
+                }
+                Err(err) => {
+                    self.recording_status_notice = Some(err.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn toggle_settings_panel(&mut self) {
+        self.show_settings_panel = !self.show_settings_panel;
+        if self.show_settings_panel {
+            if let Some(bridge) = &self.bridge {
+                self.recording_dir_input = bridge
+                    .config()
+                    .recording
+                    .output_dir
+                    .clone()
+                    .unwrap_or_default();
+                self.recording_target_draft = bridge.config().recording.target.clone();
+            }
+            self.recording_settings_error = None;
+        } else if self.active_asset_text_field == Some(AssetTextField::RecordingOutputDir) {
+            self.active_asset_text_field = None;
+        }
+    }
+
+    pub fn choose_recording_folder(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(output) = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    "POSIX path of (choose folder with prompt \"Select Recording Output Directory\")",
+                ])
+                .output()
+                && output.status.success()
+            {
+                let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !chosen.is_empty() {
+                    self.recording_dir_input = chosen;
+                    self.recording_settings_error = None;
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(output) = std::process::Command::new("zenity")
+                .args(["--file-selection", "--directory"])
+                .output()
+                && output.status.success()
+            {
+                let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !chosen.is_empty() {
+                    self.recording_dir_input = chosen;
+                    self.recording_settings_error = None;
+                }
+            }
+        }
+    }
+
+    pub fn reset_recording_dir_default(&mut self) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        match bridge.save_recording_settings(None, self.recording_target_draft.clone()) {
+            Ok(()) => {
+                self.recording_dir_input.clear();
+                self.recording_settings_error = None;
+                self.asset_catalog = bridge.scan_audio_assets();
+            }
+            Err(err) => {
+                self.recording_settings_error = Some(err.to_string());
+            }
+        }
+    }
+
+    pub fn save_recording_settings(&mut self) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let output_dir = Some(self.recording_dir_input.clone());
+        match bridge.save_recording_settings(output_dir, self.recording_target_draft.clone()) {
+            Ok(()) => {
+                self.recording_settings_error = None;
+                self.active_asset_text_field = None;
+                self.asset_catalog = bridge.scan_audio_assets();
+            }
+            Err(err) => {
+                self.recording_settings_error = Some(err.to_string());
+            }
+        }
+    }
+
     fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
         let bypass_active = self.state.master_bypass;
         let status = &self.state.audio_status;
+        let lm = status.latency_metrics;
         let status_label = format!(
-            "{} | {} Hz | {} frames | {:.1} ms",
+            "{} | {} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{})",
             if status.running { "ACTIVE" } else { "STOPPED" },
             status.sample_rate_hz,
             status.block_size_frames,
-            status.estimated_latency_ms
+            status.estimated_latency_ms,
+            lm.actual_buffer_frames,
+            lm.device_latency_frames,
+            lm.safety_offset_frames,
+            lm.graph_latency_frames,
         );
         let right_label = if self.state.right_pane_collapsed {
             "Show Pipeline >"
@@ -1752,7 +1978,37 @@ impl VoxidApp {
                         },
                     )),
                 )
-            });
+            })
+            .child({
+                let rec_active = status.recording_active;
+                let rec_label = if is_browser_demo {
+                    "REC (Desktop Only)".to_string()
+                } else if rec_active {
+                    format!(
+                        "Stop ({})",
+                        Self::format_recording_elapsed(status.recording_elapsed_ms)
+                    )
+                } else {
+                    "REC".to_string()
+                };
+                pill_button("recording-toggle", rec_label, rec_active).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.toggle_recording();
+                        cx.notify();
+                    },
+                ))
+            })
+            .when_some(self.recording_status_notice.clone(), |row, notice| {
+                row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
+            })
+            .child(
+                pill_button("settings-toggle", "Settings", self.show_settings_panel).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_settings_panel();
+                        cx.notify();
+                    }),
+                ),
+            );
 
         if is_browser_demo {
             left_controls = left_controls
@@ -1826,6 +2082,31 @@ impl VoxidApp {
                     .gap_3()
                     .when_some(self.render_loading_indicator(cx), |row, indicator| {
                         row.child(indicator)
+                    })
+                    .when(!is_browser_demo, |row| {
+                        let current_frames = status.block_size_frames;
+                        let mut selector = div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Buf:"));
+                        for preset in voxid::config::BUFFER_FRAME_PRESETS {
+                            let active = current_frames == preset;
+                            selector = selector.child(
+                                pill_button(
+                                    format!("buffer-preset-{preset}"),
+                                    format!("{preset}"),
+                                    active,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.apply_buffer_frames(preset);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                        row.child(selector)
                     })
                     .child(
                         div()
@@ -1910,7 +2191,6 @@ impl VoxidApp {
                     let gid = group.id;
                     let is_selected =
                         self.state.selected_target == Some(SelectionTarget::Group(gid));
-                    let arrow = if group.collapsed { ">" } else { "v" };
                     let mut group_box =
                         div()
                             .id(SharedString::from(format!("group-drop-{}", gid.0)))
@@ -1967,9 +2247,16 @@ impl VoxidApp {
                                             .items_center()
                                             .gap_2()
                                             .child(
-                                                small_toggle(
+                                                small_icon_toggle(
                                                     format!("grp-collapse-{}", gid.0),
-                                                    arrow,
+                                                    render_chevron_icon(
+                                                        group.collapsed,
+                                                        if !group.collapsed {
+                                                            0xffffff
+                                                        } else {
+                                                            TEXT_MUTED
+                                                        },
+                                                    ),
                                                     !group.collapsed,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2020,9 +2307,9 @@ impl VoxidApp {
                                                 })),
                                             )
                                             .child(
-                                                small_toggle(
+                                                small_icon_toggle(
                                                     format!("grp-del-{}", gid.0),
-                                                    "x",
+                                                    render_close_icon(TEXT_MUTED),
                                                     false,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2129,8 +2416,14 @@ impl VoxidApp {
                 monitor_name,
                 self.active_picker == Some(PickerKind::MonitorDevice),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_picker(PickerKind::MonitorDevice);
+                if this.active_picker.is_some() {
+                    window.focus(&this.picker_focus, cx);
+                }
                 cx.notify();
             }))
             .into_any_element()
@@ -2232,10 +2525,18 @@ impl VoxidApp {
                                 "+ Input",
                                 self.active_picker == Some(PickerKind::InputSource),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_picker(PickerKind::InputSource);
-                                cx.notify();
-                            })),
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_picker(PickerKind::InputSource);
+                                    if this.active_picker.is_some() {
+                                        window.focus(&this.picker_focus, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
                             pill_button(
@@ -2243,10 +2544,18 @@ impl VoxidApp {
                                 "+ Output",
                                 self.active_picker == Some(PickerKind::OutputTarget),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_picker(PickerKind::OutputTarget);
-                                cx.notify();
-                            })),
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_picker(PickerKind::OutputTarget);
+                                    if this.active_picker.is_some() {
+                                        window.focus(&this.picker_focus, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
                             pill_button("add-grp", "+ Group", false).on_click(cx.listener(
@@ -2508,12 +2817,22 @@ impl VoxidApp {
                             .child(status.clone()),
                     )
                     .child(
-                        pill_button("asset-import-status-dismiss", "x", false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        div()
+                            .id("asset-import-status-dismiss")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .bg(rgb(BG_CARD))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(render_close_icon(TEXT_PRIMARY))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.asset_import_status = None;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     ),
             );
         }
@@ -2849,7 +3168,413 @@ impl VoxidApp {
     fn render_picker_panel(&self, kind: PickerKind, cx: &mut Context<Self>) -> impl IntoElement {
         let caps = self.catalog_snapshot.capabilities;
         let is_browser = self.trial_banner.is_native_only_disabled();
-        let mut panel = div()
+        let query = self.picker_search_query.trim().to_ascii_lowercase();
+        let matches_query = |label: &str| -> bool {
+            query.is_empty() || label.to_ascii_lowercase().contains(&query)
+        };
+
+        let search_bar = div()
+            .id("picker-search-bar")
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(rgb(BG_WINDOW))
+            .border_1()
+            .border_color(rgb(ACCENT_BLUE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .track_focus(&self.picker_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.handle_picker_key_down(event, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.picker_focus, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(rgb(if self.picker_search_query.is_empty() {
+                        TEXT_MUTED
+                    } else {
+                        TEXT_PRIMARY
+                    }))
+                    .child(if self.picker_search_query.is_empty() {
+                        "Search...".to_string()
+                    } else {
+                        format!("{}|", self.picker_search_query)
+                    }),
+            )
+            .when(!self.picker_search_query.is_empty(), |d| {
+                d.child(
+                    small_icon_toggle("picker-search-clear", render_close_icon(TEXT_MUTED), false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.picker_search_query.clear();
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let mut list_body = div()
+            .id("picker-scroll-list")
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+
+        match kind {
+            PickerKind::InputSource => {
+                if matches_query("Virtual Input") {
+                    list_body = list_body.child(
+                        pill_button("pick-in-virtual", "Virtual Input", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.add_picked_input(
+                                    "Virtual In",
+                                    InputSourceKind::Virtual,
+                                    None,
+                                    None,
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+
+                list_body = list_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Physical Input"),
+                );
+                match picker_category_state(
+                    !is_browser && caps.supports_physical_inputs,
+                    self.catalog_snapshot.physical_inputs.len(),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("No physical input devices found"),
+                        );
+                    }
+                    PickerCategoryState::Available(_) => {
+                        for (idx, dev) in self.catalog_snapshot.physical_inputs.iter().enumerate() {
+                            let label = format!("{} ({} Hz)", dev.name, dev.sample_rate_hz);
+                            if !matches_query(&label) {
+                                continue;
+                            }
+                            let uid = dev.uid.clone();
+                            let name = dev.name.clone();
+                            list_body = list_body.child(
+                                pill_button(format!("pick-phys-in-{idx}"), label, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.add_picked_input(
+                                            &name,
+                                            InputSourceKind::PhysicalDevice,
+                                            Some(uid.clone()),
+                                            None,
+                                        );
+                                        cx.notify();
+                                    }),
+                                ),
+                            );
+                        }
+                    }
+                }
+
+                list_body = list_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Application Audio"),
+                );
+                match picker_category_state(
+                    !is_browser && caps.supports_application_audio,
+                    self.catalog_snapshot.applications.len(),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("No playing or enumerable applications found"),
+                        );
+                    }
+                    PickerCategoryState::Available(_) => {
+                        for (idx, app) in self.catalog_snapshot.applications.iter().enumerate() {
+                            let label = format!("{} (PID {})", app.name, app.pid);
+                            if !matches_query(&label) {
+                                continue;
+                            }
+                            let name = app.name.clone();
+                            let selector = AppAudioSelector {
+                                bundle_id: app.bundle_id.clone(),
+                                process_name: Some(app.name.clone()),
+                                pid: Some(app.pid),
+                            };
+                            list_body = list_body.child(
+                                pill_button(format!("pick-app-{idx}"), label, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.add_picked_input(
+                                            &name,
+                                            InputSourceKind::Application,
+                                            None,
+                                            Some(selector.clone()),
+                                        );
+                                        cx.notify();
+                                    }),
+                                ),
+                            );
+                        }
+                    }
+                }
+
+                list_body = list_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("System Audio"),
+                );
+                match picker_category_state(
+                    !is_browser && caps.supports_system_audio,
+                    usize::from(self.catalog_snapshot.system_audio_available),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                            "System audio capture unavailable (check permissions or OS version)",
+                        ));
+                    }
+                    PickerCategoryState::Available(_) => {
+                        if matches_query("System Audio (Loopback)") {
+                            list_body = list_body.child(
+                                pill_button("pick-sys-audio", "System Audio (Loopback)", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.add_picked_input(
+                                            "System Audio",
+                                            InputSourceKind::SystemAudio,
+                                            None,
+                                            None,
+                                        );
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                    }
+                }
+
+                if matches_query("Loop Audio (BGM)") {
+                    list_body = list_body
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Loop Audio (BGM)"),
+                        )
+                        .child(
+                            pill_button("pick-loop-audio", "Loop Audio (BGM)", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.add_picked_file_input(
+                                        "BGM Loop",
+                                        InputSourceKind::LoopAudio,
+                                        "assets/bgm_loop.wav",
+                                        true,
+                                    );
+                                    cx.notify();
+                                }),
+                            ),
+                        );
+                }
+
+                if matches_query("One-Shot Audio (SFX)") {
+                    list_body = list_body
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("One-Shot Audio (SFX)"),
+                        )
+                        .child(
+                            pill_button("pick-oneshot-audio", "One-Shot Audio (SFX)", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.add_picked_file_input(
+                                        "SFX One-Shot",
+                                        InputSourceKind::OneShotAudio,
+                                        "assets/sfx.wav",
+                                        false,
+                                    );
+                                    cx.notify();
+                                })),
+                        );
+                }
+            }
+            PickerKind::OutputTarget => {
+                if matches_query("Virtual Output") {
+                    list_body = list_body.child(
+                        pill_button("pick-out-virtual", "Virtual Output", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.add_picked_output(
+                                    "Virtual Out",
+                                    OutputTargetKind::Virtual,
+                                    None,
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                list_body = list_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Physical Output"),
+                );
+                match picker_category_state(
+                    !is_browser && caps.supports_physical_outputs,
+                    self.catalog_snapshot.physical_outputs.len(),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("No physical output devices found"),
+                        );
+                    }
+                    PickerCategoryState::Available(_) => {
+                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
+                        {
+                            let label = format!("{} ({} Hz)", dev.name, dev.sample_rate_hz);
+                            if !matches_query(&label) {
+                                continue;
+                            }
+                            let uid = dev.uid.clone();
+                            let name = dev.name.clone();
+                            list_body = list_body.child(
+                                pill_button(format!("pick-phys-out-{idx}"), label, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.add_picked_output(
+                                            &name,
+                                            OutputTargetKind::PhysicalDevice,
+                                            Some(uid.clone()),
+                                        );
+                                        cx.notify();
+                                    }),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            PickerKind::MonitorDevice => {
+                if matches_query("System Default") {
+                    list_body = list_body.child(
+                        pill_button("pick-mon-default", "System Default", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.select_monitor_device(
+                                    "System Default".to_string(),
+                                    Some("System Default".to_string()),
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                if matches_query("None") {
+                    list_body =
+                        list_body.child(pill_button("pick-mon-none", "None", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.select_monitor_device("None".to_string(), None);
+                                cx.notify();
+                            }),
+                        ));
+                }
+                match picker_category_state(
+                    !is_browser && caps.supports_physical_outputs,
+                    self.catalog_snapshot.physical_outputs.len(),
+                ) {
+                    PickerCategoryState::Unsupported => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Native only (unavailable in browser)"),
+                        );
+                    }
+                    PickerCategoryState::Empty => {
+                        list_body = list_body.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("No physical output devices found"),
+                        );
+                    }
+                    PickerCategoryState::Available(_) => {
+                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
+                        {
+                            let label = dev.name.clone();
+                            if !matches_query(&label) {
+                                continue;
+                            }
+                            let uid = dev.uid.clone();
+                            list_body = list_body.child(
+                                pill_button(format!("pick-mon-{idx}"), label.clone(), false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_monitor_device(
+                                            label.clone(),
+                                            Some(uid.clone()),
+                                        );
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        div()
+            .id("picker-panel-container")
             .p_2()
             .rounded_sm()
             .bg(rgb(BG_CARD))
@@ -2858,6 +3583,9 @@ impl VoxidApp {
             .flex()
             .flex_col()
             .gap_1()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex()
@@ -2874,341 +3602,16 @@ impl VoxidApp {
                             }),
                     )
                     .child(
-                        small_toggle("picker-close", "x", false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        small_icon_toggle("picker-close", render_close_icon(TEXT_MUTED), false)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_picker = None;
+                                this.picker_search_query.clear();
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
-            );
-
-        match kind {
-            PickerKind::InputSource => {
-                panel = panel.child(
-                    pill_button("pick-in-virtual", "Virtual Input", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.add_picked_input(
-                                "Virtual In",
-                                InputSourceKind::Virtual,
-                                None,
-                                None,
-                            );
-                            cx.notify();
-                        },
-                    )),
-                );
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Physical Input"),
-                );
-                match picker_category_state(
-                    !is_browser && caps.supports_physical_inputs,
-                    self.catalog_snapshot.physical_inputs.len(),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No physical input devices found"),
-                        );
-                    }
-                    PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_inputs.iter().enumerate() {
-                            let uid = dev.uid.clone();
-                            let name = dev.name.clone();
-                            panel = panel.child(
-                                pill_button(
-                                    format!("pick-phys-in-{idx}"),
-                                    format!("{} ({} Hz)", dev.name, dev.sample_rate_hz),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.add_picked_input(
-                                            &name,
-                                            InputSourceKind::PhysicalDevice,
-                                            Some(uid.clone()),
-                                            None,
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                }
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Application Audio"),
-                );
-                match picker_category_state(
-                    !is_browser && caps.supports_application_audio,
-                    self.catalog_snapshot.applications.len(),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No playing or enumerable applications found"),
-                        );
-                    }
-                    PickerCategoryState::Available(_) => {
-                        for (idx, app) in self.catalog_snapshot.applications.iter().enumerate() {
-                            let name = app.name.clone();
-                            let selector = AppAudioSelector {
-                                bundle_id: app.bundle_id.clone(),
-                                process_name: Some(app.name.clone()),
-                                pid: Some(app.pid),
-                            };
-                            panel = panel.child(
-                                pill_button(
-                                    format!("pick-app-{idx}"),
-                                    format!("{} (PID {})", app.name, app.pid),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.add_picked_input(
-                                            &name,
-                                            InputSourceKind::Application,
-                                            None,
-                                            Some(selector.clone()),
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                }
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("System Audio"),
-                );
-                match picker_category_state(
-                    !is_browser && caps.supports_system_audio,
-                    usize::from(self.catalog_snapshot.system_audio_available),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                            "System audio capture unavailable (check permissions or OS version)",
-                        ));
-                    }
-                    PickerCategoryState::Available(_) => {
-                        panel = panel.child(
-                            pill_button("pick-sys-audio", "System Audio (Loopback)", false)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.add_picked_input(
-                                        "System Audio",
-                                        InputSourceKind::SystemAudio,
-                                        None,
-                                        None,
-                                    );
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                }
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Loop Audio (BGM)"),
-                );
-                panel = panel.child(
-                    pill_button("pick-loop-audio", "Loop Audio (BGM)", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.add_picked_file_input(
-                                "BGM Loop",
-                                InputSourceKind::LoopAudio,
-                                "assets/bgm_loop.wav",
-                                true,
-                            );
-                            cx.notify();
-                        }),
-                    ),
-                );
-
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("One-Shot Audio (SFX)"),
-                );
-                panel = panel.child(
-                    pill_button("pick-oneshot-audio", "One-Shot Audio (SFX)", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.add_picked_file_input(
-                                "SFX One-Shot",
-                                InputSourceKind::OneShotAudio,
-                                "assets/sfx.wav",
-                                false,
-                            );
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            PickerKind::OutputTarget => {
-                panel = panel.child(
-                    pill_button("pick-out-virtual", "Virtual Output", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.add_picked_output("Virtual Out", OutputTargetKind::Virtual, None);
-                            cx.notify();
-                        },
-                    )),
-                );
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Physical Output"),
-                );
-                match picker_category_state(
-                    !is_browser && caps.supports_physical_outputs,
-                    self.catalog_snapshot.physical_outputs.len(),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No physical output devices found"),
-                        );
-                    }
-                    PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
-                        {
-                            let uid = dev.uid.clone();
-                            let name = dev.name.clone();
-                            panel = panel.child(
-                                pill_button(
-                                    format!("pick-phys-out-{idx}"),
-                                    format!("{} ({} Hz)", dev.name, dev.sample_rate_hz),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.add_picked_output(
-                                            &name,
-                                            OutputTargetKind::PhysicalDevice,
-                                            Some(uid.clone()),
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                }
-            }
-            PickerKind::MonitorDevice => {
-                panel = panel
-                    .child(
-                        pill_button("pick-mon-default", "System Default", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.select_monitor_device(
-                                    "System Default".to_string(),
-                                    Some("System Default".to_string()),
-                                );
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        pill_button("pick-mon-none", "None", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.select_monitor_device("None".to_string(), None);
-                                cx.notify();
-                            },
-                        )),
-                    );
-                match picker_category_state(
-                    !is_browser && caps.supports_physical_outputs,
-                    self.catalog_snapshot.physical_outputs.len(),
-                ) {
-                    PickerCategoryState::Unsupported => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Native only (unavailable in browser)"),
-                        );
-                    }
-                    PickerCategoryState::Empty => {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No physical output devices found"),
-                        );
-                    }
-                    PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
-                        {
-                            let uid = dev.uid.clone();
-                            let label = dev.name.clone();
-                            panel = panel.child(
-                                pill_button(format!("pick-mon-{idx}"), dev.name.clone(), false)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_monitor_device(
-                                            label.clone(),
-                                            Some(uid.clone()),
-                                        );
-                                        cx.notify();
-                                    })),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        panel
+            )
+            .child(search_bar)
+            .child(list_body)
     }
 
     fn render_channel_row(
@@ -3341,12 +3744,17 @@ impl VoxidApp {
                                 }
                             })
                             .child(
-                                small_toggle(format!("ch-del-{}", cid.0), "x", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                small_icon_toggle(
+                                    format!("ch-del-{}", cid.0),
+                                    render_close_icon(TEXT_MUTED),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         this.request_delete_channel_consent(cid);
                                         cx.notify();
-                                    }),
-                                ),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -3369,7 +3777,14 @@ impl VoxidApp {
                             .w(px(46.0))
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
-                            .child(format!("{:+.1}dB", ch.gain_db)),
+                            .child(format!(
+                                "{:+.1}dB",
+                                if ch.gain_db.abs() < 0.05 {
+                                    0.0
+                                } else {
+                                    ch.gain_db
+                                }
+                            )),
                     ),
             )
     }
@@ -4427,6 +4842,7 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cid = ch.id;
+        let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history.as_ref());
         let (true_peak, lufs, clip_latched, buckets) = match history {
             Some(h) => {
                 let count = timebase.visible_bucket_count();
@@ -4495,117 +4911,28 @@ impl VoxidApp {
                     ),
             )
             .child(
-                canvas(
-                    move |_bounds, _window, _cx| buckets,
-                    move |bounds: Bounds<Pixels>,
-                          buckets: Vec<WaveformBucket>,
-                          window: &mut Window,
-                          _cx: &mut App| {
-                        let w: f32 = bounds.size.width.into();
-                        let h: f32 = bounds.size.height.into();
-                        if w <= 1.0 || h <= 1.0 {
-                            return;
-                        }
-                        let x0: f32 = bounds.origin.x.into();
-                        let y0: f32 = bounds.origin.y.into();
-                        let mid_y = y0 + h * 0.5;
-                        let half_h = h * 0.5;
-
-                        // dBFS grid lines (0, -6, -12, -24, -48 dBFS)
-                        for db in [0.0_f32, -6.0, -12.0, -24.0, -48.0] {
-                            let norm = (10.0_f32.powf(db / 20.0)).clamp(0.0, 1.0);
-                            let dy = half_h * (1.0 - norm);
-                            for gy in [y0 + dy, y0 + h - dy] {
-                                window.paint_quad(quad(
-                                    Bounds {
-                                        origin: point(px(x0), px(gy)),
-                                        size: size(px(w), px(1.0)),
-                                    },
-                                    gpui::Corners::default(),
-                                    rgb(0x232834),
-                                    gpui::Edges::default(),
-                                    gpui::transparent_black(),
-                                    gpui::BorderStyle::Solid,
-                                ));
-                            }
-                        }
-
-                        // Center L/R separator
-                        window.paint_quad(quad(
-                            Bounds {
-                                origin: point(px(x0), px(mid_y)),
-                                size: size(px(w), px(1.0)),
-                            },
-                            gpui::Corners::default(),
-                            rgb(BORDER_SUBTLE),
-                            gpui::Edges::default(),
-                            gpui::transparent_black(),
-                            gpui::BorderStyle::Solid,
-                        ));
-
-                        let total = timebase.visible_bucket_count().max(1);
-                        let bar_w = (w / total as f32).max(1.0);
-                        let start_idx = total.saturating_sub(buckets.len());
-
-                        for (idx, bucket) in buckets.iter().enumerate() {
-                            let bx = x0 + (start_idx + idx) as f32 * (w / total as f32);
-                            let peak_l = (bucket.peak_l_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
-                            let rms_l = (bucket.rms_l_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
-                            let peak_r = (bucket.peak_r_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
-                            let rms_r = (bucket.rms_r_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
-
-                            // Upper lane: L channel Peak + RMS
-                            window.paint_quad(quad(
-                                Bounds {
-                                    origin: point(px(bx), px(mid_y - peak_l)),
-                                    size: size(px(bar_w), px(peak_l.max(1.0))),
+                div()
+                    .w_full()
+                    .h(px(84.0))
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .gap_2()
+                    .child(
+                        div().flex_1().h_full().child(
+                            canvas(
+                                move |_bounds, _window, _cx| buckets,
+                                move |bounds: Bounds<Pixels>,
+                                      buckets: Vec<WaveformBucket>,
+                                      window: &mut Window,
+                                      _cx: &mut App| {
+                                    paint_waveform_canvas(bounds, &buckets, timebase, window);
                                 },
-                                gpui::Corners::default(),
-                                rgb(WAVE_PEAK_L),
-                                gpui::Edges::default(),
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::Solid,
-                            ));
-                            window.paint_quad(quad(
-                                Bounds {
-                                    origin: point(px(bx), px(mid_y - rms_l)),
-                                    size: size(px(bar_w), px(rms_l.max(1.0))),
-                                },
-                                gpui::Corners::default(),
-                                rgb(WAVE_RMS_L),
-                                gpui::Edges::default(),
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::Solid,
-                            ));
-
-                            // Lower lane: R channel Peak + RMS
-                            window.paint_quad(quad(
-                                Bounds {
-                                    origin: point(px(bx), px(mid_y + 1.0)),
-                                    size: size(px(bar_w), px(peak_r.max(1.0))),
-                                },
-                                gpui::Corners::default(),
-                                rgb(WAVE_PEAK_R),
-                                gpui::Edges::default(),
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::Solid,
-                            ));
-                            window.paint_quad(quad(
-                                Bounds {
-                                    origin: point(px(bx), px(mid_y + 1.0)),
-                                    size: size(px(bar_w), px(rms_r.max(1.0))),
-                                },
-                                gpui::Corners::default(),
-                                rgb(WAVE_RMS_R),
-                                gpui::Edges::default(),
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::Solid,
-                            ));
-                        }
-                    },
-                )
-                .w_full()
-                .h(px(72.0)),
+                            )
+                            .size_full(),
+                        ),
+                    )
+                    .child(render_vertical_stereo_meters(meter_levels)),
             )
     }
 
@@ -4649,6 +4976,27 @@ impl Render for VoxidApp {
                 }
             })
             .detach();
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let b = window.bounds();
+                let display_uuid = window
+                    .display(cx)
+                    .and_then(|d| d.uuid().ok())
+                    .map(|u| u.to_string());
+                let wb = voxid::config::WindowBoundsConfig {
+                    x: b.origin.x.into(),
+                    y: b.origin.y.into(),
+                    width: b.size.width.into(),
+                    height: b.size.height.into(),
+                    display_uuid,
+                };
+                if wb.width >= 320.0
+                    && wb.height >= 240.0
+                    && let Some(bridge) = &mut this.bridge
+                {
+                    let _ = bridge.set_window_bounds(wb);
+                }
+            })
+            .detach();
         }
         let mut root = div()
             .relative()
@@ -4657,6 +5005,23 @@ impl Render for VoxidApp {
             .flex_col()
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(TEXT_PRIMARY))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.active_picker.is_some() {
+                        this.active_picker = None;
+                        this.picker_search_query.clear();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.active_picker.is_some() && event.keystroke.key.as_str() == "escape" {
+                    this.active_picker = None;
+                    this.picker_search_query.clear();
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 if let Some((cid, left_x, width)) = this.dragging_fader {
                     let pos_x: f32 = event.position.x.into();
@@ -4684,6 +5049,10 @@ impl Render for VoxidApp {
                     .child(self.render_right_pane()),
             );
 
+        if self.show_settings_panel {
+            root = root.child(self.render_settings_panel(cx));
+        }
+
         if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired)
             && let Some(prompt) = &self.state.consent_prompt
         {
@@ -4691,6 +5060,196 @@ impl Render for VoxidApp {
         }
 
         root
+    }
+}
+
+impl VoxidApp {
+    fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let effective_dir = self.bridge.as_ref().map_or_else(
+            || "recordings".to_string(),
+            |b| b.effective_recording_dir().display().to_string(),
+        );
+        let dir_focused = self.active_asset_text_field == Some(AssetTextField::RecordingOutputDir);
+        let input_ids: Vec<String> = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config().inputs.iter().map(|i| i.id.clone()).collect())
+            .unwrap_or_default();
+        let output_ids: Vec<String> = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config().outputs.iter().map(|o| o.id.clone()).collect())
+            .unwrap_or_default();
+
+        let mut target_row = div().flex().flex_wrap().gap_1().child(
+            pill_button(
+                "rec-target-monitor",
+                "Monitor Output",
+                self.recording_target_draft == RecordingTarget::MonitorOutput,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.recording_target_draft = RecordingTarget::MonitorOutput;
+                cx.notify();
+            })),
+        );
+        for (idx, id) in input_ids.iter().enumerate() {
+            let target = RecordingTarget::Input { id: id.clone() };
+            let active = self.recording_target_draft == target;
+            target_row = target_row.child(
+                pill_button(
+                    format!("rec-target-in-{idx}"),
+                    format!("Input: {id}"),
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.recording_target_draft = target.clone();
+                    cx.notify();
+                })),
+            );
+        }
+        for (idx, id) in output_ids.iter().enumerate() {
+            let target = RecordingTarget::OutputBus { id: id.clone() };
+            let active = self.recording_target_draft == target;
+            target_row = target_row.child(
+                pill_button(
+                    format!("rec-target-bus-{idx}"),
+                    format!("Bus: {id}"),
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.recording_target_draft = target.clone();
+                    cx.notify();
+                })),
+            );
+        }
+
+        div()
+            .id("settings-panel-overlay")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x0000_00aa))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(520.0))
+                    .p_4()
+                    .rounded_md()
+                    .bg(rgb(BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("Settings - Audio Recording"),
+                            )
+                            .child(small_toggle("settings-close", "x", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.toggle_settings_panel();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("Effective Output Dir: {effective_dir}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("recording-dir-input")
+                                    .flex_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_WINDOW))
+                                    .border_1()
+                                    .border_color(rgb(if dir_focused {
+                                        ACCENT_BLUE
+                                    } else {
+                                        BORDER_SUBTLE
+                                    }))
+                                    .text_xs()
+                                    .text_color(rgb(if self.recording_dir_input.is_empty() {
+                                        TEXT_MUTED
+                                    } else {
+                                        TEXT_PRIMARY
+                                    }))
+                                    .child(if self.recording_dir_input.is_empty() {
+                                        "Default OS Downloads directory".to_string()
+                                    } else {
+                                        self.recording_dir_input.clone()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.active_asset_text_field =
+                                            Some(AssetTextField::RecordingOutputDir);
+                                        this.asset_text_focus.focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("recording-choose-folder", "Choose Folder...", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.choose_recording_folder();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Recording Target"),
+                            )
+                            .child(target_row),
+                    )
+                    .when_some(self.recording_settings_error.clone(), |panel, err| {
+                        panel.child(div().text_xs().text_color(rgb(ACCENT_RED)).child(err))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                pill_button("recording-reset-default", "Reset Default", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reset_recording_dir_default();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("recording-save-settings", "Save", true).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.save_recording_settings();
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
     }
 }
 
@@ -5072,6 +5631,75 @@ pub(crate) fn pill_button(
         .child(label.into())
 }
 
+pub(crate) fn small_icon_toggle(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .px_1()
+        .py(px(3.0))
+        .rounded_sm()
+        .bg(rgb(if active { ACCENT_BLUE } else { BG_CARD }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon)
+}
+
+pub(crate) fn render_close_icon(color: u32) -> impl IntoElement {
+    div().size(px(10.0)).flex_shrink_0().child(
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _, window, _cx| {
+                let x0: f32 = bounds.origin.x.into();
+                let y0: f32 = bounds.origin.y.into();
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                let pad = (w.min(h)) * 0.22;
+                let mut pb = gpui::PathBuilder::stroke(px(1.5));
+                pb.move_to(point(px(x0 + pad), px(y0 + pad)));
+                pb.line_to(point(px(x0 + w - pad), px(y0 + h - pad)));
+                pb.move_to(point(px(x0 + w - pad), px(y0 + pad)));
+                pb.line_to(point(px(x0 + pad), px(y0 + h - pad)));
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+pub(crate) fn render_chevron_icon(collapsed: bool, color: u32) -> impl IntoElement {
+    div().size(px(10.0)).flex_shrink_0().child(
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _, window, _cx| {
+                let x0: f32 = bounds.origin.x.into();
+                let y0: f32 = bounds.origin.y.into();
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                let mut pb = gpui::PathBuilder::stroke(px(1.5));
+                if collapsed {
+                    pb.move_to(point(px(x0 + w * 0.32), px(y0 + h * 0.2)));
+                    pb.line_to(point(px(x0 + w * 0.72), px(y0 + h * 0.5)));
+                    pb.line_to(point(px(x0 + w * 0.32), px(y0 + h * 0.8)));
+                } else {
+                    pb.move_to(point(px(x0 + w * 0.2), px(y0 + h * 0.32)));
+                    pb.line_to(point(px(x0 + w * 0.5), px(y0 + h * 0.72)));
+                    pb.line_to(point(px(x0 + w * 0.8), px(y0 + h * 0.32)));
+                }
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 pub(crate) fn small_toggle(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -5144,8 +5772,566 @@ fn gain_db_from_bar_x(x_rel: f32, width: f32) -> f32 {
     }
     let ratio = (x_rel / width).clamp(0.0, 1.0);
     let raw = MIN_GAIN_DB + ratio * (MAX_GAIN_DB - MIN_GAIN_DB);
+    if raw.abs() <= 1.5 {
+        return 0.0;
+    }
     // Round to 0.5 dB steps for clean, predictable adjustment.
-    ((raw * 2.0).round() * 0.5).clamp(MIN_GAIN_DB, MAX_GAIN_DB)
+    let snapped = ((raw * 2.0).round() * 0.5).clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+    if snapped == 0.0 { 0.0 } else { snapped }
+}
+
+/// メーター表示下限 (dBFS) (ADR 0028)。
+pub const METER_MIN_DB: f32 = -48.0;
+/// メーター表示上限 (dBFS) (ADR 0028)。
+pub const METER_MAX_DB: f32 = 0.0;
+/// dBFS 目盛り位置 (ADR 0028)。
+pub const METER_SCALE_TICKS_DB: [f32; 8] = [0.0, -3.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0];
+
+/// dBFS 値を `[0.0, 1.0]` の縦型メーター高さ比率へ写像する (ADR 0028)。
+#[must_use]
+pub fn meter_db_to_ratio(db: f32) -> f32 {
+    if db.is_nan() {
+        return 0.0;
+    }
+    let clamped = db.clamp(METER_MIN_DB, METER_MAX_DB);
+    ((clamped - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)).clamp(0.0, 1.0)
+}
+
+/// リニア振幅値を dBFS へ変換する (ADR 0028)。
+#[must_use]
+pub fn linear_to_dbfs(linear: f32) -> f32 {
+    if linear.is_nan() {
+        return METER_MIN_DB;
+    }
+    20.0 * linear.max(1e-6).log10()
+}
+
+/// 波形振幅を知覚スケール (`sign * |v|^0.55`) へ写像し、-20..-6 dBFS 帯の視認性を高める。
+#[must_use]
+pub fn shape_waveform_sample(v: f32) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let clamped = v.clamp(-1.0, 1.0);
+    clamped.signum() * clamped.abs().powf(0.55)
+}
+
+/// 縦型ステレオレベルメーター対 (`In L/R`, `Out L/R`) の表示用データ (ADR 0028)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackMeterLevels {
+    pub in_l_ratio: f32,
+    pub in_r_ratio: f32,
+    pub in_peak_l_ratio: f32,
+    pub in_peak_r_ratio: f32,
+    pub out_l_ratio: f32,
+    pub out_r_ratio: f32,
+    pub out_peak_hold_ratio: f32,
+    pub in_clipped: bool,
+    pub out_clipped: bool,
+}
+
+impl TrackMeterLevels {
+    /// チャンネル状態と波形履歴から縦型メーター表示用の比率とクリップ状態を算出する。
+    #[must_use]
+    pub fn from_channel_and_history(
+        ch: &ChannelMixerState,
+        history: Option<&TrackWaveformHistory>,
+    ) -> Self {
+        let latest = history.and_then(|h| h.buckets.back());
+        let in_rms_l_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.rms_l_linear));
+        let in_rms_r_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.rms_r_linear));
+        let in_peak_l_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.peak_l_linear));
+        let in_peak_r_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.peak_r_linear));
+        let latched = history.is_some_and(|h| h.clip_latched);
+        let in_clipped = latched || in_peak_l_db >= 0.0 || in_peak_r_db >= 0.0;
+
+        let gain_lin = if ch.enabled {
+            10.0_f32.powf(ch.gain_db / 20.0)
+        } else {
+            0.0
+        };
+        let pan_l = (1.0 - ch.pan.max(0.0)).clamp(0.0, 1.0);
+        let pan_r = (1.0 + ch.pan.min(0.0)).clamp(0.0, 1.0);
+
+        let out_rms_l_db = latest.map_or(METER_MIN_DB, |b| {
+            linear_to_dbfs(b.rms_l_linear * gain_lin * pan_l)
+        });
+        let out_rms_r_db = latest.map_or(METER_MIN_DB, |b| {
+            linear_to_dbfs(b.rms_r_linear * gain_lin * pan_r)
+        });
+        let out_peak_l_db = latest.map_or(METER_MIN_DB, |b| {
+            linear_to_dbfs(b.peak_l_linear * gain_lin * pan_l)
+        });
+        let out_peak_r_db = latest.map_or(METER_MIN_DB, |b| {
+            linear_to_dbfs(b.peak_r_linear * gain_lin * pan_r)
+        });
+        let out_peak_hold_db = if ch.enabled {
+            history.map_or(METER_MIN_DB, |h| h.true_peak_hold_dbtp + ch.gain_db)
+        } else {
+            METER_MIN_DB
+        };
+        let out_clipped = (ch.enabled && latched) || out_peak_l_db >= 0.0 || out_peak_r_db >= 0.0;
+
+        Self {
+            in_l_ratio: meter_db_to_ratio(in_rms_l_db),
+            in_r_ratio: meter_db_to_ratio(in_rms_r_db),
+            in_peak_l_ratio: meter_db_to_ratio(in_peak_l_db),
+            in_peak_r_ratio: meter_db_to_ratio(in_peak_r_db),
+            out_l_ratio: meter_db_to_ratio(out_rms_l_db),
+            out_r_ratio: meter_db_to_ratio(out_rms_r_db),
+            out_peak_hold_ratio: meter_db_to_ratio(out_peak_hold_db),
+            in_clipped,
+            out_clipped,
+        }
+    }
+}
+
+fn paint_waveform_canvas(
+    bounds: Bounds<Pixels>,
+    buckets: &[WaveformBucket],
+    timebase: Timebase,
+    window: &mut Window,
+) {
+    let w: f32 = bounds.size.width.into();
+    let h: f32 = bounds.size.height.into();
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+    let x0: f32 = bounds.origin.x.into();
+    let y0: f32 = bounds.origin.y.into();
+    let mid_y = y0 + h * 0.5;
+    let lane_h = (h * 0.5 - 3.0).max(1.0);
+
+    // Perceptual dBFS grid lines (0, -6, -12, -24, -48 dBFS)
+    for db in [0.0_f32, -6.0, -12.0, -24.0, -48.0] {
+        let shaped_norm = shape_waveform_sample(10.0_f32.powf(db / 20.0)).clamp(0.0, 1.0);
+        let dy = lane_h * shaped_norm;
+        for gy in [mid_y - dy, mid_y + 1.0 + dy] {
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(px(x0), px(gy)),
+                    size: size(px(w), px(1.0)),
+                },
+                gpui::Corners::default(),
+                rgb(0x232834),
+                gpui::Edges::default(),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            ));
+        }
+    }
+
+    // Center L/R separator
+    window.paint_quad(quad(
+        Bounds {
+            origin: point(px(x0), px(mid_y)),
+            size: size(px(w), px(1.0)),
+        },
+        gpui::Corners::default(),
+        rgb(BORDER_SUBTLE),
+        gpui::Edges::default(),
+        gpui::transparent_black(),
+        gpui::BorderStyle::Solid,
+    ));
+
+    if buckets.is_empty() {
+        return;
+    }
+
+    let total = timebase.visible_bucket_count().max(1);
+    let step_w = w / total as f32;
+    let bar_w = step_w.max(1.0);
+    let start_idx = total.saturating_sub(buckets.len());
+
+    let mut l_points = Vec::with_capacity(buckets.len());
+    let mut r_points = Vec::with_capacity(buckets.len());
+
+    for (idx, bucket) in buckets.iter().enumerate() {
+        let bx = x0 + (start_idx + idx) as f32 * step_w;
+        let cx = bx + step_w * 0.5;
+        let peak_l = shape_waveform_sample(bucket.peak_l_linear.max(0.0)) * lane_h;
+        let rms_l = shape_waveform_sample(bucket.rms_l_linear.max(0.0)) * lane_h;
+        let peak_r = shape_waveform_sample(bucket.peak_r_linear.max(0.0)) * lane_h;
+        let rms_r = shape_waveform_sample(bucket.rms_r_linear.max(0.0)) * lane_h;
+
+        l_points.push(point(px(cx), px(mid_y - peak_l)));
+        r_points.push(point(px(cx), px(mid_y + 1.0 + peak_r)));
+
+        // Translucent peak envelope + brighter RMS core per bucket
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(mid_y - peak_l)),
+                size: size(px(bar_w), px(peak_l.max(1.0))),
+            },
+            gpui::Corners::default(),
+            rgba((WAVE_PEAK_L << 8) | 0x38),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(mid_y - rms_l)),
+                size: size(px(bar_w), px(rms_l.max(1.0))),
+            },
+            gpui::Corners::default(),
+            rgba((WAVE_RMS_L << 8) | 0xa8),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(mid_y + 1.0)),
+                size: size(px(bar_w), px(peak_r.max(1.0))),
+            },
+            gpui::Corners::default(),
+            rgba((WAVE_PEAK_R << 8) | 0x38),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(mid_y + 1.0)),
+                size: size(px(bar_w), px(rms_r.max(1.0))),
+            },
+            gpui::Corners::default(),
+            rgba((WAVE_RMS_R << 8) | 0xa8),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+    }
+
+    // Crisp filled envelope polygon and 1.8 px peak contour strokes for L and R.
+    if l_points.len() >= 2 {
+        let mut fill_l = gpui::PathBuilder::fill();
+        fill_l.move_to(point(l_points[0].x, px(mid_y)));
+        for pt in &l_points {
+            fill_l.line_to(*pt);
+        }
+        fill_l.line_to(point(l_points[l_points.len() - 1].x, px(mid_y)));
+        fill_l.close();
+        if let Ok(path) = fill_l.build() {
+            window.paint_path(path, rgba((WAVE_PEAK_L << 8) | 0x44));
+        }
+
+        let mut stroke_l = gpui::PathBuilder::stroke(px(1.8));
+        stroke_l.move_to(l_points[0]);
+        for pt in &l_points[1..] {
+            stroke_l.line_to(*pt);
+        }
+        if let Ok(path) = stroke_l.build() {
+            window.paint_path(path, rgb(WAVE_PEAK_L));
+        }
+    }
+
+    if r_points.len() >= 2 {
+        let mut fill_r = gpui::PathBuilder::fill();
+        fill_r.move_to(point(r_points[0].x, px(mid_y + 1.0)));
+        for pt in &r_points {
+            fill_r.line_to(*pt);
+        }
+        fill_r.line_to(point(r_points[r_points.len() - 1].x, px(mid_y + 1.0)));
+        fill_r.close();
+        if let Ok(path) = fill_r.build() {
+            window.paint_path(path, rgba((WAVE_PEAK_R << 8) | 0x44));
+        }
+
+        let mut stroke_r = gpui::PathBuilder::stroke(px(1.8));
+        stroke_r.move_to(r_points[0]);
+        for pt in &r_points[1..] {
+            stroke_r.line_to(*pt);
+        }
+        if let Ok(path) = stroke_r.build() {
+            window.paint_path(path, rgb(WAVE_PEAK_R));
+        }
+    }
+}
+
+fn paint_meter_bar_segments(
+    window: &mut Window,
+    x: f32,
+    bar_bottom: f32,
+    bar_w: f32,
+    bar_h: f32,
+    ratio: f32,
+) {
+    let clamped = ratio.clamp(0.0, 1.0);
+    if clamped <= 0.0 || bar_h <= 0.0 {
+        return;
+    }
+
+    let amber_start = meter_db_to_ratio(-6.0);
+    let red_start = meter_db_to_ratio(-1.5);
+    let bands = [
+        (0.0_f32, amber_start, ACCENT_GREEN),
+        (amber_start, red_start, ACCENT_AMBER),
+        (red_start, 1.0_f32, ACCENT_RED),
+    ];
+
+    for (band_min, band_max, color) in bands {
+        let top = clamped.min(band_max);
+        if top > band_min {
+            let y_top = bar_bottom - top * bar_h;
+            let seg_h = (top - band_min) * bar_h;
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(px(x), px(y_top)),
+                    size: size(px(bar_w), px(seg_h.max(1.0))),
+                },
+                gpui::Corners::default(),
+                rgb(color),
+                gpui::Edges::default(),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            ));
+        }
+    }
+}
+
+fn paint_peak_hold_tick(
+    window: &mut Window,
+    x: f32,
+    bar_bottom: f32,
+    bar_w: f32,
+    bar_h: f32,
+    peak_ratio: f32,
+) {
+    let clamped = peak_ratio.clamp(0.0, 1.0);
+    if clamped <= 0.0 || bar_h <= 0.0 {
+        return;
+    }
+    let color = if clamped >= meter_db_to_ratio(-1.5) {
+        ACCENT_RED
+    } else if clamped >= meter_db_to_ratio(-6.0) {
+        ACCENT_AMBER
+    } else {
+        0xffffff
+    };
+    let y = (bar_bottom - clamped * bar_h - 1.0).max(bar_bottom - bar_h);
+    window.paint_quad(quad(
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(bar_w), px(2.0)),
+        },
+        gpui::Corners::default(),
+        rgb(color),
+        gpui::Edges::default(),
+        gpui::transparent_black(),
+        gpui::BorderStyle::Solid,
+    ));
+}
+
+fn render_vertical_stereo_meters(levels: TrackMeterLevels) -> impl IntoElement {
+    div()
+        .w(px(108.0))
+        .h_full()
+        .flex_shrink_0()
+        .bg(rgb(BG_WINDOW))
+        .border_1()
+        .border_color(rgb(BORDER_SUBTLE))
+        .rounded_sm()
+        .px(px(4.0))
+        .py(px(3.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(2.0))
+                .child(
+                    div().flex_1().h_full().child(
+                        canvas(
+                            move |_bounds, _window, _cx| levels,
+                            move |bounds: Bounds<Pixels>,
+                                  levels: TrackMeterLevels,
+                                  window: &mut Window,
+                                  _cx: &mut App| {
+                                let w: f32 = bounds.size.width.into();
+                                let h: f32 = bounds.size.height.into();
+                                if w <= 12.0 || h <= 10.0 {
+                                    return;
+                                }
+                                let x0: f32 = bounds.origin.x.into();
+                                let y0: f32 = bounds.origin.y.into();
+
+                                let led_h = 4.0_f32;
+                                let led_gap = 2.0_f32;
+                                let bar_top = y0 + led_h + led_gap;
+                                let bar_h = (h - led_h - led_gap).max(4.0);
+                                let bar_bottom = bar_top + bar_h;
+
+                                let ruler_w = 10.0_f32;
+                                let pair_gap = 2.0_f32;
+                                let ch_gap = 2.0_f32;
+                                let bar_w =
+                                    ((w - ruler_w - pair_gap * 2.0 - ch_gap * 2.0) / 4.0).max(4.0);
+
+                                let in_l_x = x0;
+                                let in_r_x = in_l_x + bar_w + ch_gap;
+                                let ruler_x = in_r_x + bar_w + pair_gap;
+                                let out_l_x = ruler_x + ruler_w + pair_gap;
+                                let out_r_x = out_l_x + bar_w + ch_gap;
+
+                                // Clip indicator LEDs at the top of In and Out stereo pairs.
+                                for (pair_x, clipped) in
+                                    [(in_l_x, levels.in_clipped), (out_l_x, levels.out_clipped)]
+                                {
+                                    window.paint_quad(quad(
+                                        Bounds {
+                                            origin: point(px(pair_x), px(y0)),
+                                            size: size(px(bar_w * 2.0 + ch_gap), px(led_h)),
+                                        },
+                                        gpui::Corners::default(),
+                                        rgb(if clipped { ACCENT_RED } else { 0x262934 }),
+                                        gpui::Edges::default(),
+                                        gpui::transparent_black(),
+                                        gpui::BorderStyle::Solid,
+                                    ));
+                                }
+
+                                // Meter channel backgrounds.
+                                for bx in [in_l_x, in_r_x, out_l_x, out_r_x] {
+                                    window.paint_quad(quad(
+                                        Bounds {
+                                            origin: point(px(bx), px(bar_top)),
+                                            size: size(px(bar_w), px(bar_h)),
+                                        },
+                                        gpui::Corners::default(),
+                                        rgb(BG_CARD),
+                                        gpui::Edges::default(),
+                                        gpui::transparent_black(),
+                                        gpui::BorderStyle::Solid,
+                                    ));
+                                }
+
+                                // dBFS scale ticks (0, -3, -6, -12, -18, -24, -36, -48).
+                                for db in METER_SCALE_TICKS_DB {
+                                    let tick_y = (bar_bottom - meter_db_to_ratio(db) * bar_h)
+                                        .clamp(bar_top, bar_bottom - 1.0);
+                                    let tick_color = if db >= -3.0 {
+                                        ACCENT_RED
+                                    } else if db >= -6.0 {
+                                        ACCENT_AMBER
+                                    } else {
+                                        BORDER_SUBTLE
+                                    };
+                                    window.paint_quad(quad(
+                                        Bounds {
+                                            origin: point(px(ruler_x + 1.0), px(tick_y)),
+                                            size: size(px(ruler_w - 2.0), px(1.0)),
+                                        },
+                                        gpui::Corners::default(),
+                                        rgb(tick_color),
+                                        gpui::Edges::default(),
+                                        gpui::transparent_black(),
+                                        gpui::BorderStyle::Solid,
+                                    ));
+                                }
+
+                                // Bar fills + peak-hold ticks for In L/R and Out L/R.
+                                paint_meter_bar_segments(
+                                    window,
+                                    in_l_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.in_l_ratio,
+                                );
+                                paint_meter_bar_segments(
+                                    window,
+                                    in_r_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.in_r_ratio,
+                                );
+                                paint_meter_bar_segments(
+                                    window,
+                                    out_l_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.out_l_ratio,
+                                );
+                                paint_meter_bar_segments(
+                                    window,
+                                    out_r_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.out_r_ratio,
+                                );
+
+                                paint_peak_hold_tick(
+                                    window,
+                                    in_l_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.in_peak_l_ratio,
+                                );
+                                paint_peak_hold_tick(
+                                    window,
+                                    in_r_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.in_peak_r_ratio,
+                                );
+                                paint_peak_hold_tick(
+                                    window,
+                                    out_l_x,
+                                    bar_bottom,
+                                    bar_w * 2.0 + ch_gap,
+                                    bar_h,
+                                    levels.out_peak_hold_ratio,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(22.0))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .items_end()
+                        .text_size(px(8.0))
+                        .line_height(px(8.0))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("0")
+                        .child("-6")
+                        .child("-12")
+                        .child("-24")
+                        .child("-48"),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .pr(px(24.0))
+                .text_size(px(9.0))
+                .line_height(px(10.0))
+                .text_color(rgb(TEXT_MUTED))
+                .child("In")
+                .child("Out"),
+        )
 }
 
 #[cfg(test)]
@@ -5167,6 +6353,11 @@ mod tests {
         assert!((gain_db_from_bar_x(0.0, 120.0) - MIN_GAIN_DB).abs() < 1e-5);
         assert!((gain_db_from_bar_x(120.0, 120.0) - MAX_GAIN_DB).abs() < 1e-5);
         let unity_x = gain_bar_ratio(0.0) * 120.0;
-        assert!((gain_db_from_bar_x(unity_x, 120.0) - 0.0).abs() <= 0.5);
+        assert_eq!(gain_db_from_bar_x(unity_x, 120.0), 0.0);
+        // Near unity (+/-1.5 dB) snaps cleanly to 0.0 dB without -0.0 sign bit.
+        let near_unity_x = gain_bar_ratio(-1.0) * 120.0;
+        let snapped = gain_db_from_bar_x(near_unity_x, 120.0);
+        assert_eq!(snapped, 0.0);
+        assert!(!snapped.is_sign_negative());
     }
 }

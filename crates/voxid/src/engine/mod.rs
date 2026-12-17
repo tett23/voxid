@@ -19,9 +19,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::AudioBackendError;
 use crate::catalog::CatalogSnapshot;
-use crate::config::{HowlingProtectionMode, InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
+use crate::config::{
+    HowlingProtectionMode, InputSoloMode, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
+};
 use crate::file_source::{DecodedAudioClip, FilePlaybackMode};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
+use crate::recording::RecordingTap;
 use crate::ui_state::AudioEngineStatus;
 
 pub use compiled_graph::{
@@ -51,6 +54,7 @@ pub enum EngineError {
     Backend(AudioBackendError),
     Mixer(MixerError),
     Ipc(String),
+    UnsupportedTarget(String),
 }
 
 impl fmt::Display for EngineError {
@@ -63,6 +67,7 @@ impl fmt::Display for EngineError {
             Self::Backend(err) => write!(f, "backend error: {err}"),
             Self::Mixer(err) => write!(f, "mixer error: {err}"),
             Self::Ipc(msg) => write!(f, "IPC error: {msg}"),
+            Self::UnsupportedTarget(msg) => write!(f, "unsupported target: {msg}"),
         }
     }
 }
@@ -193,6 +198,10 @@ pub enum EngineCommand {
     },
     SetHowlingProtectionMode(HowlingProtectionMode),
     ResetHowlingGuard,
+    StartRecording {
+        tap: RecordingTap,
+    },
+    StopRecording,
 }
 
 /// Execution counters of the real-time audio graph.
@@ -303,6 +312,13 @@ pub enum IpcRequest {
         mode: HowlingProtectionMode,
     },
     ResetHowlingGuard,
+    StartRecording {
+        target: Option<RecordingTarget>,
+    },
+    StopRecording,
+    SetRecordingOutputDir {
+        output_dir: Option<String>,
+    },
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.

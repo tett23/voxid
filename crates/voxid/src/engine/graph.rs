@@ -16,6 +16,7 @@ use crate::profiler::span::{
     SPAN_GRAPH_STAGE3_CONVERSION, SPAN_GRAPH_STAGE4_MIXER, SPAN_GRAPH_STAGE5_OUTPUT,
     SPAN_GRAPH_STAGE6_METERING,
 };
+use crate::recording::{RecordingProducer, RecordingTap};
 use crate::ui_state::{ChannelId, WaveformBucket, WaveformProducer};
 
 use super::compiled_graph::{CompiledAudioGraph, GraphReturnProducer};
@@ -279,6 +280,10 @@ pub struct AudioGraph {
     compiled_graph: Option<Box<CompiledAudioGraph>>,
     graph_return_tx: Option<GraphReturnProducer>,
     file_return_tx: Option<FileClipReturnProducer>,
+    recording_tx: Option<RecordingProducer>,
+    recording_active: bool,
+    recording_tap: RecordingTap,
+    recording_scratch: Vec<StereoFrame>,
     howling_guard: HowlingGuard,
     stats: AudioGraphStats,
 }
@@ -432,6 +437,10 @@ impl AudioGraph {
             compiled_graph: None,
             graph_return_tx: None,
             file_return_tx: None,
+            recording_tx: None,
+            recording_active: false,
+            recording_tap: RecordingTap::MonitorOutput,
+            recording_scratch: vec![[0.0, 0.0]; max_block_frames],
             howling_guard: HowlingGuard::new(&HowlingGuardConfig::default(), sample_rate_hz),
             stats: AudioGraphStats::default(),
         })
@@ -447,6 +456,12 @@ impl AudioGraph {
     /// back to the control thread for deallocation.
     pub fn set_file_return_producer(&mut self, tx: FileClipReturnProducer) {
         self.file_return_tx = Some(tx);
+    }
+
+    /// Installs the SPSC recording producer used to send captured audio frames
+    /// to the background WAV writer thread without allocations or locks (ADR 0026).
+    pub fn set_recording_producer(&mut self, tx: RecordingProducer) {
+        self.recording_tx = Some(tx);
     }
 
     /// Installs or clears the voice conversion stage hook (must be called off the audio thread).
@@ -473,6 +488,37 @@ impl AudioGraph {
     #[must_use]
     pub const fn stats(&self) -> AudioGraphStats {
         self.stats
+    }
+
+    /// Resizes preallocated block buffers off the audio thread (ADR 0023).
+    pub fn set_max_block_frames(&mut self, max_block_frames: usize) {
+        let max_block_frames = max_block_frames.max(128);
+        self.max_block_frames = max_block_frames;
+        if self.file_scratch.len() < max_block_frames {
+            self.file_scratch.resize(max_block_frames, [0.0, 0.0]);
+        }
+        if self.scratch.len() < max_block_frames {
+            self.scratch.resize(max_block_frames, [0.0, 0.0]);
+        }
+        if self.monitor_buffer.len() < max_block_frames {
+            self.monitor_buffer.resize(max_block_frames, [0.0, 0.0]);
+        }
+        if self.recording_scratch.len() < max_block_frames {
+            self.recording_scratch.resize(max_block_frames, [0.0, 0.0]);
+        }
+        for inp in &mut self.inputs {
+            if inp.compiled_scratch.len() < max_block_frames {
+                inp.compiled_scratch.resize(max_block_frames, [0.0, 0.0]);
+            }
+        }
+        for bus in &mut self.buses {
+            if bus.buffer.len() < max_block_frames {
+                bus.buffer.resize(max_block_frames, [0.0, 0.0]);
+            }
+        }
+        if let Some(ref mut compiled) = self.compiled_graph {
+            compiled.set_max_block_frames(max_block_frames);
+        }
     }
 
     /// Returns `true` if master bypass is enabled.
@@ -572,6 +618,7 @@ impl AudioGraph {
             }
             self.howling_guard
                 .process(outputs, monitor, processed, self.sample_rate_hz);
+            self.push_compiled_recording_tap(outputs, monitor, processed);
             self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
             self.stats.last_block_frames = processed as u32;
             return processed;
@@ -639,6 +686,9 @@ impl AudioGraph {
                     self.sample_rate_hz,
                     &mut self.waveform_tx,
                 );
+            }
+            if self.recording_active && self.recording_tap == RecordingTap::Input(input.id) {
+                self.recording_scratch[..n].copy_from_slice(scratch);
             }
 
             let group_solo = input
@@ -735,6 +785,7 @@ impl AudioGraph {
         monitor[..n].copy_from_slice(&self.monitor_buffer[..n]);
         self.howling_guard
             .process(outputs, monitor, n, self.sample_rate_hz);
+        self.push_standard_recording_tap(outputs, monitor, n);
         self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
         self.stats.last_block_frames = n as u32;
         n
@@ -999,6 +1050,87 @@ impl AudioGraph {
                 }
                 EngineCommand::ResetHowlingGuard => {
                     self.howling_guard.reset();
+                }
+                EngineCommand::StartRecording { tap } => {
+                    self.recording_tap = tap;
+                    self.recording_active = true;
+                    if let Some(ref tx) = self.recording_tx {
+                        tx.reset_counters();
+                        tx.set_active(true);
+                    }
+                }
+                EngineCommand::StopRecording => {
+                    self.recording_active = false;
+                    if let Some(ref tx) = self.recording_tx {
+                        tx.set_active(false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn push_compiled_recording_tap(
+        &mut self,
+        outputs: &[&mut [StereoFrame]],
+        monitor: &[StereoFrame],
+        frames: usize,
+    ) {
+        if !self.recording_active {
+            return;
+        }
+        let Some(ref mut tx) = self.recording_tx else {
+            return;
+        };
+        match self.recording_tap {
+            RecordingTap::MonitorOutput => {
+                tx.push_frames(&monitor[..frames]);
+            }
+            RecordingTap::Input(target_id) => {
+                if let Some(inp) = self.inputs.iter().find(|i| i.id == target_id) {
+                    tx.push_frames(&inp.compiled_scratch[..frames]);
+                }
+            }
+            RecordingTap::OutputBus(target_id) => {
+                if let Some(bus_idx) = self.buses.iter().position(|b| b.id == target_id)
+                    && let Some(out) = outputs.get(bus_idx)
+                {
+                    let len = frames.min(out.len());
+                    tx.push_frames(&out[..len]);
+                }
+            }
+        }
+    }
+
+    fn push_standard_recording_tap(
+        &mut self,
+        outputs: &[&mut [StereoFrame]],
+        monitor: &[StereoFrame],
+        frames: usize,
+    ) {
+        if !self.recording_active {
+            return;
+        }
+        let Some(ref mut tx) = self.recording_tx else {
+            return;
+        };
+        match self.recording_tap {
+            RecordingTap::MonitorOutput => {
+                tx.push_frames(&monitor[..frames]);
+            }
+            RecordingTap::Input(target_id) => {
+                if self.inputs.iter().any(|i| i.id == target_id) {
+                    tx.push_frames(&self.recording_scratch[..frames]);
+                }
+            }
+            RecordingTap::OutputBus(target_id) => {
+                if let Some(bus_idx) = self.buses.iter().position(|b| b.id == target_id) {
+                    if let Some(out) = outputs.get(bus_idx)
+                        && out.len() >= frames
+                    {
+                        tx.push_frames(&out[..frames]);
+                    } else {
+                        tx.push_frames(&self.buses[bus_idx].buffer[..frames]);
+                    }
                 }
             }
         }

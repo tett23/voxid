@@ -12,10 +12,10 @@ use voxid::catalog::{
     add_output_from_catalog,
 };
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, ChannelGroup, GraphEdgeConfig,
-    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputDevice,
-    InputSoloMode, InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind,
-    SendTap as ConfigSendTap, VoxidConfig,
+    AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, ChannelGroup,
+    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
+    HowlingProtectionMode, InputDevice, InputSoloMode, InputSourceKind, MixerSend, NodePosition,
+    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -188,7 +188,8 @@ impl GuiEngineBridge {
         let ipc_server = IpcServer::bind(&socket_path)?;
         let mut runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::EmbeddedInGui)?;
-        let mut io_driver = voxid::io::PlatformAudioIoDriver::new(128);
+        let mut io_driver =
+            voxid::io::PlatformAudioIoDriver::new(config.audio.buffer_frames as usize);
         if let Some(graph) = runtime.take_graph()
             && let Err(_err) = io_driver.start_with_config(graph, &config)
         {
@@ -348,7 +349,22 @@ impl GuiEngineBridge {
     #[must_use]
     pub fn status(&self) -> AudioEngineStatus {
         if let Some(rt) = &self.runtime {
-            return rt.status();
+            #[cfg_attr(not(all(unix, not(target_family = "wasm"))), allow(unused_mut))]
+            let mut status = rt.status();
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            if let Some(driver) = &self.io_driver {
+                use voxid::io::AudioIoDriver;
+                let stats = driver.stats();
+                status.clock_mode = stats.clock_mode;
+                if stats.latency_metrics.actual_buffer_frames > 0 {
+                    status.latency_metrics = stats.latency_metrics;
+                    status.block_size_frames = stats.latency_metrics.actual_buffer_frames;
+                    status.estimated_latency_ms = stats
+                        .latency_metrics
+                        .total_latency_ms(status.sample_rate_hz);
+                }
+            }
+            return status;
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient
@@ -360,25 +376,107 @@ impl GuiEngineBridge {
         let sr = self.config.audio.sample_rate.max(1);
         let frames = self.config.audio.buffer_frames;
         #[cfg(all(unix, not(target_family = "wasm")))]
-        let clock_mode =
-            self.io_driver
-                .as_ref()
-                .map_or(voxid::ui_state::IoClockMode::default(), |d| {
-                    use voxid::io::AudioIoDriver;
-                    d.stats().clock_mode
-                });
+        let (clock_mode, latency_metrics) = self.io_driver.as_ref().map_or_else(
+            || {
+                (
+                    voxid::ui_state::IoClockMode::default(),
+                    voxid::ui_state::DeviceLatencyMetrics {
+                        actual_buffer_frames: frames,
+                        ..Default::default()
+                    },
+                )
+            },
+            |d| {
+                use voxid::io::AudioIoDriver;
+                let stats = d.stats();
+                let metrics = if stats.latency_metrics.actual_buffer_frames > 0 {
+                    stats.latency_metrics
+                } else {
+                    voxid::ui_state::DeviceLatencyMetrics {
+                        actual_buffer_frames: frames,
+                        ..Default::default()
+                    }
+                };
+                (stats.clock_mode, metrics)
+            },
+        );
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
-        let clock_mode = voxid::ui_state::IoClockMode::default();
+        let (clock_mode, latency_metrics) = (
+            voxid::ui_state::IoClockMode::default(),
+            voxid::ui_state::DeviceLatencyMetrics {
+                actual_buffer_frames: frames,
+                ..Default::default()
+            },
+        );
         AudioEngineStatus {
             running: true,
             sample_rate_hz: sr,
-            block_size_frames: frames,
-            estimated_latency_ms: (frames as f32) * 1000.0 / (sr as f32),
+            block_size_frames: latency_metrics.actual_buffer_frames.max(1),
+            estimated_latency_ms: latency_metrics.total_latency_ms(sr),
+            latency_metrics,
             clock_mode,
             howling_mode: self.config.howling_guard.mode,
             howling_tripped: false,
             current_attenuation_db: 0.0,
+            recording_active: false,
+            recording_elapsed_ms: 0,
+            recording_dropped_frames: 0,
+            recording_output_path: None,
         }
+    }
+
+    /// Returns the configured block size of the active `PlatformAudioIoDriver`, if any.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[must_use]
+    pub fn io_block_frames(&self) -> Option<usize> {
+        self.io_driver.as_ref().map(|d| d.block_frames())
+    }
+
+    /// Safely updates `audio.buffer_frames` outside the real-time audio thread by stopping
+    /// the active I/O driver, resizing the recovered `AudioGraph`, persisting the config,
+    /// and restarting the driver with the new hardware buffer size (ADR 0023).
+    pub fn set_buffer_frames(
+        &mut self,
+        buffer_frames: u32,
+    ) -> Result<AudioEngineStatus, EngineError> {
+        let mut next = self.config.clone();
+        next.audio.buffer_frames = buffer_frames;
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        if self.config.audio.buffer_frames == buffer_frames {
+            return Ok(self.status());
+        }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let recovered_graph = if let Some(mut driver) = self.io_driver.take() {
+            use voxid::io::AudioIoDriver;
+            driver.stop()?
+        } else {
+            None
+        };
+
+        self.config.audio.buffer_frames = buffer_frames;
+        if let Some(rt) = &mut self.runtime {
+            rt.update_buffer_frames(buffer_frames)?;
+        }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let mut graph_opt =
+                recovered_graph.or_else(|| self.runtime.as_mut().and_then(|rt| rt.take_graph()));
+            if let Some(ref mut graph) = graph_opt {
+                graph.set_max_block_frames(buffer_frames as usize);
+            }
+            let mut new_driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames as usize);
+            if let Some(graph) = graph_opt {
+                let _ = new_driver.start_with_config(graph, &self.config);
+            }
+            self.io_driver = Some(new_driver);
+        }
+
+        let _ = self.save_config_now();
+        Ok(self.status())
     }
 
     /// Polls the embedded IPC server when running in `EmbeddedInGui` mode.
@@ -570,6 +668,58 @@ impl GuiEngineBridge {
                     message: e.to_string(),
                 },
             },
+            IpcRequest::StartRecording { target } => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    match rt.start_recording(&self.config_path, target) {
+                        Ok(_) => IpcResponse::Status(self.status()),
+                        Err(e) => IpcResponse::Error {
+                            code: "engine_error".to_string(),
+                            message: e.to_string(),
+                        },
+                    }
+                } else {
+                    IpcResponse::Error {
+                        code: "not_running".to_string(),
+                        message: "embedded runtime is not active".to_string(),
+                    }
+                }
+            }
+            IpcRequest::StopRecording => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    match rt.stop_recording() {
+                        Ok(_) => IpcResponse::Status(self.status()),
+                        Err(e) => IpcResponse::Error {
+                            code: "engine_error".to_string(),
+                            message: e.to_string(),
+                        },
+                    }
+                } else {
+                    IpcResponse::Error {
+                        code: "not_running".to_string(),
+                        message: "embedded runtime is not active".to_string(),
+                    }
+                }
+            }
+            IpcRequest::SetRecordingOutputDir { output_dir } => {
+                let mut next = self.config.clone();
+                next.recording.output_dir = output_dir.clone();
+                if let Err(e) = next.validate() {
+                    return IpcResponse::Error {
+                        code: "invalid_config".to_string(),
+                        message: e.to_string(),
+                    };
+                }
+                if let Some(rt) = self.runtime.as_mut()
+                    && let Err(e) = rt.set_recording_output_dir(output_dir)
+                {
+                    return IpcResponse::Error {
+                        code: "engine_error".to_string(),
+                        message: e.to_string(),
+                    };
+                }
+                self.config = next;
+                IpcResponse::Ok
+            }
         }
     }
 
@@ -1257,10 +1407,11 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
-    /// Scans configured asset directories and manual entries into an [`AudioAssetCatalog`] (ADR 0019).
+    /// Scans configured asset directories and manual entries into an [`AudioAssetCatalog`] (ADR 0019, ADR 0026).
     #[must_use]
     pub fn scan_audio_assets(&self) -> AudioAssetCatalog {
-        AudioAssetCatalog::scan(&self.config.assets)
+        let library = self.asset_library_with_recording_dir();
+        AudioAssetCatalog::scan(&library)
     }
 
     /// Non-destructively copies externally dropped `.wav` files into `category` (ADR 0020).
@@ -1576,6 +1727,19 @@ impl GuiEngineBridge {
         self.persist_metadata_only(next)
     }
 
+    /// Persists updated desktop window bounds in `config.toml`.
+    pub fn set_window_bounds(
+        &mut self,
+        bounds: voxid::config::WindowBoundsConfig,
+    ) -> Result<(), EngineError> {
+        if self.config.window_bounds.as_ref() == Some(&bounds) {
+            return Ok(());
+        }
+        let mut next = self.config.clone();
+        next.window_bounds = Some(bounds);
+        self.persist_metadata_only(next)
+    }
+
     /// Updates a graph node's `enabled` state with a lightweight audio command.
     pub fn set_graph_node_enabled(
         &mut self,
@@ -1758,6 +1922,120 @@ impl GuiEngineBridge {
         {
             self.last_dirty_at = Some(Instant::now());
         }
+    }
+
+    /// Returns the effective recording output directory (ADR 0026).
+    #[must_use]
+    pub fn effective_recording_dir(&self) -> PathBuf {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::resolve_recording_dir(
+                &self.config_path,
+                self.config.recording.output_dir.as_deref(),
+            )
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            PathBuf::from("recordings")
+        }
+    }
+
+    /// Returns a copy of `config.assets` whose `asset_dirs.recorded` includes
+    /// the current effective recording directory so `Recorded` scans find new WAVs.
+    #[must_use]
+    pub fn asset_library_with_recording_dir(&self) -> AudioAssetLibraryConfig {
+        let mut library = self.config.assets.clone();
+        let rec_dir = self.effective_recording_dir().display().to_string();
+        if !rec_dir.is_empty() && !library.asset_dirs.recorded.iter().any(|d| d == &rec_dir) {
+            library.asset_dirs.recorded.push(rec_dir);
+        }
+        library
+    }
+
+    /// Starts audio recording using `config.recording.target` and `config.recording.output_dir`.
+    pub fn start_recording(&mut self) -> Result<AudioEngineStatus, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let target = Some(self.config.recording.target.clone());
+            if let Some(rt) = self.runtime.as_mut() {
+                let _ = rt.start_recording(&self.config_path, target)?;
+                return Ok(self.status());
+            }
+            if self.mode == RuntimeMode::AttachedClient {
+                match send_ipc_request(&self.socket_path, &IpcRequest::StartRecording { target })? {
+                    IpcResponse::Status(status) => return Ok(status),
+                    IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                    _ => return Ok(self.status()),
+                }
+            }
+            Err(EngineError::NotRunning)
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            Err(EngineError::UnsupportedTarget(
+                "local WAV recording is unavailable in browser trial mode".to_string(),
+            ))
+        }
+    }
+
+    /// Stops the active audio recording and finalizes the WAV header.
+    pub fn stop_recording(&mut self) -> Result<AudioEngineStatus, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if let Some(rt) = self.runtime.as_mut() {
+                let _ = rt.stop_recording()?;
+                return Ok(self.status());
+            }
+            if self.mode == RuntimeMode::AttachedClient {
+                match send_ipc_request(&self.socket_path, &IpcRequest::StopRecording)? {
+                    IpcResponse::Status(status) => return Ok(status),
+                    IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                    _ => return Ok(self.status()),
+                }
+            }
+            Err(EngineError::NotRunning)
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            Err(EngineError::UnsupportedTarget(
+                "local WAV recording is unavailable in browser trial mode".to_string(),
+            ))
+        }
+    }
+
+    /// Validates and persists `recording.output_dir` and `recording.target` to `config.toml`.
+    pub fn save_recording_settings(
+        &mut self,
+        output_dir: Option<String>,
+        target: RecordingTarget,
+    ) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.recording.output_dir = output_dir.clone();
+        next.recording.target = target;
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_config(&self.config_path, &next)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            if let Some(rt) = self.runtime.as_mut() {
+                rt.set_recording_output_dir(output_dir)?;
+                rt.reload_config(next.clone())?;
+            } else if self.mode == RuntimeMode::AttachedClient {
+                match send_ipc_request(
+                    &self.socket_path,
+                    &IpcRequest::SetRecordingOutputDir { output_dir },
+                )? {
+                    IpcResponse::Ok => {}
+                    IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                    _ => {}
+                }
+                let _ = send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig)?;
+            }
+        }
+        self.config = next;
+        Ok(())
     }
 }
 

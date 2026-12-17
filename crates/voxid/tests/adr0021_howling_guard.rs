@@ -71,6 +71,8 @@ fn sample_config(mode: HowlingProtectionMode) -> VoxidConfig {
             mode,
             ..HowlingGuardConfig::default()
         },
+        window_bounds: None,
+        recording: Default::default(),
     }
 }
 

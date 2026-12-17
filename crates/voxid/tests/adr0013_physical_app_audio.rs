@@ -326,3 +326,116 @@ fn adr0013_i6_preflight_reports_system_audio_permission_without_blocking_virtual
             ))
     );
 }
+
+#[test]
+fn adr0013_nonexistent_pid_application_tap_fails_gracefully_and_faults_slot() {
+    use voxid::engine::AudioGraph;
+    use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
+
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(InputDevice {
+        id: "app-missing".to_string(),
+        name: "Missing App".to_string(),
+        enabled: true,
+        source_kind: InputSourceKind::Application,
+        app_selector: Some(AppAudioSelector {
+            bundle_id: Some("com.example.NonexistentApp".to_string()),
+            process_name: Some("NonexistentApp".to_string()),
+            pid: Some(999_999_999),
+        }),
+        driver_device: None,
+        audio_file: None,
+        gain_db: 0.0,
+        pan: 0.0,
+        mute: false,
+        solo: InputSoloMode::Off,
+        phase_invert: false,
+        delay_ms: 0.0,
+        bypass: false,
+    });
+    cfg.outputs.push(OutputDevice {
+        id: "main".to_string(),
+        name: "Main Out".to_string(),
+        enabled: true,
+        target_kind: OutputTargetKind::Virtual,
+        driver_device: None,
+        gain_db: 0.0,
+        mute: false,
+        monitor: true,
+    });
+    cfg.validate().expect("config should validate");
+
+    #[cfg(target_os = "macos")]
+    {
+        let pool =
+            CaptureBridgePool::new(&[CaptureSlotConfig::new("app-missing", 48_000, 1024)], 128);
+        let producer = pool.producer(0).expect("producer");
+        let selector = cfg.inputs[0].app_selector.as_ref().expect("selector");
+        let err =
+            voxid::io_macos::MacOsProcessTapStream::open_application(selector, producer, Some(128))
+                .err()
+                .expect("nonexistent PID must return Err");
+        assert!(!err.to_string().is_empty());
+    }
+
+    let (_cmd_tx, cmd_rx) =
+        voxid::engine::EngineCommandQueue::new(voxid::engine::DEFAULT_COMMAND_QUEUE_CAPACITY);
+    let (wf_tx, _wf_rx) = voxid::ui_state::WaveformRing::new(64);
+    let graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).expect("graph");
+    let mut driver = PlatformAudioIoDriver::new(128);
+    driver
+        .start_with_config(graph, &cfg)
+        .expect("driver should start gracefully even when app tap fails");
+    #[cfg(target_os = "macos")]
+    assert_eq!(driver.stats().faulted_slots, 1);
+    let stopped = driver.stop().expect("driver stop");
+    assert!(stopped.is_some());
+}
+
+#[test]
+fn adr0013_system_audio_slot_wiring_in_platform_driver() {
+    use voxid::engine::AudioGraph;
+    use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
+
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(InputDevice {
+        id: "sys-audio".to_string(),
+        name: "System Audio".to_string(),
+        enabled: true,
+        source_kind: InputSourceKind::SystemAudio,
+        app_selector: None,
+        driver_device: None,
+        audio_file: None,
+        gain_db: 0.0,
+        pan: 0.0,
+        mute: false,
+        solo: InputSoloMode::Off,
+        phase_invert: false,
+        delay_ms: 0.0,
+        bypass: false,
+    });
+    cfg.outputs.push(OutputDevice {
+        id: "main".to_string(),
+        name: "Main Out".to_string(),
+        enabled: true,
+        target_kind: OutputTargetKind::Virtual,
+        driver_device: None,
+        gain_db: 0.0,
+        mute: false,
+        monitor: true,
+    });
+    cfg.validate().expect("config should validate");
+
+    let (_cmd_tx, cmd_rx) =
+        voxid::engine::EngineCommandQueue::new(voxid::engine::DEFAULT_COMMAND_QUEUE_CAPACITY);
+    let (wf_tx, _wf_rx) = voxid::ui_state::WaveformRing::new(64);
+    let graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).expect("graph");
+    let mut driver = PlatformAudioIoDriver::new(128);
+    driver
+        .start_with_config(graph, &cfg)
+        .expect("driver should wire SystemAudio slot without panicking");
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    assert!(driver.stats().callbacks_processed > 0);
+    let stopped = driver.stop().expect("driver stop");
+    assert!(stopped.is_some());
+}
