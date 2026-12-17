@@ -3,6 +3,7 @@
 mod driver_cmd;
 mod engine_cmd;
 mod mixer_cmd;
+mod perf_cmd;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -92,6 +93,11 @@ enum Command {
     Service {
         #[command(subcommand)]
         command: driver_cmd::ServiceCommand,
+    },
+    #[command(about = "Inspect embedded profiler metrics, hotspots, and run offline benchmarks")]
+    Perf {
+        #[command(subcommand)]
+        command: perf_cmd::PerfCommand,
     },
 }
 
@@ -281,6 +287,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Monitor { command } => engine_cmd::run_monitor(path, command),
         Command::Bus { command } => engine_cmd::run_bus(path, command),
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
+        Command::Perf { command } => perf_cmd::run_perf(command),
         Command::Driver { .. } | Command::Service { .. } => unreachable!(),
     }
 }

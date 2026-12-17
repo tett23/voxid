@@ -14,6 +14,13 @@ use crate::mixer::{
     BusId, BusSendConfig, DcaGroupConfig, GroupId, InputChannelConfig, InputId, MixerSnapshot,
     OutputBusConfig, SendTap, SoloMode, StereoFrame,
 };
+use crate::profile_scope;
+use crate::profiler::span::{
+    SPAN_ENGINE_PROCESS_BLOCK, SPAN_GRAPH_PROCESS_BLOCK, pop_global_sample,
+};
+use crate::profiler::{
+    ProfilerAggregator, ProfilerReport, reset_global_profiler, set_enabled as set_profiler_flag,
+};
 use crate::ui_state::{AudioEngineStatus, WaveformBucket, WaveformConsumer, WaveformRing};
 
 use super::compiled_graph::{
@@ -156,6 +163,7 @@ pub struct AudioEngineRuntime {
     file_return_rx: FileClipReturnConsumer,
     wf_rx: WaveformConsumer,
     graph: Option<AudioGraph>,
+    profiler_aggregator: ProfilerAggregator,
 }
 
 impl AudioEngineRuntime {
@@ -175,6 +183,10 @@ impl AudioEngineRuntime {
         graph.set_file_return_producer(file_return_tx);
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         let graph_node_index_map = build_graph_node_index_map(&norm);
+        let profiler_aggregator = ProfilerAggregator::for_audio(
+            norm.audio.sample_rate.max(1),
+            norm.audio.buffer_frames.max(1) as usize,
+        );
 
         Ok(Self {
             mode,
@@ -189,6 +201,7 @@ impl AudioEngineRuntime {
             file_return_rx,
             wf_rx,
             graph: Some(graph),
+            profiler_aggregator,
         })
     }
 
@@ -338,9 +351,46 @@ impl AudioEngineRuntime {
         monitor: &mut [StereoFrame],
         frames: usize,
     ) -> usize {
+        profile_scope!(SPAN_ENGINE_PROCESS_BLOCK);
         self.graph
             .as_mut()
             .map_or(0, |g| g.process_block(inputs, outputs, monitor, frames))
+    }
+
+    /// Drains pending profiler samples into the runtime aggregator.
+    pub fn drain_profiler_samples(&mut self) {
+        while let Some(sample) = pop_global_sample() {
+            if sample.span_id == SPAN_GRAPH_PROCESS_BLOCK
+                || sample.span_id == SPAN_ENGINE_PROCESS_BLOCK
+            {
+                self.profiler_aggregator
+                    .record_block_duration(sample.duration_ns);
+            }
+            self.profiler_aggregator.record_sample(sample);
+        }
+    }
+
+    /// Enables or disables runtime profiler sampling.
+    pub fn set_profiler_enabled(&mut self, enabled: bool) {
+        set_profiler_flag(enabled);
+    }
+
+    /// Resets accumulated profiler statistics and clears pending global samples.
+    pub fn reset_profiler(&mut self) {
+        reset_global_profiler();
+        self.profiler_aggregator.reset();
+    }
+
+    /// Drains pending profiler samples and returns a [`ProfilerReport`].
+    pub fn profiler_report(&mut self, top_n: usize) -> ProfilerReport {
+        self.drain_profiler_samples();
+        self.profiler_aggregator.report(top_n)
+    }
+
+    /// Drains pending profiler samples and returns a Chrome Trace JSON string.
+    pub fn profiler_trace_json(&mut self) -> String {
+        self.drain_profiler_samples();
+        self.profiler_aggregator.to_chrome_trace_json()
     }
 
     /// Drains all available [`WaveformBucket`]s from the SPSC telemetry ring.

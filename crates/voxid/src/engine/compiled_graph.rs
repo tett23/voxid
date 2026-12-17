@@ -10,6 +10,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::{AudioGraphConfig, GraphNodeKind, VoxidConfig};
 use crate::mixer::{StereoFrame, db_to_linear, pan_gains};
+use crate::profile_scope;
+use crate::profiler::span::{
+    SPAN_COMPILED_GRAPH_BLOCK, SPAN_COMPILED_NODE_CONVERSION, SPAN_COMPILED_NODE_DELAY,
+    SPAN_COMPILED_NODE_GAIN_PAN, SPAN_COMPILED_NODE_INPUT, SPAN_COMPILED_NODE_OUTPUT,
+    SPAN_COMPILED_NODE_SPLITTER, SPAN_COMPILED_NODE_SUM,
+};
 
 use super::EngineError;
 
@@ -215,6 +221,7 @@ impl CompiledAudioGraph {
         outputs: &mut [&mut [StereoFrame]],
         frames: usize,
     ) -> usize {
+        profile_scope!(SPAN_COMPILED_GRAPH_BLOCK);
         let n = frames.min(self.max_block_frames);
         for out in outputs.iter_mut() {
             let out_n = n.min(out.len());
@@ -240,6 +247,7 @@ impl CompiledAudioGraph {
             let node = &mut self.nodes[idx];
             match node.kind {
                 GraphNodeKind::Input => {
+                    profile_scope!(SPAN_COMPILED_NODE_INPUT);
                     if node.enabled
                         && let Some(dev_idx) = node.device_index
                         && let Some(in_buf) = inputs.get(dev_idx)
@@ -257,6 +265,7 @@ impl CompiledAudioGraph {
                     }
                 }
                 GraphNodeKind::Output => {
+                    profile_scope!(SPAN_COMPILED_NODE_OUTPUT);
                     if node.enabled
                         && let Some(dev_idx) = node.device_index
                         && let Some(out_buf) = outputs.get_mut(dev_idx)
@@ -270,6 +279,7 @@ impl CompiledAudioGraph {
                     node.output_buffer[..n].fill([0.0, 0.0]);
                 }
                 GraphNodeKind::GainPan => {
+                    profile_scope!(SPAN_COMPILED_NODE_GAIN_PAN);
                     if !node.enabled {
                         node.output_buffer[..n].fill([0.0, 0.0]);
                     } else if node.bypass {
@@ -291,6 +301,7 @@ impl CompiledAudioGraph {
                     }
                 }
                 GraphNodeKind::Delay => {
+                    profile_scope!(SPAN_COMPILED_NODE_DELAY);
                     if !node.enabled {
                         node.output_buffer[..n].fill([0.0, 0.0]);
                     } else if node.bypass || node.delay_ring.is_empty() || node.delay_samples == 0 {
@@ -316,14 +327,39 @@ impl CompiledAudioGraph {
                         }
                     }
                 }
+                GraphNodeKind::Splitter => {
+                    profile_scope!(SPAN_COMPILED_NODE_SPLITTER);
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    }
+                }
+                GraphNodeKind::Mixer => {
+                    profile_scope!(SPAN_COMPILED_NODE_SUM);
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    }
+                }
                 GraphNodeKind::VoiceConversion
                 | GraphNodeKind::NoiseGate
                 | GraphNodeKind::NoiseSuppressor
                 | GraphNodeKind::Equalizer
                 | GraphNodeKind::Compressor
-                | GraphNodeKind::Limiter
-                | GraphNodeKind::Splitter
-                | GraphNodeKind::Mixer => {
+                | GraphNodeKind::Limiter => {
+                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
                     if !node.enabled {
                         node.output_buffer[..n].fill([0.0, 0.0]);
                     } else {

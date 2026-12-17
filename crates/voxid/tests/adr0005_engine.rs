@@ -1,9 +1,6 @@
 //! Tests for ADR 0005: audio engine runtime and control plane
 //! (docs/adr/0005-audio-engine-runtime-and-control-plane.md).
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use voxid::config::{
     AudioSettings, InputDevice, InputSoloMode, MixerSend, OutputDevice, SendTap, VoxidConfig,
 };
@@ -12,35 +9,11 @@ use voxid::engine::{
     EngineCommandQueue, EngineError, RuntimeMode, SmoothedParam,
 };
 use voxid::mixer::{BusId, ConversionStage, InputId, StereoFrame};
+use voxid::profiler::alloc::{
+    CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
+    thread_dealloc_count,
+};
 use voxid::ui_state::WaveformRing;
-
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING.with(|c| {
-            if c.get() {
-                ALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        COUNTING.with(|c| {
-            if c.get() {
-                DEALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -132,15 +105,14 @@ fn adr0005_i2_a2_audio_graph_order_and_zero_allocations() {
         let mut empty_outputs: [&mut [StereoFrame]; 0] = [];
         let mut monitor = [[0.0_f32; 2]; 128];
 
-        ALLOC_COUNT.with(|n| n.set(0));
-        DEALLOC_COUNT.with(|n| n.set(0));
-        COUNTING.with(|c| c.set(true));
+        reset_thread_counters();
+        set_thread_counting(true);
 
         graph.process_block(&empty_inputs, &mut empty_outputs, &mut monitor, 128);
 
-        COUNTING.with(|c| c.set(false));
-        assert_eq!(ALLOC_COUNT.with(|n| n.get()), 0);
-        assert_eq!(DEALLOC_COUNT.with(|n| n.get()), 0);
+        set_thread_counting(false);
+        assert_eq!(thread_alloc_count(), 0);
+        assert_eq!(thread_dealloc_count(), 0);
     }
 
     // Boundary 2: 10 inputs, 10 outputs, 128 frames + 480 frames (10 ms) metering
@@ -169,9 +141,8 @@ fn adr0005_i2_a2_audio_graph_order_and_zero_allocations() {
     let mut out_storage = vec![[[0.0_f32; 2]; 128]; 10];
     let mut monitor = [[0.0_f32; 2]; 128];
 
-    ALLOC_COUNT.with(|n| n.set(0));
-    DEALLOC_COUNT.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
+    reset_thread_counters();
+    set_thread_counting(true);
 
     // Process 4 blocks = 512 frames (>= 480 frames = 10 ms) to trigger WaveformBucket emission.
     for _ in 0..4 {
@@ -180,7 +151,7 @@ fn adr0005_i2_a2_audio_graph_order_and_zero_allocations() {
         graph.process_block(&in_slices, &mut out_refs, &mut monitor, 128);
     }
 
-    COUNTING.with(|c| c.set(false));
+    set_thread_counting(false);
 
     // Note: Vec::collect above happened outside? Wait: out_refs was created inside the loop!
     // We must construct out_refs outside COUNTING or reuse it without allocating.
@@ -189,20 +160,19 @@ fn adr0005_i2_a2_audio_graph_order_and_zero_allocations() {
     let mut out_refs2: Vec<&mut [StereoFrame]> =
         out_storage2.iter_mut().map(|b| b.as_mut_slice()).collect();
 
-    ALLOC_COUNT.with(|n| n.set(0));
-    DEALLOC_COUNT.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
+    reset_thread_counters();
+    set_thread_counting(true);
 
     graph.process_block(&in_slices, &mut out_refs2, &mut monitor, 128);
 
-    COUNTING.with(|c| c.set(false));
+    set_thread_counting(false);
     assert_eq!(
-        ALLOC_COUNT.with(|n| n.get()),
+        thread_alloc_count(),
         0,
         "audio block processing must not allocate"
     );
     assert_eq!(
-        DEALLOC_COUNT.with(|n| n.get()),
+        thread_dealloc_count(),
         0,
         "audio block processing must not deallocate"
     );

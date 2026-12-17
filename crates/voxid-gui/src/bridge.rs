@@ -465,6 +465,47 @@ impl GuiEngineBridge {
                 }
             }
             IpcRequest::Shutdown => IpcResponse::Ok,
+            IpcRequest::ProfilerStatus => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    IpcResponse::ProfilerReport(rt.profiler_report(15))
+                } else {
+                    IpcResponse::ProfilerReport(
+                        voxid::profiler::ProfilerAggregator::new(2_666_667).report(15),
+                    )
+                }
+            }
+            IpcRequest::ProfilerControl { enabled, reset } => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    rt.set_profiler_enabled(enabled);
+                    if reset {
+                        rt.reset_profiler();
+                    }
+                } else {
+                    voxid::profiler::set_enabled(enabled);
+                    if reset {
+                        voxid::profiler::reset_global_profiler();
+                    }
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::ProfilerReport { top_n } => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    IpcResponse::ProfilerReport(rt.profiler_report(top_n))
+                } else {
+                    IpcResponse::ProfilerReport(
+                        voxid::profiler::ProfilerAggregator::new(2_666_667).report(top_n),
+                    )
+                }
+            }
+            IpcRequest::ProfilerTrace => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    IpcResponse::ProfilerTraceJson(rt.profiler_trace_json())
+                } else {
+                    IpcResponse::ProfilerTraceJson(
+                        voxid::profiler::ProfilerAggregator::new(2_666_667).to_chrome_trace_json(),
+                    )
+                }
+            }
         }
     }
 

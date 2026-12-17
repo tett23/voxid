@@ -1,7 +1,5 @@
 //! Zero-allocation real-time audio-thread test for ADR 0015 (I7, A3).
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::sync::Arc;
 
 use voxid::config::{
@@ -12,34 +10,10 @@ use voxid::engine::{AudioEngineRuntime, EngineCommand, RuntimeMode};
 use voxid::file_source::{DecodedAudioClip, FilePlaybackMode};
 use voxid::io::{AudioIoDriver, MemoryIoDriver};
 use voxid::mixer::{InputId, StereoFrame};
-
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING.with(|c| {
-            if c.get() {
-                ALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        COUNTING.with(|c| {
-            if c.get() {
-                DEALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+use voxid::profiler::alloc::{
+    CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
+    thread_dealloc_count,
+};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -173,17 +147,16 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
     driver.push_input_frames(0, &mic_frames);
 
     // Warm up one block outside measurement if needed, then measure steady-state & replacement.
-    ALLOC_COUNT.with(|n| n.set(0));
-    DEALLOC_COUNT.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
+    reset_thread_counters();
+    set_thread_counting(true);
 
     driver.process_once().unwrap();
     driver.process_once().unwrap();
 
-    COUNTING.with(|c| c.set(false));
+    set_thread_counting(false);
 
-    let allocs = ALLOC_COUNT.with(|n| n.get());
-    let deallocs = DEALLOC_COUNT.with(|n| n.get());
+    let allocs = thread_alloc_count();
+    let deallocs = thread_dealloc_count();
     assert_eq!(allocs, 0, "audio thread must perform zero heap allocations");
     assert_eq!(
         deallocs, 0,

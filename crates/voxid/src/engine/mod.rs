@@ -286,6 +286,15 @@ pub enum IpcRequest {
         playing: bool,
     },
     SendCommand(EngineCommand),
+    ProfilerStatus,
+    ProfilerControl {
+        enabled: bool,
+        reset: bool,
+    },
+    ProfilerReport {
+        top_n: usize,
+    },
+    ProfilerTrace,
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.
@@ -295,6 +304,8 @@ pub enum IpcResponse {
     Status(AudioEngineStatus),
     Config(VoxidConfig),
     Catalog(CatalogSnapshot),
+    ProfilerReport(crate::profiler::ProfilerReport),
+    ProfilerTraceJson(String),
     Error { code: String, message: String },
 }
 

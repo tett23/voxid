@@ -49,6 +49,8 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクとシステム音声の権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)、[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)）。
 `resolve_driver_bundle_path` は環境変数 `VOXID_DRIVER_BUNDLE`、実行ファイル同階層、`.app/Contents/Resources`、および開発ビルド出力先（`target/driver-bundle`、`target/release`、`target/debug`）の順に有効な `Voxid.driver` を探索し、macOS では `SystemMicrophonePermissionProvider`（`AVCaptureDevice` FFI）と `SystemAudioPermissionDetector`（`CGPreflightScreenCaptureAccess`）で実 TCC 状態を読み取る。
 `voxid::web_trial` モジュールは、実行環境ごとの機能可否 `FeatureAvailability`、48 kHz かつ 128 フレーム専用の `WebAudioBridgeConfig`、ブラウザ試用バナー状態 `BrowserTrialBannerState`、およびゼロアロケーションで 128 フレームを処理する `WorkletMixerProcessor` を提供する（[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)）。
+`voxid::profiler` モジュールは、`profiling` フィーチャー（既定無効）とランタイム有効化フラグの二段階制御による軽量スパン計測（固定長テーブル 256 件、スレッドローカルコールスタック深さ 32 段、事前確保済み SPSC サンプルリング容量 4,096 件）、`CountingAllocator` によるライブメモリ・ピーク・スレッド別確保量およびプロセス RSS の採取、32 バケット対数ブロック時間ヒストグラム（`BlockTimeHistogram`）、ならびにテキスト表・構造化 JSON・Chrome Trace（`ph: "X"`）出力を提供する（[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md)）。
+`AudioGraph`、`CompiledAudioGraph`、および `AudioEngineRuntime` はオーディオスレッド上のヒープ確保・解放およびロックを行わずにスパン計測を実行し、ネイティブのローカル IPC は `IpcRequest`（`ProfilerStatus`、`ProfilerControl`、`ProfilerReport`、`ProfilerTrace`）経由で計測制御とレポート取得を受け付ける。
 
 ## オーディオエンジンランタイムと制御プレーン
 
@@ -221,6 +223,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid service status` | Linux の systemd ユーザーユニットファイルの有無と内容の一致を表示する |
 | `voxid service install [--dry-run]` | Linux の systemd ユーザーユニットファイルを書き出して `systemctl --user daemon-reload` を実行する |
 | `voxid service uninstall [--dry-run]` | Linux の systemd ユーザーユニットファイルを削除して `systemctl --user daemon-reload` を実行する |
+| `voxid perf <status\|enable\|disable\|reset\|report\|bench>` | 組み込みプロファイラの状態確認・有効化制御・ホットスポット出力（`text`、`json`、`chrome-trace`、および `--snapshot` による `docs/benchmarks/` 保存）・`MemoryAudioBackend` オフラインベンチマークを実行する（[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md)） |
 
 設定ファイルが存在しないとき、`run` 以外のコマンドは既定の設定を使う。
 既定の設定は、`schema_version = 1`、`sample_rate = 48000`、`buffer_frames = 256` を持ち、デバイスを持たない。
@@ -240,6 +243,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `voxid driver` と `voxid service` のサブコマンド群およびヘルプの文面は、[ADR 0008](adr/0008-native-driver-install-and-permissions.md) に従う。
 `voxid driver install` と `voxid driver uninstall` は自ら権限を昇格せず、実効ユーザー ID が 0 でないときは終了コード 77 で終了し、人が実行する `sudo` コマンドを標準エラー出力に示す。
 `--dry-run` を付けたときはファイルを変更せず、計画された手順を表示して終了コード 0 で終了する。
+`voxid perf` サブコマンド群は、[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md) に従い `status`、`enable`、`disable`、`reset`、`report`、および `bench` を提供し、`--format text|json|chrome-trace`、`--top <N>`、`--out <PATH>`、および `--snapshot` を受け付ける。
 
 ## GUI
 
