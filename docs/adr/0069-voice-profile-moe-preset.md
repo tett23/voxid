@@ -1,6 +1,6 @@
 # ADR 0069: 声変換プリセット「萌え声（Moe Voice）」の追加と非破壊プロファイル導入
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
