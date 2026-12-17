@@ -28,8 +28,8 @@ use crate::recording::RecordingTap;
 use crate::ui_state::AudioEngineStatus;
 
 pub use compiled_graph::{
-    CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnProducer,
-    GraphReturnQueue,
+    CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphNodeParamKey, GraphReturnConsumer,
+    GraphReturnProducer, GraphReturnQueue,
 };
 pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
@@ -178,6 +178,11 @@ pub enum EngineCommand {
     SetGraphNodeDelayMs {
         node_index: usize,
         delay_ms: f32,
+    },
+    SetGraphNodeParam {
+        node_index: usize,
+        key: GraphNodeParamKey,
+        value: f32,
     },
     #[serde(skip)]
     LoadFileClip {

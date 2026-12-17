@@ -4,6 +4,7 @@
 
 use std::cell::UnsafeCell;
 use std::collections::BTreeMap;
+use std::f32::consts::TAU;
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,6 +28,237 @@ fn sanitize_sample(x: f32) -> f32 {
     if x.is_finite() { x } else { 0.0 }
 }
 
+/// Fixed-size parameter identifier for zero-allocation live graph node updates (ADR 0037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum GraphNodeParamKey {
+    GainDb,
+    Pan,
+    DelayMs,
+    ThresholdDb,
+    Ratio,
+    AttackMs,
+    ReleaseMs,
+    MakeupDb,
+    CeilingDb,
+    LowGainDb,
+    MidGainDb,
+    HighGainDb,
+}
+
+impl GraphNodeParamKey {
+    /// Parses a TOML parameter key into a [`GraphNodeParamKey`].
+    #[must_use]
+    pub fn parse(key: &str) -> Option<Self> {
+        match key {
+            "gain_db" => Some(Self::GainDb),
+            "pan" => Some(Self::Pan),
+            "delay_ms" => Some(Self::DelayMs),
+            "threshold_db" => Some(Self::ThresholdDb),
+            "ratio" => Some(Self::Ratio),
+            "attack_ms" => Some(Self::AttackMs),
+            "release_ms" => Some(Self::ReleaseMs),
+            "makeup_db" => Some(Self::MakeupDb),
+            "ceiling_db" => Some(Self::CeilingDb),
+            "low_gain_db" => Some(Self::LowGainDb),
+            "mid_gain_db" => Some(Self::MidGainDb),
+            "high_gain_db" => Some(Self::HighGainDb),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BiquadKind {
+    LowShelf,
+    Peaking,
+    HighShelf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BiquadState {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: [f32; 2],
+    z2: [f32; 2],
+}
+
+impl Default for BiquadState {
+    fn default() -> Self {
+        Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: [0.0, 0.0],
+            z2: [0.0, 0.0],
+        }
+    }
+}
+
+impl BiquadState {
+    fn set_coefficients(&mut self, kind: BiquadKind, freq_hz: f32, q: f32, gain_db: f32, sr: f32) {
+        let sr = sr.max(1.0);
+        let f0 = freq_hz.clamp(10.0, sr * 0.45);
+        let w0 = TAU * f0 / sr;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let a = 10.0_f32.powf(gain_db / 40.0);
+
+        let (b0, b1, b2, a0, a1, a2) = match kind {
+            BiquadKind::Peaking => {
+                let alpha = sin_w0 / (2.0 * q.max(0.1));
+                (
+                    1.0 + alpha * a,
+                    -2.0 * cos_w0,
+                    1.0 - alpha * a,
+                    1.0 + alpha / a,
+                    -2.0 * cos_w0,
+                    1.0 - alpha / a,
+                )
+            }
+            BiquadKind::LowShelf => {
+                let alpha = sin_w0 / std::f32::consts::SQRT_2;
+                let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+                (
+                    a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha),
+                    2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0),
+                    a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha),
+                    (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha,
+                    -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0),
+                    (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
+                )
+            }
+            BiquadKind::HighShelf => {
+                let alpha = sin_w0 / std::f32::consts::SQRT_2;
+                let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+                (
+                    a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha),
+                    -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0),
+                    a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha),
+                    (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha,
+                    2.0 * ((a - 1.0) - (a + 1.0) * cos_w0),
+                    (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
+                )
+            }
+        };
+
+        let inv_a0 = if a0.abs() > 1e-12 { 1.0 / a0 } else { 1.0 };
+        self.b0 = b0 * inv_a0;
+        self.b1 = b1 * inv_a0;
+        self.b2 = b2 * inv_a0;
+        self.a1 = a1 * inv_a0;
+        self.a2 = a2 * inv_a0;
+    }
+
+    #[inline]
+    fn process_frame(&mut self, frame: StereoFrame) -> StereoFrame {
+        let mut out = [0.0_f32; 2];
+        for ch in 0..2 {
+            let x = sanitize_sample(frame[ch]);
+            let y = self.b0 * x + self.z1[ch];
+            if y.is_finite() {
+                self.z1[ch] = sanitize_sample(self.b1 * x - self.a1 * y + self.z2[ch]);
+                self.z2[ch] = sanitize_sample(self.b2 * x - self.a2 * y);
+                out[ch] = y;
+            } else {
+                self.z1[ch] = 0.0;
+                self.z2[ch] = 0.0;
+                out[ch] = 0.0;
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DspNodeParams {
+    // Compressor
+    comp_threshold_db: f32,
+    comp_ratio: f32,
+    comp_attack_ms: f32,
+    comp_release_ms: f32,
+    comp_makeup_db: f32,
+    comp_envelope: f32,
+    // Limiter
+    limiter_ceiling_db: f32,
+    limiter_release_ms: f32,
+    limiter_envelope: f32,
+    // NoiseGate
+    gate_threshold_db: f32,
+    gate_attack_ms: f32,
+    gate_release_ms: f32,
+    gate_envelope: f32,
+    // Equalizer (3-band biquad)
+    eq_low_gain_db: f32,
+    eq_mid_gain_db: f32,
+    eq_high_gain_db: f32,
+    eq_bands: [BiquadState; 3],
+}
+
+impl DspNodeParams {
+    fn from_params(params: &BTreeMap<String, toml::Value>, sample_rate_hz: u32) -> Self {
+        let get = |key: &str, default: f32| -> f32 {
+            params.get(key).and_then(param_f32).unwrap_or(default)
+        };
+        let mut dsp = Self {
+            comp_threshold_db: get("threshold_db", -18.0).clamp(-60.0, 0.0),
+            comp_ratio: get("ratio", 4.0).clamp(1.0, 20.0),
+            comp_attack_ms: get("attack_ms", 10.0).clamp(0.1, 200.0),
+            comp_release_ms: get("release_ms", 100.0).clamp(5.0, 1000.0),
+            comp_makeup_db: get("makeup_db", 0.0).clamp(-12.0, 24.0),
+            comp_envelope: 0.0,
+            limiter_ceiling_db: get("ceiling_db", -1.0).clamp(-24.0, 0.0),
+            limiter_release_ms: get("release_ms", 50.0).clamp(5.0, 500.0),
+            limiter_envelope: 0.0,
+            gate_threshold_db: get("threshold_db", -40.0).clamp(-90.0, 0.0),
+            gate_attack_ms: get("attack_ms", 2.0).clamp(0.1, 100.0),
+            gate_release_ms: get("release_ms", 100.0).clamp(5.0, 1000.0),
+            gate_envelope: 0.0,
+            eq_low_gain_db: get("low_gain_db", 0.0).clamp(-18.0, 18.0),
+            eq_mid_gain_db: get("mid_gain_db", 0.0).clamp(-18.0, 18.0),
+            eq_high_gain_db: get("high_gain_db", 0.0).clamp(-18.0, 18.0),
+            eq_bands: [BiquadState::default(); 3],
+        };
+        dsp.update_eq_coefficients(sample_rate_hz);
+        dsp
+    }
+
+    fn update_eq_coefficients(&mut self, sample_rate_hz: u32) {
+        let sr = sample_rate_hz as f32;
+        self.eq_bands[0].set_coefficients(
+            BiquadKind::LowShelf,
+            100.0,
+            0.707,
+            self.eq_low_gain_db,
+            sr,
+        );
+        self.eq_bands[1].set_coefficients(
+            BiquadKind::Peaking,
+            1000.0,
+            1.0,
+            self.eq_mid_gain_db,
+            sr,
+        );
+        self.eq_bands[2].set_coefficients(
+            BiquadKind::HighShelf,
+            8000.0,
+            0.707,
+            self.eq_high_gain_db,
+            sr,
+        );
+    }
+}
+
+#[inline]
+fn time_coeff_ms(ms: f32, sample_rate_hz: u32) -> f32 {
+    let samples = (ms.max(0.01) * 0.001 * sample_rate_hz.max(1) as f32).max(1.0);
+    (-1.0 / samples).exp()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct CompiledNode {
     id: String,
@@ -41,6 +273,7 @@ struct CompiledNode {
     delay_samples: usize,
     delay_ring: Vec<StereoFrame>,
     delay_write_pos: usize,
+    dsp: DspNodeParams,
 }
 
 /// Preallocated, topologically sorted audio graph executed on the audio thread
@@ -144,6 +377,8 @@ impl CompiledAudioGraph {
                 Vec::new()
             };
 
+            let dsp = DspNodeParams::from_params(&cfg.params, sample_rate_hz);
+
             nodes.push(CompiledNode {
                 id: cfg.id.clone(),
                 kind: cfg.kind,
@@ -157,6 +392,7 @@ impl CompiledAudioGraph {
                 delay_samples,
                 delay_ring,
                 delay_write_pos: 0,
+                dsp,
             });
         }
 
@@ -225,6 +461,78 @@ impl CompiledAudioGraph {
             node.delay_samples = ((clamped * self.sample_rate_hz as f32) / 1000.0)
                 .round()
                 .clamp(0.0, max_delay as f32) as usize;
+        }
+    }
+
+    /// Updates a live DSP/node parameter on `node_index` without allocating (ADR 0037).
+    pub fn set_node_param(&mut self, node_index: usize, key: GraphNodeParamKey, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        let sr = self.sample_rate_hz;
+        let Some(node) = self.nodes.get_mut(node_index) else {
+            return;
+        };
+        match (node.kind, key) {
+            (GraphNodeKind::GainPan, GraphNodeParamKey::GainDb) => {
+                node.gain_db = value.clamp(-120.0, 24.0);
+            }
+            (GraphNodeKind::GainPan, GraphNodeParamKey::Pan) => {
+                node.pan = value.clamp(-1.0, 1.0);
+            }
+            (GraphNodeKind::Delay, GraphNodeParamKey::DelayMs) => {
+                if !node.delay_ring.is_empty() {
+                    let max_delay = node.delay_ring.len() - 1;
+                    let clamped = value.clamp(0.0, 500.0);
+                    node.delay_samples = ((clamped * sr as f32) / 1000.0)
+                        .round()
+                        .clamp(0.0, max_delay as f32)
+                        as usize;
+                }
+            }
+            (GraphNodeKind::Compressor, GraphNodeParamKey::ThresholdDb) => {
+                node.dsp.comp_threshold_db = value.clamp(-60.0, 0.0);
+            }
+            (GraphNodeKind::Compressor, GraphNodeParamKey::Ratio) => {
+                node.dsp.comp_ratio = value.clamp(1.0, 20.0);
+            }
+            (GraphNodeKind::Compressor, GraphNodeParamKey::AttackMs) => {
+                node.dsp.comp_attack_ms = value.clamp(0.1, 200.0);
+            }
+            (GraphNodeKind::Compressor, GraphNodeParamKey::ReleaseMs) => {
+                node.dsp.comp_release_ms = value.clamp(5.0, 1000.0);
+            }
+            (GraphNodeKind::Compressor, GraphNodeParamKey::MakeupDb) => {
+                node.dsp.comp_makeup_db = value.clamp(-12.0, 24.0);
+            }
+            (GraphNodeKind::Limiter, GraphNodeParamKey::CeilingDb) => {
+                node.dsp.limiter_ceiling_db = value.clamp(-24.0, 0.0);
+            }
+            (GraphNodeKind::Limiter, GraphNodeParamKey::ReleaseMs) => {
+                node.dsp.limiter_release_ms = value.clamp(5.0, 500.0);
+            }
+            (GraphNodeKind::NoiseGate, GraphNodeParamKey::ThresholdDb) => {
+                node.dsp.gate_threshold_db = value.clamp(-90.0, 0.0);
+            }
+            (GraphNodeKind::NoiseGate, GraphNodeParamKey::AttackMs) => {
+                node.dsp.gate_attack_ms = value.clamp(0.1, 100.0);
+            }
+            (GraphNodeKind::NoiseGate, GraphNodeParamKey::ReleaseMs) => {
+                node.dsp.gate_release_ms = value.clamp(5.0, 1000.0);
+            }
+            (GraphNodeKind::Equalizer, GraphNodeParamKey::LowGainDb) => {
+                node.dsp.eq_low_gain_db = value.clamp(-18.0, 18.0);
+                node.dsp.update_eq_coefficients(sr);
+            }
+            (GraphNodeKind::Equalizer, GraphNodeParamKey::MidGainDb) => {
+                node.dsp.eq_mid_gain_db = value.clamp(-18.0, 18.0);
+                node.dsp.update_eq_coefficients(sr);
+            }
+            (GraphNodeKind::Equalizer, GraphNodeParamKey::HighGainDb) => {
+                node.dsp.eq_high_gain_db = value.clamp(-18.0, 18.0);
+                node.dsp.update_eq_coefficients(sr);
+            }
+            _ => {}
         }
     }
 
@@ -367,12 +675,146 @@ impl CompiledAudioGraph {
                         }
                     }
                 }
-                GraphNodeKind::VoiceConversion
-                | GraphNodeKind::NoiseGate
-                | GraphNodeKind::NoiseSuppressor
-                | GraphNodeKind::Equalizer
-                | GraphNodeKind::Compressor
-                | GraphNodeKind::Limiter => {
+                GraphNodeKind::Compressor => {
+                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else if node.bypass {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    } else {
+                        let attack_coeff =
+                            time_coeff_ms(node.dsp.comp_attack_ms, self.sample_rate_hz);
+                        let release_coeff =
+                            time_coeff_ms(node.dsp.comp_release_ms, self.sample_rate_hz);
+                        let threshold_db = node.dsp.comp_threshold_db;
+                        let slope = 1.0 - 1.0 / node.dsp.comp_ratio.max(1.0);
+                        let makeup_db = node.dsp.comp_makeup_db;
+                        for i in 0..n {
+                            let l = sanitize_sample(self.scratch[i][0]);
+                            let r = sanitize_sample(self.scratch[i][1]);
+                            let level = l.abs().max(r.abs());
+                            let coeff = if level > node.dsp.comp_envelope {
+                                attack_coeff
+                            } else {
+                                release_coeff
+                            };
+                            node.dsp.comp_envelope =
+                                coeff * node.dsp.comp_envelope + (1.0 - coeff) * level;
+                            let env_db = if node.dsp.comp_envelope > 1e-12 {
+                                20.0 * node.dsp.comp_envelope.log10()
+                            } else {
+                                -120.0
+                            };
+                            let over_db = (env_db - threshold_db).max(0.0);
+                            let gain = db_to_linear(makeup_db - over_db * slope);
+                            node.output_buffer[i] =
+                                [sanitize_sample(l * gain), sanitize_sample(r * gain)];
+                        }
+                    }
+                }
+                GraphNodeKind::Limiter => {
+                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else if node.bypass {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    } else {
+                        let ceiling_lin = db_to_linear(node.dsp.limiter_ceiling_db);
+                        let release_coeff =
+                            time_coeff_ms(node.dsp.limiter_release_ms, self.sample_rate_hz);
+                        for i in 0..n {
+                            let l = sanitize_sample(self.scratch[i][0]);
+                            let r = sanitize_sample(self.scratch[i][1]);
+                            let peak = l.abs().max(r.abs());
+                            if peak > node.dsp.limiter_envelope {
+                                node.dsp.limiter_envelope = peak;
+                            } else {
+                                node.dsp.limiter_envelope = release_coeff
+                                    * node.dsp.limiter_envelope
+                                    + (1.0 - release_coeff) * peak;
+                            }
+                            let gain = if node.dsp.limiter_envelope > ceiling_lin
+                                && node.dsp.limiter_envelope > 1e-12
+                            {
+                                ceiling_lin / node.dsp.limiter_envelope
+                            } else {
+                                1.0
+                            };
+                            node.output_buffer[i] =
+                                [sanitize_sample(l * gain), sanitize_sample(r * gain)];
+                        }
+                    }
+                }
+                GraphNodeKind::NoiseGate => {
+                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else if node.bypass {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    } else {
+                        let threshold_lin = db_to_linear(node.dsp.gate_threshold_db);
+                        let attack_coeff =
+                            time_coeff_ms(node.dsp.gate_attack_ms, self.sample_rate_hz);
+                        let release_coeff =
+                            time_coeff_ms(node.dsp.gate_release_ms, self.sample_rate_hz);
+                        for i in 0..n {
+                            let l = sanitize_sample(self.scratch[i][0]);
+                            let r = sanitize_sample(self.scratch[i][1]);
+                            let level = l.abs().max(r.abs());
+                            let target = if level >= threshold_lin { 1.0 } else { 0.0 };
+                            let coeff = if target > node.dsp.gate_envelope {
+                                attack_coeff
+                            } else {
+                                release_coeff
+                            };
+                            node.dsp.gate_envelope =
+                                coeff * node.dsp.gate_envelope + (1.0 - coeff) * target;
+                            let g = node.dsp.gate_envelope;
+                            node.output_buffer[i] =
+                                [sanitize_sample(l * g), sanitize_sample(r * g)];
+                        }
+                    }
+                }
+                GraphNodeKind::Equalizer => {
+                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else if node.bypass {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    } else {
+                        for i in 0..n {
+                            let mut frame = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                            for band in &mut node.dsp.eq_bands {
+                                frame = band.process_frame(frame);
+                            }
+                            node.output_buffer[i] = frame;
+                        }
+                    }
+                }
+                GraphNodeKind::VoiceConversion | GraphNodeKind::NoiseSuppressor => {
                     profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
                     if !node.enabled {
                         node.output_buffer[..n].fill([0.0, 0.0]);

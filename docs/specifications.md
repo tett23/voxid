@@ -286,6 +286,7 @@ macOS CoreAudio では、有効な物理入力とマスター物理出力が同�
 
 中央ペインの表示モードは `Waveform2D`、`NodeEditor`、および `Split` を切り替えられる（[ADR 0011](adr/0011-node-editor-audio-graph.md)）。
 ノードエディタでは `Input`・`Output` 端点と中間処理ノード（`GainPan`、`Delay`、`VoiceConversion`、`NoiseGate`、`NoiseSuppressor`、`Equalizer`、`Compressor`、`Limiter`、`Splitter`、`Mixer`）をキャンバス上で配置・移動・配線・削除でき、サイドバーの入出力チャンネル（`DraggedChannel`）およびアセット（`DraggedAsset`）をキャンバスへ直接ドロップしてドロップ位置の座標へノードを配置・移動でき、選択したノードおよびエッジは左サイドバー下部のインスペクタと連動する（[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)）。
+また `Compressor`、`Limiter`、`NoiseGate`、および 3 バンド Biquad `Equalizer` は事前確保済みの固定長状態によりオーディオスレッド上でゼロアロケーションで処理され、ノードカード上のパラメータ要約表示、ダブルクリックおよび右クリックメニューの `Edit Parameters` による右インスペクタ展開、ならびに `EngineCommand::SetGraphNodeParam` を用いたリアルタイムのパラメータ更新を備える（[ADR 0037](adr/0037-node-editor-dsp-parameter-controls-and-processing.md)）。
 グラフ構成は `VoxidConfig` のオプショナルな `[graph]` セクション（`AudioGraphConfig`）として ID 昇順の決定論的 TOML で保存され、未指定時は従来の `sends` から等価なグラフへ変換される。
 トポロジ変更時は DAG 検証（自己ループ・閉路・未定義ノードやポート・逆接続・非有限座標の拒否）に通った場合のみ `CompiledAudioGraph` を制御スレッドでコンパイルし、オーディオスレッドでのヒープ確保・解放およびロックを発生させずに返却用 SPSC キュー経由で旧グラフを回収する。
 

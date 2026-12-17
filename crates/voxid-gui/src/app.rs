@@ -733,6 +733,20 @@ impl VoxidApp {
         self.bridge = None;
     }
 
+    pub fn graph_node_param_for_test(&self, node_id: &str, key: &str) -> Option<f64> {
+        self.bridge
+            .as_ref()?
+            .config()
+            .graph
+            .as_ref()?
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)?
+            .params
+            .get(key)
+            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+    }
+
     pub fn tick_waveform(&mut self) -> bool {
         let waveforms_visible = matches!(
             self.state.center_pane_mode,
