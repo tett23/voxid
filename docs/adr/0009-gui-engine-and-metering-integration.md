@@ -1,6 +1,6 @@
 # ADR 0009: GUI、オーディオエンジン、BS.1770-4 計測、およびネイティブドライバ接続の統合
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

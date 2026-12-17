@@ -1,6 +1,6 @@
 # ADR 0010: CLI ミキサー、グループ、センド、およびスナップショット操作の拡充
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
