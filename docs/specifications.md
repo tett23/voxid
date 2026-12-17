@@ -43,6 +43,22 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、および `MemoryAudioBackend` を提供する。
 `voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、SPSC ロックフリーリングバッファ `WaveformRing`、およびチャンネルごとの 2D 波形履歴 `TrackWaveformHistory` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。
 `voxid::metering` モジュールは、48 kHz ステレオ音声の Peak、RMS、True Peak、Momentary ラウドネス、および Short-term ラウドネスを計算する `LevelMeter` を提供する（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
+`voxid::engine` モジュールは、`AudioEngineRuntime`、6 段階のリアルタイム音声グラフ `AudioGraph`、SPSC 指令キュー `EngineCommandQueue`、サンプル単位平滑化 `SmoothedParam`、およびネイティブ向け単一インスタンスロックとローカル IPC を提供する（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)）。
+
+## オーディオエンジンランタイムと制御プレーン
+
+ネイティブ環境では、1 人のユーザーにつき同時に稼働できる `AudioEngineRuntime` を 1 つに制限する（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)）。
+排他制御にはユーザー単位のランタイムディレクトリ（Linux は `$XDG_RUNTIME_DIR/voxid/`、macOS は `$TMPDIR/voxid-<uid>/`、`VOXID_RUNTIME_DIR` で上書き可能）の `engine.lock` を用い、重複起動時は `EngineError::AlreadyRunning` を返す。
+稼働中のエンジンは同じディレクトリに Unix ドメインソケット `engine.sock` を開き、改行区切り JSON（NDJSON）で制御要求を受け付ける。
+ローカル IPC とファイル監視は `ipc` および `fs` フィーチャーに分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` では `RuntimeMode::WasmInProcess` としてインプロセスで動作する。
+
+オーディオスレッドの `AudioGraph::process_block` は、動的メモリ確保とブロッキングロックを行わずに 6 段階の固定順序で処理する。
+第 1 段階で SPSC キュー `EngineCommandQueue`（既定容量 1024 件、満杯時は `EngineError::CommandQueueFull`）をドレインし、第 2 段階で入力バッファを取得する。
+第 3 段階で非有限値のサニタイズ、有効化、位相反転、ディレイ補正、および変換バイパスフックを適用し、第 4 段階で `SmoothedParam`（時定数 10 ms、48 kHz で 480 サンプル）を用いたミキサー処理を行う。
+第 5 段階で出力バスとモニターミックスを書き出し、第 6 段階で `MeteringTap` へブロックを供給して 480 フレームごとに `WaveformBucket` を `WaveformRing` へ送る。
+
+ネイティブの制御スレッドは `config.toml` と適用中スナップショットの更新を 50 ms のデバウンスで監視し、検証に成功した場合のみ設定をホットリロードする。
+構文エラーや未定義の参照を含む不正な設定が検出された場合は、エラーを報告して直前の有効なエンジン状態を維持する。
 
 ## ミキサーとルーティング
 
@@ -162,7 +178,10 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid devices disable --id <ID> [--kind input\|output]` | デバイスを無効にする |
 | `voxid devices gain --id <ID> --db <DB> [--kind input\|output]` | デバイスのゲインを dB で設定する。有限の値だけを受けつける |
 | `voxid snapshot apply <ID>` | `snapshots/<ID>.toml` を読み、`inputs`、`outputs`、`groups`、`sends` を置き換えて `active_snapshot` を `<ID>` にする |
-| `voxid run` | 設定ファイルを読み込んで検証し、ヘッドレス実行ループを開始する。`SIGINT`、`SIGTERM`、`SIGHUP` を受けると終了コード 0 で終了する |
+| `voxid monitor set <DEVICE>` | 物理モニター出力先デバイスを設定して `config.toml` へ保存し、稼働中エンジンへ即時反映する |
+| `voxid monitor clear` | 物理モニター出力先デバイスの設定を解除し、稼働中エンジンへ即時反映する |
+| `voxid bus monitor --id <ID> <on\|off>` | 指定した出力バスのモニター聴取を切り替え、`config.toml` の保存と稼働中エンジンへの反映を行う |
+| `voxid run [--foreground]` | 設定ファイルを読み込んで検証し、単一インスタンスロックとローカル IPC サーバーを伴うヘッドレス実行ループを開始する。`SIGINT`、`SIGTERM`、`SIGHUP` または IPC の停止要求を受けると終了コード 0 で終了する |
 
 設定ファイルが存在しないとき、`run` 以外のコマンドは既定の設定を使う。
 既定の設定は、`schema_version = 1`、`sample_rate = 48000`、`buffer_frames = 256` を持ち、デバイスを持たない。
@@ -175,7 +194,8 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 エラーのとき、CLI は標準エラーへ `voxid: error:` で始まるメッセージを出し、終了コード 1 で終了する。
 引数の誤りのときは、`clap` の規約に従い終了コード 2 で終了する。
 
-`voxid --help`、`voxid devices --help`、および `voxid snapshot --help` のヘルプの文面は、[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md) の定義と一致する。
+`voxid --help`、`voxid devices --help`、および `voxid snapshot --help` のヘルプの文面は、[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md) と [ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md) の定義と一致する。
+`voxid run --help`、`voxid monitor --help`、および `voxid bus --help` のヘルプの文面は、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md) の定義と一致する。
 
 ## GUI
 

@@ -1,0 +1,171 @@
+//! Audio engine runtime, real-time 6-stage audio graph, SPSC command queue,
+//! parameter smoothing, hot reload, and native IPC/locking
+//! (docs/adr/0005-audio-engine-runtime-and-control-plane.md).
+
+pub mod graph;
+#[cfg(all(unix, feature = "ipc"))]
+pub mod ipc;
+#[cfg(all(unix, feature = "fs"))]
+pub mod lock;
+pub mod queue;
+pub mod runtime;
+pub mod smoothing;
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::backend::AudioBackendError;
+use crate::config::VoxidConfig;
+use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap};
+use crate::ui_state::AudioEngineStatus;
+
+pub use graph::{AudioGraph, BasicWaveformTap, MeteringTap};
+#[cfg(all(unix, feature = "ipc"))]
+pub use ipc::{IpcClient, IpcServer, send_ipc_request};
+#[cfg(all(unix, feature = "fs"))]
+pub use lock::{RuntimeLock, default_runtime_dir, lock_file_path, socket_file_path};
+pub use queue::{
+    DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandConsumer, EngineCommandProducer,
+    EngineCommandQueue,
+};
+pub use runtime::{AudioEngineRuntime, config_to_snapshot};
+pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
+
+/// Errors produced by the audio engine runtime and control plane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineError {
+    AlreadyRunning,
+    NotRunning,
+    CommandQueueFull,
+    InvalidConfig(String),
+    Backend(AudioBackendError),
+    Mixer(MixerError),
+    Ipc(String),
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyRunning => write!(f, "audio engine is already running"),
+            Self::NotRunning => write!(f, "audio engine is not running"),
+            Self::CommandQueueFull => write!(f, "engine command queue is full"),
+            Self::InvalidConfig(msg) => write!(f, "invalid engine configuration: {msg}"),
+            Self::Backend(err) => write!(f, "backend error: {err}"),
+            Self::Mixer(err) => write!(f, "mixer error: {err}"),
+            Self::Ipc(msg) => write!(f, "IPC error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+impl From<AudioBackendError> for EngineError {
+    fn from(err: AudioBackendError) -> Self {
+        Self::Backend(err)
+    }
+}
+
+impl From<MixerError> for EngineError {
+    fn from(err: MixerError) -> Self {
+        Self::Mixer(err)
+    }
+}
+
+/// Lock-free commands sent from control/UI threads to the audio thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineCommand {
+    SetMasterBypass(bool),
+    SetInputEnabled {
+        id: InputId,
+        enabled: bool,
+    },
+    SetInputGainDb {
+        id: InputId,
+        gain_db: f32,
+    },
+    SetInputPan {
+        id: InputId,
+        pan: f32,
+    },
+    SetInputMute {
+        id: InputId,
+        muted: bool,
+    },
+    SetInputBypass {
+        id: InputId,
+        bypass: bool,
+    },
+    SetBusGainDb {
+        id: BusId,
+        gain_db: f32,
+    },
+    SetBusMute {
+        id: BusId,
+        muted: bool,
+    },
+    SetBusMonitor {
+        id: BusId,
+        monitor: bool,
+    },
+    SetSend {
+        input_id: InputId,
+        bus_id: BusId,
+        level_db: f32,
+        tap: SendTap,
+        enabled: bool,
+    },
+    SetGroupGainDb {
+        id: GroupId,
+        gain_db: f32,
+    },
+    SetGroupMute {
+        id: GroupId,
+        muted: bool,
+    },
+    SetMonitorDevice(Option<String>),
+    ApplySnapshot(MixerSnapshot),
+}
+
+/// Execution counters of the real-time audio graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AudioGraphStats {
+    pub processed_blocks: u64,
+    pub xrun_count: u64,
+    pub last_block_frames: u32,
+}
+
+/// Newline-delimited JSON request sent over local Unix domain socket IPC.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum IpcRequest {
+    Status,
+    DevicesList { kind: Option<String> },
+    DevicesGain { id: String, db: f32 },
+    SnapshotApply { id: String },
+    MonitorSet { device: Option<String> },
+    BusMonitor { id: String, enabled: bool },
+    ReloadConfig,
+    Shutdown,
+}
+
+/// Newline-delimited JSON response returned over local Unix domain socket IPC.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum IpcResponse {
+    Ok,
+    Status(AudioEngineStatus),
+    Config(VoxidConfig),
+    Error { code: String, message: String },
+}
+
+/// Placement of the audio engine according to the launch mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeMode {
+    /// Headless daemon started via `voxid run`.
+    HeadlessDaemon,
+    /// In-process engine embedded inside `voxid-gui`.
+    EmbeddedInGui,
+    /// `voxid-gui` attached to an existing headless daemon over IPC.
+    AttachedClient,
+    /// In-process engine running in `wasm32` without IPC.
+    WasmInProcess,
+}

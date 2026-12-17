@@ -12,6 +12,7 @@
 pub mod backend;
 pub mod config;
 pub mod edit;
+pub mod engine;
 #[cfg(feature = "fs")]
 pub mod fs;
 pub mod metering;

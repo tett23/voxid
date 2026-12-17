@@ -15,8 +15,10 @@ pub struct VoxidConfig {
     pub audio: AudioSettings,
     #[serde(default)]
     pub active_snapshot: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_device: Option<String>,
     #[serde(default)]
     pub inputs: Vec<InputDevice>,
     #[serde(default)]
@@ -61,6 +63,12 @@ pub struct OutputDevice {
     pub driver_device: Option<String>,
     pub gain_db: f32,
     pub mute: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub monitor: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Kind of a channel group.
@@ -243,6 +251,7 @@ impl OutputDevice {
             driver_device: None,
             gain_db: 0.0,
             mute: false,
+            monitor: false,
         }
     }
 }
@@ -265,6 +274,7 @@ impl Default for VoxidConfig {
             audio: AudioSettings::default(),
             active_snapshot: None,
             active_profile: None,
+            monitor_device: None,
             inputs: Vec::new(),
             outputs: Vec::new(),
             groups: Vec::new(),
