@@ -66,8 +66,8 @@ fn sample_dsp_graph_config() -> VoxidConfig {
             node_cfg("n-in", GraphNodeKind::Input, Some("in-1"), 40.0, 80.0),
             node_cfg("n-comp", GraphNodeKind::Compressor, None, 220.0, 80.0),
             node_cfg("n-lim", GraphNodeKind::Limiter, None, 400.0, 80.0),
-            node_cfg("n-gate", GraphNodeKind::NoiseGate, None, 220.0, 220.0),
-            node_cfg("n-eq", GraphNodeKind::Equalizer, None, 400.0, 220.0),
+            node_cfg("n-gate", GraphNodeKind::NoiseGate, None, 220.0, 165.0),
+            node_cfg("n-eq", GraphNodeKind::Equalizer, None, 400.0, 165.0),
             node_cfg("n-out", GraphNodeKind::Output, Some("out-1"), 580.0, 80.0),
         ],
         edges: vec![
@@ -245,6 +245,7 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
     window
         .update(&mut vcx, |this, _, cx| {
             this.state.right_pane_collapsed = true;
+            this.state.graph_selection = None;
             cx.notify();
         })
         .unwrap();

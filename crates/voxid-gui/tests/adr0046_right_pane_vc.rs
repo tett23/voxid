@@ -320,7 +320,7 @@ async fn adr0046_i1_multi_vc_and_i2_left_inspector_separation(cx: &mut gpui::Tes
         .unwrap();
     vcx.run_until_parked();
 
-    assert!(vcx.debug_bounds("vc-mode-manual").is_none());
+    assert!(vcx.debug_bounds("right-pane-scroll").is_none());
     assert!(vcx.debug_bounds("inline-vc-mode-manual").is_some());
     click_selector(&mut vcx, "inline-dsp-pitch_semitones-plus");
 
