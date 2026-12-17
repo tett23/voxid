@@ -55,6 +55,8 @@ pub enum GraphNodeParamKey {
     StereoWidthPct,
     MixPct,
     VoiceTuningMode,
+    TargetF0Hz,
+    BaselineF0Hz,
 }
 
 impl GraphNodeParamKey {
@@ -80,6 +82,8 @@ impl GraphNodeParamKey {
             "stereo_width_pct" => Some(Self::StereoWidthPct),
             "mix_pct" => Some(Self::MixPct),
             "voice_tuning_mode" => Some(Self::VoiceTuningMode),
+            "target_f0_hz" => Some(Self::TargetF0Hz),
+            "baseline_f0_hz" => Some(Self::BaselineF0Hz),
             _ => None,
         }
     }
