@@ -6,10 +6,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::asset_catalog::normalize_asset_path;
 use crate::config::{
-    AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, GraphEdgeConfig, GraphNodeConfig,
-    GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode, InputSourceKind, MixerSend,
-    MixerSnapshot, NodePosition, OutputDevice, SendTap, ValidationError, VoxidConfig,
+    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, GraphEdgeConfig,
+    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode,
+    InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition, OutputDevice,
+    SendTap, ValidationError, VoxidConfig,
 };
 
 /// Input or output.
@@ -64,6 +66,7 @@ pub enum EditError {
         to: GraphPortRef,
     },
     EmptyName,
+    EmptyAssetPath,
     Invalid(ValidationError),
 }
 
@@ -134,6 +137,7 @@ impl fmt::Display for EditError {
                 from.node_id, from.port, to.node_id, to.port
             ),
             EditError::EmptyName => write!(f, "name must not be empty"),
+            EditError::EmptyAssetPath => write!(f, "asset path must not be empty"),
             EditError::Invalid(error) => write!(f, "invalid configuration: {error}"),
         }
     }
@@ -885,5 +889,88 @@ fn update_graph_node(
         })?;
     on_node(node);
     next.graph = Some(graph);
+    validated(next)
+}
+
+/// Registers or updates a manual audio asset entry in `VoxidConfig::assets` (ADR 0019).
+pub fn register_manual_asset(
+    config: &VoxidConfig,
+    name: &str,
+    path: &str,
+    category: AudioAssetCategory,
+) -> Result<VoxidConfig, EditError> {
+    if path.trim().is_empty() {
+        return Err(EditError::EmptyAssetPath);
+    }
+    let norm = normalize_asset_path(path);
+    let resolved_name = if name.trim().is_empty() {
+        std::path::Path::new(&norm)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Audio Asset")
+            .to_string()
+    } else {
+        name.trim().to_string()
+    };
+
+    let mut next = config.clone();
+    if let Some(existing) = next
+        .assets
+        .manual_assets
+        .iter_mut()
+        .find(|a| normalize_asset_path(&a.path) == norm)
+    {
+        existing.name = resolved_name;
+        existing.path = norm;
+        existing.category = category;
+    } else {
+        next.assets.manual_assets.push(ManualAudioAsset {
+            name: resolved_name,
+            path: norm,
+            category,
+        });
+    }
+    validated(next)
+}
+
+/// Removes a manual audio asset entry matching `path` from `VoxidConfig::assets` (ADR 0019).
+pub fn unregister_manual_asset(config: &VoxidConfig, path: &str) -> Result<VoxidConfig, EditError> {
+    if path.trim().is_empty() {
+        return Err(EditError::EmptyAssetPath);
+    }
+    let norm = normalize_asset_path(path);
+    let mut next = config.clone();
+    next.assets
+        .manual_assets
+        .retain(|a| normalize_asset_path(&a.path) != norm && a.path.trim() != path.trim());
+    validated(next)
+}
+
+/// Switches a file audio input between `LoopAudio` (`auto_play = true`) and
+/// `OneShotAudio` (`auto_play = false`) (ADR 0019).
+pub fn set_file_playback_loop_enabled(
+    config: &VoxidConfig,
+    id: &str,
+    loop_enabled: bool,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let dev =
+        next.inputs
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| EditError::DeviceNotFound {
+                kind: Some(DeviceKind::Input),
+                id: id.to_string(),
+            })?;
+    let Some(ref mut audio_file) = dev.audio_file else {
+        return Err(EditError::InputOnlyOperation { id: id.to_string() });
+    };
+    dev.source_kind = if loop_enabled {
+        InputSourceKind::LoopAudio
+    } else {
+        InputSourceKind::OneShotAudio
+    };
+    audio_file.auto_play = loop_enabled;
     validated(next)
 }

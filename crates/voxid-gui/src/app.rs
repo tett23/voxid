@@ -1,8 +1,10 @@
 //! GPUI 3-pane application shell and vertical stacked 2D waveform view
 //! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
@@ -11,20 +13,25 @@ use gpui::{
     MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     Window, canvas, div, point, px, quad, rgb, rgba, size,
 };
+use voxid::asset_catalog::{
+    AssetBrowserEmptyState, AssetBrowserFilter, AudioAssetCatalog, AudioAssetEntry,
+};
 use voxid::catalog::CatalogSnapshot;
 #[cfg(target_family = "wasm")]
 use voxid::config::VoxidConfig;
-use voxid::config::{AppAudioSelector, GraphPortRef, InputSourceKind, OutputTargetKind};
+use voxid::config::{
+    AppAudioSelector, AudioAssetCategory, GraphPortRef, InputSourceKind, OutputTargetKind,
+};
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
     PreflightWarning, SystemAudioPermission, format_preflight_warning,
 };
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
-    ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, PickerCategoryState,
-    PrePostMode, SelectionTarget, SidebarEmptyState, SnapshotId, Timebase, TrackWaveformHistory,
-    UiBlockingReason, VoxidShellState, WaveformBucket, WaveformConsumer, WaveformEmptyState,
-    WaveformProducer, WaveformRing, WaveformScope, picker_category_state,
+    ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, OperationId,
+    PickerCategoryState, PrePostMode, SelectionTarget, SidebarEmptyState, SnapshotId, Timebase,
+    TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket, WaveformConsumer,
+    WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -47,6 +54,54 @@ const WAVE_PEAK_L: u32 = 0x38bdf8;
 const WAVE_RMS_L: u32 = 0x0284c7;
 const WAVE_PEAK_R: u32 = 0x34d399;
 const WAVE_RMS_R: u32 = 0x059669;
+
+/// 左サイドバーの表示タブ (ADR 0019)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarTab {
+    #[default]
+    Devices,
+    Assets,
+}
+
+/// アセット一覧からドラッグ＆ドロップで受け渡すアセット情報 (ADR 0019)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraggedAsset {
+    pub asset_id: String,
+    pub name: String,
+    pub path: String,
+    pub category: AudioAssetCategory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetTextField {
+    SearchQuery,
+    ManualName,
+    ManualPath,
+}
+
+struct DragAssetGhost {
+    label: String,
+    category: AudioAssetCategory,
+}
+
+impl Render for DragAssetGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(rgb(0x1e3a2f))
+            .border_1()
+            .border_color(rgb(ACCENT_GREEN))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(rgb(TEXT_PRIMARY))
+            .child(self.category.display_name())
+            .child(self.label.clone())
+    }
+}
 
 /// サイドバーのドラッグ＆ドロップで受け渡すチャンネル識別子。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +187,7 @@ pub struct VoxidApp {
     pub last_error: Option<String>,
     pub(crate) graph_pan: (f32, f32),
     pub(crate) graph_zoom: f32,
+    pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
     pub(crate) dragging_node: Option<(String, f32, f32)>,
     pub(crate) pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
@@ -141,6 +197,19 @@ pub struct VoxidApp {
     pub preflight_report: PreflightReport,
     pub preflight_status_message: Option<String>,
     pub file_loop_playing: HashMap<String, bool>,
+    pub sidebar_tab: SidebarTab,
+    pub asset_catalog: AudioAssetCatalog,
+    pub asset_filter: AssetBrowserFilter,
+    pub asset_scan_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub asset_scan_rx: Option<std::sync::mpsc::Receiver<AudioAssetCatalog>>,
+    pub show_manual_asset_form: bool,
+    pub manual_asset_name: String,
+    pub manual_asset_path: String,
+    pub manual_asset_category: AudioAssetCategory,
+    pub active_asset_text_field: Option<AssetTextField>,
+    pub asset_text_focus: gpui::FocusHandle,
+    pub previewing_asset_input: Option<(String, String)>,
     window_activation_observed: bool,
     #[cfg(not(target_family = "wasm"))]
     started_at: std::time::Instant,
@@ -266,6 +335,11 @@ impl VoxidApp {
             .as_ref()
             .map_or(1, |b| b.config().groups.len() as u32 + 1);
 
+        let asset_catalog = bridge
+            .as_ref()
+            .map(GuiEngineBridge::scan_audio_assets)
+            .unwrap_or_default();
+
         Self {
             state,
             trial_banner,
@@ -281,6 +355,7 @@ impl VoxidApp {
             last_error,
             graph_pan: (0.0, 0.0),
             graph_zoom: 1.0,
+            graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             dragging_node: None,
             pending_wire_from: None,
             next_node_seq: 1,
@@ -290,6 +365,19 @@ impl VoxidApp {
             preflight_report,
             preflight_status_message: None,
             file_loop_playing: HashMap::new(),
+            sidebar_tab: SidebarTab::default(),
+            asset_catalog,
+            asset_filter: AssetBrowserFilter::default(),
+            asset_scan_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            asset_scan_rx: None,
+            show_manual_asset_form: false,
+            manual_asset_name: String::new(),
+            manual_asset_path: String::new(),
+            manual_asset_category: AudioAssetCategory::Bgm,
+            active_asset_text_field: None,
+            asset_text_focus: cx.focus_handle(),
+            previewing_asset_input: None,
             window_activation_observed: false,
             #[cfg(not(target_family = "wasm"))]
             started_at: std::time::Instant::now(),
@@ -310,6 +398,7 @@ impl VoxidApp {
     }
 
     pub(crate) fn tick_loading(&mut self) {
+        self.poll_asset_scan();
         #[cfg(target_family = "wasm")]
         {
             self.loading_tick_ms = self.loading_tick_ms.saturating_add(16);
@@ -769,6 +858,218 @@ impl VoxidApp {
             } else {
                 self.file_loop_playing.insert(id, next_playing);
                 self.last_error = None;
+            }
+        }
+    }
+
+    pub(crate) fn toggle_file_loop_mode(&mut self, cid: ChannelId, loop_enabled: bool) {
+        let Some((id, _, _)) = self.input_source_info(cid) else {
+            return;
+        };
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.set_file_playback_loop_enabled(&id, loop_enabled) {
+                Ok(()) => {
+                    self.file_loop_playing.insert(id, loop_enabled);
+                    bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    pub(crate) fn start_asset_scan(&mut self) {
+        let now_ms = self.now_ms();
+        if let Some(prev_op) = self.asset_scan_op_id.take() {
+            self.state.loading_tracker.finish(prev_op);
+        }
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Scanning audio assets...", now_ms, false);
+        self.asset_scan_op_id = Some(op_id);
+
+        let library = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config().assets.clone())
+            .unwrap_or_default();
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.asset_scan_rx = Some(rx);
+            std::thread::spawn(move || {
+                let catalog = AudioAssetCatalog::scan(&library);
+                let _ = tx.send(catalog);
+            });
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.asset_catalog = AudioAssetCatalog::scan(&library);
+            self.state.loading_tracker.finish(op_id);
+            self.asset_scan_op_id = None;
+        }
+    }
+
+    pub(crate) fn poll_asset_scan(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(rx) = &self.asset_scan_rx
+            && let Ok(catalog) = rx.try_recv()
+        {
+            self.asset_catalog = catalog;
+            if let Some(op_id) = self.asset_scan_op_id.take() {
+                self.state.loading_tracker.finish(op_id);
+            }
+            self.asset_scan_rx = None;
+        }
+    }
+
+    pub(crate) fn register_manual_asset_from_form(&mut self) {
+        let name = self.manual_asset_name.clone();
+        let path = self.manual_asset_path.clone();
+        let category = self.manual_asset_category;
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.register_manual_asset(&name, &path, category) {
+                Ok(()) => {
+                    self.manual_asset_name.clear();
+                    self.manual_asset_path.clear();
+                    self.show_manual_asset_form = false;
+                    self.active_asset_text_field = None;
+                    self.last_error = None;
+                    self.start_asset_scan();
+                }
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn add_asset_to_input(&mut self, entry: &AudioAssetEntry, gid: Option<GroupId>) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let group_str_id = gid.and_then(|g| {
+            bridge
+                .config()
+                .groups
+                .get(g.0 as usize)
+                .map(|gr| gr.id.clone())
+        });
+        match bridge.add_file_audio_input_from_asset(entry, group_str_id.as_deref(), None) {
+            Ok(new_id) => {
+                if entry.category == AudioAssetCategory::Bgm {
+                    self.file_loop_playing.insert(new_id, true);
+                }
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+                if let Some(cid) = bridge
+                    .config()
+                    .inputs
+                    .len()
+                    .checked_sub(1)
+                    .map(|idx| ChannelId(idx as u32))
+                {
+                    self.state.selected_target = Some(SelectionTarget::Channel(cid));
+                }
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn toggle_asset_preview(&mut self, entry: &AudioAssetEntry) {
+        if let Some((prev_asset_id, prev_input_id)) = self.previewing_asset_input.take() {
+            if let Some(bridge) = &mut self.bridge {
+                let _ = bridge.stop_file_source(&prev_input_id);
+            }
+            if prev_asset_id == entry.id {
+                return;
+            }
+        }
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        if let Some(existing) = bridge
+            .config()
+            .inputs
+            .iter()
+            .find(|inp| {
+                inp.audio_file
+                    .as_ref()
+                    .is_some_and(|f| f.path == entry.path)
+            })
+            .map(|inp| inp.id.clone())
+        {
+            if let Err(err) = bridge.trigger_one_shot(&existing) {
+                self.last_error = Some(err.to_string());
+            } else {
+                self.previewing_asset_input = Some((entry.id.clone(), existing));
+                self.last_error = None;
+            }
+            return;
+        }
+        match bridge.add_file_audio_input_from_asset(entry, None, Some(false)) {
+            Ok(new_id) => {
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+                if let Err(err) = bridge.trigger_one_shot(&new_id) {
+                    self.last_error = Some(err.to_string());
+                } else {
+                    self.previewing_asset_input = Some((entry.id.clone(), new_id));
+                    self.last_error = None;
+                }
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
+        }
+    }
+
+    pub(crate) fn handle_asset_text_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.active_asset_text_field else {
+            return;
+        };
+        let target = match field {
+            AssetTextField::SearchQuery => &mut self.asset_filter.query,
+            AssetTextField::ManualName => &mut self.manual_asset_name,
+            AssetTextField::ManualPath => &mut self.manual_asset_path,
+        };
+        let key = event.keystroke.key.as_str();
+        match key {
+            "escape" => {
+                self.active_asset_text_field = None;
+                cx.notify();
+            }
+            "enter" => {
+                if field == AssetTextField::ManualPath || field == AssetTextField::ManualName {
+                    self.register_manual_asset_from_form();
+                } else {
+                    self.active_asset_text_field = None;
+                }
+                cx.notify();
+            }
+            "backspace" => {
+                target.pop();
+                cx.notify();
+            }
+            "space" => {
+                target.push(' ');
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(char::is_control)
+                {
+                    target.push_str(ch);
+                    cx.notify();
+                }
             }
         }
     }
@@ -1473,7 +1774,27 @@ impl VoxidApp {
                                 style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
                             })
                             .on_drop(cx.listener(move |this, dragged: &DraggedChannel, _, cx| {
-                                this.assign_channel_group(dragged.channel_id, Some(gid));
+                                if this
+                                    .state
+                                    .channel(dragged.channel_id)
+                                    .is_some_and(|c| c.direction == IoDirection::Input)
+                                {
+                                    this.assign_channel_group(dragged.channel_id, Some(gid));
+                                    cx.notify();
+                                }
+                            }))
+                            .drag_over::<DraggedAsset>(|style, _, _, _| {
+                                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                            })
+                            .on_drop(cx.listener(move |this, dragged: &DraggedAsset, _, cx| {
+                                let entry = AudioAssetEntry {
+                                    id: dragged.asset_id.clone(),
+                                    name: dragged.name.clone(),
+                                    path: dragged.path.clone(),
+                                    category: dragged.category,
+                                    is_manual: false,
+                                };
+                                this.add_asset_to_input(&entry, Some(gid));
                                 cx.notify();
                             }))
                             .child(
@@ -1596,7 +1917,27 @@ impl VoxidApp {
                         style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
                     })
                     .on_drop(cx.listener(|this, dragged: &DraggedChannel, _, cx| {
-                        this.assign_channel_group(dragged.channel_id, None);
+                        if this
+                            .state
+                            .channel(dragged.channel_id)
+                            .is_some_and(|c| c.direction == IoDirection::Input)
+                        {
+                            this.assign_channel_group(dragged.channel_id, None);
+                            cx.notify();
+                        }
+                    }))
+                    .drag_over::<DraggedAsset>(|style, _, _, _| {
+                        style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                    })
+                    .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
+                        let entry = AudioAssetEntry {
+                            id: dragged.asset_id.clone(),
+                            name: dragged.name.clone(),
+                            path: dragged.path.clone(),
+                            category: dragged.category,
+                            is_manual: false,
+                        };
+                        this.add_asset_to_input(&entry, None);
                         cx.notify();
                     }));
                 if ungrouped_inputs.is_empty() && !groups.is_empty() {
@@ -1670,6 +2011,119 @@ impl VoxidApp {
             list = list.child(self.render_channel_row(ch, false, cx));
         }
 
+        let tab_bar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                pill_button(
+                    "sidebar-tab-devices",
+                    "Devices",
+                    self.sidebar_tab == SidebarTab::Devices,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sidebar_tab = SidebarTab::Devices;
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "sidebar-tab-assets",
+                    "Assets",
+                    self.sidebar_tab == SidebarTab::Assets,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sidebar_tab = SidebarTab::Assets;
+                    this.start_asset_scan();
+                    cx.notify();
+                })),
+            );
+
+        let header = if self.sidebar_tab == SidebarTab::Devices {
+            div()
+                .p_2()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(tab_bar)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                            if query.is_empty() {
+                                "Filter: (all)".to_string()
+                            } else {
+                                format!("Filter: {query}")
+                            },
+                        ))
+                        .child(
+                            pill_button("filter-enabled", "Enabled Only", enabled_only).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.sidebar_filter.enabled_only =
+                                        !this.state.sidebar_filter.enabled_only;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            pill_button(
+                                "add-in",
+                                "+ Input",
+                                self.active_picker == Some(PickerKind::InputSource),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_picker(PickerKind::InputSource);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            pill_button(
+                                "add-out",
+                                "+ Output",
+                                self.active_picker == Some(PickerKind::OutputTarget),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_picker(PickerKind::OutputTarget);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            pill_button("add-grp", "+ Group", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.add_new_group();
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+        } else {
+            div()
+                .p_2()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(tab_bar)
+        };
+
+        let scroll_content = if self.sidebar_tab == SidebarTab::Devices {
+            list.into_any_element()
+        } else {
+            self.render_assets_sidebar_tab(cx).into_any_element()
+        };
+
         div()
             .w(px(330.0))
             .h_full()
@@ -1678,85 +2132,481 @@ impl VoxidApp {
             .bg(rgb(BG_PANEL))
             .border_r_1()
             .border_color(rgb(BORDER_SUBTLE))
+            .child(header)
             .child(
                 div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(scroll_content),
+            )
+            .child(self.render_inspector(cx))
+    }
+
+    fn render_assets_sidebar_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .track_focus(&self.asset_text_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.handle_asset_text_key_down(event, cx);
+            }));
+
+        // Category filter pills
+        let cat_bar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .child(
+                pill_button("asset-cat-all", "All", self.asset_filter.category.is_none()).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.asset_filter.category = None;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                pill_button(
+                    "asset-cat-bgm",
+                    "BGM",
+                    self.asset_filter.category == Some(AudioAssetCategory::Bgm),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.asset_filter.category = Some(AudioAssetCategory::Bgm);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "asset-cat-sfx",
+                    "SFX",
+                    self.asset_filter.category == Some(AudioAssetCategory::Sfx),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.asset_filter.category = Some(AudioAssetCategory::Sfx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "asset-cat-rec",
+                    "Recorded",
+                    self.asset_filter.category == Some(AudioAssetCategory::Recorded),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.asset_filter.category = Some(AudioAssetCategory::Recorded);
+                    cx.notify();
+                })),
+            );
+        panel = panel.child(cat_bar);
+
+        // Search box & action buttons
+        let is_search_focused = self.active_asset_text_field == Some(AssetTextField::SearchQuery);
+        let search_display = if self.asset_filter.query.is_empty() {
+            "Search assets...".to_string()
+        } else {
+            self.asset_filter.query.clone()
+        };
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id("asset-search-input")
+                        .flex_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(if is_search_focused {
+                            ACCENT_BLUE
+                        } else {
+                            BORDER_SUBTLE
+                        }))
+                        .text_xs()
+                        .text_color(rgb(if self.asset_filter.query.is_empty() {
+                            TEXT_MUTED
+                        } else {
+                            TEXT_PRIMARY
+                        }))
+                        .child(search_display)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.active_asset_text_field = Some(AssetTextField::SearchQuery);
+                            this.asset_text_focus.focus(window, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    pill_button("asset-rescan", "Rescan", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.start_asset_scan();
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    pill_button(
+                        "asset-toggle-manual",
+                        "+ Register",
+                        self.show_manual_asset_form,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_manual_asset_form = !this.show_manual_asset_form;
+                        cx.notify();
+                    })),
+                ),
+        );
+
+        // Non-blocking loading indicator when scan >= 500ms
+        let now_ms = self.now_ms();
+        if self.asset_scan_op_id.is_some() && self.state.loading_tracker.is_spinner_visible(now_ms)
+        {
+            panel = panel.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x1e293b))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Scanning audio assets..."),
+            );
+        }
+
+        // Manual asset registration form
+        if self.show_manual_asset_form {
+            let name_focused = self.active_asset_text_field == Some(AssetTextField::ManualName);
+            let path_focused = self.active_asset_text_field == Some(AssetTextField::ManualPath);
+            panel = panel.child(
+                div()
                     .p_2()
-                    .border_b_1()
+                    .rounded_sm()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
                     .border_color(rgb(BORDER_SUBTLE))
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Register Manual WAV Asset"),
+                    )
+                    .child(
+                        div()
+                            .id("manual-asset-name")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_TRACK))
+                            .border_1()
+                            .border_color(rgb(if name_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(if self.manual_asset_name.is_empty() {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(if self.manual_asset_name.is_empty() {
+                                "Display name (optional)".to_string()
+                            } else {
+                                self.manual_asset_name.clone()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field = Some(AssetTextField::ManualName);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("manual-asset-path")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_TRACK))
+                            .border_1()
+                            .border_color(rgb(if path_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(if self.manual_asset_path.is_empty() {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(if self.manual_asset_path.is_empty() {
+                                "Path to .wav file...".to_string()
+                            } else {
+                                self.manual_asset_path.clone()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field = Some(AssetTextField::ManualPath);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_1()
-                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                                if query.is_empty() {
-                                    "Filter: (all)".to_string()
-                                } else {
-                                    format!("Filter: {query}")
-                                },
-                            ))
                             .child(
-                                pill_button("filter-enabled", "Enabled Only", enabled_only)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.sidebar_filter.enabled_only =
-                                            !this.state.sidebar_filter.enabled_only;
-                                        cx.notify();
-                                    })),
-                            ),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        small_toggle(
+                                            "manual-cat-bgm",
+                                            "BGM",
+                                            self.manual_asset_category == AudioAssetCategory::Bgm,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.manual_asset_category =
+                                                    AudioAssetCategory::Bgm;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle(
+                                            "manual-cat-sfx",
+                                            "SFX",
+                                            self.manual_asset_category == AudioAssetCategory::Sfx,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.manual_asset_category =
+                                                    AudioAssetCategory::Sfx;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle(
+                                            "manual-cat-rec",
+                                            "REC",
+                                            self.manual_asset_category
+                                                == AudioAssetCategory::Recorded,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.manual_asset_category =
+                                                    AudioAssetCategory::Recorded;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(pill_button("manual-asset-save", "Save", true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.register_manual_asset_from_form();
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+            );
+        }
+
+        // Empty state or asset rows
+        match self.asset_catalog.empty_state(&self.asset_filter) {
+            AssetBrowserEmptyState::NoAssetsInLibrary => {
+                panel = panel.child(
+                    empty_state_card(
+                        "No audio assets found",
+                        "Place .wav files in assets/bgm, assets/sfx, or recordings, or register a file manually.",
                     )
                     .child(
                         div()
                             .flex()
-                            .items_center()
                             .gap_1()
                             .child(
-                                pill_button(
-                                    "add-in",
-                                    "+ Input",
-                                    self.active_picker == Some(PickerKind::InputSource),
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.toggle_picker(PickerKind::InputSource);
+                                pill_button("empty-reg-asset", "+ Register Asset", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.show_manual_asset_form = true;
                                         cx.notify();
-                                    },
-                                )),
+                                    }),
+                                ),
                             )
                             .child(
-                                pill_button(
-                                    "add-out",
-                                    "+ Output",
-                                    self.active_picker == Some(PickerKind::OutputTarget),
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.toggle_picker(PickerKind::OutputTarget);
+                                pill_button("empty-rescan-asset", "Rescan", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.start_asset_scan();
                                         cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                pill_button("add-grp", "+ Group", false).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.add_new_group();
-                                        cx.notify();
-                                    },
-                                )),
+                                    }),
+                                ),
                             ),
                     ),
-            )
-            .child(
-                div()
-                    .id("sidebar-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(list),
-            )
-            .child(self.render_inspector(cx))
+                );
+            }
+            AssetBrowserEmptyState::NoAssetsInCategory(cat) => {
+                panel = panel.child(
+                    empty_state_card(
+                        &format!("No {} assets", cat.display_name()),
+                        "No .wav assets were found in this category.",
+                    )
+                    .child(
+                        pill_button("empty-cat-all", "Show All", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.asset_filter.category = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+                );
+            }
+            AssetBrowserEmptyState::NoFilterMatches { .. } => {
+                panel = panel.child(
+                    empty_state_card(
+                        "No matching assets",
+                        "No assets match the current category and search filter.",
+                    )
+                    .child(
+                        pill_button("empty-clear-asset-filter", "Clear Filter", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.asset_filter = AssetBrowserFilter::default();
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+                );
+            }
+            AssetBrowserEmptyState::None => {
+                for entry in self.asset_catalog.filtered(&self.asset_filter) {
+                    let entry_add = entry.clone();
+                    let entry_preview = entry.clone();
+                    let is_previewing = self
+                        .previewing_asset_input
+                        .as_ref()
+                        .is_some_and(|(aid, _)| aid == &entry.id);
+                    let drag_payload = DraggedAsset {
+                        asset_id: entry.id.clone(),
+                        name: entry.name.clone(),
+                        path: entry.path.clone(),
+                        category: entry.category,
+                    };
+                    let ghost_label = entry.name.clone();
+                    let ghost_cat = entry.category;
+                    panel = panel.child(
+                        div()
+                            .id(SharedString::from(format!("asset-row-{}", entry.id)))
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_TRACK))
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .on_drag(drag_payload, move |_, _, _, cx| {
+                                cx.new(|_| DragAssetGhost {
+                                    label: ghost_label.clone(),
+                                    category: ghost_cat,
+                                })
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .px_1()
+                                            .rounded_sm()
+                                            .bg(rgb(BG_CARD))
+                                            .text_xs()
+                                            .text_color(rgb(ACCENT_GREEN))
+                                            .child(entry.category.display_name()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child(entry.name.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        small_toggle(
+                                            format!("asset-prev-{}", entry.id),
+                                            if is_previewing { "Stop" } else { "Play" },
+                                            is_previewing,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_asset_preview(&entry_preview);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle(format!("asset-add-{}", entry.id), "+", false)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.add_asset_to_input(&entry_add, None);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    );
+                }
+            }
+        }
+
+        // Dedicated input drop zone while on the Assets tab (ADR 0019)
+        panel = panel.child(
+            div()
+                .id("assets-input-drop-zone")
+                .mt_2()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_TRACK))
+                .drag_over::<DraggedAsset>(|style, _, _, _| {
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                })
+                .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
+                    let entry = AudioAssetEntry {
+                        id: dragged.asset_id.clone(),
+                        name: dragged.name.clone(),
+                        path: dragged.path.clone(),
+                        category: dragged.category,
+                        is_manual: false,
+                    };
+                    this.add_asset_to_input(&entry, None);
+                    cx.notify();
+                }))
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child("Drop asset here to add as Input"),
+        );
+
+        panel
     }
 
     fn render_picker_panel(&self, kind: PickerKind, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2158,11 +3008,9 @@ impl VoxidApp {
                 this.select_target(SelectionTarget::Channel(cid));
                 cx.notify();
             }))
-            .when(ch.direction == IoDirection::Input, |row| {
-                row.on_drag(DraggedChannel { channel_id: cid }, move |_, _, _, cx| {
-                    cx.new(|_| DragChannelGhost {
-                        label: drag_label.clone(),
-                    })
+            .on_drag(DraggedChannel { channel_id: cid }, move |_, _, _, cx| {
+                cx.new(|_| DragChannelGhost {
+                    label: drag_label.clone(),
                 })
             })
             .child(
@@ -2414,17 +3262,37 @@ impl VoxidApp {
                                                 ),
                                             )
                                             .child(
-                                                div().flex().gap_1().child(
-                                                    small_toggle(
-                                                        "insp-loop-play",
-                                                        if playing { "Stop" } else { "Play" },
-                                                        playing,
+                                                div()
+                                                    .flex()
+                                                    .gap_1()
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-loop-play",
+                                                            if playing { "Stop" } else { "Play" },
+                                                            playing,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_loop_channel(cid);
+                                                                cx.notify();
+                                                            },
+                                                        )),
                                                     )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.toggle_loop_channel(cid);
-                                                        cx.notify();
-                                                    })),
-                                                ),
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-loop-mode",
+                                                            "Loop",
+                                                            true,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_file_loop_mode(
+                                                                    cid, false,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    ),
                                             ),
                                     )
                                 }
@@ -2451,6 +3319,17 @@ impl VoxidApp {
                                                                 cx.notify();
                                                             },
                                                         )),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        "insp-oneshot-loop",
+                                                        "Loop",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.toggle_file_loop_mode(cid, true);
+                                                        cx.notify();
+                                                    })),
                                                 )
                                                 .child(
                                                     small_toggle("insp-sfx-stop", "Stop", false)

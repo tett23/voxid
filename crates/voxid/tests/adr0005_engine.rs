@@ -77,6 +77,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
         groups: Vec::new(),
         sends,
         graph: None,
+        assets: Default::default(),
     }
 }
 
