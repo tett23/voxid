@@ -42,7 +42,9 @@ impl CatalogCapabilities {
     #[must_use]
     pub const fn supports_input_kind(self, kind: InputSourceKind) -> bool {
         match kind {
-            InputSourceKind::Virtual => true,
+            InputSourceKind::Virtual
+            | InputSourceKind::LoopAudio
+            | InputSourceKind::OneShotAudio => true,
             InputSourceKind::PhysicalDevice => self.supports_physical_inputs,
             InputSourceKind::Application => self.supports_application_audio,
             InputSourceKind::SystemAudio => self.supports_system_audio,
@@ -166,6 +168,7 @@ pub fn add_input_from_catalog(
         source_kind,
         app_selector,
         driver_device,
+        audio_file: None,
         gain_db: 0.0,
         pan: 0.0,
         mute: false,

@@ -115,6 +115,35 @@ impl CaptureProducer {
         total_written
     }
 
+    /// Pushes interleaved PCM frames of `channels` (1 = mono duplicated to stereo,
+    /// 2 = stereo, 3+ = first 2 channels) into the SPSC ring buffer without allocating.
+    pub fn push_interleaved_frames(&self, samples: &[f32], channels: u16) -> usize {
+        let ch = usize::from(channels);
+        if ch == 0 || samples.len() < ch {
+            return 0;
+        }
+        let total_frames = samples.len() / ch;
+        let mut stereo_buf: [StereoFrame; 256] = [[0.0, 0.0]; 256];
+        let mut written = 0usize;
+        let mut offset = 0usize;
+
+        while offset < total_frames {
+            let chunk = (total_frames - offset).min(256);
+            for (i, dst) in stereo_buf[..chunk].iter_mut().enumerate() {
+                let base = (offset + i) * ch;
+                let l = samples[base];
+                let r = if ch == 1 { l } else { samples[base + 1] };
+                *dst = [
+                    if l.is_finite() { l } else { 0.0 },
+                    if r.is_finite() { r } else { 0.0 },
+                ];
+            }
+            written += self.push_stereo_frames(&stereo_buf[..chunk]);
+            offset += chunk;
+        }
+        written
+    }
+
     /// Marks the capture source as disconnected or terminated (`DeviceLifecycleState::Faulted`).
     pub fn mark_faulted(&self) {
         let view = self.ring.as_view();
@@ -189,6 +218,15 @@ impl CaptureBridgePool {
         self.slots
             .get(index)
             .map_or(&[], |s| s.stereo_scratch.as_slice())
+    }
+
+    /// Returns total xruns observed across all capture slots.
+    #[must_use]
+    pub fn xrun_count(&self) -> u64 {
+        self.slots
+            .iter()
+            .map(|s| s.ring.as_view().header().xrun_count.load(Ordering::Relaxed))
+            .sum()
     }
 
     /// Consumes `frames` from all capture slots without allocating or locking,

@@ -64,6 +64,7 @@ fn sample_trial_config() -> VoxidConfig {
             source_kind: voxid::config::InputSourceKind::Virtual,
             app_selector: None,
             driver_device: None,
+            audio_file: None,
             gain_db: 0.0,
             pan: 0.0,
             mute: false,

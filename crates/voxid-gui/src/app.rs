@@ -139,6 +139,7 @@ pub struct VoxidApp {
     pub catalog_snapshot: CatalogSnapshot,
     pub preflight_report: PreflightReport,
     pub preflight_status_message: Option<String>,
+    pub file_loop_playing: HashMap<String, bool>,
     window_activation_observed: bool,
 }
 
@@ -282,6 +283,7 @@ impl VoxidApp {
             catalog_snapshot,
             preflight_report,
             preflight_status_message: None,
+            file_loop_playing: HashMap::new(),
             window_activation_observed: false,
         }
     }
@@ -587,6 +589,97 @@ impl VoxidApp {
         }
         self.add_new_channel(IoDirection::Input);
         self.active_picker = None;
+    }
+
+    fn add_picked_file_input(
+        &mut self,
+        name: &str,
+        source_kind: InputSourceKind,
+        default_path: &str,
+        auto_play: bool,
+    ) {
+        if let Some(bridge) = &mut self.bridge {
+            let (str_id, _) = bridge.next_unique_input_id();
+            if let Err(err) =
+                bridge.add_file_audio_input(&str_id, name, source_kind, default_path, auto_play)
+            {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            if source_kind == InputSourceKind::LoopAudio {
+                self.file_loop_playing.insert(str_id.clone(), auto_play);
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            if let Some(cid) = bridge
+                .config()
+                .inputs
+                .len()
+                .checked_sub(1)
+                .map(|idx| ChannelId(idx as u32))
+            {
+                self.state.selected_target = Some(SelectionTarget::Channel(cid));
+            }
+            self.last_error = None;
+            self.active_picker = None;
+            return;
+        }
+        self.add_new_channel(IoDirection::Input);
+        self.active_picker = None;
+    }
+
+    fn input_source_info(
+        &self,
+        cid: ChannelId,
+    ) -> Option<(String, InputSourceKind, Option<String>)> {
+        let bridge = self.bridge.as_ref()?;
+        let dev = bridge.config().inputs.get(cid.0 as usize)?;
+        Some((
+            dev.id.clone(),
+            dev.source_kind,
+            dev.audio_file.as_ref().map(|f| f.path.clone()),
+        ))
+    }
+
+    fn trigger_one_shot_channel(&mut self, cid: ChannelId) {
+        let Some((id, _, _)) = self.input_source_info(cid) else {
+            return;
+        };
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.trigger_one_shot(&id) {
+                self.last_error = Some(err.to_string());
+            } else {
+                self.last_error = None;
+            }
+        }
+    }
+
+    fn stop_file_channel(&mut self, cid: ChannelId) {
+        let Some((id, _, _)) = self.input_source_info(cid) else {
+            return;
+        };
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.stop_file_source(&id) {
+                self.last_error = Some(err.to_string());
+            } else {
+                self.file_loop_playing.insert(id, false);
+                self.last_error = None;
+            }
+        }
+    }
+
+    fn toggle_loop_channel(&mut self, cid: ChannelId) {
+        let Some((id, _, _)) = self.input_source_info(cid) else {
+            return;
+        };
+        let next_playing = !self.file_loop_playing.get(&id).copied().unwrap_or(false);
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.set_loop_playing(&id, next_playing) {
+                self.last_error = Some(err.to_string());
+            } else {
+                self.file_loop_playing.insert(id, next_playing);
+                self.last_error = None;
+            }
+        }
     }
 
     fn add_picked_output(
@@ -1659,6 +1752,46 @@ impl VoxidApp {
                         ),
                     );
                 }
+
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Loop Audio (BGM)"),
+                );
+                panel = panel.child(
+                    pill_button("pick-loop-audio", "Loop Audio (BGM)", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.add_picked_file_input(
+                                "BGM Loop",
+                                InputSourceKind::LoopAudio,
+                                "assets/bgm_loop.wav",
+                                true,
+                            );
+                            cx.notify();
+                        }),
+                    ),
+                );
+
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("One-Shot Audio (SFX)"),
+                );
+                panel = panel.child(
+                    pill_button("pick-oneshot-audio", "One-Shot Audio (SFX)", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.add_picked_file_input(
+                                "SFX One-Shot",
+                                InputSourceKind::OneShotAudio,
+                                "assets/sfx.wav",
+                                false,
+                            );
+                            cx.notify();
+                        }),
+                    ),
+                );
             }
             PickerKind::OutputTarget => {
                 panel = panel.child(
@@ -1757,6 +1890,11 @@ impl VoxidApp {
             .get(&cid)
             .copied()
             .unwrap_or(false);
+        let source_info = if ch.direction == IoDirection::Input {
+            self.input_source_info(cid)
+        } else {
+            None
+        };
         let drag_label = ch.name.clone();
 
         div()
@@ -1812,6 +1950,37 @@ impl VoxidApp {
                             .text_color(rgb(TEXT_MUTED))
                             .child(format!("{:+.1}dB", ch.gain_db)),
                     )
+                    .when_some(source_info, |row, (str_id, kind, _)| match kind {
+                        InputSourceKind::LoopAudio => {
+                            let playing = self
+                                .file_loop_playing
+                                .get(&str_id)
+                                .copied()
+                                .unwrap_or(false);
+                            row.child(
+                                small_toggle(
+                                    format!("ch-play-{}", cid.0),
+                                    if playing { "Stop" } else { "Play" },
+                                    playing,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.toggle_loop_channel(cid);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }
+                        InputSourceKind::OneShotAudio => row.child(
+                            small_toggle(format!("ch-trig-{}", cid.0), "Trigger", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.trigger_one_shot_channel(cid);
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                        _ => row,
+                    })
                     .child(match ch.direction {
                         IoDirection::Input => {
                             small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo).on_click(
@@ -1919,6 +2088,11 @@ impl VoxidApp {
                 if let Some(ch) = self.state.channel(cid) {
                     let is_output = ch.direction == IoDirection::Output;
                     let role_tag = if is_output { "Virtual Output" } else { "Input" };
+                    let file_source_info = if !is_output {
+                        self.input_source_info(cid)
+                    } else {
+                        None
+                    };
                     let target = SelectionTarget::Channel(cid);
                     let editing = self.inline_rename.as_ref().filter(|r| r.target == target);
                     let header = if let Some(rename) = editing {
@@ -1968,41 +2142,118 @@ impl VoxidApp {
                             )
                             .into_any_element()
                     };
-                    content = content.child(header).child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(format!("Gain: {:+.1} dB", ch.gain_db)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_1()
-                                    .child(small_toggle("insp-gain-m", "-3", false).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if let Some(c) = this.state.channel(cid) {
-                                                let v = c.gain_db - 3.0;
-                                                this.apply_channel_gain_db(cid, v);
-                                                cx.notify();
-                                            }
-                                        }),
-                                    ))
-                                    .child(small_toggle("insp-gain-p", "+3", false).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            if let Some(c) = this.state.channel(cid) {
-                                                let v = c.gain_db + 3.0;
-                                                this.apply_channel_gain_db(cid, v);
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )),
-                            ),
-                    );
+                    content = content
+                        .child(header)
+                        .when_some(
+                            file_source_info,
+                            |col, (str_id, kind, path_opt)| match kind {
+                                InputSourceKind::LoopAudio => {
+                                    let playing = self
+                                        .file_loop_playing
+                                        .get(&str_id)
+                                        .copied()
+                                        .unwrap_or(false);
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                                    format!(
+                                                        "Loop WAV: {}",
+                                                        path_opt.as_deref().unwrap_or("(none)")
+                                                    ),
+                                                ),
+                                            )
+                                            .child(
+                                                div().flex().gap_1().child(
+                                                    small_toggle(
+                                                        "insp-loop-play",
+                                                        if playing { "Stop" } else { "Play" },
+                                                        playing,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.toggle_loop_channel(cid);
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                            ),
+                                    )
+                                }
+                                InputSourceKind::OneShotAudio => col.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                            format!(
+                                                "One-Shot WAV: {}",
+                                                path_opt.as_deref().unwrap_or("(none)")
+                                            ),
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle("insp-sfx-trig", "Trigger", false)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.trigger_one_shot_channel(cid);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    small_toggle("insp-sfx-stop", "Stop", false)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.stop_file_channel(cid);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                ),
+                                        ),
+                                ),
+                                _ => col,
+                            },
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(format!("Gain: {:+.1} dB", ch.gain_db)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(small_toggle("insp-gain-m", "-3", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db - 3.0;
+                                                    this.apply_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-gain-p", "+3", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db + 3.0;
+                                                    this.apply_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )),
+                                ),
+                        );
 
                     if !is_output {
                         content = content
