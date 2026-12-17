@@ -11,6 +11,7 @@ use super::{
     BlockTimeHistogram, ProfilerReport, ProfilerSampleConsumer, SpanId, SpanSample, SpanStats,
     ThreadKind,
 };
+use crate::rt_workgroup::{RtScheduleError, RtScheduleOutcome};
 
 const PERCENTILE_WINDOW: usize = 1024;
 const TRACE_SAMPLE_WINDOW: usize = 4096;
@@ -56,6 +57,27 @@ impl BlockTimeHistogram {
         self.buckets = [0; 32];
         self.total_blocks = 0;
         self.overrun_count = 0;
+    }
+
+    /// Returns the upper bound in nanoseconds of the bucket containing the 99th percentile.
+    /// Performs no heap allocations and returns `0` when `total_blocks == 0`.
+    #[must_use]
+    pub fn p99_upper_ns(&self) -> u64 {
+        if self.total_blocks == 0 {
+            return 0;
+        }
+        let target_rank = ((self.total_blocks - 1) * 99) / 100 + 1;
+        let mut cumulative = 0_u64;
+        for (bucket, &count) in self.buckets.iter().enumerate() {
+            cumulative = cumulative.saturating_add(count);
+            if cumulative >= target_rank {
+                if bucket >= 31 {
+                    return 1_u64 << 32;
+                }
+                return (1_u64 << (bucket + 1)) - 1;
+            }
+        }
+        1_u64 << 32
     }
 }
 
@@ -156,6 +178,7 @@ pub struct ProfilerAggregator {
     block_histogram: BlockTimeHistogram,
     trace_samples: Vec<SpanSample>,
     trace_pos: usize,
+    rt_schedule: Option<RtScheduleOutcome>,
 }
 
 impl ProfilerAggregator {
@@ -167,6 +190,7 @@ impl ProfilerAggregator {
             block_histogram: BlockTimeHistogram::new(budget_ns),
             trace_samples: Vec::new(),
             trace_pos: 0,
+            rt_schedule: None,
         }
     }
 
@@ -178,7 +202,13 @@ impl ProfilerAggregator {
             block_histogram: BlockTimeHistogram::for_audio(sample_rate_hz, block_frames),
             trace_samples: Vec::new(),
             trace_pos: 0,
+            rt_schedule: None,
         }
+    }
+
+    /// Sets the real-time scheduling outcome recorded in subsequent reports.
+    pub fn set_rt_schedule(&mut self, outcome: Option<RtScheduleOutcome>) {
+        self.rt_schedule = outcome;
     }
 
     /// Records a single [`SpanSample`] into span stats and the Chrome Trace window.
@@ -236,6 +266,7 @@ impl ProfilerAggregator {
             memory: memory_snapshot(),
             block_histogram: self.block_histogram.clone(),
             hotspots,
+            rt_schedule: self.rt_schedule,
         }
     }
 
@@ -304,11 +335,27 @@ impl ProfilerReport {
         );
         let _ = writeln!(
             out,
-            "Blocks: total={}, budget={} ns, overruns={}",
+            "Blocks: total={}, budget={} ns, p99_upper={} ns, overruns={}",
             self.block_histogram.total_blocks,
             self.block_histogram.budget_ns,
+            self.block_histogram.p99_upper_ns(),
             self.block_histogram.overrun_count
         );
+        match self.rt_schedule {
+            Some(rt) => {
+                let reason = rt
+                    .fallback_reason
+                    .map_or_else(|| "none".to_string(), |e| e.to_string());
+                let _ = writeln!(
+                    out,
+                    "RtSchedule: mode={}, fallback={reason}",
+                    rt.mode.as_str()
+                );
+            }
+            None => {
+                let _ = writeln!(out, "RtSchedule: none");
+            }
+        }
         let _ = writeln!(
             out,
             "{:<32} {:<12} {:>8} {:>12} {:>12} {:>10} {:>10} {:>8}",
@@ -372,12 +419,41 @@ impl ProfilerReport {
         }
         let _ = write!(
             out,
-            "],\"total_blocks\":{},\"budget_ns\":{},\"overrun_count\":{}",
+            "],\"total_blocks\":{},\"budget_ns\":{},\"p99_upper_ns\":{},\"overrun_count\":{}",
             self.block_histogram.total_blocks,
             self.block_histogram.budget_ns,
+            self.block_histogram.p99_upper_ns(),
             self.block_histogram.overrun_count
         );
-        out.push_str("},\"hotspots\":[");
+        out.push_str("},\"rt_schedule\":");
+        match self.rt_schedule {
+            Some(rt) => {
+                let _ = write!(
+                    out,
+                    "{{\"mode\":\"{}\",\"fallback_reason\":",
+                    rt.mode.as_str()
+                );
+                match rt.fallback_reason {
+                    None => out.push_str("null"),
+                    Some(RtScheduleError::UnsupportedPlatform) => {
+                        out.push_str("\"unsupported_platform\"")
+                    }
+                    Some(RtScheduleError::DeviceUnavailable) => {
+                        out.push_str("\"device_unavailable\"")
+                    }
+                    Some(RtScheduleError::PermissionDenied) => {
+                        out.push_str("\"permission_denied\"")
+                    }
+                    Some(RtScheduleError::AlreadyJoined) => out.push_str("\"already_joined\""),
+                    Some(RtScheduleError::OsError(code)) => {
+                        let _ = write!(out, "{{\"os_error\":{code}}}");
+                    }
+                }
+                out.push('}');
+            }
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"hotspots\":[");
         for (i, s) in self.hotspots.iter().enumerate() {
             if i > 0 {
                 out.push(',');

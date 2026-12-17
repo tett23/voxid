@@ -8,6 +8,8 @@ pub mod span;
 
 use serde::{Deserialize, Serialize};
 
+use crate::rt_workgroup::RtScheduleOutcome;
+
 pub use clock::{now_ns, read_process_rss_bytes};
 pub use report::{ProfilerAggregator, drain_global_samples, reset_global_profiler};
 pub use span::{
@@ -98,6 +100,8 @@ pub struct ProfilerReport {
     pub memory: MemorySnapshot,
     pub block_histogram: BlockTimeHistogram,
     pub hotspots: Vec<SpanStats>,
+    #[serde(default)]
+    pub rt_schedule: Option<RtScheduleOutcome>,
 }
 
 /// Records an execution span for the enclosing lexical scope.

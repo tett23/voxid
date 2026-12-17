@@ -23,6 +23,7 @@ use voxid::profiler::{
     ProfilerAggregator, ProfilerReport, drain_global_samples, now_ns, reset_global_profiler,
     set_enabled,
 };
+use voxid::rt_workgroup::{NoopAudioWorkgroup, RtScheduleConfig, RtWorkgroupGuard};
 
 use crate::engine_cmd::CliResult;
 
@@ -241,6 +242,15 @@ fn run_bench(
     set_enabled(true);
 
     let mut agg = ProfilerAggregator::for_audio(sample_rate, frames);
+    let _rt_guard = RtWorkgroupGuard::enter(
+        NoopAudioWorkgroup::new(),
+        &RtScheduleConfig {
+            sample_rate_hz: sample_rate,
+            block_frames: frames as u32,
+            rt_priority: 70,
+        },
+    );
+    agg.set_rt_schedule(Some(_rt_guard.outcome()));
     for _ in 0..blocks {
         let t0 = now_ns();
         backend.process_realtime_slice(&mut RealtimeAudioSlice {
