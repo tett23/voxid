@@ -133,7 +133,7 @@ fn adr0048_i1_i2_a1_a2_right_pane_and_toggle_button(cx: &mut gpui::TestAppContex
         "Voice Profiles (+ New) must be rendered in right pane"
     );
     assert!(
-        vcx.debug_bounds("voice-conversion-panel").is_some(),
+        vcx.debug_bounds("right-pane-vc").is_some(),
         "Voice Conversion panel must be rendered in right pane"
     );
     assert!(

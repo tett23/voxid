@@ -34,11 +34,11 @@ use voxid::edit::DuckingRuleUpdate;
 use voxid::engine::compiled_graph::eq_magnitude_db;
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
-    ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, MAX_GAIN_DB,
-    MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, SelectionTarget, SidebarEmptyState,
-    SnapshotId, Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket,
-    WaveformConsumer, WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope,
-    picker_category_state,
+    ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
+    MAX_GAIN_DB, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, SelectionTarget,
+    SidebarEmptyState, SnapshotId, Timebase, TrackWaveformHistory, UiBlockingReason,
+    VoxidShellState, WaveformBucket, WaveformConsumer, WaveformEmptyState, WaveformProducer,
+    WaveformRing, WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -4493,18 +4493,6 @@ impl VoxidApp {
     }
 
     fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(ref graph_target) = self.state.graph_selection {
-            return div()
-                .id("inspector-scroll")
-                .h(px(280.0))
-                .p_2()
-                .border_t_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .bg(rgb(BG_CARD))
-                .overflow_y_scroll()
-                .child(self.render_graph_inspector(graph_target, cx));
-        }
-
         let mut content = div().flex().flex_col().gap_2();
 
         match self.state.selected_target {
@@ -5683,6 +5671,7 @@ impl VoxidApp {
 
         div()
             .id("inspector-scroll")
+            .debug_selector(|| "inspector-scroll".to_string())
             .h(px(280.0))
             .p_2()
             .border_t_1()
@@ -6153,6 +6142,18 @@ impl VoxidApp {
         }
         self.apply_active_eq_config(eq);
         true
+    }
+
+    /// Returns the active `VoiceConversion` node for the right-pane Voice Conversion panel (ADR 0046).
+    #[must_use]
+    pub fn active_voice_conversion_node(&self) -> Option<voxid::config::GraphNodeConfig> {
+        let cfg = self.config_snapshot();
+        let graph = cfg.graph.as_ref()?;
+        let ordered = graph
+            .validate_and_sort(&cfg.inputs, &cfg.outputs)
+            .unwrap_or_else(|_| graph.nodes.iter().map(|n| n.id.clone()).collect());
+        resolve_active_voice_conversion_node(graph, self.state.graph_selection.as_ref(), &ordered)
+            .cloned()
     }
 
     fn render_eq_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6682,6 +6683,63 @@ impl VoxidApp {
             }
         }
 
+        let active_vc_node = self.active_voice_conversion_node();
+        let vc_section = div()
+            .id("right-pane-vc")
+            .debug_selector(|| "right-pane-vc".to_string())
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .debug_selector(|| "right-pane-vc-header".to_string())
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Voice Conversion"),
+                    )
+                    .when_some(active_vc_node.as_ref(), |hdr, node| {
+                        let label = node.label.clone().unwrap_or_else(|| node.id.clone());
+                        hdr.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(label))
+                    }),
+            )
+            .child(match active_vc_node {
+                Some(vc_node) => self
+                    .render_voice_conversion_controls(&vc_node, "", "Calibrate 3s", cx)
+                    .into_any_element(),
+                None => div()
+                    .p_2()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_CARD))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("No Voice Conversion node in graph."),
+                    )
+                    .child(
+                        pill_button("vc-add-btn", "+ Add Voice Conversion", false)
+                            .debug_selector(|| "vc-add-btn".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.add_intermediate_node(GraphNodeKind::VoiceConversion);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            });
+
         div()
             .w(px(280.0))
             .h_full()
@@ -6699,6 +6757,7 @@ impl VoxidApp {
                     .justify_between()
                     .child(
                         div()
+                            .debug_selector(|| "right-pane-profiles-header".to_string())
                             .text_sm()
                             .text_color(rgb(TEXT_PRIMARY))
                             .child("Voice Profiles"),
@@ -6713,29 +6772,7 @@ impl VoxidApp {
                     ),
             )
             .child(profiles_list)
-            .child(
-                div()
-                    .id("voice-conversion-panel")
-                    .debug_selector(|| "voice-conversion-panel".to_string())
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Voice Conversion"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("Configure Voice Conversion nodes in the node editor."),
-                    ),
-            )
+            .child(vc_section)
     }
 }
 
@@ -8766,6 +8803,42 @@ fn render_vertical_stereo_meters(levels: TrackMeterLevels) -> impl IntoElement {
                 .child("In")
                 .child("Out"),
         )
+}
+
+/// Resolves the active `VoiceConversion` node in `graph` for the right-pane panel.
+///
+/// Prefers `graph_selection` when it points to an existing `VoiceConversion` node;
+/// otherwise returns the first `VoiceConversion` node in `pipeline_order` (falling
+/// back to `graph.nodes` order). Returns `None` when no `VoiceConversion` node exists.
+#[must_use]
+pub fn resolve_active_voice_conversion_node<'a>(
+    graph: &'a voxid::config::AudioGraphConfig,
+    graph_selection: Option<&GraphSelectionTarget>,
+    pipeline_order: &[String],
+) -> Option<&'a voxid::config::GraphNodeConfig> {
+    if let Some(GraphSelectionTarget::GraphNode(selected_id)) = graph_selection
+        && let Some(node) = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == *selected_id && n.kind == GraphNodeKind::VoiceConversion)
+    {
+        return Some(node);
+    }
+
+    for stage_id in pipeline_order {
+        if let Some(node) = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == *stage_id && n.kind == GraphNodeKind::VoiceConversion)
+        {
+            return Some(node);
+        }
+    }
+
+    graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == GraphNodeKind::VoiceConversion)
 }
 
 #[cfg(test)]
