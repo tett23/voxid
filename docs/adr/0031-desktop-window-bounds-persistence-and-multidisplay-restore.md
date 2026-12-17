@@ -1,6 +1,6 @@
 # ADR 0031: デスクトップウィンドウの位置・サイズ永続化とマルチディスプレイ復元
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

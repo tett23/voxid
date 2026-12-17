@@ -1,6 +1,6 @@
 # ADR 0032: サイドバーのチャンネルコンテキストメニューとダブルクリックによるインライン名前変更
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
