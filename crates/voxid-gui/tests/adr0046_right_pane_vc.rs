@@ -69,6 +69,7 @@ fn base_io_config() -> VoxidConfig {
             node_cfg("n-out", GraphNodeKind::Output, Some("out-1"), 400.0, 80.0),
         ],
         edges: vec![edge_cfg("n-in", "n-out")],
+        node_groups: Vec::new(),
     });
     cfg.normalized()
 }
@@ -89,6 +90,7 @@ fn two_vc_config() -> VoxidConfig {
             edge_cfg("vc-1", "vc-2"),
             edge_cfg("vc-2", "n-out"),
         ],
+        node_groups: Vec::new(),
     });
     cfg.normalized()
 }

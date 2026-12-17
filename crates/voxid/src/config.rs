@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::graph::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
-    GraphValidationError, NodePosition, PortDirection,
+    GraphValidationError, NodeGroupConfig, NodePosition, PortDirection,
 };
 
 /// The only supported value of `schema_version`.

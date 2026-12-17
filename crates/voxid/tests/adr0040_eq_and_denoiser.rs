@@ -109,6 +109,7 @@ fn adr0040_i1_a1_parametric_eq_zero_alloc_and_finite_output() {
                 ),
             ],
             edges: vec![edge_cfg("n-in", "n-out")],
+            node_groups: Vec::new(),
         });
         let mut compiled = CompiledAudioGraph::compile(&cfg, 128).unwrap();
 
@@ -308,6 +309,7 @@ fn adr0040_i1_i2_a2_noise_suppressor_attenuation_and_bypass() {
                 ),
             ],
             edges: vec![edge_cfg("n-in", "n-ns"), edge_cfg("n-ns", "n-out")],
+            node_groups: Vec::new(),
         });
         cfg
     };

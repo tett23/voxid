@@ -62,6 +62,7 @@ fn sample_two_node_graph(enabled: bool) -> (AudioGraphConfig, GraphPortRef, Grap
             to: to.clone(),
             enabled,
         }],
+        node_groups: Vec::new(),
     };
     (graph, from, to)
 }

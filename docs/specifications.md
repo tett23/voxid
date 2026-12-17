@@ -295,6 +295,10 @@ macOS CoreAudio では、有効な物理入力とマスター物理出力が同�
 グラフ構成は `VoxidConfig` のオプショナルな `[graph]` セクション（`AudioGraphConfig`）として ID 昇順の決定論的 TOML で保存され、未指定時は従来の `sends` から等価なグラフへ変換される。
 トポロジ変更時は DAG 検証（自己ループ・閉路・未定義ノードやポート・逆接続・非有限座標の拒否）に通った場合のみ `CompiledAudioGraph` を制御スレッドでコンパイルし、オーディオスレッドでのヒープ確保・解放およびロックを発生させずに返却用 SPSC キュー経由で旧グラフを回収する。
 
+関連する単一出力ノード（`Input` または中間 `1-in / 1-out` ノード）は `AudioGraphConfig::node_groups`（`NodeGroupConfig`）として論理グループにまとめられ、外部入力接続元（グループ内の `Input` ノードを含む）が最大 1 本かつ外部出力ポート（ファンアウト可）が高々 1 つとなる arity 契約を検証する（[ADR 0061](adr/0061-node-editor-node-grouping-and-arity.md)）。
+`CompiledAudioGraph::process_block` はグループ全体 `OFF` 時にグループ内全ノードおよび出口を無音化し、グループ全体 `BYP` 時に入口信号（先頭 `Input` 時はダッキングと `input_eqs` 適用後の出力）を出口へ素通りさせ、グループ内ノード `OFF` 時はその下流のグループ内ノード処理を停止して無音化する。
+ノードエディタ上では `Shift` クリックや範囲ドラッグによる複数ノード選択、ツールバー・右クリックメニュー・グループ枠へのノードドラッグによるグループ作成と追加・解除、グループ枠上のタイトル表示と一括 `ON`/`OFF`・`BYP` トグル操作、ならびに Undo/Redo 復元を備え、arity 違反時は変更を適用せず `last_error` へ通知する。
+
 表示対象が 0 件、または検索・フィルタの結果が 0 件のときは空白領域を残さず、`SidebarEmptyState`、`WaveformEmptyState`、`NodeEditorEmptyState`、`InspectorEmptyState`、および `PickerCategoryState` を用いて、初期未設定・絞り込み結果 0 件・環境非対応を区別した Empty State（状況説明と `+ Input`、`+ Output`、`Clear Filter`、スコープ切り替えなどの次アクション導線）を表示する（[ADR 0016](adr/0016-ui-empty-state-design-principle.md)）。
 
 UI の入力遮断理由を `UiBlockingReason::UserConsentRequired` のみに限定し、チャンネル削除やグループ削除など利用者の同意を確実に取る操作でのみ `ConsentPromptState` による確認モーダルを表示する（[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)）。

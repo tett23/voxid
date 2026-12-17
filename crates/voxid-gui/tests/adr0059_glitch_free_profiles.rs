@@ -103,7 +103,11 @@ fn vc_config(with_vc_node: bool) -> VoxidConfig {
         }]
     };
 
-    cfg.graph = Some(AudioGraphConfig { nodes, edges });
+    cfg.graph = Some(AudioGraphConfig {
+        nodes,
+        edges,
+        node_groups: Vec::new(),
+    });
     cfg.normalized()
 }
 

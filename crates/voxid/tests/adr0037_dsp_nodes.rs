@@ -65,6 +65,7 @@ fn single_dsp_config(kind: GraphNodeKind, params: BTreeMap<String, toml::Value>)
             ),
         ],
         edges: vec![edge_cfg("n-in", "n-dsp"), edge_cfg("n-dsp", "n-out")],
+        node_groups: Vec::new(),
     });
     cfg
 }
@@ -94,6 +95,7 @@ fn chain_dsp_config() -> VoxidConfig {
             edge_cfg("n-gate", "n-eq"),
             edge_cfg("n-eq", "n-out"),
         ],
+        node_groups: Vec::new(),
     });
     cfg
 }

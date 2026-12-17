@@ -99,6 +99,7 @@ fn with_node_graph(mut cfg: VoxidConfig) -> VoxidConfig {
                 enabled: true,
             },
         ],
+        node_groups: Vec::new(),
     });
     cfg
 }

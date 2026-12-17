@@ -909,6 +909,18 @@ struct CompiledNode {
     dsp: DspNodeParams,
     voice_conversion: Option<VoiceConversionProcessor>,
     binaural: Option<Box<BinauralPannerProcessor>>,
+    group_index: Option<usize>,
+    halted_in_group: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CompiledNodeGroup {
+    enabled: bool,
+    bypass: bool,
+    entry_index: usize,
+    exit_index: usize,
+    has_input_node: bool,
+    bypass_buffer: Vec<StereoFrame>,
 }
 
 /// Preallocated, topologically sorted audio graph executed on the audio thread
@@ -918,6 +930,7 @@ pub struct CompiledAudioGraph {
     sample_rate_hz: u32,
     max_block_frames: usize,
     nodes: Vec<CompiledNode>,
+    node_groups: Vec<CompiledNodeGroup>,
     scratch: Vec<StereoFrame>,
     ducking_rules: Vec<CompiledDuckingRule>,
     input_duck_gains: Vec<Vec<f32>>,
@@ -1052,6 +1065,64 @@ impl CompiledAudioGraph {
                 dsp,
                 voice_conversion,
                 binaural,
+                group_index: None,
+                halted_in_group: false,
+            });
+        }
+
+        let mut outgoing_by_idx: Vec<Vec<usize>> = vec![Vec::new(); sorted_ids.len()];
+        for (to_idx, sources) in incoming_by_idx.iter().enumerate() {
+            for &from_idx in sources {
+                outgoing_by_idx[from_idx].push(to_idx);
+            }
+        }
+
+        let mut node_groups = Vec::with_capacity(graph_cfg.node_groups.len());
+        for (g_idx, group_cfg) in graph_cfg.node_groups.iter().enumerate() {
+            let mut member_indices: Vec<usize> = group_cfg
+                .node_ids
+                .iter()
+                .filter_map(|nid| topo_index.get(nid.as_str()).copied())
+                .collect();
+            member_indices.sort_unstable();
+            if member_indices.is_empty() {
+                continue;
+            }
+            for &m_idx in &member_indices {
+                nodes[m_idx].group_index = Some(g_idx);
+            }
+            let input_entry = member_indices
+                .iter()
+                .copied()
+                .find(|&idx| nodes[idx].kind == GraphNodeKind::Input);
+            let has_input_node = input_entry.is_some();
+            let entry_index = input_entry
+                .or_else(|| {
+                    member_indices.iter().copied().find(|&idx| {
+                        nodes[idx]
+                            .input_sources
+                            .iter()
+                            .any(|&src| !member_indices.contains(&src))
+                    })
+                })
+                .unwrap_or(member_indices[0]);
+            let exit_index = member_indices
+                .iter()
+                .copied()
+                .find(|&idx| {
+                    outgoing_by_idx[idx]
+                        .iter()
+                        .any(|&dst| !member_indices.contains(&dst))
+                })
+                .unwrap_or(*member_indices.last().expect("non-empty member_indices"));
+
+            node_groups.push(CompiledNodeGroup {
+                enabled: group_cfg.enabled,
+                bypass: group_cfg.bypass,
+                entry_index,
+                exit_index,
+                has_input_node,
+                bypass_buffer: vec![[0.0, 0.0]; max_block_frames],
             });
         }
 
@@ -1078,6 +1149,7 @@ impl CompiledAudioGraph {
             sample_rate_hz,
             max_block_frames,
             nodes,
+            node_groups,
             scratch: vec![[0.0, 0.0]; max_block_frames],
             ducking_rules,
             input_duck_gains,
@@ -1304,6 +1376,87 @@ impl CompiledAudioGraph {
         );
 
         for idx in 0..self.nodes.len() {
+            self.nodes[idx].halted_in_group = false;
+
+            if let Some(g_idx) = self.nodes[idx].group_index {
+                let group_enabled = self.node_groups[g_idx].enabled;
+                let group_bypass = self.node_groups[g_idx].bypass;
+                if !group_enabled {
+                    self.nodes[idx].halted_in_group = true;
+                    self.nodes[idx].output_buffer[..n].fill([0.0, 0.0]);
+                    continue;
+                }
+                if !group_bypass {
+                    let upstream_halted = self.nodes[idx].input_sources.iter().any(|&src_idx| {
+                        self.nodes[src_idx].group_index == Some(g_idx)
+                            && self.nodes[src_idx].halted_in_group
+                    });
+                    if upstream_halted || !self.nodes[idx].enabled {
+                        self.nodes[idx].halted_in_group = true;
+                        self.nodes[idx].output_buffer[..n].fill([0.0, 0.0]);
+                        continue;
+                    }
+                } else {
+                    let entry_index = self.node_groups[g_idx].entry_index;
+                    let exit_index = self.node_groups[g_idx].exit_index;
+                    let has_input_node = self.node_groups[g_idx].has_input_node;
+                    if idx == entry_index {
+                        if has_input_node {
+                            let node = &mut self.nodes[idx];
+                            if node.enabled
+                                && let Some(dev_idx) = node.device_index
+                                && let Some(in_buf) = inputs.get(dev_idx)
+                            {
+                                let copy_n = n.min(in_buf.len());
+                                let duck = self.input_duck_gains.get(dev_idx);
+                                for i in 0..copy_n {
+                                    let dg = duck.map_or(1.0, |v| v[i]);
+                                    node.output_buffer[i] = [
+                                        sanitize_sample(in_buf[i][0] * dg),
+                                        sanitize_sample(in_buf[i][1] * dg),
+                                    ];
+                                }
+                                if copy_n < n {
+                                    node.output_buffer[copy_n..n].fill([0.0, 0.0]);
+                                }
+                                if let Some(eq) = self.input_eqs.get_mut(dev_idx) {
+                                    eq.process_block(&mut node.output_buffer[..n]);
+                                }
+                            } else {
+                                node.output_buffer[..n].fill([0.0, 0.0]);
+                            }
+                            self.node_groups[g_idx].bypass_buffer[..n]
+                                .copy_from_slice(&self.nodes[idx].output_buffer[..n]);
+                        } else {
+                            self.scratch[..n].fill([0.0, 0.0]);
+                            let src_len = self.nodes[idx].input_sources.len();
+                            for s_i in 0..src_len {
+                                let src_idx = self.nodes[idx].input_sources[s_i];
+                                let src_buf = &self.nodes[src_idx].output_buffer[..n];
+                                for (dst, src) in self.scratch[..n].iter_mut().zip(src_buf.iter()) {
+                                    dst[0] += sanitize_sample(src[0]);
+                                    dst[1] += sanitize_sample(src[1]);
+                                }
+                            }
+                            self.node_groups[g_idx].bypass_buffer[..n]
+                                .copy_from_slice(&self.scratch[..n]);
+                            if idx == exit_index {
+                                self.nodes[idx].output_buffer[..n]
+                                    .copy_from_slice(&self.node_groups[g_idx].bypass_buffer[..n]);
+                            } else {
+                                self.nodes[idx].output_buffer[..n].fill([0.0, 0.0]);
+                            }
+                        }
+                    } else if idx == exit_index {
+                        self.nodes[idx].output_buffer[..n]
+                            .copy_from_slice(&self.node_groups[g_idx].bypass_buffer[..n]);
+                    } else {
+                        self.nodes[idx].output_buffer[..n].fill([0.0, 0.0]);
+                    }
+                    continue;
+                }
+            }
+
             // Sum all incoming edges into scratch[..n].
             self.scratch[..n].fill([0.0, 0.0]);
             let src_len = self.nodes[idx].input_sources.len();

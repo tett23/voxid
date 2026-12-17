@@ -78,6 +78,7 @@ fn sample_dsp_graph_config() -> VoxidConfig {
             edge_cfg("n-gate", "n-eq"),
             edge_cfg("n-eq", "n-out"),
         ],
+        node_groups: Vec::new(),
     });
     cfg.normalized()
 }

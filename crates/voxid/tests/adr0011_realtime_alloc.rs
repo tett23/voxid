@@ -81,6 +81,7 @@ fn make_config(gain_db: f32) -> VoxidConfig {
                 enabled: true,
             },
         ],
+        node_groups: Vec::new(),
     });
     cfg
 }

@@ -14,7 +14,7 @@ use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioGraphConfig, BINAURAL_MAX_DISTANCE_M, BINAURAL_MAX_ELEVATION_DEG, BINAURAL_MIN_DISTANCE_M,
     BINAURAL_MIN_ELEVATION_DEG, BinauralDirectionPreset, BinauralMode, GraphEdgeConfig,
-    GraphNodeConfig, GraphNodeKind, GraphPortRef, NodePosition, VoiceTuningMode,
+    GraphNodeConfig, GraphNodeKind, GraphPortRef, NodeGroupConfig, NodePosition, VoiceTuningMode,
     binaural_preset_target_azimuth, effective_binaural_azimuth_deg, wrap_azimuth_deg,
 };
 use voxid::engine::EngineError;
@@ -37,8 +37,8 @@ const NODE_ALIGN_THRESHOLD_PX: f32 = 10.0;
 const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
 const EDGE_CONTEXT_MENU_WIDTH: f32 = 140.0;
 const EDGE_CONTEXT_MENU_HEIGHT: f32 = 44.0;
-const NODE_CONTEXT_MENU_WIDTH: f32 = 150.0;
-const NODE_CONTEXT_MENU_HEIGHT: f32 = 144.0;
+const NODE_CONTEXT_MENU_WIDTH: f32 = 156.0;
+const NODE_CONTEXT_MENU_HEIGHT: f32 = 216.0;
 
 /// Builds the next `AudioGraphConfig` after deleting `node_id`.
 ///
@@ -98,7 +98,71 @@ pub fn build_graph_after_node_delete_with_reconnect(
         }
     }
 
-    Ok(AudioGraphConfig { nodes, edges })
+    let mut node_groups = graph.node_groups.clone();
+    for group in &mut node_groups {
+        group.node_ids.retain(|id| id != node_id);
+    }
+    node_groups.retain(|g| !g.node_ids.is_empty());
+
+    Ok(AudioGraphConfig {
+        nodes,
+        edges,
+        node_groups,
+    })
+}
+
+fn estimate_node_height(kind: GraphNodeKind) -> f32 {
+    let (ins, outs) = kind.ports();
+    let rows = ins.len().max(outs.len()).max(1) as f32;
+    NODE_HEADER_HEIGHT + rows * PORT_ROW_HEIGHT + 12.0
+}
+
+/// Computes `(x, y, width, height)` in world coordinates enclosing all members of `group`.
+#[must_use]
+pub fn compute_group_bounds(
+    group: &NodeGroupConfig,
+    nodes: &[GraphNodeConfig],
+) -> Option<(f32, f32, f32, f32)> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut found = false;
+
+    for nid in &group.node_ids {
+        if let Some(node) = nodes.iter().find(|n| &n.id == nid) {
+            found = true;
+            min_x = min_x.min(node.position.x);
+            min_y = min_y.min(node.position.y);
+            max_x = max_x.max(node.position.x + NODE_WIDTH);
+            max_y = max_y.max(node.position.y + estimate_node_height(node.kind));
+        }
+    }
+
+    if !found {
+        return None;
+    }
+
+    let pad_x = 18.0;
+    let pad_top = 38.0;
+    let pad_bottom = 16.0;
+    Some((
+        min_x - pad_x,
+        min_y - pad_top,
+        (max_x - min_x) + pad_x * 2.0,
+        (max_y - min_y) + pad_top + pad_bottom,
+    ))
+}
+
+fn next_node_group_id(groups: &[NodeGroupConfig]) -> String {
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("grp-{n}");
+        if !groups.iter().any(|g| g.id == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// Clamps context menu coordinates `(raw_x, raw_y)` to stay inside the canvas bounds.
@@ -711,6 +775,134 @@ impl VoxidApp {
         }
     }
 
+    pub(crate) fn apply_graph_mutation_with_undo(
+        &mut self,
+        mutate: impl FnOnce(&mut AudioGraphConfig) -> Result<(), String>,
+    ) -> bool {
+        let Some(prev) = self.current_graph_snapshot() else {
+            return false;
+        };
+        let mut next = prev.clone();
+        if let Err(err) = mutate(&mut next) {
+            self.last_error = Some(err);
+            return false;
+        }
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_graph(next) {
+            Ok(()) => {
+                self.push_graph_undo(prev);
+                self.last_error = None;
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn create_node_group_from_selection(&mut self, name: Option<&str>) -> bool {
+        if self.selected_graph_nodes.is_empty() {
+            return false;
+        }
+        let node_ids: Vec<String> = self.selected_graph_nodes.iter().cloned().collect();
+        let custom_name = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self.apply_graph_mutation_with_undo(|graph| {
+            let id = next_node_group_id(&graph.node_groups);
+            let group_num = graph.node_groups.len() + 1;
+            let group_name = custom_name.unwrap_or_else(|| format!("Group {group_num}"));
+            graph.node_groups.push(NodeGroupConfig {
+                id,
+                name: group_name,
+                node_ids,
+                enabled: true,
+                bypass: false,
+            });
+            Ok(())
+        })
+    }
+
+    pub fn add_node_to_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {
+        let gid = group_id.to_string();
+        let nid = node_id.to_string();
+        self.apply_graph_mutation_with_undo(|graph| {
+            let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
+                return Err(format!("node group `{gid}` not found"));
+            };
+            if !group.node_ids.iter().any(|id| id == &nid) {
+                group.node_ids.push(nid);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn remove_node_from_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {
+        let gid = group_id.to_string();
+        let nid = node_id.to_string();
+        self.apply_graph_mutation_with_undo(|graph| {
+            let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
+                return Err(format!("node group `{gid}` not found"));
+            };
+            group.node_ids.retain(|id| id != &nid);
+            graph.node_groups.retain(|g| !g.node_ids.is_empty());
+            Ok(())
+        })
+    }
+
+    pub fn set_node_group_enabled_with_undo(&mut self, group_id: &str, enabled: bool) -> bool {
+        let gid = group_id.to_string();
+        self.apply_graph_mutation_with_undo(|graph| {
+            let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
+                return Err(format!("node group `{gid}` not found"));
+            };
+            group.enabled = enabled;
+            Ok(())
+        })
+    }
+
+    pub fn set_node_group_bypass_with_undo(&mut self, group_id: &str, bypass: bool) -> bool {
+        let gid = group_id.to_string();
+        self.apply_graph_mutation_with_undo(|graph| {
+            let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
+                return Err(format!("node group `{gid}` not found"));
+            };
+            group.bypass = bypass;
+            Ok(())
+        })
+    }
+
+    pub fn rename_node_group_with_undo(&mut self, group_id: &str, new_name: &str) -> bool {
+        let gid = group_id.to_string();
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.apply_graph_mutation_with_undo(|graph| {
+            let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
+                return Err(format!("node group `{gid}` not found"));
+            };
+            group.name = trimmed;
+            Ok(())
+        })
+    }
+
+    pub fn ungroup_node_group_with_undo(&mut self, group_id: &str) -> bool {
+        let gid = group_id.to_string();
+        self.apply_graph_mutation_with_undo(|graph| {
+            let before = graph.node_groups.len();
+            graph.node_groups.retain(|g| g.id != gid);
+            if graph.node_groups.len() == before {
+                return Err(format!("node group `{gid}` not found"));
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn canvas_drop_position(&self, window: &Window) -> NodePosition {
         let mouse = window.mouse_position();
         let mx: f32 = mouse.x.into();
@@ -844,84 +1036,100 @@ impl VoxidApp {
             selected,
             Some(GraphSelectionTarget::GraphNode(_)) | Some(GraphSelectionTarget::GraphEdge { .. })
         );
+        let selected_count = self.selected_graph_nodes.len();
 
-        let sub_toolbar =
-            div()
-                .px_3()
-                .py_1()
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .bg(rgb(BG_PANEL))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(add_bar)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .when(pending_from.is_some(), |d| {
-                            d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.pending_wire_from = None;
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        .when(has_graph_sel, |d| {
-                            d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.delete_selected_graph_target();
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        .child(
-                            pill_button("graph-undo", "Undo", !self.graph_undo_stack.is_empty())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.undo_graph() {
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(
-                            pill_button("graph-redo", "Redo", !self.graph_redo_stack.is_empty())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.redo_graph() {
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(pill_button("auto-align", "Auto Align", false).on_click(
+        let sub_toolbar = div()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_PANEL))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(add_bar)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(pending_from.is_some(), |d| {
+                        d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
                             cx.listener(|this, _, _, cx| {
+                                this.pending_wire_from = None;
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when(selected_count > 0, |d| {
+                        d.child(
+                            pill_button(
+                                "group-selected-nodes",
+                                format!("Group ({selected_count})"),
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.create_node_group_from_selection(None);
+                                cx.notify();
+                            })),
+                        )
+                    })
+                    .when(has_graph_sel, |d| {
+                        d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.delete_selected_graph_target();
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(
+                        pill_button("graph-undo", "Undo", !self.graph_undo_stack.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.undo_graph() {
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        pill_button("graph-redo", "Redo", !self.graph_redo_stack.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.redo_graph() {
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        pill_button("auto-align", "Auto Align", false).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 if this.auto_align_graph() {
                                     cx.notify();
                                 }
+                            },
+                        )),
+                    )
+                    .child(pill_button("zoom-out", "-", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        pill_button("zoom-reset", format!("{:.0}%", zoom * 100.0), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.graph_zoom = 1.0;
+                                this.graph_pan = (0.0, 0.0);
+                                cx.notify();
                             }),
-                        ))
-                        .child(pill_button("zoom-out", "-", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
-                                cx.notify();
-                            },
-                        )))
-                        .child(
-                            pill_button("zoom-reset", format!("{:.0}%", zoom * 100.0), false)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.graph_zoom = 1.0;
-                                    this.graph_pan = (0.0, 0.0);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(pill_button("zoom-in", "+", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
-                                cx.notify();
-                            },
-                        ))),
-                );
+                        ),
+                    )
+                    .child(pill_button("zoom-in", "+", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
+                            cx.notify();
+                        },
+                    ))),
+            );
 
         // Precompute node screen rects for edge rendering.
         let node_positions: BTreeMap<String, (f32, f32, usize, usize)> = graph
@@ -947,6 +1155,7 @@ impl VoxidApp {
         let canvas_origin_cell = self.graph_canvas_origin.clone();
         let canvas_bounds_cell = self.canvas_bounds.clone();
         let snap_guides = self.active_snap_guides;
+        let marquee_for_canvas = self.marquee_select;
 
         let bg_and_edges_canvas = canvas(
             |_bounds, _window, _cx| {},
@@ -1063,6 +1272,24 @@ impl VoxidApp {
                         window.paint_path(path, rgb(color));
                     }
                 }
+
+                if let Some(((sx, sy), (cx_pos, cy_pos))) = marquee_for_canvas {
+                    let rx = sx.min(cx_pos);
+                    let ry = sy.min(cy_pos);
+                    let rw = (cx_pos - sx).abs().max(1.0);
+                    let rh = (cy_pos - sy).abs().max(1.0);
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(bounds.origin.x + px(rx), bounds.origin.y + px(ry)),
+                            size: size(px(rw), px(rh)),
+                        },
+                        px(2.0),
+                        gpui::rgba(0x4a9eff22),
+                        px(1.0),
+                        rgb(ACCENT_BLUE),
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
             },
         )
         .size_full();
@@ -1122,7 +1349,14 @@ impl VoxidApp {
                         ) {
                             this.state.graph_selection = None;
                         }
-                        this.panning_canvas = Some((px_x, px_y));
+                        if ev.modifiers.shift {
+                            let lx = px_x - ox;
+                            let ly = px_y - oy;
+                            this.marquee_select = Some(((lx, ly), (lx, ly)));
+                        } else {
+                            this.selected_graph_nodes.clear();
+                            this.panning_canvas = Some((px_x, px_y));
+                        }
                         cx.notify();
                     }
                 }),
@@ -1225,6 +1459,10 @@ impl VoxidApp {
                     }
                     this.dragging_node = Some((node_id, cur_x, cur_y));
                     cx.notify();
+                } else if let Some((start, _)) = this.marquee_select {
+                    let (ox, oy) = this.graph_canvas_origin.get();
+                    this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
+                    cx.notify();
                 } else if let Some((last_x, last_y)) = this.panning_canvas {
                     this.graph_pan.0 += (cur_x - last_x) / this.graph_zoom;
                     this.graph_pan.1 += (cur_y - last_y) / this.graph_zoom;
@@ -1234,7 +1472,34 @@ impl VoxidApp {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                    if let Some(((sx, sy), (ex, ey))) = this.marquee_select.take() {
+                        let min_x = sx.min(ex);
+                        let max_x = sx.max(ex);
+                        let min_y = sy.min(ey);
+                        let max_y = sy.max(ey);
+                        let zoom = this.graph_zoom.max(0.1);
+                        let pan = this.graph_pan;
+                        if let Some(graph) = this.current_graph_snapshot() {
+                            if !ev.modifiers.shift {
+                                this.selected_graph_nodes.clear();
+                            }
+                            for node in &graph.nodes {
+                                let nx = (node.position.x + pan.0) * zoom;
+                                let ny = (node.position.y + pan.1) * zoom;
+                                let nw = NODE_WIDTH * zoom;
+                                let nh = estimate_node_height(node.kind) * zoom;
+                                if nx + nw >= min_x
+                                    && nx <= max_x
+                                    && ny + nh >= min_y
+                                    && ny <= max_y
+                                {
+                                    this.selected_graph_nodes.insert(node.id.clone());
+                                }
+                            }
+                        }
+                    }
+                    let dragged_id = this.dragging_node.as_ref().map(|(id, _, _)| id.clone());
                     if let Some(prev) = this.drag_start_graph_snapshot.take()
                         && let Some(curr) = this.current_graph_snapshot()
                     {
@@ -1249,6 +1514,24 @@ impl VoxidApp {
                         });
                         if moved {
                             this.push_graph_undo(prev);
+                        }
+                        if let Some(ref nid) = dragged_id
+                            && !curr.node_groups.iter().any(|g| g.node_ids.contains(nid))
+                            && let Some(node) = curr.nodes.iter().find(|n| &n.id == nid)
+                        {
+                            let cx_world = node.position.x + NODE_WIDTH * 0.5;
+                            let cy_world = node.position.y + estimate_node_height(node.kind) * 0.5;
+                            let target_gid = curr.node_groups.iter().find_map(|g| {
+                                let (gx, gy, gw, gh) = compute_group_bounds(g, &curr.nodes)?;
+                                (cx_world >= gx
+                                    && cx_world <= gx + gw
+                                    && cy_world >= gy
+                                    && cy_world <= gy + gh)
+                                    .then(|| g.id.clone())
+                            });
+                            if let Some(gid) = target_gid {
+                                this.add_node_to_group_with_undo(&gid, nid);
+                            }
                         }
                     }
                     this.dragging_node = None;
@@ -1267,6 +1550,114 @@ impl VoxidApp {
             )
             .child(bg_and_edges_canvas);
 
+        // Render group frames behind node cards
+        for group in &graph.node_groups {
+            let Some((gx_w, gy_w, gw_w, gh_w)) = compute_group_bounds(group, &graph.nodes) else {
+                continue;
+            };
+            let gx = (gx_w + pan.0) * zoom;
+            let gy = (gy_w + pan.1) * zoom;
+            let gw = gw_w * zoom;
+            let gh = gh_w * zoom;
+            let border_color = if !group.enabled {
+                TEXT_MUTED
+            } else if group.bypass {
+                ACCENT_AMBER
+            } else {
+                ACCENT_BLUE
+            };
+            let gid_en = group.id.clone();
+            let gid_byp = group.id.clone();
+            let gid_ungroup = group.id.clone();
+            let g_enabled = group.enabled;
+            let g_bypass = group.bypass;
+
+            canvas_area = canvas_area.child(
+                div()
+                    .id(format!("node-group-frame-{}", group.id))
+                    .absolute()
+                    .left(px(gx))
+                    .top(px(gy))
+                    .w(px(gw))
+                    .h(px(gh))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(border_color))
+                    .bg(gpui::rgba(0x1f263344))
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(if g_enabled {
+                                        TEXT_PRIMARY
+                                    } else {
+                                        TEXT_MUTED
+                                    }))
+                                    .child(group.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        small_toggle(
+                                            format!("group-en-{}", group.id),
+                                            if g_enabled { "ON" } else { "OFF" },
+                                            g_enabled,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_node_group_enabled_with_undo(
+                                                    &gid_en, !g_enabled,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle(
+                                            format!("group-byp-{}", group.id),
+                                            "BYP",
+                                            g_bypass,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_node_group_bypass_with_undo(
+                                                    &gid_byp, !g_bypass,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        pill_button(
+                                            format!("group-ungroup-{}", group.id),
+                                            "Ungroup",
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.ungroup_node_group_with_undo(&gid_ungroup);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+
         // Render interactive node cards on top of the canvas
         for node in &graph.nodes {
             let nx = (node.position.x + pan.0) * zoom;
@@ -1274,7 +1665,7 @@ impl VoxidApp {
             let is_selected = matches!(
                 &selected,
                 Some(GraphSelectionTarget::GraphNode(id)) if id == &node.id
-            );
+            ) || self.selected_graph_nodes.contains(&node.id);
             let (in_ports, out_ports) = node.kind.ports();
             let node_id = node.id.clone();
             let node_id_drag = node.id.clone();
@@ -1378,6 +1769,14 @@ impl VoxidApp {
                             .and_then(|b| b.config().graph.as_ref())
                             .and_then(|g| g.nodes.iter().find(|n| n.id == node_id_drag))
                             .map(|n| n.position);
+                        if ev.modifiers.shift {
+                            if !this.selected_graph_nodes.remove(&node_id) {
+                                this.selected_graph_nodes.insert(node_id.clone());
+                            }
+                        } else {
+                            this.selected_graph_nodes.clear();
+                            this.selected_graph_nodes.insert(node_id.clone());
+                        }
                         this.state.graph_selection =
                             Some(GraphSelectionTarget::GraphNode(node_id.clone()));
                         if ev.click_count >= 2 {
@@ -1573,7 +1972,14 @@ impl VoxidApp {
             let id_del = ctx_node_id.clone();
             let id_byp = ctx_node_id.clone();
             let id_en = ctx_node_id.clone();
-            let id_edit = ctx_node_id;
+            let id_edit = ctx_node_id.clone();
+            let member_group_id = graph
+                .node_groups
+                .iter()
+                .find(|g| g.node_ids.contains(&ctx_node_id))
+                .map(|g| g.id.clone());
+            let id_rm_grp = ctx_node_id.clone();
+            let can_group_sel = !self.selected_graph_nodes.is_empty();
             canvas_area = canvas_area.child(
                 div()
                     .id("node-context-menu")
@@ -1635,6 +2041,27 @@ impl VoxidApp {
                             cx.notify();
                         })),
                     )
+                    .when(can_group_sel, |d| {
+                        d.child(
+                            pill_button("ctx-node-group-sel", "Group Selected", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.create_node_group_from_selection(None);
+                                    this.node_context_menu = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
+                    .when_some(member_group_id, |d, gid| {
+                        d.child(
+                            pill_button("ctx-node-ungroup-member", "Remove from Group", false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_node_from_group_with_undo(&gid, &id_rm_grp);
+                                    this.node_context_menu = None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         pill_button("ctx-node-delete", "Delete Node", true).on_click(cx.listener(
                             move |this, _, _, cx| {

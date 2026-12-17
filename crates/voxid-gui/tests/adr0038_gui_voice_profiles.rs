@@ -90,6 +90,7 @@ fn vc_config() -> VoxidConfig {
                 enabled: true,
             },
         ],
+        node_groups: Vec::new(),
     });
     cfg.normalized()
 }

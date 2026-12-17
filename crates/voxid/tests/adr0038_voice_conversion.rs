@@ -102,6 +102,7 @@ fn vc_graph_config(sample_rate: u32, params: BTreeMap<String, toml::Value>) -> V
                 enabled: true,
             },
         ],
+        node_groups: Vec::new(),
     });
     cfg
 }

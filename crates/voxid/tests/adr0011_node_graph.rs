@@ -73,6 +73,7 @@ fn adr0011_i1_rejects_self_loop_and_cycle_and_sorts_dag() {
             edge("n-delay", "out", "n-mix", "in_a"),
             edge("n-mix", "out", "n-out", "in"),
         ],
+        node_groups: Vec::new(),
     };
     let cfg = base_io_config();
     let sorted = dag.validate_and_sort(&cfg.inputs, &cfg.outputs).unwrap();
@@ -84,6 +85,7 @@ fn adr0011_i1_rejects_self_loop_and_cycle_and_sorts_dag() {
     let self_loop = AudioGraphConfig {
         nodes: vec![node("n-gain", GraphNodeKind::GainPan, 100.0, 100.0)],
         edges: vec![edge("n-gain", "out", "n-gain", "in")],
+        node_groups: Vec::new(),
     };
     assert_eq!(
         self_loop.validate_and_sort(&[], &[]),
@@ -104,6 +106,7 @@ fn adr0011_i1_rejects_self_loop_and_cycle_and_sorts_dag() {
             edge("b", "out", "c", "in"),
             edge("c", "out", "a", "in"),
         ],
+        node_groups: Vec::new(),
     };
     let err = cycle.validate_and_sort(&[], &[]).unwrap_err();
     assert!(matches!(err, GraphValidationError::CycleDetected { .. }));
@@ -120,6 +123,7 @@ fn adr0011_i2_validates_node_port_existence_and_direction() {
     let g_unknown_node = AudioGraphConfig {
         nodes: nodes.clone(),
         edges: vec![edge("a", "out", "missing", "in")],
+        node_groups: Vec::new(),
     };
     assert_eq!(
         g_unknown_node.validate_and_sort(&[], &[]),
@@ -132,6 +136,7 @@ fn adr0011_i2_validates_node_port_existence_and_direction() {
     let g_unknown_port = AudioGraphConfig {
         nodes: nodes.clone(),
         edges: vec![edge("a", "nonexistent_port", "b", "in")],
+        node_groups: Vec::new(),
     };
     assert_eq!(
         g_unknown_port.validate_and_sort(&[], &[]),
@@ -145,6 +150,7 @@ fn adr0011_i2_validates_node_port_existence_and_direction() {
     let g_out_to_out = AudioGraphConfig {
         nodes: nodes.clone(),
         edges: vec![edge("a", "out", "b", "out")],
+        node_groups: Vec::new(),
     };
     assert_eq!(
         g_out_to_out.validate_and_sort(&[], &[]),
@@ -159,6 +165,7 @@ fn adr0011_i2_validates_node_port_existence_and_direction() {
     let g_in_to_in = AudioGraphConfig {
         nodes,
         edges: vec![edge("a", "in", "b", "in")],
+        node_groups: Vec::new(),
     };
     assert_eq!(
         g_in_to_in.validate_and_sort(&[], &[]),
@@ -191,6 +198,7 @@ fn adr0011_i3_position_only_update_preserves_audio_output() {
             edge("n-in", "out", "n-gain", "in"),
             edge("n-gain", "out", "n-out", "in"),
         ],
+        node_groups: Vec::new(),
     };
 
     // NaN / Infinity positions rejected
@@ -249,6 +257,7 @@ fn adr0011_i4_toml_roundtrip_is_deterministic() {
             edge("n-gate", "out", "n-out", "in"),
             edge("n-in", "out", "n-gate", "in"),
         ],
+        node_groups: Vec::new(),
     });
 
     let mut cfg2 = base_io_config();
@@ -262,6 +271,7 @@ fn adr0011_i4_toml_roundtrip_is_deterministic() {
             edge("n-in", "out", "n-gate", "in"),
             edge("n-gate", "out", "n-out", "in"),
         ],
+        node_groups: Vec::new(),
     });
 
     let toml1 = cfg1.to_toml_string().unwrap();
@@ -333,6 +343,7 @@ fn adr0011_i7_bypass_and_multi_input_produce_finite_stereo() {
             edge("n-in-2", "out", "n-gain", "in"),
             edge("n-gain", "out", "n-out", "in"),
         ],
+        node_groups: Vec::new(),
     });
 
     let mut compiled = CompiledAudioGraph::compile(&cfg, 64).unwrap();
@@ -373,6 +384,7 @@ fn compiled_graph_applies_input_and_bus_gain_and_mute() {
             node("out-1", GraphNodeKind::Output, 200.0, 0.0),
         ],
         edges: vec![edge("in-1", "out", "out-1", "in")],
+        node_groups: Vec::new(),
     });
 
     let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();

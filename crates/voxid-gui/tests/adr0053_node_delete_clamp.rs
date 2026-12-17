@@ -73,6 +73,7 @@ fn serial_eq_config() -> VoxidConfig {
             node_cfg("out", GraphNodeKind::Output, Some("out-1"), 400.0, 120.0),
         ],
         edges: vec![edge_cfg("mic", "eq", true), edge_cfg("eq", "out", true)],
+        node_groups: Vec::new(),
     });
     cfg.normalized()
 }
@@ -132,6 +133,7 @@ fn adr0053_i1_delete_node_skips_duplicate_and_self_loop_edges() {
             edge_cfg("eq", "comp", true),
             edge_cfg("comp", "out", true),
         ],
+        node_groups: Vec::new(),
     };
     let next_loop = build_graph_after_node_delete_with_reconnect(&loop_graph, "eq").unwrap();
     assert!(
@@ -150,6 +152,7 @@ fn adr0053_i1_delete_node_skips_duplicate_and_self_loop_edges() {
             node_cfg("out", GraphNodeKind::Output, Some("out-1"), 400.0, 120.0),
         ],
         edges: vec![edge_cfg("mic", "eq", true)],
+        node_groups: Vec::new(),
     };
     let next_dangling =
         build_graph_after_node_delete_with_reconnect(&dangling_graph, "eq").unwrap();
@@ -163,6 +166,7 @@ fn adr0053_i1_delete_node_skips_duplicate_and_self_loop_edges() {
             node_cfg("out", GraphNodeKind::Output, Some("out-1"), 400.0, 120.0),
         ],
         edges: vec![edge_cfg("mic", "eq", true), edge_cfg("eq", "out", true)],
+        node_groups: Vec::new(),
     };
     let next_io = build_graph_after_node_delete_with_reconnect(&io_graph, "mic").unwrap();
     assert!(next_io.nodes.iter().all(|n| n.id != "mic"));
