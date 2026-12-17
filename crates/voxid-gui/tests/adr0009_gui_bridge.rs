@@ -145,7 +145,7 @@ fn adr0009_i8_a1_graceful_shutdown_flushes_config_and_releases_lock() {
 
     let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir.clone()).unwrap();
     bridge.set_input_gain_db(ChannelId(0), 3.25).unwrap();
-    // Shutdown immediately before 50ms debounce timer expires
+    // Shutdown immediately before 5s debounce timer expires
     bridge.shutdown().unwrap();
 
     let saved = vfs::load_config(&cfg_path).unwrap().unwrap();

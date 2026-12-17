@@ -258,7 +258,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 
 `voxid-gui` は、GPUI を用いた 3 ペイン構成のデスクトップアプリケーション骨格、縦並び 2D 波形ビュー、および `GuiEngineBridge` によるエンジン統合を実装する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。
 起動時は `--config`（または `-c`）、環境変数 `VOXID_CONFIG`、カレントディレクトリの `config.toml` の順に設定を解決して読み込み、`engine.sock` が応答すれば `RuntimeMode::AttachedClient`、未応答であれば `RuntimeMode::EmbeddedInGui` として `AudioEngineRuntime` を起動する。
-単一パラメータの編集は即座に `EngineCommand` または IPC へ送りつつ 50 ms デバウンスで `config.toml` へアトミック保存し、構造変更は検証成功時のみ即時保存とスナップショット再読込を行う。
+単一パラメータの編集は即座に `EngineCommand` または IPC へ送りつつ 5 秒デバウンスで `config.toml` へアトミック保存し（ウィンドウクローズおよびアプリ終了時は即座にフラッシュし）、構造変更は検証成功時のみ即時保存とスナップショット再読込を行う（[ADR 0072](adr/0072-immediate-config-save-on-edit.md)）。
 `ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行い、`EmbeddedInGui` の終了時はエンジン停止、ロックとソケット解放、および保留中設定の保存を完了してから終了する。
 右ペインの `Voice Profiles` ヘッダ直下にはビルトインプリセット行（`right-pane-profile-presets`、`prof-preset-moe-voice`）を常時表示する。起動時に `profiles/moe-voice.toml` を自動生成せず既存の並び順と `active_profile` を維持し、未作成時は 1 クリックで作成・適用、既存時は既存設定を上書きせず切り替えのみを行う（[ADR 0069](adr/0069-voice-profile-moe-preset.md)）。
 右ペインおよびノードエディタ内インラインパネルの `VoiceConversion` コントロールが備える `Calibrate 3s` 操作（`start_voice_calibration`）は、非 `wasm` 環境では 3 秒分のサンプル生成と YIN 基本周波数（F0）解析（`calibrate_speaker_baseline`）をバックグラウンドスレッドで非同期実行し、進行中は `LoadingTracker`（500 ms しきい値）へ登録して双方のボタンを `"Calibrating..."` 無効状態に保って多重起動を防ぎつつ、33 ms 周期の `tick_loading()`（`poll_voice_calibration`）で結果を回収して `SetGraphNodeParam` 経由のライブパラメータ更新とアクティブプロファイル保存を行う（[ADR 0046](adr/0046-right-pane-voice-conversion-panel.md)、[ADR 0067](adr/0067-async-voice-calibration-nonblocking-ui.md)）。
