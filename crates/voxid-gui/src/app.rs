@@ -14,14 +14,15 @@ use gpui::{
     Window, canvas, div, point, px, quad, rgb, rgba, size,
 };
 use voxid::asset_catalog::{
-    AssetBrowserEmptyState, AssetBrowserFilter, AudioAssetCatalog, AudioAssetEntry,
+    AssetBrowserEmptyState, AssetBrowserFilter, AssetScanOptions, AudioAssetCatalog,
+    AudioAssetEntry,
 };
 use voxid::catalog::CatalogSnapshot;
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, DECK_HEIGHT_MIN_PX,
-    DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN,
-    DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN,
-    DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX,
+    AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig,
+    DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX,
+    DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX,
+    DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX,
     DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
     EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType, GraphNodeKind,
     GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
@@ -49,6 +50,8 @@ use crate::bridge::GuiEngineBridge;
 
 /// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
 pub const GRAPH_UNDO_LIMIT: usize = 64;
+/// Maximum number of recently recorded WAV paths kept for async scan reconciliation (ADR 0070).
+pub const PENDING_RECORDED_PATHS_LIMIT: usize = 32;
 
 /// Minimum height reserved for the center main pane body + toolbar (ADR 0060).
 pub const MAIN_PANE_MIN_HEIGHT_PX: f32 = 120.0;
@@ -571,8 +574,10 @@ pub struct VoxidApp {
     pub asset_catalog: AudioAssetCatalog,
     pub asset_filter: AssetBrowserFilter,
     pub asset_scan_op_id: Option<OperationId>,
+    pub asset_scan_generation: u64,
+    pub pending_recorded_paths: Vec<PathBuf>,
     #[cfg(not(target_family = "wasm"))]
-    pub asset_scan_rx: Option<std::sync::mpsc::Receiver<AudioAssetCatalog>>,
+    pub asset_scan_rx: Option<std::sync::mpsc::Receiver<(u64, AudioAssetCatalog)>>,
     pub asset_import_op_id: Option<OperationId>,
     #[cfg(not(target_family = "wasm"))]
     pub asset_import_rx: Option<
@@ -859,6 +864,8 @@ impl VoxidApp {
             asset_catalog,
             asset_filter: AssetBrowserFilter::default(),
             asset_scan_op_id: None,
+            asset_scan_generation: 0,
+            pending_recorded_paths: Vec::new(),
             #[cfg(not(target_family = "wasm"))]
             asset_scan_rx: None,
             asset_import_op_id: None,
@@ -948,6 +955,19 @@ impl VoxidApp {
     pub fn tick_ui(&mut self) -> bool {
         let mut dirty = self.tick_waveform();
         dirty |= self.tick_loading();
+        if let Some(bridge) = &mut self.bridge {
+            if let Some(status) = bridge.take_ipc_recording_update() {
+                if status.recording_active {
+                    self.state.audio_status = status;
+                    self.recording_status_notice = None;
+                } else {
+                    self.handle_recording_stopped(status);
+                }
+                dirty = true;
+            } else if bridge.is_runtime_recording_active() {
+                self.state.audio_status = bridge.status();
+            }
+        }
         let current_rec = if self.state.audio_status.recording_active {
             Some(self.state.audio_status.recording_elapsed_ms / 1000)
         } else {
@@ -1627,7 +1647,7 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn start_asset_scan(&mut self) {
+    pub fn start_asset_scan(&mut self) {
         let now_ms = self.now_ms();
         if let Some(prev_op) = self.asset_scan_op_id.take() {
             self.state.loading_tracker.finish(prev_op);
@@ -1638,45 +1658,62 @@ impl VoxidApp {
             .start("Scanning audio assets...", now_ms, false);
         self.asset_scan_op_id = Some(op_id);
 
-        let library = self
+        let generation = self.asset_scan_generation;
+        let (base_dir, library, options) = self
             .bridge
             .as_ref()
-            .map(GuiEngineBridge::asset_library_with_recording_dir)
-            .unwrap_or_default();
+            .map(GuiEngineBridge::asset_scan_spec)
+            .unwrap_or_else(|| {
+                (
+                    None,
+                    AudioAssetLibraryConfig::default(),
+                    AssetScanOptions::default(),
+                )
+            });
 
         #[cfg(not(target_family = "wasm"))]
         {
             let (tx, rx) = std::sync::mpsc::channel();
             self.asset_scan_rx = Some(rx);
             std::thread::spawn(move || {
-                let catalog = AudioAssetCatalog::scan(&library);
-                let _ = tx.send(catalog);
+                let catalog = AudioAssetCatalog::scan_from_config_dir(
+                    base_dir.as_deref(),
+                    &library,
+                    &options,
+                );
+                let _ = tx.send((generation, catalog));
             });
         }
         #[cfg(target_family = "wasm")]
         {
-            self.asset_catalog = AudioAssetCatalog::scan(&library);
+            let _ = generation;
+            self.asset_catalog =
+                AudioAssetCatalog::scan_from_config_dir(base_dir.as_deref(), &library, &options);
             self.state.loading_tracker.finish(op_id);
             self.asset_scan_op_id = None;
         }
     }
 
-    pub(crate) fn poll_asset_scan(&mut self) -> bool {
+    pub fn poll_asset_scan(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         if let Some(rx) = &self.asset_scan_rx
-            && let Ok(catalog) = rx.try_recv()
+            && let Ok((generation, mut catalog)) = rx.try_recv()
         {
-            self.asset_catalog = catalog;
             if let Some(op_id) = self.asset_scan_op_id.take() {
                 self.state.loading_tracker.finish(op_id);
             }
             self.asset_scan_rx = None;
+            if generation != self.asset_scan_generation {
+                return false;
+            }
+            Self::apply_pending_recorded_paths(&self.pending_recorded_paths, &mut catalog);
+            self.asset_catalog = catalog;
             return true;
         }
         false
     }
 
-    pub(crate) fn start_external_asset_import(
+    pub fn start_external_asset_import(
         &mut self,
         explicit_category: Option<AudioAssetCategory>,
         paths: Vec<PathBuf>,
@@ -1707,7 +1744,7 @@ impl VoxidApp {
                 return;
             };
             let config_path = bridge.config_path().to_path_buf();
-            let library = bridge.config().assets.clone();
+            let (base_dir, library, options) = bridge.asset_scan_spec();
             let (tx, rx) = std::sync::mpsc::channel();
             self.asset_import_rx = Some(rx);
             std::thread::spawn(move || {
@@ -1718,7 +1755,11 @@ impl VoxidApp {
                     &paths,
                 )
                 .map_err(|e| e.to_string());
-                let catalog = AudioAssetCatalog::scan(&library);
+                let catalog = AudioAssetCatalog::scan_from_config_dir(
+                    base_dir.as_deref(),
+                    &library,
+                    &options,
+                );
                 let _ = tx.send((result, catalog));
             });
         }
@@ -1732,11 +1773,12 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn poll_external_asset_import(&mut self) -> bool {
+    pub fn poll_external_asset_import(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         if let Some(rx) = &self.asset_import_rx
-            && let Ok((result, catalog)) = rx.try_recv()
+            && let Ok((result, mut catalog)) = rx.try_recv()
         {
+            Self::apply_pending_recorded_paths(&self.pending_recorded_paths, &mut catalog);
             self.asset_catalog = catalog;
             if let Some(op_id) = self.asset_import_op_id.take() {
                 self.state.loading_tracker.finish(op_id);
@@ -1777,7 +1819,7 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn add_asset_to_input(&mut self, entry: &AudioAssetEntry, gid: Option<GroupId>) {
+    pub fn add_asset_to_input(&mut self, entry: &AudioAssetEntry, gid: Option<GroupId>) {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
@@ -1811,7 +1853,7 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn toggle_asset_preview(&mut self, entry: &AudioAssetEntry) {
+    pub fn toggle_asset_preview(&mut self, entry: &AudioAssetEntry) {
         if let Some((prev_asset_id, prev_input_id)) = self.previewing_asset_input.take() {
             if let Some(bridge) = &mut self.bridge {
                 let _ = bridge.stop_file_source(&prev_input_id);
@@ -2944,6 +2986,45 @@ impl VoxidApp {
         format!("{mins:02}:{secs:02}")
     }
 
+    fn push_pending_recorded_path(&mut self, path: PathBuf) {
+        if self.pending_recorded_paths.iter().any(|p| p == &path) {
+            return;
+        }
+        if self.pending_recorded_paths.len() >= PENDING_RECORDED_PATHS_LIMIT {
+            self.pending_recorded_paths.remove(0);
+        }
+        self.pending_recorded_paths.push(path);
+    }
+
+    fn apply_pending_recorded_paths(pending: &[PathBuf], catalog: &mut AudioAssetCatalog) {
+        for path in pending {
+            let _ = catalog.upsert_recorded_path(path);
+        }
+    }
+
+    fn handle_recording_stopped(&mut self, status: AudioEngineStatus) {
+        self.state.audio_status = status;
+        self.recording_status_notice = None;
+        if let Some(path_str) = self.state.audio_status.recording_output_path.as_deref() {
+            let path = PathBuf::from(path_str);
+            if self.asset_catalog.upsert_recorded_path(&path).is_some() {
+                self.push_pending_recorded_path(path);
+            }
+        }
+        self.asset_scan_generation = self.asset_scan_generation.wrapping_add(1);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.asset_scan_rx = None;
+        }
+        if let Some(prev_op) = self.asset_scan_op_id.take() {
+            self.state.loading_tracker.finish(prev_op);
+        }
+        self.start_asset_scan();
+        self.sidebar_tab = SidebarTab::Assets;
+        self.asset_filter.category = Some(AudioAssetCategory::Recorded);
+        self.asset_filter.query.clear();
+    }
+
     pub fn toggle_recording(&mut self) {
         if cfg!(target_family = "wasm") || self.trial_banner.target == RuntimeTarget::BrowserDemo {
             self.recording_status_notice =
@@ -2957,9 +3038,7 @@ impl VoxidApp {
         if self.state.audio_status.recording_active {
             match bridge.stop_recording() {
                 Ok(status) => {
-                    self.state.audio_status = status;
-                    self.recording_status_notice = None;
-                    self.asset_catalog = bridge.scan_audio_assets();
+                    self.handle_recording_stopped(status);
                 }
                 Err(err) => {
                     self.recording_status_notice = Some(err.to_string());

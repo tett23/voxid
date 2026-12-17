@@ -1,7 +1,7 @@
 //! Audio asset catalog, filtering, empty state, and drop source mapping (ADR 0019).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{AudioAssetCategory, AudioAssetLibraryConfig, InputSourceKind};
 
@@ -34,10 +34,48 @@ pub enum AssetBrowserEmptyState {
     },
 }
 
+/// Directory scan depth and behavior options (ADR 0070).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssetScanOptions {
+    /// `Recorded` directories scanned non-recursively at depth 1 only.
+    pub shallow_recorded_dirs: Vec<String>,
+}
+
 /// Deduplicated catalog of scanned directory assets and manual entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioAssetCatalog {
     pub entries: Vec<AudioAssetEntry>,
+}
+
+impl AudioAssetEntry {
+    /// Builds a `Recorded` category entry from a recorded WAV path without touching
+    /// the filesystem (ADR 0070).
+    /// Returns `None` if the extension is not `.wav` (case-insensitive) or the file stem is empty.
+    #[must_use]
+    pub fn from_recorded_path(path: &Path) -> Option<Self> {
+        let is_wav = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        if !is_wav {
+            return None;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())?;
+        let norm = path.to_string_lossy().trim().replace('\\', "/");
+        if norm.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: make_asset_id(AudioAssetCategory::Recorded, &norm),
+            name: stem.to_string(),
+            path: norm,
+            category: AudioAssetCategory::Recorded,
+            is_manual: false,
+        })
+    }
 }
 
 impl AudioAssetCatalog {
@@ -45,6 +83,17 @@ impl AudioAssetCatalog {
     /// deduplicating by normalized path while preferring manual entries.
     #[must_use]
     pub fn scan(library: &AudioAssetLibraryConfig) -> Self {
+        Self::scan_from_config_dir(None, library, &AssetScanOptions::default())
+    }
+
+    /// Resolves relative `asset_dirs` against `base_dir` (the parent of `config.toml`)
+    /// and scans `.wav` files according to `options` (ADR 0070).
+    #[must_use]
+    pub fn scan_from_config_dir(
+        base_dir: Option<&Path>,
+        library: &AudioAssetLibraryConfig,
+        options: &AssetScanOptions,
+    ) -> Self {
         let mut seen_paths = BTreeSet::new();
         let mut entries = Vec::new();
 
@@ -78,19 +127,64 @@ impl AudioAssetCatalog {
                 (AudioAssetCategory::Recorded, &library.asset_dirs.recorded),
             ] {
                 for dir in dirs {
-                    scan_wav_dir(Path::new(dir), category, &mut seen_paths, &mut entries);
+                    let Some(resolved) = resolve_asset_dir(base_dir, dir) else {
+                        continue;
+                    };
+                    let recursive = if category == AudioAssetCategory::Recorded {
+                        !is_shallow_recorded_dir(&resolved, options)
+                    } else {
+                        true
+                    };
+                    scan_wav_dir(
+                        &resolved,
+                        category,
+                        recursive,
+                        &mut seen_paths,
+                        &mut entries,
+                    );
                 }
             }
         }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (base_dir, options);
+        }
 
-        entries.sort_by(|a, b| {
-            a.category
-                .cmp(&b.category)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.path.cmp(&b.path))
-        });
+        sort_entries(&mut entries);
 
         Self { entries }
+    }
+
+    /// Registers (or returns an existing entry for) a recorded WAV file path without
+    /// duplicating normalized paths (ADR 0070).
+    /// Returns `None` on `wasm32` or if the path does not point to an existing `.wav` file.
+    pub fn upsert_recorded_path(&mut self, path: &Path) -> Option<AudioAssetEntry> {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = path;
+            None
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if !path.is_file() {
+                return None;
+            }
+            let parsed = AudioAssetEntry::from_recorded_path(path)?;
+            let norm = normalize_asset_path(&parsed.path);
+            if let Some(existing) = self.entries.iter().find(|e| e.path == norm) {
+                return Some(existing.clone());
+            }
+            let entry = AudioAssetEntry {
+                id: make_asset_id(AudioAssetCategory::Recorded, &norm),
+                name: fallback_name_from_path(&norm),
+                path: norm,
+                category: AudioAssetCategory::Recorded,
+                is_manual: false,
+            };
+            self.entries.push(entry.clone());
+            sort_entries(&mut self.entries);
+            Some(entry)
+        }
     }
 
     /// Returns entries matching `filter`.
@@ -190,10 +284,58 @@ fn make_asset_id(category: AudioAssetCategory, norm_path: &str) -> String {
     format!("asset-{prefix}-{hash:016x}")
 }
 
+fn sort_entries(entries: &mut [AudioAssetEntry]) {
+    entries.sort_by(|a, b| {
+        a.category.cmp(&b.category).then_with(|| {
+            if a.category == AudioAssetCategory::Recorded {
+                b.name
+                    .to_lowercase()
+                    .cmp(&a.name.to_lowercase())
+                    .then_with(|| b.path.cmp(&a.path))
+            } else {
+                a.name
+                    .to_lowercase()
+                    .cmp(&b.name.to_lowercase())
+                    .then_with(|| a.path.cmp(&b.path))
+            }
+        })
+    });
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn resolve_asset_dir(base_dir: Option<&Path>, raw_dir: &str) -> Option<PathBuf> {
+    let trimmed = raw_dir.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        Some(path.to_path_buf())
+    } else if let Some(root) = base_dir {
+        Some(root.join(path))
+    } else {
+        Some(path.to_path_buf())
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn is_shallow_recorded_dir(dir: &Path, options: &AssetScanOptions) -> bool {
+    if options.shallow_recorded_dirs.is_empty() {
+        return false;
+    }
+    let raw = dir.to_string_lossy().trim().replace('\\', "/");
+    let norm = normalize_asset_path(&raw);
+    options.shallow_recorded_dirs.iter().any(|candidate| {
+        let c_raw = candidate.trim().replace('\\', "/");
+        c_raw == raw || normalize_asset_path(&c_raw) == norm
+    })
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn scan_wav_dir(
     dir: &Path,
     category: AudioAssetCategory,
+    recursive: bool,
     seen_paths: &mut BTreeSet<String>,
     entries: &mut Vec<AudioAssetEntry>,
 ) {
@@ -203,7 +345,9 @@ fn scan_wav_dir(
     for item in read_dir.flatten() {
         let path = item.path();
         if path.is_dir() {
-            scan_wav_dir(&path, category, seen_paths, entries);
+            if recursive {
+                scan_wav_dir(&path, category, true, seen_paths, entries);
+            }
             continue;
         }
         let is_wav = path
