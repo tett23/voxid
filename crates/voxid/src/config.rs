@@ -42,6 +42,68 @@ pub struct VoxidConfig {
     pub window_bounds: Option<WindowBoundsConfig>,
     #[serde(default)]
     pub recording: RecordingConfig,
+    #[serde(default)]
+    pub ducking: Vec<SidechainDuckingConfig>,
+}
+
+/// Minimum and maximum bounds for sidechain ducking parameters.
+pub const DUCKING_THRESHOLD_DB_MIN: f32 = -80.0;
+pub const DUCKING_THRESHOLD_DB_MAX: f32 = 0.0;
+pub const DUCKING_RANGE_DB_MIN: f32 = -60.0;
+pub const DUCKING_RANGE_DB_MAX: f32 = 0.0;
+pub const DUCKING_RATIO_MIN: f32 = 1.0;
+pub const DUCKING_RATIO_MAX: f32 = 20.0;
+pub const DUCKING_ATTACK_MS_MIN: f32 = 0.1;
+pub const DUCKING_ATTACK_MS_MAX: f32 = 500.0;
+pub const DUCKING_HOLD_MS_MIN: f32 = 0.0;
+pub const DUCKING_HOLD_MS_MAX: f32 = 5000.0;
+pub const DUCKING_RELEASE_MS_MIN: f32 = 5.0;
+pub const DUCKING_RELEASE_MS_MAX: f32 = 5000.0;
+
+/// Attenuation target for a sidechain ducking rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum DuckingTarget {
+    Input(String),
+    OutputBus(String),
+}
+
+/// Sidechain ducking rule persisted in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidechainDuckingConfig {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub trigger_source_id: String,
+    pub target_id: DuckingTarget,
+    pub threshold_db: f32,
+    pub range_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub hold_ms: f32,
+    pub release_ms: f32,
+}
+
+impl SidechainDuckingConfig {
+    /// Creates an enabled sidechain ducking rule with standard defaults.
+    pub fn new(
+        id: impl Into<String>,
+        trigger_source_id: impl Into<String>,
+        target_id: DuckingTarget,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            enabled: true,
+            trigger_source_id: trigger_source_id.into(),
+            target_id,
+            threshold_db: -30.0,
+            range_db: -18.0,
+            ratio: 4.0,
+            attack_ms: 10.0,
+            hold_ms: 150.0,
+            release_ms: 300.0,
+        }
+    }
 }
 
 /// Persisted desktop window position and size in logical pixels.
@@ -490,6 +552,7 @@ pub enum Collection {
     Inputs,
     Outputs,
     Groups,
+    Ducking,
 }
 
 impl fmt::Display for Collection {
@@ -498,6 +561,7 @@ impl fmt::Display for Collection {
             Collection::Inputs => "inputs",
             Collection::Outputs => "outputs",
             Collection::Groups => "groups",
+            Collection::Ducking => "ducking",
         })
     }
 }
@@ -505,24 +569,76 @@ impl fmt::Display for Collection {
 /// A violation of the configuration invariants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
-    UnsupportedSchemaVersion { found: u32 },
+    UnsupportedSchemaVersion {
+        found: u32,
+    },
     EmptySnapshotId,
-    EmptyId { collection: Collection },
-    DuplicateId { collection: Collection, id: String },
-    DanglingSendInput { input_id: String },
-    DanglingSendOutput { output_id: String },
-    DanglingGroupMember { group_id: String, member_id: String },
-    InvalidPan { id: String },
-    InvalidDelayMs { id: String },
-    NonFiniteGain { collection: Collection, id: String },
-    NonFiniteSendLevel { input_id: String, output_id: String },
-    EmptyAppAudioSelector { id: String },
-    EmptyAudioFilePath { id: String },
+    EmptyId {
+        collection: Collection,
+    },
+    DuplicateId {
+        collection: Collection,
+        id: String,
+    },
+    DanglingSendInput {
+        input_id: String,
+    },
+    DanglingSendOutput {
+        output_id: String,
+    },
+    DanglingGroupMember {
+        group_id: String,
+        member_id: String,
+    },
+    InvalidPan {
+        id: String,
+    },
+    InvalidDelayMs {
+        id: String,
+    },
+    NonFiniteGain {
+        collection: Collection,
+        id: String,
+    },
+    NonFiniteSendLevel {
+        input_id: String,
+        output_id: String,
+    },
+    EmptyAppAudioSelector {
+        id: String,
+    },
+    EmptyAudioFilePath {
+        id: String,
+    },
     InvalidGraph(GraphValidationError),
-    InvalidHowlingGuardConfig { field: &'static str },
-    InvalidBufferFrames { buffer_frames: u32 },
-    InvalidRecordingOutputDir { reason: String },
-    DanglingRecordingTarget { target: String },
+    InvalidHowlingGuardConfig {
+        field: &'static str,
+    },
+    InvalidBufferFrames {
+        buffer_frames: u32,
+    },
+    InvalidRecordingOutputDir {
+        reason: String,
+    },
+    DanglingRecordingTarget {
+        target: String,
+    },
+    DanglingDuckingTrigger {
+        rule_id: String,
+        trigger_source_id: String,
+    },
+    DanglingDuckingTarget {
+        rule_id: String,
+        target: String,
+    },
+    SelfReferencingDucking {
+        rule_id: String,
+        device_id: String,
+    },
+    InvalidDuckingParam {
+        rule_id: String,
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -600,6 +716,30 @@ impl fmt::Display for ValidationError {
             }
             ValidationError::DanglingRecordingTarget { target } => {
                 write!(f, "recording.target refers to unknown device `{target}`")
+            }
+            ValidationError::DanglingDuckingTrigger {
+                rule_id,
+                trigger_source_id,
+            } => {
+                write!(
+                    f,
+                    "ducking rule `{rule_id}` refers to unknown trigger input `{trigger_source_id}`"
+                )
+            }
+            ValidationError::DanglingDuckingTarget { rule_id, target } => {
+                write!(
+                    f,
+                    "ducking rule `{rule_id}` refers to unknown target `{target}`"
+                )
+            }
+            ValidationError::SelfReferencingDucking { rule_id, device_id } => {
+                write!(
+                    f,
+                    "ducking rule `{rule_id}` cannot target its own trigger input `{device_id}`"
+                )
+            }
+            ValidationError::InvalidDuckingParam { rule_id, field } => {
+                write!(f, "ducking rule `{rule_id}` has invalid {field}")
             }
         }
     }
@@ -701,6 +841,7 @@ impl Default for VoxidConfig {
             howling_guard: HowlingGuardConfig::default(),
             window_bounds: None,
             recording: RecordingConfig::default(),
+            ducking: Vec::new(),
         }
     }
 }
@@ -727,6 +868,7 @@ impl VoxidConfig {
             groups: normalize_groups(&self.groups),
             sends: normalize_sends(&self.sends),
             graph: self.graph.as_ref().map(AudioGraphConfig::normalized),
+            ducking: sorted_by_key(&self.ducking, |d| d.id.clone()),
             ..self.clone()
         }
     }
@@ -747,6 +889,7 @@ impl VoxidConfig {
         }
         check_howling_guard(&self.howling_guard)?;
         check_recording_config(&self.recording, &self.inputs, &self.outputs)?;
+        check_ducking_rules(&self.ducking, &self.inputs, &self.outputs)?;
         Ok(())
     }
 }
@@ -897,6 +1040,96 @@ fn check_recording_config(
                     target: format!("bus:{id}"),
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+fn check_ducking_rules(
+    rules: &[SidechainDuckingConfig],
+    inputs: &[InputDevice],
+    outputs: &[OutputDevice],
+) -> Result<(), ValidationError> {
+    check_ids(Collection::Ducking, rules.iter().map(|r| r.id.as_str()))?;
+    for rule in rules {
+        if rule.trigger_source_id.is_empty()
+            || !inputs.iter().any(|d| d.id == rule.trigger_source_id)
+        {
+            return Err(ValidationError::DanglingDuckingTrigger {
+                rule_id: rule.id.clone(),
+                trigger_source_id: rule.trigger_source_id.clone(),
+            });
+        }
+        match &rule.target_id {
+            DuckingTarget::Input(id) => {
+                if id.is_empty() || !inputs.iter().any(|d| d.id == *id) {
+                    return Err(ValidationError::DanglingDuckingTarget {
+                        rule_id: rule.id.clone(),
+                        target: format!("input:{id}"),
+                    });
+                }
+                if id == &rule.trigger_source_id {
+                    return Err(ValidationError::SelfReferencingDucking {
+                        rule_id: rule.id.clone(),
+                        device_id: id.clone(),
+                    });
+                }
+            }
+            DuckingTarget::OutputBus(id) => {
+                if id.is_empty() || !outputs.iter().any(|d| d.id == *id) {
+                    return Err(ValidationError::DanglingDuckingTarget {
+                        rule_id: rule.id.clone(),
+                        target: format!("bus:{id}"),
+                    });
+                }
+            }
+        }
+        if !rule.threshold_db.is_finite()
+            || !(DUCKING_THRESHOLD_DB_MIN..=DUCKING_THRESHOLD_DB_MAX).contains(&rule.threshold_db)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "threshold_db",
+            });
+        }
+        if !rule.range_db.is_finite()
+            || !(DUCKING_RANGE_DB_MIN..=DUCKING_RANGE_DB_MAX).contains(&rule.range_db)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "range_db",
+            });
+        }
+        if !rule.ratio.is_finite() || !(DUCKING_RATIO_MIN..=DUCKING_RATIO_MAX).contains(&rule.ratio)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "ratio",
+            });
+        }
+        if !rule.attack_ms.is_finite()
+            || !(DUCKING_ATTACK_MS_MIN..=DUCKING_ATTACK_MS_MAX).contains(&rule.attack_ms)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "attack_ms",
+            });
+        }
+        if !rule.hold_ms.is_finite()
+            || !(DUCKING_HOLD_MS_MIN..=DUCKING_HOLD_MS_MAX).contains(&rule.hold_ms)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "hold_ms",
+            });
+        }
+        if !rule.release_ms.is_finite()
+            || !(DUCKING_RELEASE_MS_MIN..=DUCKING_RELEASE_MS_MAX).contains(&rule.release_ms)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "release_ms",
+            });
         }
     }
     Ok(())

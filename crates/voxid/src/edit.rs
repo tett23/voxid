@@ -8,10 +8,10 @@ use std::fmt;
 
 use crate::asset_catalog::normalize_asset_path;
 use crate::config::{
-    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, GraphEdgeConfig,
-    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode,
-    InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition, OutputDevice,
-    SendTap, ValidationError, VoxidConfig,
+    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, DuckingTarget,
+    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice,
+    InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition,
+    OutputDevice, SendTap, SidechainDuckingConfig, ValidationError, VoxidConfig,
 };
 
 /// Input or output.
@@ -64,6 +64,9 @@ pub enum EditError {
     GraphEdgeNotFound {
         from: GraphPortRef,
         to: GraphPortRef,
+    },
+    DuckingRuleNotFound {
+        id: String,
     },
     EmptyName,
     EmptyAssetPath,
@@ -136,6 +139,9 @@ impl fmt::Display for EditError {
                 "no graph edge from `{}.{}` to `{}.{}`",
                 from.node_id, from.port, to.node_id, to.port
             ),
+            EditError::DuckingRuleNotFound { id } => {
+                write!(f, "no ducking rule with id `{id}`")
+            }
             EditError::EmptyName => write!(f, "name must not be empty"),
             EditError::EmptyAssetPath => write!(f, "asset path must not be empty"),
             EditError::Invalid(error) => write!(f, "invalid configuration: {error}"),
@@ -251,6 +257,9 @@ pub fn remove_device(
         DeviceKind::Input => {
             next.inputs.retain(|d| d.id != id);
             next.sends.retain(|s| s.input_id != id);
+            next.ducking.retain(|r| {
+                r.trigger_source_id != id && r.target_id != DuckingTarget::Input(id.to_string())
+            });
             if let Some(ref mut g) = next.graph {
                 remove_endpoint_nodes_for_device(g, GraphNodeKind::Input, id);
             }
@@ -258,6 +267,8 @@ pub fn remove_device(
         DeviceKind::Output => {
             next.outputs.retain(|d| d.id != id);
             next.sends.retain(|s| s.output_id != id);
+            next.ducking
+                .retain(|r| r.target_id != DuckingTarget::OutputBus(id.to_string()));
             if let Some(ref mut g) = next.graph {
                 remove_endpoint_nodes_for_device(g, GraphNodeKind::Output, id);
             }
@@ -654,6 +665,99 @@ pub fn apply_snapshot(
         sends: snapshot.sends.clone(),
         ..config.clone()
     })
+}
+
+/// Optional parameter updates for an existing [`SidechainDuckingConfig`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DuckingRuleUpdate {
+    pub trigger_source_id: Option<String>,
+    pub target_id: Option<DuckingTarget>,
+    pub enabled: Option<bool>,
+    pub threshold_db: Option<f32>,
+    pub range_db: Option<f32>,
+    pub ratio: Option<f32>,
+    pub attack_ms: Option<f32>,
+    pub hold_ms: Option<f32>,
+    pub release_ms: Option<f32>,
+}
+
+/// Adds a new sidechain ducking rule after validating all invariants.
+pub fn add_ducking_rule(
+    config: &VoxidConfig,
+    rule: SidechainDuckingConfig,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    next.ducking.push(rule);
+    validated(next)
+}
+
+/// Updates parameters of an existing sidechain ducking rule.
+pub fn set_ducking_rule(
+    config: &VoxidConfig,
+    id: &str,
+    update: DuckingRuleUpdate,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let rule = next
+        .ducking
+        .iter_mut()
+        .find(|r| r.id == id)
+        .ok_or_else(|| EditError::DuckingRuleNotFound { id: id.to_string() })?;
+    if let Some(trigger) = update.trigger_source_id {
+        rule.trigger_source_id = trigger;
+    }
+    if let Some(target) = update.target_id {
+        rule.target_id = target;
+    }
+    if let Some(enabled) = update.enabled {
+        rule.enabled = enabled;
+    }
+    if let Some(v) = update.threshold_db {
+        rule.threshold_db = v;
+    }
+    if let Some(v) = update.range_db {
+        rule.range_db = v;
+    }
+    if let Some(v) = update.ratio {
+        rule.ratio = v;
+    }
+    if let Some(v) = update.attack_ms {
+        rule.attack_ms = v;
+    }
+    if let Some(v) = update.hold_ms {
+        rule.hold_ms = v;
+    }
+    if let Some(v) = update.release_ms {
+        rule.release_ms = v;
+    }
+    validated(next)
+}
+
+/// Enables or disables a sidechain ducking rule by id.
+pub fn set_ducking_rule_enabled(
+    config: &VoxidConfig,
+    id: &str,
+    enabled: bool,
+) -> Result<VoxidConfig, EditError> {
+    set_ducking_rule(
+        config,
+        id,
+        DuckingRuleUpdate {
+            enabled: Some(enabled),
+            ..Default::default()
+        },
+    )
+}
+
+/// Removes a sidechain ducking rule by id.
+pub fn remove_ducking_rule(config: &VoxidConfig, id: &str) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let before = next.ducking.len();
+    next.ducking.retain(|r| r.id != id);
+    if next.ducking.len() == before {
+        return Err(EditError::DuckingRuleNotFound { id: id.to_string() });
+    }
+    validated(next)
 }
 
 fn validated(config: VoxidConfig) -> Result<VoxidConfig, EditError> {

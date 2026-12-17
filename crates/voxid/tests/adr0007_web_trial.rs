@@ -69,6 +69,7 @@ fn sample_trial_config() -> VoxidConfig {
         howling_guard: Default::default(),
         window_bounds: None,
         recording: Default::default(),
+        ducking: Vec::new(),
     }
 }
 
