@@ -1,6 +1,6 @@
 # ADR 0059: オーディオストリームを停止しない音声プロファイル切替
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

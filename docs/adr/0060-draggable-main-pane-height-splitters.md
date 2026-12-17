@@ -1,6 +1,6 @@
 # ADR 0060: メインペイン・EQ パネル・下部 BGM/SE デッキの高さドラッグ調整スプリッタ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
