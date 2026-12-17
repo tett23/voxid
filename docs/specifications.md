@@ -6,13 +6,13 @@
 ## リポジトリ構成
 
 リポジトリは、5 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0002](adr/0002-virtual-audio-device-backend.md)）。
-コアライブラリ `voxid` は設定モデル、設定の検証、ステレオミキサー、UI 状態モデル、および仮想音声デバイスバックエンド抽象化を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
+コアライブラリ `voxid` は設定モデル、設定の検証、ステレオミキサー、レベルおよびラウドネスメーター、UI 状態モデル、および仮想音声デバイスバックエンド抽象化を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
 `voxid-hal-driver` と `voxid-pipewire` はそれぞれ macOS と Linux 向けのプラットフォームバックエンドクレートである。
 
 | パス | 役割 |
 | --- | --- |
 | `Cargo.toml` | ワークスペース定義（Rust edition 2024、ライセンス MIT、共通の依存クレートの版） |
-| `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作、ステレオミキサー、仮想音声デバイスバックエンド） |
+| `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作、ステレオミキサー、レベルおよびラウドネスメーター、仮想音声デバイスバックエンド） |
 | `crates/voxid-cli/` | CLI クレート `voxid-cli`（生成するバイナリ名は `voxid`） |
 | `crates/voxid-gui/` | GPUI を用いた 3 ペイン構成の GUI アプリケーション `voxid-gui`（生成するバイナリ名は `voxid-gui`） |
 | `crates/voxid-hal-driver/` | macOS の `AudioServerPlugIn` 用 `cdylib` クレート |
@@ -42,6 +42,7 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
 `voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、および `MemoryAudioBackend` を提供する。
 `voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、SPSC ロックフリーリングバッファ `WaveformRing`、およびチャンネルごとの 2D 波形履歴 `TrackWaveformHistory` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。
+`voxid::metering` モジュールは、48 kHz ステレオ音声の Peak、RMS、True Peak、Momentary ラウドネス、および Short-term ラウドネスを計算する `LevelMeter` を提供する（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
 
 ## ミキサーとルーティング
 
@@ -64,6 +65,25 @@ DCA グループ（`DcaGroupConfig`）は、メンバー入力を論理的に束
 
 ミキサー全体の状態（`version`、`name`、`monitor_device`、入力、DCA グループ、出力バス、およびセンド）は `MixerSnapshot` として保持し、`to_plaintext` と `from_plaintext` により TOML 形式で保存および復元する。
 検証時には、入力、DCA グループ、および出力バスの ID 重複、存在しないグループおよびバスへの参照、ならびに負または非有限のディレイ値を拒否する。
+
+## レベルメーターとラウドネスメーター
+
+`LevelMeter` は 48 kHz のステレオ信号のみを受け付け、それ以外のサンプリングレートを指定すると生成時に `MeterError::UnsupportedSampleRate` を返す（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
+計測値は 480 フレーム（10 ms）のバケットごとに一つの `LevelFrame` へまとめ、コールバックのバッファ長が 480 の倍数でないときは余ったフレームを次の呼び出しへ持ち越す。
+生成またはリセットからの累計フレーム数でバケット境界を決めるため、同じ信号をどのような長さに分けて `process_frames` に渡しても、出力される `LevelFrame` の列はビット単位で一致する。
+
+各バケットの Peak はチャンネルごとのサンプルの絶対値の最大を線形値で求め、RMS は 480 サンプルの周波数重み付けなしの二乗平均の平方根を線形値で求める。
+True Peak は ITU-R BS.1770-4 Annex 2 の 48 係数 4 位相補間 FIR を用いた 4 倍オーバーサンプリングで推定し、チャンネルごとのサンプルピークとも比較して大きいほうの値を `20 log10` で dBTP へ変換する。
+クリップはサンプルの絶対値が 1.0 以上または非有限値（NaN、無限大）である場合に検出し、非有限値は DSP 計算へ 0.0 として渡すことで内部状態の破壊を防ぐ。
+`LevelFrame::clipped` はそのバケット内のクリップ発生のみを示してラッチせず、`LevelMeter` 自身が持つクリップラッチは `reset_clip` または `reset` を呼ぶまで真を保つ。
+
+ラウドネスは ITU-R BS.1770-4 Table 1 および Table 2 の 48 kHz 用係数を用いた 2 段の K 特性双二次フィルタを適用し、バケットごとの L と R の二乗和をリング配列に記録して計算する。
+Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラウドネスは直近 300 バケット（3 s）の矩形ウィンドウで平均二乗を求め、`-0.691 + 10 log10(z)` により LUFS へ変換する。
+すべての dB 変換（dBFS、dBTP、LUFS）の下限は `METER_FLOOR_DB`（`-120.0` dB）であり、無音を入力しても有限値を返す。
+
+`LevelMeter` の内部状態はすべて固定長配列で構成されており、`process_frames` および `process_interleaved` の実行中にヒープ確保、解放、およびロックを行わない。
+`LevelFrame::to_waveform_bucket` および `WaveformBucket::from_level_frame` は、ヒープを確保せずに `LevelFrame` を `WaveformBucket` へ詰め替える。
+`LevelFrame::seq` は 0 から始まりバケットごとに 1 ずつ増え、`reset` を呼んでも 0 に戻らない。
 
 ## 仮想音声デバイスバックエンド
 

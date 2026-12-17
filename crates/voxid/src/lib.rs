@@ -14,6 +14,7 @@ pub mod config;
 pub mod edit;
 #[cfg(feature = "fs")]
 pub mod fs;
+pub mod metering;
 pub mod mixer;
 pub mod ui_state;
 
