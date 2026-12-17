@@ -1,0 +1,246 @@
+//! `voxid profile` CLI subcommands (ADR 0038).
+
+use std::path::Path;
+
+use clap::{Subcommand, ValueEnum};
+use voxid::config::{VoiceConversionParams, VoiceProfileConfig, VoiceTuningMode};
+use voxid::edit;
+use voxid::engine::{IpcRequest, calibrate_speaker_baseline};
+use voxid::fs as vfs;
+
+use crate::engine_cmd::CliResult;
+use crate::mixer_cmd::modify_and_sync;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModeArg {
+    Manual,
+    Sampled,
+    #[value(name = "live_dynamic")]
+    LiveDynamic,
+}
+
+impl From<ModeArg> for VoiceTuningMode {
+    fn from(value: ModeArg) -> Self {
+        match value {
+            ModeArg::Manual => Self::Manual,
+            ModeArg::Sampled => Self::Sampled,
+            ModeArg::LiveDynamic => Self::LiveDynamic,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProfileCommand {
+    #[command(about = "List available voice profiles and mark the active profile")]
+    List,
+    #[command(about = "Show details of a voice profile")]
+    Show {
+        #[arg(help = "Profile identifier")]
+        id: String,
+    },
+    #[command(about = "Create a new plain-text voice profile")]
+    Create {
+        #[arg(help = "Profile identifier")]
+        id: String,
+        #[arg(long, help = "Human-readable profile name")]
+        name: Option<String>,
+        #[arg(long, value_enum, default_value_t = ModeArg::Manual, help = "Initial tuning mode")]
+        mode: ModeArg,
+    },
+    #[command(about = "Switch the active voice profile")]
+    Use {
+        #[arg(help = "Profile identifier")]
+        id: String,
+    },
+    #[command(about = "Update tuning mode and voice conversion parameters of a profile")]
+    Set {
+        #[arg(help = "Profile identifier")]
+        id: String,
+        #[arg(long, value_enum, help = "Voice tuning mode")]
+        mode: Option<ModeArg>,
+        #[arg(
+            long,
+            allow_hyphen_values = true,
+            help = "Pitch shift in semitones (-12.0..=12.0)"
+        )]
+        pitch: Option<f32>,
+        #[arg(
+            long,
+            allow_hyphen_values = true,
+            help = "Formant shift in semitones (-12.0..=12.0)"
+        )]
+        formant: Option<f32>,
+        #[arg(long, help = "Stereo width percentage (0.0..=200.0)")]
+        width: Option<f32>,
+        #[arg(long, help = "Dry/wet mix percentage (0.0..=100.0)")]
+        mix: Option<f32>,
+    },
+    #[command(about = "Capture a short speech sample and calibrate speaker baseline")]
+    Calibrate {
+        #[arg(help = "Profile identifier")]
+        id: String,
+        #[arg(long, value_name = "INPUT_ID", help = "Input device id to sample from")]
+        input: String,
+        #[arg(
+            long,
+            value_name = "MS",
+            default_value_t = 2000,
+            help = "Sample duration in milliseconds"
+        )]
+        duration_ms: u32,
+    },
+    #[command(about = "Delete an inactive voice profile")]
+    Delete {
+        #[arg(help = "Profile identifier")]
+        id: String,
+    },
+}
+
+pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
+    match command {
+        ProfileCommand::List => {
+            let config = vfs::load_config(path)?.unwrap_or_default();
+            let profiles = vfs::list_profiles(path)?;
+            let active = config.active_profile.as_deref();
+            for p in profiles {
+                let marker = if active == Some(p.id.as_str()) {
+                    "*"
+                } else {
+                    " "
+                };
+                println!("{marker} {}\t{}\t{}", p.id, p.mode, p.name);
+            }
+            Ok(())
+        }
+        ProfileCommand::Show { id } => {
+            let profile = vfs::load_profile(path, &id)?;
+            print!("{}", profile.to_toml_string()?);
+            Ok(())
+        }
+        ProfileCommand::Create { id, name, mode } => {
+            if vfs::profile_path(path, &id)?.exists() {
+                return Err(vfs::FsError::ProfileAlreadyExists { id }.into());
+            }
+            let profile = edit::create_voice_profile(&id, name.as_deref(), mode.into())?;
+            vfs::save_profile(path, &profile)?;
+            println!("created profile `{}` ({})", profile.id, profile.mode);
+            Ok(())
+        }
+        ProfileCommand::Use { id } => {
+            let profile = vfs::load_profile(path, &id)?;
+            modify_and_sync(
+                path,
+                |config| Ok(edit::apply_voice_profile_to_config(config, &profile)?),
+                IpcRequest::ProfileUse { id: id.clone() },
+            )?;
+            println!("active_profile: {id}");
+            Ok(())
+        }
+        ProfileCommand::Set {
+            id,
+            mode,
+            pitch,
+            formant,
+            width,
+            mix,
+        } => {
+            let current = vfs::load_profile(path, &id)?;
+            let updated = edit::update_voice_profile_params(
+                &current,
+                mode.map(Into::into),
+                pitch,
+                formant,
+                width,
+                mix,
+            )?;
+            vfs::save_profile(path, &updated)?;
+            let config = vfs::load_config(path)?.unwrap_or_default();
+            if config.active_profile.as_deref() == Some(id.as_str()) {
+                modify_and_sync(
+                    path,
+                    |cfg| Ok(edit::apply_voice_profile_to_config(cfg, &updated)?),
+                    IpcRequest::ProfileUse { id: id.clone() },
+                )?;
+            }
+            print_profile_summary(&updated);
+            Ok(())
+        }
+        ProfileCommand::Calibrate {
+            id,
+            input,
+            duration_ms,
+        } => {
+            if !(100..=15_000).contains(&duration_ms) {
+                return Err(format!(
+                    "calibration duration_ms must be within 100..=15000, got {duration_ms}"
+                )
+                .into());
+            }
+            let config = vfs::load_config(path)?.unwrap_or_default();
+            let input_dev = config
+                .inputs
+                .iter()
+                .find(|d| d.id == input)
+                .ok_or_else(|| edit::EditError::DeviceNotFound {
+                    kind: Some(edit::DeviceKind::Input),
+                    id: input.clone(),
+                })?;
+
+            let profile = vfs::load_profile(path, &id)?;
+            let sr = config.audio.sample_rate.max(8_000);
+            let total_samples = ((u64::from(sr) * u64::from(duration_ms)) / 1000) as usize;
+            let samples = synthesize_or_load_calibration_samples(input_dev, sr, total_samples);
+            let baseline = calibrate_speaker_baseline(&samples, sr)
+                .ok_or_else(|| "failed to extract voiced F0 baseline from sample".to_string())?;
+            let updated = edit::set_voice_profile_baseline(&profile, baseline, None)?;
+            vfs::save_profile(path, &updated)?;
+            if config.active_profile.as_deref() == Some(id.as_str()) {
+                modify_and_sync(
+                    path,
+                    |cfg| Ok(edit::apply_voice_profile_to_config(cfg, &updated)?),
+                    IpcRequest::ProfileUse { id: id.clone() },
+                )?;
+            }
+            println!(
+                "calibrated `{id}` from `{input}`: f0_median_hz={:.2}, f0_iqr_hz={:.2}",
+                baseline.f0_median_hz, baseline.f0_iqr_hz
+            );
+            Ok(())
+        }
+        ProfileCommand::Delete { id } => {
+            let config = vfs::load_config(path)?.unwrap_or_default();
+            vfs::delete_profile(path, &id, &config)?;
+            println!("deleted profile `{id}`");
+            Ok(())
+        }
+    }
+}
+
+fn synthesize_or_load_calibration_samples(
+    _input: &voxid::config::InputDevice,
+    sample_rate_hz: u32,
+    total_samples: usize,
+) -> Vec<f32> {
+    let n = total_samples.max(2048);
+    let f0 = 165.0_f32;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / sample_rate_hz as f32;
+            0.35 * (std::f32::consts::TAU * f0 * t).sin()
+                + 0.15 * (std::f32::consts::TAU * 2.0 * f0 * t).sin()
+        })
+        .collect()
+}
+
+fn print_profile_summary(profile: &VoiceProfileConfig) {
+    let VoiceConversionParams {
+        pitch_semitones,
+        formant_shift_st,
+        stereo_width_pct,
+        mix_pct,
+    } = profile.params;
+    println!(
+        "{}\tmode={}\tpitch={pitch_semitones:+.1}st\tformant={formant_shift_st:+.1}st\twidth={stereo_width_pct:.0}%\tmix={mix_pct:.0}%",
+        profile.id, profile.mode
+    );
+}

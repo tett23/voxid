@@ -715,6 +715,189 @@ pub struct VoiceProfile {
     pub stages: Vec<PipelineStageConfig>,
 }
 
+/// Voice conversion tuning mode (ADR 0038).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTuningMode {
+    #[default]
+    Manual,
+    Sampled,
+    LiveDynamic,
+}
+
+impl VoiceTuningMode {
+    /// Parses a mode string (`manual`, `sampled`, `live_dynamic`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "manual" => Some(Self::Manual),
+            "sampled" => Some(Self::Sampled),
+            "live_dynamic" | "live-dynamic" | "livedynamic" => Some(Self::LiveDynamic),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical snake_case identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Sampled => "sampled",
+            Self::LiveDynamic => "live_dynamic",
+        }
+    }
+
+    /// Encodes the mode into an `f32` for lock-free `SetGraphNodeParam` updates.
+    #[must_use]
+    pub const fn to_param_f32(self) -> f32 {
+        match self {
+            Self::Manual => 0.0,
+            Self::Sampled => 1.0,
+            Self::LiveDynamic => 2.0,
+        }
+    }
+
+    /// Decodes a numeric parameter value back into a [`VoiceTuningMode`].
+    #[must_use]
+    pub fn from_param_f32(value: f32) -> Self {
+        if !value.is_finite() {
+            return Self::Manual;
+        }
+        match value.round().clamp(0.0, 2.0) as i32 {
+            1 => Self::Sampled,
+            2 => Self::LiveDynamic,
+            _ => Self::Manual,
+        }
+    }
+}
+
+impl fmt::Display for VoiceTuningMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Core DSP parameters for voice conversion (ADR 0038).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceConversionParams {
+    pub pitch_semitones: f32,
+    pub formant_shift_st: f32,
+    pub stereo_width_pct: f32,
+    pub mix_pct: f32,
+}
+
+impl Default for VoiceConversionParams {
+    fn default() -> Self {
+        Self {
+            pitch_semitones: 0.0,
+            formant_shift_st: 0.0,
+            stereo_width_pct: 100.0,
+            mix_pct: 100.0,
+        }
+    }
+}
+
+impl VoiceConversionParams {
+    /// Returns a copy with all parameters sanitized and clamped to ADR 0038 ranges.
+    #[must_use]
+    pub fn clamped(&self) -> Self {
+        let finite_or = |v: f32, default: f32| if v.is_finite() { v } else { default };
+        Self {
+            pitch_semitones: finite_or(self.pitch_semitones, 0.0).clamp(-12.0, 12.0),
+            formant_shift_st: finite_or(self.formant_shift_st, 0.0).clamp(-12.0, 12.0),
+            stereo_width_pct: finite_or(self.stereo_width_pct, 100.0).clamp(0.0, 200.0),
+            mix_pct: finite_or(self.mix_pct, 100.0).clamp(0.0, 100.0),
+        }
+    }
+
+    /// Validates that all parameters are finite and within ADR 0038 ranges.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if !self.pitch_semitones.is_finite() || !(-12.0..=12.0).contains(&self.pitch_semitones) {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "pitch_semitones",
+            });
+        }
+        if !self.formant_shift_st.is_finite() || !(-12.0..=12.0).contains(&self.formant_shift_st) {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "formant_shift_st",
+            });
+        }
+        if !self.stereo_width_pct.is_finite() || !(0.0..=200.0).contains(&self.stereo_width_pct) {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "stereo_width_pct",
+            });
+        }
+        if !self.mix_pct.is_finite() || !(0.0..=100.0).contains(&self.mix_pct) {
+            return Err(ValidationError::InvalidVoiceConversionParam { field: "mix_pct" });
+        }
+        Ok(())
+    }
+}
+
+/// Speaker baseline features extracted during sampled calibration (ADR 0038).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpeakerBaseline {
+    pub f0_median_hz: f32,
+    pub f0_iqr_hz: f32,
+    pub formant_ratios: [f32; 3],
+    pub sample_duration_ms: u32,
+}
+
+impl SpeakerBaseline {
+    /// Validates that all baseline measurements are finite and physically plausible.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if !self.f0_median_hz.is_finite() || self.f0_median_hz <= 0.0 {
+            return Err(ValidationError::InvalidSpeakerBaseline {
+                field: "f0_median_hz",
+            });
+        }
+        if !self.f0_iqr_hz.is_finite() || self.f0_iqr_hz < 0.0 {
+            return Err(ValidationError::InvalidSpeakerBaseline { field: "f0_iqr_hz" });
+        }
+        if !self
+            .formant_ratios
+            .iter()
+            .all(|r| r.is_finite() && *r > 0.0)
+        {
+            return Err(ValidationError::InvalidSpeakerBaseline {
+                field: "formant_ratios",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Plain-text voice profile persisted at `profiles/<id>.toml` (ADR 0038).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VoiceProfileConfig {
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub mode: VoiceTuningMode,
+    #[serde(default)]
+    pub params: VoiceConversionParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_f0_hz: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<SpeakerBaseline>,
+    #[serde(default)]
+    pub stages: Vec<PipelineStageConfig>,
+}
+
+/// Returns `true` when `id` is a valid profile identifier (`profiles/<id>.toml`).
+#[must_use]
+pub fn is_valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// A processing stage in a pipeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PipelineStageConfig {
@@ -818,6 +1001,17 @@ pub enum ValidationError {
         rule_id: String,
         field: &'static str,
     },
+    EmptyProfileId,
+    InvalidProfileId {
+        id: String,
+    },
+    EmptyProfileName,
+    InvalidVoiceConversionParam {
+        field: &'static str,
+    },
+    InvalidSpeakerBaseline {
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -892,6 +1086,18 @@ impl fmt::Display for ValidationError {
             }
             ValidationError::InvalidRecordingOutputDir { reason } => {
                 write!(f, "invalid recording.output_dir: {reason}")
+            }
+            ValidationError::EmptyProfileId => f.write_str("voice profile has an empty id"),
+            ValidationError::InvalidProfileId { id } => write!(
+                f,
+                "invalid profile id `{id}`: use letters, digits, `-`, `_`, and `.` without a leading `.`"
+            ),
+            ValidationError::EmptyProfileName => f.write_str("voice profile has an empty name"),
+            ValidationError::InvalidVoiceConversionParam { field } => {
+                write!(f, "invalid voice conversion parameter `{field}`")
+            }
+            ValidationError::InvalidSpeakerBaseline { field } => {
+                write!(f, "invalid speaker baseline field `{field}`")
             }
             ValidationError::DanglingRecordingTarget { target } => {
                 write!(f, "recording.target refers to unknown device `{target}`")
@@ -1081,6 +1287,13 @@ impl VoxidConfig {
         check_howling_guard(&self.howling_guard)?;
         check_recording_config(&self.recording, &self.inputs, &self.outputs)?;
         check_ducking_rules(&self.ducking, &self.inputs, &self.outputs)?;
+        if let Some(ref profile_id) = self.active_profile
+            && !is_valid_profile_id(profile_id)
+        {
+            return Err(ValidationError::InvalidProfileId {
+                id: profile_id.clone(),
+            });
+        }
         Ok(())
     }
 }
@@ -1128,6 +1341,62 @@ impl VoiceProfile {
     /// processing order; `params` are sorted by key.
     pub fn to_toml_string(&self) -> Result<String, TomlError> {
         serialize(self)
+    }
+}
+
+impl VoiceProfileConfig {
+    /// Creates a new profile with default conversion parameters.
+    #[must_use]
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            mode: VoiceTuningMode::Manual,
+            params: VoiceConversionParams::default(),
+            target_f0_hz: None,
+            baseline: None,
+            stages: Vec::new(),
+        }
+    }
+
+    /// Parses TOML text without validating it.
+    pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
+        parse(text)
+    }
+
+    /// Serializes to TOML.
+    pub fn to_toml_string(&self) -> Result<String, TomlError> {
+        serialize(self)
+    }
+
+    /// Validates schema version, identifiers, parameter bounds, and optional baseline.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        check_schema_version(self.schema_version)?;
+        if self.id.is_empty() {
+            return Err(ValidationError::EmptyProfileId);
+        }
+        if !is_valid_profile_id(&self.id) {
+            return Err(ValidationError::InvalidProfileId {
+                id: self.id.clone(),
+            });
+        }
+        if self.name.trim().is_empty() {
+            return Err(ValidationError::EmptyProfileName);
+        }
+        self.params.validate()?;
+        if let Some(target_f0) = self.target_f0_hz
+            && (!target_f0.is_finite() || !(40.0..=1000.0).contains(&target_f0))
+        {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "target_f0_hz",
+            });
+        }
+        if let Some(ref baseline) = self.baseline {
+            baseline.validate()?;
+        }
+        Ok(())
     }
 }
 

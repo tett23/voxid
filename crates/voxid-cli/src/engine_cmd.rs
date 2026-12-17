@@ -466,15 +466,15 @@ fn handle_ipc_request(
             let _ = reload_from_disk(config_path, runtime);
             IpcResponse::Ok
         }
-        IpcRequest::SnapshotApply { .. } | IpcRequest::ReloadConfig => {
-            match reload_from_disk(config_path, runtime) {
-                Ok(()) => IpcResponse::Ok,
-                Err(err) => IpcResponse::Error {
-                    code: "reload_failed".to_string(),
-                    message: err.to_string(),
-                },
-            }
-        }
+        IpcRequest::SnapshotApply { .. }
+        | IpcRequest::ProfileUse { .. }
+        | IpcRequest::ReloadConfig => match reload_from_disk(config_path, runtime) {
+            Ok(()) => IpcResponse::Ok,
+            Err(err) => IpcResponse::Error {
+                code: "reload_failed".to_string(),
+                message: err.to_string(),
+            },
+        },
         IpcRequest::MonitorSet { device } => {
             if let Err(err) = runtime.send_command(EngineCommand::SetMonitorDevice(device)) {
                 return engine_err_response(err);

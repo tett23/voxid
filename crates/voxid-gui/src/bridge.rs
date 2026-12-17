@@ -16,7 +16,7 @@ use voxid::config::{
     DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
     HowlingProtectionMode, InputDevice, InputSoloMode, InputSourceKind, MixerSend, NodePosition,
     OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap,
-    SidechainDuckingConfig, VoxidConfig,
+    SidechainDuckingConfig, SpeakerBaseline, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -135,6 +135,7 @@ pub struct GuiEngineBridge {
     sys_audio_provider: Box<dyn SystemAudioPermissionProvider>,
     driver_installer: Box<dyn GuiDriverInstaller>,
     settings_opener: Box<dyn SystemSettingsOpener>,
+    profiles: Vec<VoiceProfileConfig>,
 }
 
 impl GuiEngineBridge {
@@ -150,6 +151,7 @@ impl GuiEngineBridge {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
+        let profiles = vfs::list_profiles(&config_path).unwrap_or_default();
         let socket_path = socket_file_path(&runtime_dir);
         if matches!(
             send_ipc_request(&socket_path, &IpcRequest::Status),
@@ -182,6 +184,7 @@ impl GuiEngineBridge {
                 sys_audio_provider: Box::new(SystemAudioPermissionDetector),
                 driver_installer: Box::new(OsascriptDriverInstaller),
                 settings_opener: Box::new(MacOsSystemSettingsOpener),
+                profiles,
             });
         }
 
@@ -218,6 +221,7 @@ impl GuiEngineBridge {
             sys_audio_provider: Box::new(SystemAudioPermissionDetector),
             driver_installer: Box::new(OsascriptDriverInstaller),
             settings_opener: Box::new(MacOsSystemSettingsOpener),
+            profiles,
         })
     }
 
@@ -257,6 +261,7 @@ impl GuiEngineBridge {
             sys_audio_provider: Box::new(WasmNoopSysAudioProvider),
             driver_installer: Box::new(WasmNoopDriverInstaller),
             settings_opener: Box::new(WasmNoopSettingsOpener),
+            profiles: Vec::new(),
         })
     }
 
@@ -524,6 +529,7 @@ impl GuiEngineBridge {
             | IpcRequest::BusMute { .. }
             | IpcRequest::SendSet { .. }
             | IpcRequest::ReloadConfig
+            | IpcRequest::ProfileUse { .. }
             | IpcRequest::SnapshotApply { .. } => match vfs::load_config(&self.config_path) {
                 Ok(Some(cfg)) => match self.apply_structural_config(cfg) {
                     Ok(()) => IpcResponse::Ok,
@@ -1818,6 +1824,201 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    /// Returns cached voice conversion profiles.
+    #[must_use]
+    pub fn profiles(&self) -> &[VoiceProfileConfig] {
+        &self.profiles
+    }
+
+    /// Returns the active voice conversion profile id, if any.
+    #[must_use]
+    pub fn active_profile_id(&self) -> Option<&str> {
+        self.config.active_profile.as_deref()
+    }
+
+    /// Reloads `profiles/*.toml` from disk on native targets.
+    pub fn refresh_profiles(&mut self) {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if let Ok(list) = vfs::list_profiles(&self.config_path) {
+                self.profiles = list;
+            }
+        }
+    }
+
+    /// Creates a new plain-text voice profile (`profiles/<id>.toml`) and caches it.
+    pub fn create_profile(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        mode: VoiceTuningMode,
+    ) -> Result<VoiceProfileConfig, EngineError> {
+        if self.profiles.iter().any(|p| p.id == id) {
+            return Err(EngineError::InvalidConfig(format!(
+                "voice profile `{id}` already exists"
+            )));
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let path = vfs::profile_path(&self.config_path, id)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            if path.exists() {
+                return Err(EngineError::InvalidConfig(format!(
+                    "voice profile `{id}` already exists"
+                )));
+            }
+        }
+        let profile = edit::create_voice_profile(id, name, mode)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_profile(&self.config_path, &profile)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        self.profiles.push(profile.clone());
+        self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(profile)
+    }
+
+    /// Duplicates an existing voice profile to `new_id`.
+    pub fn duplicate_profile(
+        &mut self,
+        source_id: &str,
+        new_id: &str,
+        new_name: Option<&str>,
+    ) -> Result<VoiceProfileConfig, EngineError> {
+        let source = self
+            .profiles
+            .iter()
+            .find(|p| p.id == source_id)
+            .cloned()
+            .ok_or_else(|| {
+                EngineError::InvalidConfig(format!("voice profile `{source_id}` not found"))
+            })?;
+        let mut cloned = edit::create_voice_profile(new_id, new_name, source.mode)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        cloned.description = source.description;
+        cloned.params = source.params;
+        cloned.target_f0_hz = source.target_f0_hz;
+        cloned.baseline = source.baseline;
+        cloned.stages = source.stages;
+        cloned
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_profile(&self.config_path, &cloned)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        self.profiles.push(cloned.clone());
+        self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(cloned)
+    }
+
+    /// Renames an existing voice profile.
+    pub fn rename_profile(
+        &mut self,
+        id: &str,
+        new_name: &str,
+    ) -> Result<VoiceProfileConfig, EngineError> {
+        let current = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| EngineError::InvalidConfig(format!("voice profile `{id}` not found")))?;
+        let renamed = edit::rename_voice_profile(&current, new_name)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_profile(&self.config_path, &renamed)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        if let Some(slot) = self.profiles.iter_mut().find(|p| p.id == id) {
+            *slot = renamed.clone();
+        }
+        Ok(renamed)
+    }
+
+    /// Deletes an inactive voice profile.
+    pub fn delete_profile(&mut self, id: &str) -> Result<(), EngineError> {
+        if self.config.active_profile.as_deref() == Some(id) {
+            return Err(EngineError::InvalidConfig(format!(
+                "cannot delete active voice profile `{id}`"
+            )));
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::delete_profile(&self.config_path, id, &self.config)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        self.profiles.retain(|p| p.id != id);
+        Ok(())
+    }
+
+    /// Atomically switches `VoxidConfig::active_profile` to `id` and applies its
+    /// parameters to any `VoiceConversion` nodes in the graph.
+    pub fn switch_profile(&mut self, id: &str) -> Result<VoiceProfileConfig, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let profile = vfs::load_profile(&self.config_path, id)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(target_family = "wasm")]
+        let profile = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| EngineError::InvalidConfig(format!("voice profile `{id}` not found")))?;
+
+        let next = edit::apply_voice_profile_to_config(&self.config, &profile)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)?;
+        if let Some(slot) = self.profiles.iter_mut().find(|p| p.id == id) {
+            *slot = profile.clone();
+        } else {
+            self.profiles.push(profile.clone());
+            self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        }
+        Ok(profile)
+    }
+
+    /// Runs speaker baseline calibration on `samples` and updates the node (and active profile if any).
+    pub fn calibrate_voice_conversion_node(
+        &mut self,
+        node_id: &str,
+        samples: &[f32],
+        sample_rate_hz: u32,
+    ) -> Result<SpeakerBaseline, EngineError> {
+        let baseline = voxid::engine::calibrate_speaker_baseline(samples, sample_rate_hz)
+            .ok_or_else(|| {
+                EngineError::InvalidConfig("failed to extract voiced F0 baseline".to_string())
+            })?;
+        self.set_graph_node_param(
+            node_id,
+            "baseline_f0_hz",
+            toml::Value::Float(f64::from(baseline.f0_median_hz)),
+        )?;
+        self.set_graph_node_param(
+            node_id,
+            "voice_tuning_mode",
+            toml::Value::String(VoiceTuningMode::Sampled.as_str().to_string()),
+        )?;
+        if let Some(active_id) = self.config.active_profile.clone()
+            && let Some(idx) = self.profiles.iter().position(|p| p.id == active_id)
+        {
+            let mut updated = edit::set_voice_profile_baseline(&self.profiles[idx], baseline, None)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            updated.mode = VoiceTuningMode::Sampled;
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            {
+                vfs::save_profile(&self.config_path, &updated)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            }
+            self.profiles[idx] = updated;
+        }
+        Ok(baseline)
+    }
+
     /// Materializes `config.graph` from legacy `sends` if it is currently `None`.
     pub fn ensure_graph(&mut self) -> Result<(), EngineError> {
         if self.config.graph.is_some() {
@@ -1943,8 +2144,16 @@ impl GuiEngineBridge {
         key: &str,
         value: toml::Value,
     ) -> Result<(), EngineError> {
-        let param_val = toml_f32(&value);
         let param_key = voxid::engine::GraphNodeParamKey::parse(key);
+        let param_val = toml_f32(&value).or_else(|| {
+            if param_key == Some(voxid::engine::GraphNodeParamKey::VoiceTuningMode)
+                && let toml::Value::String(ref mode_str) = value
+            {
+                VoiceTuningMode::parse(mode_str).map(VoiceTuningMode::to_param_f32)
+            } else {
+                None
+            }
+        });
         let next = edit::set_graph_node_param(&self.config, node_id, key, value)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let node = next
@@ -1985,7 +2194,8 @@ impl GuiEngineBridge {
                 GraphNodeKind::Compressor
                 | GraphNodeKind::Limiter
                 | GraphNodeKind::NoiseGate
-                | GraphNodeKind::Equalizer => {
+                | GraphNodeKind::Equalizer
+                | GraphNodeKind::VoiceConversion => {
                     if let (Some(key), Some(value)) = (param_key, param_val) {
                         self.dispatch_command(EngineCommand::SetGraphNodeParam {
                             node_index,
