@@ -9,6 +9,12 @@ use crate::mixer::{
     BusId, ConversionStage, GroupId, InputId, MixerSnapshot, SendTap, SoloMode, StereoFrame,
     db_to_linear, pan_gains,
 };
+use crate::profile_scope;
+use crate::profiler::span::{
+    SPAN_GRAPH_PROCESS_BLOCK, SPAN_GRAPH_STAGE1_COMMANDS, SPAN_GRAPH_STAGE2_INPUT,
+    SPAN_GRAPH_STAGE3_CONVERSION, SPAN_GRAPH_STAGE4_MIXER, SPAN_GRAPH_STAGE5_OUTPUT,
+    SPAN_GRAPH_STAGE6_METERING,
+};
 use crate::ui_state::{ChannelId, WaveformBucket, WaveformProducer};
 
 use super::compiled_graph::{CompiledAudioGraph, GraphReturnProducer};
@@ -470,10 +476,14 @@ impl AudioGraph {
         monitor: &mut [StereoFrame],
         frames: usize,
     ) -> usize {
+        profile_scope!(SPAN_GRAPH_PROCESS_BLOCK);
         let n = frames.min(self.max_block_frames).min(monitor.len());
 
         // Stage 1: Drain SPSC command queue non-blockingly at block boundary.
-        self.drain_commands();
+        {
+            profile_scope!(SPAN_GRAPH_STAGE1_COMMANDS);
+            self.drain_commands();
+        }
 
         if let Some(ref mut cg) = self.compiled_graph {
             let processed = cg.process_block(inputs, outputs, n);
@@ -513,48 +523,58 @@ impl AudioGraph {
         // Stages 2, 3, 4 (per-input) & 6 (input metering)
         for (idx, input) in self.inputs.iter_mut().enumerate() {
             // Stage 2: Capture input slice or pre-decoded file slot (missing/disabled/non-finite -> sanitized silence).
-            let src: &[StereoFrame] = if let Some(slot) = self.file_slots.get_mut(idx)
-                && slot.clip.is_some()
-            {
-                let fs = &mut self.file_scratch[..n];
-                slot.fill_block(fs);
-                fs
-            } else {
-                inputs.get(idx).copied().unwrap_or(&[])
-            };
             let scratch = &mut self.scratch[..n];
-            let ring_len = input.delay_ring.len();
-
-            for (f, slot) in scratch.iter_mut().enumerate() {
-                let raw = if input.enabled {
-                    src.get(f).copied().unwrap_or([0.0, 0.0])
+            {
+                profile_scope!(SPAN_GRAPH_STAGE2_INPUT);
+                let src: &[StereoFrame] = if let Some(slot) = self.file_slots.get_mut(idx)
+                    && slot.clip.is_some()
+                {
+                    let fs = &mut self.file_scratch[..n];
+                    slot.fill_block(fs);
+                    fs
                 } else {
-                    [0.0, 0.0]
+                    inputs.get(idx).copied().unwrap_or(&[])
                 };
-                let l = if raw[0].is_finite() { raw[0] } else { 0.0 };
-                let r = if raw[1].is_finite() { raw[1] } else { 0.0 };
-                let phased = [l * input.phase_sign, r * input.phase_sign];
-                input.delay_ring[input.delay_write_pos] = phased;
-                let read_pos = (input.delay_write_pos + ring_len - input.delay_samples) % ring_len;
-                *slot = input.delay_ring[read_pos];
-                input.delay_write_pos = (input.delay_write_pos + 1) % ring_len;
+                let ring_len = input.delay_ring.len();
+
+                for (f, slot) in scratch.iter_mut().enumerate() {
+                    let raw = if input.enabled {
+                        src.get(f).copied().unwrap_or([0.0, 0.0])
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    let l = if raw[0].is_finite() { raw[0] } else { 0.0 };
+                    let r = if raw[1].is_finite() { raw[1] } else { 0.0 };
+                    let phased = [l * input.phase_sign, r * input.phase_sign];
+                    input.delay_ring[input.delay_write_pos] = phased;
+                    let read_pos =
+                        (input.delay_write_pos + ring_len - input.delay_samples) % ring_len;
+                    *slot = input.delay_ring[read_pos];
+                    input.delay_write_pos = (input.delay_write_pos + 1) % ring_len;
+                }
             }
 
             // Stage 3: Conversion bypass hook
-            if !(input.conversion_bypass || self.master_bypass)
-                && let Some(stage) = self.conversion_stage.as_deref_mut()
             {
-                stage.process(input.id, scratch);
+                profile_scope!(SPAN_GRAPH_STAGE3_CONVERSION);
+                if !(input.conversion_bypass || self.master_bypass)
+                    && let Some(stage) = self.conversion_stage.as_deref_mut()
+                {
+                    stage.process(input.id, scratch);
+                }
             }
 
             // Stage 6 (input metering tap)
-            self.metering_tap.process_channel(
-                idx,
-                ChannelId(input.id.0),
-                scratch,
-                self.sample_rate_hz,
-                &mut self.waveform_tx,
-            );
+            {
+                profile_scope!(SPAN_GRAPH_STAGE6_METERING);
+                self.metering_tap.process_channel(
+                    idx,
+                    ChannelId(input.id.0),
+                    scratch,
+                    self.sample_rate_hz,
+                    &mut self.waveform_tx,
+                );
+            }
 
             let group_solo = input
                 .group_idx
@@ -566,40 +586,43 @@ impl AudioGraph {
                 .map_or(1.0, |g| g.gain.current);
 
             // Stage 4: Mixer processing with per-sample smoothed parameters.
-            for (f, &s) in scratch.iter().enumerate() {
-                let active_g = input.active_gain.next_sample();
-                let fader_g = input.fader_gain.next_sample();
-                let pan_l = input.pan_left.next_sample();
-                let pan_r = input.pan_right.next_sample();
-                let pre_l = s[0] * active_g;
-                let pre_r = s[1] * active_g;
-                let post_l = pre_l * fader_g * group_gain_target * pan_l;
-                let post_r = pre_r * fader_g * group_gain_target * pan_r;
+            {
+                profile_scope!(SPAN_GRAPH_STAGE4_MIXER);
+                for (f, &s) in scratch.iter().enumerate() {
+                    let active_g = input.active_gain.next_sample();
+                    let fader_g = input.fader_gain.next_sample();
+                    let pan_l = input.pan_left.next_sample();
+                    let pan_r = input.pan_right.next_sample();
+                    let pre_l = s[0] * active_g;
+                    let pre_r = s[1] * active_g;
+                    let post_l = pre_l * fader_g * group_gain_target * pan_l;
+                    let post_r = pre_r * fader_g * group_gain_target * pan_r;
 
-                for send in &mut input.sends {
-                    let sg = send.gain.next_sample();
-                    if !send.enabled {
-                        continue;
-                    }
-                    let dst = &mut self.buses[send.bus_idx].buffer[f];
-                    match send.tap {
-                        SendTap::PreFader => {
-                            dst[0] += pre_l * sg;
-                            dst[1] += pre_r * sg;
+                    for send in &mut input.sends {
+                        let sg = send.gain.next_sample();
+                        if !send.enabled {
+                            continue;
                         }
-                        SendTap::PostFader => {
-                            dst[0] += post_l * sg;
-                            dst[1] += post_r * sg;
+                        let dst = &mut self.buses[send.bus_idx].buffer[f];
+                        match send.tap {
+                            SendTap::PreFader => {
+                                dst[0] += pre_l * sg;
+                                dst[1] += pre_r * sg;
+                            }
+                            SendTap::PostFader => {
+                                dst[0] += post_l * sg;
+                                dst[1] += post_r * sg;
+                            }
                         }
                     }
-                }
 
-                if input.solo == SoloMode::Pfl {
-                    self.monitor_buffer[f][0] += pre_l;
-                    self.monitor_buffer[f][1] += pre_r;
-                } else if input.solo == SoloMode::Afl || group_solo {
-                    self.monitor_buffer[f][0] += post_l;
-                    self.monitor_buffer[f][1] += post_r;
+                    if input.solo == SoloMode::Pfl {
+                        self.monitor_buffer[f][0] += pre_l;
+                        self.monitor_buffer[f][1] += pre_r;
+                    } else if input.solo == SoloMode::Afl || group_solo {
+                        self.monitor_buffer[f][0] += post_l;
+                        self.monitor_buffer[f][1] += post_r;
+                    }
                 }
             }
         }
@@ -614,28 +637,34 @@ impl AudioGraph {
         // Stage 5 & 6: Bus master gain, output write, monitor mix, and bus metering
         let num_inputs = self.inputs.len();
         for (bus_idx, bus) in self.buses.iter_mut().enumerate() {
-            for f in 0..n {
-                let mg = bus.master_gain.next_sample();
-                bus.buffer[f][0] *= mg;
-                bus.buffer[f][1] *= mg;
-                if !any_solo && bus.monitor {
-                    self.monitor_buffer[f][0] += bus.buffer[f][0];
-                    self.monitor_buffer[f][1] += bus.buffer[f][1];
+            {
+                profile_scope!(SPAN_GRAPH_STAGE5_OUTPUT);
+                for f in 0..n {
+                    let mg = bus.master_gain.next_sample();
+                    bus.buffer[f][0] *= mg;
+                    bus.buffer[f][1] *= mg;
+                    if !any_solo && bus.monitor {
+                        self.monitor_buffer[f][0] += bus.buffer[f][0];
+                        self.monitor_buffer[f][1] += bus.buffer[f][1];
+                    }
+                }
+
+                if let Some(out_slice) = outputs.get_mut(bus_idx) {
+                    let copy_n = n.min(out_slice.len());
+                    out_slice[..copy_n].copy_from_slice(&bus.buffer[..copy_n]);
                 }
             }
 
-            if let Some(out_slice) = outputs.get_mut(bus_idx) {
-                let copy_n = n.min(out_slice.len());
-                out_slice[..copy_n].copy_from_slice(&bus.buffer[..copy_n]);
+            {
+                profile_scope!(SPAN_GRAPH_STAGE6_METERING);
+                self.metering_tap.process_channel(
+                    num_inputs + bus_idx,
+                    ChannelId(10_000 + bus.id.0),
+                    &bus.buffer[..n],
+                    self.sample_rate_hz,
+                    &mut self.waveform_tx,
+                );
             }
-
-            self.metering_tap.process_channel(
-                num_inputs + bus_idx,
-                ChannelId(10_000 + bus.id.0),
-                &bus.buffer[..n],
-                self.sample_rate_hz,
-                &mut self.waveform_tx,
-            );
         }
 
         monitor[..n].copy_from_slice(&self.monitor_buffer[..n]);

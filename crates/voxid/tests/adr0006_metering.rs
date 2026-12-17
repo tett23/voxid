@@ -1,5 +1,3 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::f64::consts::PI;
 
 use voxid::metering::{
@@ -7,35 +5,11 @@ use voxid::metering::{
     linear_to_dbfs,
 };
 use voxid::mixer::StereoFrame;
+use voxid::profiler::alloc::{
+    CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
+    thread_dealloc_count,
+};
 use voxid::ui_state::{ChannelId, WaveformBucket};
-
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING.with(|c| {
-            if c.get() {
-                ALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        COUNTING.with(|c| {
-            if c.get() {
-                DEALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -265,9 +239,8 @@ fn adr0006_i7_a2_processing_performs_zero_heap_allocations() {
     let mut count = 0usize;
     let mut last_bucket: Option<WaveformBucket> = None;
 
-    ALLOC_COUNT.with(|n| n.set(0));
-    DEALLOC_COUNT.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
+    reset_thread_counters();
+    set_thread_counting(true);
 
     meter.process_frames(&frames, |f| {
         count += 1;
@@ -280,9 +253,9 @@ fn adr0006_i7_a2_processing_performs_zero_heap_allocations() {
         })
         .unwrap();
 
-    COUNTING.with(|c| c.set(false));
-    let allocs = ALLOC_COUNT.with(|n| n.get());
-    let deallocs = DEALLOC_COUNT.with(|n| n.get());
+    set_thread_counting(false);
+    let allocs = thread_alloc_count();
+    let deallocs = thread_dealloc_count();
 
     assert_eq!(count, 8);
     assert!(last_bucket.is_some());

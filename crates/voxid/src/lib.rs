@@ -23,6 +23,7 @@ pub mod graph;
 pub mod io;
 pub mod metering;
 pub mod mixer;
+pub mod profiler;
 pub mod ui_state;
 pub mod web_trial;
 

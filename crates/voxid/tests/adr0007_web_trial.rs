@@ -1,9 +1,6 @@
 //! Tests for ADR 0007: browser trial Wasm build and WASI build
 //! (docs/adr/0007-wasm-browser-trial-and-wasi-build.md).
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use voxid::backend::{
     AudioBackend, AudioFormat, DeviceDirection, DeviceId, MemoryAudioBackend, RealtimeAudioSlice,
     VirtualDeviceSpec,
@@ -11,38 +8,14 @@ use voxid::backend::{
 use voxid::config::{
     AudioSettings, InputDevice, InputSoloMode, MixerSend, OutputDevice, SendTap, VoxidConfig,
 };
+use voxid::profiler::alloc::{
+    CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
+    thread_dealloc_count,
+};
 use voxid::web_trial::{
     BrowserTrialBannerState, CapabilityStatus, DemoAudioSource, FeatureAvailability, RuntimeTarget,
     TelemetryTransport, UnavailableReason, WebAudioBridgeConfig, WorkletMixerProcessor,
 };
-
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING.with(|c| {
-            if c.get() {
-                ALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        COUNTING.with(|c| {
-            if c.get() {
-                DEALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -184,21 +157,20 @@ fn adr0007_i3_worklet_mixer_step_zero_allocations() {
     in_buf.fill(0.125);
     out_buf.fill(0.0);
 
-    ALLOC_COUNT.with(|n| n.set(0));
-    DEALLOC_COUNT.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
+    reset_thread_counters();
+    set_thread_counting(true);
 
     processor.process_quantum_interleaved(&in_buf, &mut out_buf);
 
-    COUNTING.with(|c| c.set(false));
+    set_thread_counting(false);
 
     assert_eq!(
-        ALLOC_COUNT.with(|n| n.get()),
+        thread_alloc_count(),
         0,
         "worklet quantum processing must perform zero heap allocations"
     );
     assert_eq!(
-        DEALLOC_COUNT.with(|n| n.get()),
+        thread_dealloc_count(),
         0,
         "worklet quantum processing must perform zero heap deallocations"
     );

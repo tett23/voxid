@@ -1,38 +1,11 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use voxid::backend::{
     AudioBackend, AudioFormat, DeviceDirection, DeviceId, MemoryAudioBackend, RealtimeAudioSlice,
     VirtualDeviceSpec,
 };
-
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING.with(|c| {
-            if c.get() {
-                ALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        COUNTING.with(|c| {
-            if c.get() {
-                DEALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+use voxid::profiler::alloc::{
+    CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
+    thread_dealloc_count,
+};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -62,9 +35,8 @@ fn adr0002_i6_a2_realtime_callback_performs_zero_heap_allocations() {
     let mut in_buf = [0.25_f32; 128 * 2];
     let mut out_buf = [0.0_f32; 128 * 2];
 
-    ALLOC_COUNT.with(|n| n.set(0));
-    DEALLOC_COUNT.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
+    reset_thread_counters();
+    set_thread_counting(true);
 
     let mut in_slice = RealtimeAudioSlice {
         id: DeviceId(1),
@@ -82,10 +54,10 @@ fn adr0002_i6_a2_realtime_callback_performs_zero_heap_allocations() {
     };
     backend.process_realtime_slice(&mut out_slice);
 
-    COUNTING.with(|c| c.set(false));
+    set_thread_counting(false);
 
-    let allocs = ALLOC_COUNT.with(|n| n.get());
-    let deallocs = DEALLOC_COUNT.with(|n| n.get());
+    let allocs = thread_alloc_count();
+    let deallocs = thread_dealloc_count();
     assert_eq!(allocs, 0, "real-time callback must not allocate");
     assert_eq!(deallocs, 0, "real-time callback must not deallocate");
 }

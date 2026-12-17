@@ -130,6 +130,7 @@ Commands:
   run       Run the headless audio routing daemon
   driver    Install, update, and remove the native virtual audio driver
   service   Manage the systemd user unit for `voxid run` (Linux)
+  perf      Inspect embedded profiler metrics, hotspots, and run offline benchmarks
   help      Print this message or the help of the given subcommand(s)
 
 Options:

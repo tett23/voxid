@@ -1,6 +1,6 @@
 # ADR 0017: 組み込みプロファイラおよびテレメトリ基盤の設計
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

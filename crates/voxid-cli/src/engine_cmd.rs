@@ -556,6 +556,18 @@ fn handle_ipc_request(
             Ok(()) => IpcResponse::Ok,
             Err(err) => engine_err_response(err),
         },
+        IpcRequest::ProfilerStatus => IpcResponse::ProfilerReport(runtime.profiler_report(15)),
+        IpcRequest::ProfilerControl { enabled, reset } => {
+            runtime.set_profiler_enabled(enabled);
+            if reset {
+                runtime.reset_profiler();
+            }
+            IpcResponse::Ok
+        }
+        IpcRequest::ProfilerReport { top_n } => {
+            IpcResponse::ProfilerReport(runtime.profiler_report(top_n))
+        }
+        IpcRequest::ProfilerTrace => IpcResponse::ProfilerTraceJson(runtime.profiler_trace_json()),
     }
 }
 
@@ -615,7 +627,9 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
         Ok(IpcResponse::Ok)
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
-        | Ok(IpcResponse::Catalog(_)) => Ok(()),
+        | Ok(IpcResponse::Catalog(_))
+        | Ok(IpcResponse::ProfilerReport(_))
+        | Ok(IpcResponse::ProfilerTraceJson(_)) => Ok(()),
         Ok(IpcResponse::Error { message, .. }) => Err(message.into()),
         Err(EngineError::NotRunning) => Ok(()),
         Err(err) => Err(err.into()),
@@ -636,7 +650,9 @@ pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
         Ok(IpcResponse::Ok)
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
-        | Ok(IpcResponse::Catalog(_)) => Ok(()),
+        | Ok(IpcResponse::Catalog(_))
+        | Ok(IpcResponse::ProfilerReport(_))
+        | Ok(IpcResponse::ProfilerTraceJson(_)) => Ok(()),
         Ok(IpcResponse::Error { message, .. }) => Err(message.into()),
         Err(err) => Err(err.into()),
     }

@@ -1,5 +1,3 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use voxid::config::{
@@ -7,34 +5,10 @@ use voxid::config::{
     NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::engine::{AudioEngineRuntime, CompiledAudioGraph, EngineCommand, RuntimeMode};
-
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING.with(|c| {
-            if c.get() {
-                ALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        COUNTING.with(|c| {
-            if c.get() {
-                DEALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+use voxid::profiler::alloc::{
+    CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
+    thread_dealloc_count,
+};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -128,9 +102,8 @@ fn adr0011_i6_audio_thread_graph_swap_zero_alloc() {
     let mut out_buf = vec![[0.0_f32, 0.0_f32]; 128];
     let mut mon_buf = vec![[0.0_f32, 0.0_f32]; 128];
 
-    ALLOC_COUNT.with(|n| n.set(0));
-    DEALLOC_COUNT.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
+    reset_thread_counters();
+    set_thread_counting(true);
 
     // Audio thread processes block, swaps to new_graph, and pushes old graph to return SPSC queue
     // without allocating or deallocating.
@@ -139,10 +112,10 @@ fn adr0011_i6_audio_thread_graph_swap_zero_alloc() {
     // Also test zero-alloc parameter update on the audio thread
     runtime.process_block(&[&in_buf], &mut [&mut out_buf], &mut mon_buf, 128);
 
-    COUNTING.with(|c| c.set(false));
+    set_thread_counting(false);
 
-    let allocs = ALLOC_COUNT.with(|n| n.get());
-    let deallocs = DEALLOC_COUNT.with(|n| n.get());
+    let allocs = thread_alloc_count();
+    let deallocs = thread_dealloc_count();
     assert_eq!(
         allocs, 0,
         "audio thread graph swap/process must not allocate"

@@ -1,5 +1,3 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::path::PathBuf;
 
 use voxid::config::VoxidConfig;
@@ -10,38 +8,14 @@ use voxid::driver::{
 use voxid::engine::{Bs1770MeteringTap, MeteringTap};
 use voxid::metering::{LevelFrame, LevelMeter, METER_SAMPLE_RATE_HZ};
 use voxid::mixer::StereoFrame;
+use voxid::profiler::alloc::{
+    CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
+    thread_dealloc_count,
+};
 use voxid::ui_state::{
     AudioEngineStatus, ChannelId, ChannelMixerState, IoDirection, SnapshotId, VoxidShellState,
     WaveformBucket, WaveformRing,
 };
-
-struct CountingAllocator;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING.with(|c| {
-            if c.get() {
-                ALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        COUNTING.with(|c| {
-            if c.get() {
-                DEALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -66,9 +40,8 @@ fn adr0009_i4_a3_bs1770_metering_tap_zero_alloc_and_matches_level_meter() {
     assert_eq!(expected_frames.len(), 3); // (128 + 480 + 960) / 480 = 3
 
     let ch_id = ChannelId(1);
-    ALLOC_COUNT.with(|n| n.set(0));
-    DEALLOC_COUNT.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
+    reset_thread_counters();
+    set_thread_counting(true);
 
     tap.process_channel(
         0,
@@ -92,10 +65,10 @@ fn adr0009_i4_a3_bs1770_metering_tap_zero_alloc_and_matches_level_meter() {
         &mut producer,
     );
 
-    COUNTING.with(|c| c.set(false));
+    set_thread_counting(false);
 
-    assert_eq!(ALLOC_COUNT.with(|n| n.get()), 0);
-    assert_eq!(DEALLOC_COUNT.with(|n| n.get()), 0);
+    assert_eq!(thread_alloc_count(), 0);
+    assert_eq!(thread_dealloc_count(), 0);
 
     let mut actual = Vec::new();
     consumer.drain_into(|b| actual.push(b));

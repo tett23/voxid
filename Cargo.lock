@@ -5378,6 +5378,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "serde_json",
  "voxid",
 ]
 
