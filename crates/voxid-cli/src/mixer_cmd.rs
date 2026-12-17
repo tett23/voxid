@@ -6,8 +6,10 @@ use std::io;
 use std::path::Path;
 
 use clap::{Subcommand, ValueEnum};
-use voxid::config::{GroupKind, InputSoloMode, SendTap, VoxidConfig};
-use voxid::edit::{self, DeviceKind};
+use voxid::config::{
+    DuckingTarget, GroupKind, InputSoloMode, SendTap, SidechainDuckingConfig, VoxidConfig,
+};
+use voxid::edit::{self, DeviceKind, DuckingRuleUpdate};
 use voxid::engine::IpcRequest;
 use voxid::fs as vfs;
 
@@ -161,6 +163,87 @@ pub enum SnapshotCommand {
     #[command(about = "Apply a saved snapshot to the current configuration")]
     Apply {
         #[arg(help = "Snapshot id (reads snapshots/<ID>.toml next to config.toml)")]
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DuckingCommand {
+    #[command(about = "List configured sidechain ducking rules")]
+    List,
+    #[command(about = "Add a new sidechain ducking rule")]
+    Add {
+        #[arg(long, help = "Unique ducking rule id")]
+        id: String,
+        #[arg(long, value_name = "INPUT_ID", help = "Trigger input device id")]
+        trigger: String,
+        #[arg(
+            long,
+            value_name = "input:<id>|bus:<id>",
+            help = "Target input or output bus (e.g. bus:bgm or input:bgm)"
+        )]
+        target: String,
+        #[arg(
+            long,
+            allow_negative_numbers = true,
+            default_value_t = -30.0,
+            help = "Sidechain trigger threshold in dB"
+        )]
+        threshold_db: f32,
+        #[arg(
+            long,
+            allow_negative_numbers = true,
+            default_value_t = -18.0,
+            help = "Maximum attenuation range in dB (-60.0..=0.0)"
+        )]
+        range_db: f32,
+        #[arg(long, default_value_t = 4.0, help = "Compression ratio (1.0..=20.0)")]
+        ratio: f32,
+        #[arg(long, default_value_t = 10.0, help = "Attack time in ms")]
+        attack_ms: f32,
+        #[arg(long, default_value_t = 150.0, help = "Hold time in ms")]
+        hold_ms: f32,
+        #[arg(long, default_value_t = 300.0, help = "Release time in ms")]
+        release_ms: f32,
+    },
+    #[command(about = "Update parameters of an existing ducking rule")]
+    Set {
+        #[arg(help = "Ducking rule id")]
+        id: String,
+        #[arg(long, value_name = "INPUT_ID", help = "Trigger input device id")]
+        trigger: Option<String>,
+        #[arg(
+            long,
+            value_name = "input:<id>|bus:<id>",
+            help = "Target input or output bus"
+        )]
+        target: Option<String>,
+        #[arg(long, allow_negative_numbers = true, help = "Trigger threshold in dB")]
+        threshold_db: Option<f32>,
+        #[arg(long, allow_negative_numbers = true, help = "Max attenuation in dB")]
+        range_db: Option<f32>,
+        #[arg(long, help = "Compression ratio")]
+        ratio: Option<f32>,
+        #[arg(long, help = "Attack time in ms")]
+        attack_ms: Option<f32>,
+        #[arg(long, help = "Hold time in ms")]
+        hold_ms: Option<f32>,
+        #[arg(long, help = "Release time in ms")]
+        release_ms: Option<f32>,
+    },
+    #[command(about = "Enable a sidechain ducking rule")]
+    Enable {
+        #[arg(help = "Ducking rule id")]
+        id: String,
+    },
+    #[command(about = "Disable a sidechain ducking rule")]
+    Disable {
+        #[arg(help = "Ducking rule id")]
+        id: String,
+    },
+    #[command(about = "Remove a sidechain ducking rule")]
+    Remove {
+        #[arg(help = "Ducking rule id")]
         id: String,
     },
 }
@@ -378,4 +461,223 @@ pub fn reject_output_kind(kind: Option<DeviceKind>, id: &str) -> CliResult<()> {
         return Err(edit::EditError::InputOnlyOperation { id: id.to_string() }.into());
     }
     Ok(())
+}
+
+fn parse_ducking_target(raw: &str) -> CliResult<DuckingTarget> {
+    if let Some(id) = raw.strip_prefix("bus:") {
+        if id.is_empty() {
+            return Err("ducking target `bus:` requires a non-empty output bus id".into());
+        }
+        Ok(DuckingTarget::OutputBus(id.to_string()))
+    } else if let Some(id) = raw.strip_prefix("input:") {
+        if id.is_empty() {
+            return Err("ducking target `input:` requires a non-empty input id".into());
+        }
+        Ok(DuckingTarget::Input(id.to_string()))
+    } else {
+        Err(format!("invalid ducking target `{raw}`; expected `input:<id>` or `bus:<id>`").into())
+    }
+}
+
+fn format_ducking_target(target: &DuckingTarget) -> String {
+    match target {
+        DuckingTarget::Input(id) => format!("input:{id}"),
+        DuckingTarget::OutputBus(id) => format!("bus:{id}"),
+    }
+}
+
+pub fn run_ducking(path: &Path, command: DuckingCommand) -> CliResult<()> {
+    match command {
+        DuckingCommand::List => {
+            let config = vfs::load_config(path)?.unwrap_or_default().normalized();
+            for r in &config.ducking {
+                let state = if r.enabled { "enabled" } else { "disabled" };
+                println!(
+                    "{}\t{state}\ttrigger:{}\ttarget:{}\tthresh:{:+.1} dB\trange:{:+.1} dB\tratio:{:.1}:1\tA:{:.1}ms\tH:{:.1}ms\tR:{:.1}ms",
+                    r.id,
+                    r.trigger_source_id,
+                    format_ducking_target(&r.target_id),
+                    r.threshold_db,
+                    r.range_db,
+                    r.ratio,
+                    r.attack_ms,
+                    r.hold_ms,
+                    r.release_ms,
+                );
+            }
+            Ok(())
+        }
+        DuckingCommand::Add {
+            id,
+            trigger,
+            target,
+            threshold_db,
+            range_db,
+            ratio,
+            attack_ms,
+            hold_ms,
+            release_ms,
+        } => {
+            let target_id = parse_ducking_target(&target)?;
+            let rule = SidechainDuckingConfig {
+                id,
+                enabled: true,
+                trigger_source_id: trigger,
+                target_id,
+                threshold_db,
+                range_db,
+                ratio,
+                attack_ms,
+                hold_ms,
+                release_ms,
+            };
+            modify_and_sync(
+                path,
+                |config| Ok(edit::add_ducking_rule(config, rule)?),
+                IpcRequest::ReloadConfig,
+            )
+        }
+        DuckingCommand::Set {
+            id,
+            trigger,
+            target,
+            threshold_db,
+            range_db,
+            ratio,
+            attack_ms,
+            hold_ms,
+            release_ms,
+        } => {
+            let target_id = target.as_deref().map(parse_ducking_target).transpose()?;
+            let update = DuckingRuleUpdate {
+                trigger_source_id: trigger,
+                target_id,
+                enabled: None,
+                threshold_db,
+                range_db,
+                ratio,
+                attack_ms,
+                hold_ms,
+                release_ms,
+            };
+            modify_and_sync(
+                path,
+                |config| Ok(edit::set_ducking_rule(config, &id, update)?),
+                IpcRequest::ReloadConfig,
+            )
+        }
+        DuckingCommand::Enable { id } => modify_and_sync(
+            path,
+            |config| Ok(edit::set_ducking_rule_enabled(config, &id, true)?),
+            IpcRequest::ReloadConfig,
+        ),
+        DuckingCommand::Disable { id } => modify_and_sync(
+            path,
+            |config| Ok(edit::set_ducking_rule_enabled(config, &id, false)?),
+            IpcRequest::ReloadConfig,
+        ),
+        DuckingCommand::Remove { id } => modify_and_sync(
+            path,
+            |config| Ok(edit::remove_ducking_rule(config, &id)?),
+            IpcRequest::ReloadConfig,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxid::config::{InputDevice, OutputDevice};
+
+    #[test]
+    fn adr0039_a3_cli_ducking_crud_updates_config_toml() {
+        let dir = std::env::temp_dir().join(format!("voxid-adr0039-cli-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+        cfg.outputs.push(OutputDevice::new("bgm", "BGM Bus"));
+        vfs::save_config(&cfg_path, &cfg).unwrap();
+
+        run_ducking(
+            &cfg_path,
+            DuckingCommand::Add {
+                id: "mic-ducks-bgm".to_string(),
+                trigger: "mic-1".to_string(),
+                target: "bus:bgm".to_string(),
+                threshold_db: -30.0,
+                range_db: -18.0,
+                ratio: 4.0,
+                attack_ms: 10.0,
+                hold_ms: 150.0,
+                release_ms: 300.0,
+            },
+        )
+        .unwrap();
+        let loaded = vfs::load_config(&cfg_path).unwrap().unwrap();
+        assert_eq!(loaded.ducking.len(), 1);
+        assert_eq!(loaded.ducking[0].id, "mic-ducks-bgm");
+        assert_eq!(
+            loaded.ducking[0].target_id,
+            DuckingTarget::OutputBus("bgm".to_string())
+        );
+
+        run_ducking(
+            &cfg_path,
+            DuckingCommand::Set {
+                id: "mic-ducks-bgm".to_string(),
+                trigger: None,
+                target: None,
+                threshold_db: Some(-26.0),
+                range_db: Some(-12.0),
+                ratio: None,
+                attack_ms: None,
+                hold_ms: None,
+                release_ms: None,
+            },
+        )
+        .unwrap();
+        let loaded = vfs::load_config(&cfg_path).unwrap().unwrap();
+        assert_eq!(loaded.ducking[0].threshold_db, -26.0);
+        assert_eq!(loaded.ducking[0].range_db, -12.0);
+
+        run_ducking(
+            &cfg_path,
+            DuckingCommand::Disable {
+                id: "mic-ducks-bgm".to_string(),
+            },
+        )
+        .unwrap();
+        assert!(!vfs::load_config(&cfg_path).unwrap().unwrap().ducking[0].enabled);
+
+        run_ducking(
+            &cfg_path,
+            DuckingCommand::Enable {
+                id: "mic-ducks-bgm".to_string(),
+            },
+        )
+        .unwrap();
+        assert!(vfs::load_config(&cfg_path).unwrap().unwrap().ducking[0].enabled);
+
+        run_ducking(&cfg_path, DuckingCommand::List).unwrap();
+
+        run_ducking(
+            &cfg_path,
+            DuckingCommand::Remove {
+                id: "mic-ducks-bgm".to_string(),
+            },
+        )
+        .unwrap();
+        assert!(
+            vfs::load_config(&cfg_path)
+                .unwrap()
+                .unwrap()
+                .ducking
+                .is_empty()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

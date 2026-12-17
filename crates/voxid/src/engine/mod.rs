@@ -12,6 +12,7 @@ pub mod lock;
 pub mod queue;
 pub mod runtime;
 pub mod smoothing;
+pub mod voice_conversion;
 
 use std::fmt;
 
@@ -28,8 +29,9 @@ use crate::recording::RecordingTap;
 use crate::ui_state::AudioEngineStatus;
 
 pub use compiled_graph::{
-    CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphNodeParamKey, GraphReturnConsumer,
-    GraphReturnProducer, GraphReturnQueue,
+    CompiledAudioGraph, CompiledDuckingRule, CompiledDuckingTarget, DEFAULT_GRAPH_RETURN_CAPACITY,
+    GraphNodeParamKey, GraphReturnConsumer, GraphReturnProducer, GraphReturnQueue,
+    MAX_DUCKING_RULES, compile_ducking_rules,
 };
 pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
@@ -43,6 +45,7 @@ pub use queue::{
 };
 pub use runtime::{AudioEngineRuntime, config_to_snapshot};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
+pub use voice_conversion::{VoiceConversionProcessor, calibrate_speaker_baseline};
 
 /// Errors produced by the audio engine runtime and control plane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,6 +210,24 @@ pub enum EngineCommand {
         tap: RecordingTap,
     },
     StopRecording,
+    #[serde(skip)]
+    ClearDuckingRules,
+    #[serde(skip)]
+    SetDuckingRule {
+        index: usize,
+        rule: CompiledDuckingRule,
+    },
+    SetInputEq {
+        id: InputId,
+        eq: compiled_graph::ParametricEqSnapshot,
+    },
+    SetBusEq {
+        id: BusId,
+        eq: compiled_graph::ParametricEqSnapshot,
+    },
+    SetMasterEq {
+        eq: compiled_graph::ParametricEqSnapshot,
+    },
 }
 
 /// Execution counters of the real-time audio graph.
@@ -284,6 +305,9 @@ pub enum IpcRequest {
         enabled: bool,
     },
     SnapshotApply {
+        id: String,
+    },
+    ProfileUse {
         id: String,
     },
     MonitorSet {

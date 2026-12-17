@@ -8,10 +8,11 @@ use std::fmt;
 
 use crate::asset_catalog::normalize_asset_path;
 use crate::config::{
-    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, GraphEdgeConfig,
-    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode,
-    InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition, OutputDevice,
-    SendTap, ValidationError, VoxidConfig,
+    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, DuckingTarget,
+    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice,
+    InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition,
+    OutputDevice, SendTap, SidechainDuckingConfig, SpeakerBaseline, ValidationError,
+    VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
 };
 
 /// Input or output.
@@ -64,6 +65,9 @@ pub enum EditError {
     GraphEdgeNotFound {
         from: GraphPortRef,
         to: GraphPortRef,
+    },
+    DuckingRuleNotFound {
+        id: String,
     },
     EmptyName,
     EmptyAssetPath,
@@ -136,6 +140,9 @@ impl fmt::Display for EditError {
                 "no graph edge from `{}.{}` to `{}.{}`",
                 from.node_id, from.port, to.node_id, to.port
             ),
+            EditError::DuckingRuleNotFound { id } => {
+                write!(f, "no ducking rule with id `{id}`")
+            }
             EditError::EmptyName => write!(f, "name must not be empty"),
             EditError::EmptyAssetPath => write!(f, "asset path must not be empty"),
             EditError::Invalid(error) => write!(f, "invalid configuration: {error}"),
@@ -251,6 +258,9 @@ pub fn remove_device(
         DeviceKind::Input => {
             next.inputs.retain(|d| d.id != id);
             next.sends.retain(|s| s.input_id != id);
+            next.ducking.retain(|r| {
+                r.trigger_source_id != id && r.target_id != DuckingTarget::Input(id.to_string())
+            });
             if let Some(ref mut g) = next.graph {
                 remove_endpoint_nodes_for_device(g, GraphNodeKind::Input, id);
             }
@@ -258,6 +268,8 @@ pub fn remove_device(
         DeviceKind::Output => {
             next.outputs.retain(|d| d.id != id);
             next.sends.retain(|s| s.output_id != id);
+            next.ducking
+                .retain(|r| r.target_id != DuckingTarget::OutputBus(id.to_string()));
             if let Some(ref mut g) = next.graph {
                 remove_endpoint_nodes_for_device(g, GraphNodeKind::Output, id);
             }
@@ -656,6 +668,99 @@ pub fn apply_snapshot(
     })
 }
 
+/// Optional parameter updates for an existing [`SidechainDuckingConfig`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DuckingRuleUpdate {
+    pub trigger_source_id: Option<String>,
+    pub target_id: Option<DuckingTarget>,
+    pub enabled: Option<bool>,
+    pub threshold_db: Option<f32>,
+    pub range_db: Option<f32>,
+    pub ratio: Option<f32>,
+    pub attack_ms: Option<f32>,
+    pub hold_ms: Option<f32>,
+    pub release_ms: Option<f32>,
+}
+
+/// Adds a new sidechain ducking rule after validating all invariants.
+pub fn add_ducking_rule(
+    config: &VoxidConfig,
+    rule: SidechainDuckingConfig,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    next.ducking.push(rule);
+    validated(next)
+}
+
+/// Updates parameters of an existing sidechain ducking rule.
+pub fn set_ducking_rule(
+    config: &VoxidConfig,
+    id: &str,
+    update: DuckingRuleUpdate,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let rule = next
+        .ducking
+        .iter_mut()
+        .find(|r| r.id == id)
+        .ok_or_else(|| EditError::DuckingRuleNotFound { id: id.to_string() })?;
+    if let Some(trigger) = update.trigger_source_id {
+        rule.trigger_source_id = trigger;
+    }
+    if let Some(target) = update.target_id {
+        rule.target_id = target;
+    }
+    if let Some(enabled) = update.enabled {
+        rule.enabled = enabled;
+    }
+    if let Some(v) = update.threshold_db {
+        rule.threshold_db = v;
+    }
+    if let Some(v) = update.range_db {
+        rule.range_db = v;
+    }
+    if let Some(v) = update.ratio {
+        rule.ratio = v;
+    }
+    if let Some(v) = update.attack_ms {
+        rule.attack_ms = v;
+    }
+    if let Some(v) = update.hold_ms {
+        rule.hold_ms = v;
+    }
+    if let Some(v) = update.release_ms {
+        rule.release_ms = v;
+    }
+    validated(next)
+}
+
+/// Enables or disables a sidechain ducking rule by id.
+pub fn set_ducking_rule_enabled(
+    config: &VoxidConfig,
+    id: &str,
+    enabled: bool,
+) -> Result<VoxidConfig, EditError> {
+    set_ducking_rule(
+        config,
+        id,
+        DuckingRuleUpdate {
+            enabled: Some(enabled),
+            ..Default::default()
+        },
+    )
+}
+
+/// Removes a sidechain ducking rule by id.
+pub fn remove_ducking_rule(config: &VoxidConfig, id: &str) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let before = next.ducking.len();
+    next.ducking.retain(|r| r.id != id);
+    if next.ducking.len() == before {
+        return Err(EditError::DuckingRuleNotFound { id: id.to_string() });
+    }
+    validated(next)
+}
+
 fn validated(config: VoxidConfig) -> Result<VoxidConfig, EditError> {
     config.validate()?;
     Ok(config.normalized())
@@ -973,4 +1078,147 @@ pub fn set_file_playback_loop_enabled(
     };
     audio_file.auto_play = loop_enabled;
     validated(next)
+}
+
+/// Purely updates `VoxidConfig::active_profile` and validates the result (ADR 0038).
+pub fn set_active_profile(
+    config: &VoxidConfig,
+    profile_id: Option<&str>,
+) -> Result<VoxidConfig, EditError> {
+    if let Some(id) = profile_id
+        && !is_valid_profile_id(id)
+    {
+        return Err(EditError::Invalid(ValidationError::InvalidProfileId {
+            id: id.to_string(),
+        }));
+    }
+    let mut next = config.clone();
+    next.active_profile = profile_id.map(str::to_string);
+    validated(next)
+}
+
+/// Applies a validated [`VoiceProfileConfig`] to `VoxidConfig`, updating `active_profile`
+/// and synchronizing any `VoiceConversion` nodes in `config.graph` (ADR 0038).
+pub fn apply_voice_profile_to_config(
+    config: &VoxidConfig,
+    profile: &VoiceProfileConfig,
+) -> Result<VoxidConfig, EditError> {
+    profile.validate().map_err(EditError::Invalid)?;
+    let mut next = config.clone();
+    next.active_profile = Some(profile.id.clone());
+    if let Some(ref mut graph) = next.graph {
+        for node in &mut graph.nodes {
+            if node.kind == GraphNodeKind::VoiceConversion {
+                node.params.insert(
+                    "voice_tuning_mode".to_string(),
+                    toml::Value::Float(profile.mode.to_param_f32() as f64),
+                );
+                node.params.insert(
+                    "pitch_semitones".to_string(),
+                    toml::Value::Float(f64::from(profile.params.pitch_semitones)),
+                );
+                node.params.insert(
+                    "formant_shift_st".to_string(),
+                    toml::Value::Float(f64::from(profile.params.formant_shift_st)),
+                );
+                node.params.insert(
+                    "stereo_width_pct".to_string(),
+                    toml::Value::Float(f64::from(profile.params.stereo_width_pct)),
+                );
+                node.params.insert(
+                    "mix_pct".to_string(),
+                    toml::Value::Float(f64::from(profile.params.mix_pct)),
+                );
+                if let Some(target_f0) = profile.target_f0_hz {
+                    node.params.insert(
+                        "target_f0_hz".to_string(),
+                        toml::Value::Float(f64::from(target_f0)),
+                    );
+                }
+                if let Some(baseline) = profile.baseline {
+                    node.params.insert(
+                        "baseline_f0_hz".to_string(),
+                        toml::Value::Float(f64::from(baseline.f0_median_hz)),
+                    );
+                }
+            }
+        }
+    }
+    validated(next)
+}
+
+/// Creates and validates a new [`VoiceProfileConfig`] (ADR 0038).
+pub fn create_voice_profile(
+    id: &str,
+    name: Option<&str>,
+    mode: VoiceTuningMode,
+) -> Result<VoiceProfileConfig, EditError> {
+    let resolved_name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id)
+        .to_string();
+    let mut profile = VoiceProfileConfig::new(id, resolved_name);
+    profile.mode = mode;
+    profile.validate().map_err(EditError::Invalid)?;
+    Ok(profile)
+}
+
+/// Returns an updated, validated [`VoiceProfileConfig`] without mutating the input (ADR 0038).
+pub fn update_voice_profile_params(
+    profile: &VoiceProfileConfig,
+    mode: Option<VoiceTuningMode>,
+    pitch_semitones: Option<f32>,
+    formant_shift_st: Option<f32>,
+    stereo_width_pct: Option<f32>,
+    mix_pct: Option<f32>,
+) -> Result<VoiceProfileConfig, EditError> {
+    let mut next = profile.clone();
+    if let Some(m) = mode {
+        next.mode = m;
+    }
+    if let Some(p) = pitch_semitones {
+        next.params.pitch_semitones = p;
+    }
+    if let Some(f) = formant_shift_st {
+        next.params.formant_shift_st = f;
+    }
+    if let Some(w) = stereo_width_pct {
+        next.params.stereo_width_pct = w;
+    }
+    if let Some(mx) = mix_pct {
+        next.params.mix_pct = mx;
+    }
+    next.validate().map_err(EditError::Invalid)?;
+    Ok(next)
+}
+
+/// Renames a [`VoiceProfileConfig`] and validates it (ADR 0038).
+pub fn rename_voice_profile(
+    profile: &VoiceProfileConfig,
+    name: &str,
+) -> Result<VoiceProfileConfig, EditError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(EditError::EmptyName);
+    }
+    let mut next = profile.clone();
+    next.name = trimmed.to_string();
+    next.validate().map_err(EditError::Invalid)?;
+    Ok(next)
+}
+
+/// Attaches a validated [`SpeakerBaseline`] to a [`VoiceProfileConfig`] (ADR 0038).
+pub fn set_voice_profile_baseline(
+    profile: &VoiceProfileConfig,
+    baseline: SpeakerBaseline,
+    target_f0_hz: Option<f32>,
+) -> Result<VoiceProfileConfig, EditError> {
+    let mut next = profile.clone();
+    next.baseline = Some(baseline);
+    if let Some(t) = target_f0_hz {
+        next.target_f0_hz = Some(t);
+    }
+    next.validate().map_err(EditError::Invalid)?;
+    Ok(next)
 }

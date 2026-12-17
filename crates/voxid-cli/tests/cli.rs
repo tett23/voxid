@@ -131,6 +131,8 @@ Commands:
   driver    Install, update, and remove the native virtual audio driver
   service   Manage the systemd user unit for `voxid run` (Linux)
   perf      Inspect embedded profiler metrics, hotspots, and run offline benchmarks
+  record    Manage audio recording and output directory
+  ducking   Manage sidechain ducking rules
   help      Print this message or the help of the given subcommand(s)
 
 Options:

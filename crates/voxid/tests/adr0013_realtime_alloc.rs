@@ -30,6 +30,7 @@ fn adr0013_i4_a3_spsc_capture_bridge_performs_zero_heap_allocations() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.inputs.push(InputDevice {
         id: "app-1".to_string(),
@@ -50,6 +51,7 @@ fn adr0013_i4_a3_spsc_capture_bridge_performs_zero_heap_allocations() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -60,6 +62,7 @@ fn adr0013_i4_a3_spsc_capture_bridge_performs_zero_heap_allocations() {
         gain_db: 0.0,
         mute: false,
         monitor: true,
+        eq: Default::default(),
     });
 
     let mut runtime = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();

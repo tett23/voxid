@@ -1,0 +1,230 @@
+schema_version = 1
+
+[audio]
+sample_rate = 48000
+buffer_frames = 256
+
+[[inputs]]
+id = "in-3"
+name = "System Audio"
+enabled = true
+source_kind = "system_audio"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[[inputs]]
+id = "in-4"
+name = "Steinberg UR22mkII"
+enabled = true
+source_kind = "physical_device"
+driver_device = "AppleUSBAudioEngine:Yamaha Corporation:Steinberg UR22mkII:1111000:1,2"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "afl"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[[outputs]]
+id = "out-2"
+name = "FOSTEX USB AUDIO HP-A4"
+enabled = false
+target_kind = "physical_device"
+driver_device = "AppleUSBAudioEngine:FOSTEX:FOSTEX USB AUDIO HP-A4:00001:1"
+gain_db = -0.0
+mute = false
+monitor = true
+
+[[outputs]]
+id = "out-3"
+name = "Virtual Out"
+enabled = false
+target_kind = "virtual"
+gain_db = 0.0
+mute = false
+
+[[groups]]
+id = "grp-1"
+name = "Group 1"
+kind = "dca"
+member_ids = ["in-4"]
+enabled = true
+gain_db = 0.0
+mute = false
+solo = false
+
+[[sends]]
+input_id = "in-4"
+output_id = "out-2"
+level_db = 0.0
+tap = "post_fader"
+enabled = false
+
+[[graph.nodes]]
+id = "in-in-3"
+kind = "input"
+label = "System Audio"
+device_id = "in-3"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 101.99219
+y = 320.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "in-in-4"
+kind = "input"
+label = "Steinberg UR22mkII"
+device_id = "in-4"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 101.99219
+y = 429.5
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "node-comp-1"
+kind = "compressor"
+label = "Compressor 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 336.0
+y = 400.0
+
+[graph.nodes.params]
+threshold_db = -40.0
+
+[[graph.nodes]]
+id = "node-split-1"
+kind = "splitter"
+label = "Splitter 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 560.0
+y = 336.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "out-out-2"
+kind = "output"
+label = "FOSTEX USB AUDIO HP-A4"
+device_id = "out-2"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 832.0
+y = 429.5
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "out-out-3"
+kind = "output"
+label = "Virtual Out"
+device_id = "out-3"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 832.0
+y = 304.0
+
+[graph.nodes.params]
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "in-in-3"
+port = "out"
+
+[graph.edges.to]
+node_id = "node-split-1"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "in-in-4"
+port = "out"
+
+[graph.edges.to]
+node_id = "node-comp-1"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "node-comp-1"
+port = "out"
+
+[graph.edges.to]
+node_id = "node-split-1"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "node-split-1"
+port = "out_a"
+
+[graph.edges.to]
+node_id = "out-out-3"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "node-split-1"
+port = "out_b"
+
+[graph.edges.to]
+node_id = "out-out-2"
+port = "in"
+
+[assets]
+manual_assets = []
+
+[assets.asset_dirs]
+bgm = ["assets/bgm"]
+sfx = ["assets/sfx"]
+recorded = ["recordings"]
+
+[howling_guard]
+mode = "auto_attenuate"
+threshold_dbfs = -3.0
+sustain_ms = 80
+attenuation_db = -18.0
+safety_ceiling_dbfs = -1.0
+
+[window_bounds]
+x = 71.0
+y = 731.0
+width = 1489.0
+height = 1614.0
+display_uuid = "75f23fd5-c0a9-4144-9b03-6494c02289d2"
+
+[recording.target]
+kind = "monitor_output"

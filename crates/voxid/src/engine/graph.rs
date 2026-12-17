@@ -19,7 +19,10 @@ use crate::profiler::span::{
 use crate::recording::{RecordingProducer, RecordingTap};
 use crate::ui_state::{ChannelId, WaveformBucket, WaveformProducer};
 
-use super::compiled_graph::{CompiledAudioGraph, GraphReturnProducer};
+use super::compiled_graph::{
+    CompiledAudioGraph, CompiledDuckingRule, GraphReturnProducer, MAX_DUCKING_RULES,
+    ParametricEqProcessor, compile_ducking_rules, compute_ducking_gains,
+};
 use super::howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 use super::queue::EngineCommandConsumer;
 use super::smoothing::{SmoothedParam, smoothing_samples_for_rate};
@@ -239,6 +242,7 @@ struct GraphInput {
     group_idx: Option<usize>,
     sends: Vec<GraphSend>,
     compiled_scratch: Vec<StereoFrame>,
+    eq: ParametricEqProcessor,
 }
 
 #[derive(Debug, Clone)]
@@ -258,6 +262,8 @@ struct GraphBus {
     muted: bool,
     monitor: bool,
     buffer: Vec<StereoFrame>,
+    eq: ParametricEqProcessor,
+    master_eq: ParametricEqProcessor,
 }
 
 /// Real-time 6-stage audio graph processor.
@@ -285,6 +291,9 @@ pub struct AudioGraph {
     recording_tap: RecordingTap,
     recording_scratch: Vec<StereoFrame>,
     howling_guard: HowlingGuard,
+    ducking_rules: Vec<CompiledDuckingRule>,
+    input_duck_gains: Vec<Vec<f32>>,
+    output_duck_gains: Vec<Vec<f32>>,
     stats: AudioGraphStats,
 }
 
@@ -307,6 +316,22 @@ impl AudioGraph {
             waveform_tx,
         )?;
         graph.howling_guard = HowlingGuard::new(&config.howling_guard, config.audio.sample_rate);
+        for rule in compile_ducking_rules(&config.normalized()) {
+            if graph.ducking_rules.len() < graph.ducking_rules.capacity() {
+                graph.ducking_rules.push(rule);
+            }
+        }
+        let norm = config.normalized();
+        for (inp, cfg_in) in graph.inputs.iter_mut().zip(norm.inputs.iter()) {
+            inp.eq
+                .update_from_config(&cfg_in.eq, config.audio.sample_rate);
+        }
+        for (bus, cfg_out) in graph.buses.iter_mut().zip(norm.outputs.iter()) {
+            bus.eq
+                .update_from_config(&cfg_out.eq, config.audio.sample_rate);
+            bus.master_eq
+                .update_from_config(&norm.master_eq, config.audio.sample_rate);
+        }
         if config.graph.is_some() {
             graph.compiled_graph = Some(CompiledAudioGraph::compile(
                 config,
@@ -359,6 +384,8 @@ impl AudioGraph {
                 muted: b.muted,
                 monitor: b.monitor,
                 buffer: vec![[0.0, 0.0]; max_block_frames],
+                eq: ParametricEqProcessor::default(),
+                master_eq: ParametricEqProcessor::default(),
             })
             .collect();
 
@@ -412,12 +439,15 @@ impl AudioGraph {
                     group_idx,
                     sends,
                     compiled_scratch: vec![[0.0, 0.0]; max_block_frames],
+                    eq: ParametricEqProcessor::default(),
                 }
             })
             .collect();
 
         let total_meter_channels = inputs.len() + buses.len();
-        let file_slots = vec![FilePlaybackSlot::default(); inputs.len()];
+        let num_inputs = inputs.len();
+        let num_buses = buses.len();
+        let file_slots = vec![FilePlaybackSlot::default(); num_inputs];
         Ok(Self {
             sample_rate_hz,
             max_block_frames,
@@ -442,8 +472,35 @@ impl AudioGraph {
             recording_tap: RecordingTap::MonitorOutput,
             recording_scratch: vec![[0.0, 0.0]; max_block_frames],
             howling_guard: HowlingGuard::new(&HowlingGuardConfig::default(), sample_rate_hz),
+            ducking_rules: Vec::with_capacity(MAX_DUCKING_RULES),
+            input_duck_gains: vec![vec![1.0_f32; max_block_frames]; num_inputs],
+            output_duck_gains: vec![vec![1.0_f32; max_block_frames]; num_buses],
             stats: AudioGraphStats::default(),
         })
+    }
+
+    /// Rebuilds the graph structure (`inputs`, `buses`, `groups`, `metering_tap`,
+    /// `compiled_graph`, `ducking_rules`, and `howling_guard`) from `config`
+    /// while preserving existing lock-free channel endpoints and custom hooks.
+    /// Must be called off the audio thread (for example while `AudioIoDriver` is stopped).
+    pub fn rebuild_from_config(&mut self, config: &VoxidConfig) -> Result<(), EngineError> {
+        let (_, dummy_cmd_rx) = super::queue::EngineCommandQueue::new(1);
+        let (dummy_wf_tx, _) = crate::ui_state::WaveformRing::new(1);
+        let mut rebuilt = Self::from_config(config, dummy_cmd_rx, dummy_wf_tx)?;
+        std::mem::swap(&mut self.cmd_rx, &mut rebuilt.cmd_rx);
+        std::mem::swap(&mut self.waveform_tx, &mut rebuilt.waveform_tx);
+        std::mem::swap(&mut self.conversion_stage, &mut rebuilt.conversion_stage);
+        std::mem::swap(&mut self.graph_return_tx, &mut rebuilt.graph_return_tx);
+        std::mem::swap(&mut self.file_return_tx, &mut rebuilt.file_return_tx);
+        std::mem::swap(&mut self.recording_tx, &mut rebuilt.recording_tx);
+        rebuilt.recording_active = self.recording_active;
+        rebuilt.recording_tap = self.recording_tap;
+        rebuilt.stats = self.stats;
+        self.metering_tap
+            .reset(rebuilt.inputs.len() + rebuilt.buses.len());
+        std::mem::swap(&mut self.metering_tap, &mut rebuilt.metering_tap);
+        *self = rebuilt;
+        Ok(())
     }
 
     /// Installs the SPSC return producer used to send replaced [`CompiledAudioGraph`]s
@@ -629,6 +686,14 @@ impl AudioGraph {
         }
         self.monitor_buffer[..n].fill([0.0, 0.0]);
 
+        compute_ducking_gains(
+            &mut self.ducking_rules,
+            inputs,
+            &mut self.input_duck_gains,
+            &mut self.output_duck_gains,
+            n,
+        );
+
         let any_solo = self.inputs.iter().any(|i| i.solo != SoloMode::Off)
             || self.groups.iter().any(|g| g.solo);
 
@@ -666,7 +731,7 @@ impl AudioGraph {
                 }
             }
 
-            // Stage 3: Conversion bypass hook
+            // Stage 3: Conversion bypass hook & per-input parametric EQ
             {
                 profile_scope!(SPAN_GRAPH_STAGE3_CONVERSION);
                 if !(input.conversion_bypass || self.master_bypass)
@@ -674,6 +739,7 @@ impl AudioGraph {
                 {
                     stage.process(input.id, scratch);
                 }
+                input.eq.process_block(scratch);
             }
 
             // Stage 6 (input metering tap)
@@ -708,8 +774,14 @@ impl AudioGraph {
                     let fader_g = input.fader_gain.next_sample();
                     let pan_l = input.pan_left.next_sample();
                     let pan_r = input.pan_right.next_sample();
-                    let pre_l = s[0] * active_g;
-                    let pre_r = s[1] * active_g;
+                    let duck_g = self
+                        .input_duck_gains
+                        .get(idx)
+                        .and_then(|v| v.get(f))
+                        .copied()
+                        .unwrap_or(1.0);
+                    let pre_l = s[0] * active_g * duck_g;
+                    let pre_r = s[1] * active_g * duck_g;
                     let post_l = pre_l * fader_g * group_gain_target * pan_l;
                     let post_r = pre_r * fader_g * group_gain_target * pan_r;
 
@@ -756,9 +828,22 @@ impl AudioGraph {
                 profile_scope!(SPAN_GRAPH_STAGE5_OUTPUT);
                 for f in 0..n {
                     let mg = bus.master_gain.next_sample();
-                    bus.buffer[f][0] *= mg;
-                    bus.buffer[f][1] *= mg;
-                    if !any_solo && bus.monitor {
+                    let duck_g = self
+                        .output_duck_gains
+                        .get(bus_idx)
+                        .and_then(|v| v.get(f))
+                        .copied()
+                        .unwrap_or(1.0);
+                    let g = mg * duck_g;
+                    let l = bus.buffer[f][0] * g;
+                    let r = bus.buffer[f][1] * g;
+                    bus.buffer[f][0] = if l.is_finite() { l } else { 0.0 };
+                    bus.buffer[f][1] = if r.is_finite() { r } else { 0.0 };
+                }
+                bus.eq.process_block(&mut bus.buffer[..n]);
+                bus.master_eq.process_block(&mut bus.buffer[..n]);
+                if !any_solo && bus.monitor {
+                    for f in 0..n {
                         self.monitor_buffer[f][0] += bus.buffer[f][0];
                         self.monitor_buffer[f][1] += bus.buffer[f][1];
                     }
@@ -1072,6 +1157,46 @@ impl AudioGraph {
                     self.recording_active = false;
                     if let Some(ref tx) = self.recording_tx {
                         tx.set_active(false);
+                    }
+                }
+                EngineCommand::ClearDuckingRules => {
+                    self.ducking_rules.clear();
+                }
+                EngineCommand::SetDuckingRule { index, rule } => {
+                    if index < self.ducking_rules.len() {
+                        self.ducking_rules[index] = rule;
+                    } else if index == self.ducking_rules.len()
+                        && self.ducking_rules.len() < self.ducking_rules.capacity()
+                    {
+                        self.ducking_rules.push(rule);
+                    }
+                }
+                EngineCommand::SetInputEq { id, eq } => {
+                    if let Some((idx, inp)) =
+                        self.inputs.iter_mut().enumerate().find(|(_, i)| i.id == id)
+                    {
+                        inp.eq.update_from_snapshot(&eq, self.sample_rate_hz);
+                        if let Some(ref mut cg) = self.compiled_graph {
+                            cg.set_input_eq(idx, &eq);
+                        }
+                    }
+                }
+                EngineCommand::SetBusEq { id, eq } => {
+                    if let Some((idx, bus)) =
+                        self.buses.iter_mut().enumerate().find(|(_, b)| b.id == id)
+                    {
+                        bus.eq.update_from_snapshot(&eq, self.sample_rate_hz);
+                        if let Some(ref mut cg) = self.compiled_graph {
+                            cg.set_output_eq(idx, &eq);
+                        }
+                    }
+                }
+                EngineCommand::SetMasterEq { eq } => {
+                    for bus in &mut self.buses {
+                        bus.master_eq.update_from_snapshot(&eq, self.sample_rate_hz);
+                    }
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_master_eq(&eq);
                     }
                 }
             }

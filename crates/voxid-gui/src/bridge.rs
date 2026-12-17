@@ -13,9 +13,10 @@ use voxid::catalog::{
 };
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, ChannelGroup,
-    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
+    DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
     HowlingProtectionMode, InputDevice, InputSoloMode, InputSourceKind, MixerSend, NodePosition,
-    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
+    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap,
+    SidechainDuckingConfig, SpeakerBaseline, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -29,7 +30,7 @@ use voxid::driver::{
     MicrophonePermissionProvider, Platform, PreflightReport, SystemAudioPermission,
     SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane, evaluate_preflight,
 };
-use voxid::edit::{self, DeviceKind};
+use voxid::edit::{self, DeviceKind, DuckingRuleUpdate};
 use voxid::engine::{AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode};
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::engine::{
@@ -134,6 +135,7 @@ pub struct GuiEngineBridge {
     sys_audio_provider: Box<dyn SystemAudioPermissionProvider>,
     driver_installer: Box<dyn GuiDriverInstaller>,
     settings_opener: Box<dyn SystemSettingsOpener>,
+    profiles: Vec<VoiceProfileConfig>,
 }
 
 impl GuiEngineBridge {
@@ -149,6 +151,7 @@ impl GuiEngineBridge {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
+        let profiles = vfs::list_profiles(&config_path).unwrap_or_default();
         let socket_path = socket_file_path(&runtime_dir);
         if matches!(
             send_ipc_request(&socket_path, &IpcRequest::Status),
@@ -181,6 +184,7 @@ impl GuiEngineBridge {
                 sys_audio_provider: Box::new(SystemAudioPermissionDetector),
                 driver_installer: Box::new(OsascriptDriverInstaller),
                 settings_opener: Box::new(MacOsSystemSettingsOpener),
+                profiles,
             });
         }
 
@@ -217,6 +221,7 @@ impl GuiEngineBridge {
             sys_audio_provider: Box::new(SystemAudioPermissionDetector),
             driver_installer: Box::new(OsascriptDriverInstaller),
             settings_opener: Box::new(MacOsSystemSettingsOpener),
+            profiles,
         })
     }
 
@@ -256,6 +261,7 @@ impl GuiEngineBridge {
             sys_audio_provider: Box::new(WasmNoopSysAudioProvider),
             driver_installer: Box::new(WasmNoopDriverInstaller),
             settings_opener: Box::new(WasmNoopSettingsOpener),
+            profiles: Vec::new(),
         })
     }
 
@@ -523,6 +529,7 @@ impl GuiEngineBridge {
             | IpcRequest::BusMute { .. }
             | IpcRequest::SendSet { .. }
             | IpcRequest::ReloadConfig
+            | IpcRequest::ProfileUse { .. }
             | IpcRequest::SnapshotApply { .. } => match vfs::load_config(&self.config_path) {
                 Ok(Some(cfg)) => match self.apply_structural_config(cfg) {
                     Ok(()) => IpcResponse::Ok,
@@ -1136,6 +1143,60 @@ impl GuiEngineBridge {
         })
     }
 
+    pub fn set_input_eq(
+        &mut self,
+        id: ChannelId,
+        eq: voxid::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let norm_eq = eq.normalized();
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.eq = norm_eq.clone();
+        self.mark_dirty();
+        let snap = voxid::engine::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.dispatch_command(EngineCommand::SetInputEq {
+            id: InputId(id.0),
+            eq: snap,
+        })
+    }
+
+    pub fn set_bus_eq(
+        &mut self,
+        id: ChannelId,
+        eq: voxid::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let norm_eq = eq.normalized();
+        let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        let Some(dev) = self.config.outputs.get_mut(bus_idx as usize) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        dev.eq = norm_eq.clone();
+        self.mark_dirty();
+        let snap = voxid::engine::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.dispatch_command(EngineCommand::SetBusEq {
+            id: EngineBusId(bus_idx),
+            eq: snap,
+        })
+    }
+
+    pub fn set_master_eq(
+        &mut self,
+        eq: voxid::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let norm_eq = eq.normalized();
+        self.config.master_eq = norm_eq.clone();
+        self.mark_dirty();
+        let snap = voxid::engine::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.dispatch_command(EngineCommand::SetMasterEq { eq: snap })
+    }
+
     pub fn set_bus_enabled(&mut self, id: ChannelId, enabled: bool) -> Result<(), EngineError> {
         let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
             return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
@@ -1279,6 +1340,97 @@ impl GuiEngineBridge {
             id: EngineGroupId(id.0),
             gain_db: clamped,
         })
+    }
+
+    #[must_use]
+    pub fn ducking_rules(&self) -> &[SidechainDuckingConfig] {
+        &self.config.ducking
+    }
+
+    #[must_use]
+    pub fn channel_ducking_target(&self, cid: ChannelId) -> Option<DuckingTarget> {
+        if let Some(bus_idx) = cid.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) {
+            self.config
+                .outputs
+                .get(bus_idx as usize)
+                .map(|o| DuckingTarget::OutputBus(o.id.clone()))
+        } else {
+            self.config
+                .inputs
+                .get(cid.0 as usize)
+                .map(|i| DuckingTarget::Input(i.id.clone()))
+        }
+    }
+
+    #[must_use]
+    pub fn ducking_rules_for_channel(&self, cid: ChannelId) -> Vec<SidechainDuckingConfig> {
+        let Some(target) = self.channel_ducking_target(cid) else {
+            return Vec::new();
+        };
+        self.config
+            .ducking
+            .iter()
+            .filter(|r| r.target_id == target)
+            .cloned()
+            .collect()
+    }
+
+    #[must_use]
+    pub fn eligible_ducking_triggers(&self, cid: ChannelId) -> Vec<(String, String)> {
+        let self_input_id = if cid.0 < OUTPUT_CHANNEL_ID_OFFSET {
+            self.config
+                .inputs
+                .get(cid.0 as usize)
+                .map(|i| i.id.as_str())
+        } else {
+            None
+        };
+        self.config
+            .inputs
+            .iter()
+            .filter(|i| Some(i.id.as_str()) != self_input_id)
+            .map(|i| (i.id.clone(), i.name.clone()))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn next_unique_ducking_id(&self, prefix: &str) -> String {
+        let mut idx = 1usize;
+        loop {
+            let candidate = format!("{prefix}-{idx}");
+            if !self.config.ducking.iter().any(|r| r.id == candidate) {
+                return candidate;
+            }
+            idx += 1;
+        }
+    }
+
+    pub fn add_ducking_rule(&mut self, rule: SidechainDuckingConfig) -> Result<(), EngineError> {
+        let next = edit::add_ducking_rule(&self.config, rule)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn update_ducking_rule(
+        &mut self,
+        id: &str,
+        update: DuckingRuleUpdate,
+    ) -> Result<(), EngineError> {
+        let next = edit::set_ducking_rule(&self.config, id, update)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn set_ducking_rule_enabled(&mut self, id: &str, enabled: bool) -> Result<(), EngineError> {
+        let next = edit::set_ducking_rule_enabled(&self.config, id, enabled)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    pub fn remove_ducking_rule(&mut self, id: &str) -> Result<(), EngineError> {
+        let next = edit::remove_ducking_rule(&self.config, id)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
     }
 
     pub fn set_monitor_device(&mut self, device: Option<String>) -> Result<(), EngineError> {
@@ -1665,6 +1817,208 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    /// Replaces `config.graph` atomically, validating and recompiling on success.
+    pub fn set_graph(&mut self, graph: AudioGraphConfig) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.graph = Some(graph);
+        self.apply_structural_config(next)
+    }
+
+    /// Returns cached voice conversion profiles.
+    #[must_use]
+    pub fn profiles(&self) -> &[VoiceProfileConfig] {
+        &self.profiles
+    }
+
+    /// Returns the active voice conversion profile id, if any.
+    #[must_use]
+    pub fn active_profile_id(&self) -> Option<&str> {
+        self.config.active_profile.as_deref()
+    }
+
+    /// Reloads `profiles/*.toml` from disk on native targets.
+    pub fn refresh_profiles(&mut self) {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if let Ok(list) = vfs::list_profiles(&self.config_path) {
+                self.profiles = list;
+            }
+        }
+    }
+
+    /// Creates a new plain-text voice profile (`profiles/<id>.toml`) and caches it.
+    pub fn create_profile(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        mode: VoiceTuningMode,
+    ) -> Result<VoiceProfileConfig, EngineError> {
+        if self.profiles.iter().any(|p| p.id == id) {
+            return Err(EngineError::InvalidConfig(format!(
+                "voice profile `{id}` already exists"
+            )));
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let path = vfs::profile_path(&self.config_path, id)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            if path.exists() {
+                return Err(EngineError::InvalidConfig(format!(
+                    "voice profile `{id}` already exists"
+                )));
+            }
+        }
+        let profile = edit::create_voice_profile(id, name, mode)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_profile(&self.config_path, &profile)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        self.profiles.push(profile.clone());
+        self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(profile)
+    }
+
+    /// Duplicates an existing voice profile to `new_id`.
+    pub fn duplicate_profile(
+        &mut self,
+        source_id: &str,
+        new_id: &str,
+        new_name: Option<&str>,
+    ) -> Result<VoiceProfileConfig, EngineError> {
+        let source = self
+            .profiles
+            .iter()
+            .find(|p| p.id == source_id)
+            .cloned()
+            .ok_or_else(|| {
+                EngineError::InvalidConfig(format!("voice profile `{source_id}` not found"))
+            })?;
+        let mut cloned = edit::create_voice_profile(new_id, new_name, source.mode)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        cloned.description = source.description;
+        cloned.params = source.params;
+        cloned.target_f0_hz = source.target_f0_hz;
+        cloned.baseline = source.baseline;
+        cloned.stages = source.stages;
+        cloned
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_profile(&self.config_path, &cloned)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        self.profiles.push(cloned.clone());
+        self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(cloned)
+    }
+
+    /// Renames an existing voice profile.
+    pub fn rename_profile(
+        &mut self,
+        id: &str,
+        new_name: &str,
+    ) -> Result<VoiceProfileConfig, EngineError> {
+        let current = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| EngineError::InvalidConfig(format!("voice profile `{id}` not found")))?;
+        let renamed = edit::rename_voice_profile(&current, new_name)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_profile(&self.config_path, &renamed)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        if let Some(slot) = self.profiles.iter_mut().find(|p| p.id == id) {
+            *slot = renamed.clone();
+        }
+        Ok(renamed)
+    }
+
+    /// Deletes an inactive voice profile.
+    pub fn delete_profile(&mut self, id: &str) -> Result<(), EngineError> {
+        if self.config.active_profile.as_deref() == Some(id) {
+            return Err(EngineError::InvalidConfig(format!(
+                "cannot delete active voice profile `{id}`"
+            )));
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::delete_profile(&self.config_path, id, &self.config)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        }
+        self.profiles.retain(|p| p.id != id);
+        Ok(())
+    }
+
+    /// Atomically switches `VoxidConfig::active_profile` to `id` and applies its
+    /// parameters to any `VoiceConversion` nodes in the graph.
+    pub fn switch_profile(&mut self, id: &str) -> Result<VoiceProfileConfig, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let profile = vfs::load_profile(&self.config_path, id)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(target_family = "wasm")]
+        let profile = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| EngineError::InvalidConfig(format!("voice profile `{id}` not found")))?;
+
+        let next = edit::apply_voice_profile_to_config(&self.config, &profile)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)?;
+        if let Some(slot) = self.profiles.iter_mut().find(|p| p.id == id) {
+            *slot = profile.clone();
+        } else {
+            self.profiles.push(profile.clone());
+            self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        }
+        Ok(profile)
+    }
+
+    /// Runs speaker baseline calibration on `samples` and updates the node (and active profile if any).
+    pub fn calibrate_voice_conversion_node(
+        &mut self,
+        node_id: &str,
+        samples: &[f32],
+        sample_rate_hz: u32,
+    ) -> Result<SpeakerBaseline, EngineError> {
+        let baseline = voxid::engine::calibrate_speaker_baseline(samples, sample_rate_hz)
+            .ok_or_else(|| {
+                EngineError::InvalidConfig("failed to extract voiced F0 baseline".to_string())
+            })?;
+        self.set_graph_node_param(
+            node_id,
+            "baseline_f0_hz",
+            toml::Value::Float(f64::from(baseline.f0_median_hz)),
+        )?;
+        self.set_graph_node_param(
+            node_id,
+            "voice_tuning_mode",
+            toml::Value::String(VoiceTuningMode::Sampled.as_str().to_string()),
+        )?;
+        if let Some(active_id) = self.config.active_profile.clone()
+            && let Some(idx) = self.profiles.iter().position(|p| p.id == active_id)
+        {
+            let mut updated = edit::set_voice_profile_baseline(&self.profiles[idx], baseline, None)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            updated.mode = VoiceTuningMode::Sampled;
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            {
+                vfs::save_profile(&self.config_path, &updated)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            }
+            self.profiles[idx] = updated;
+        }
+        Ok(baseline)
+    }
+
     /// Materializes `config.graph` from legacy `sends` if it is currently `None`.
     pub fn ensure_graph(&mut self) -> Result<(), EngineError> {
         if self.config.graph.is_some() {
@@ -1790,8 +2144,16 @@ impl GuiEngineBridge {
         key: &str,
         value: toml::Value,
     ) -> Result<(), EngineError> {
-        let param_val = toml_f32(&value);
         let param_key = voxid::engine::GraphNodeParamKey::parse(key);
+        let param_val = toml_f32(&value).or_else(|| {
+            if param_key == Some(voxid::engine::GraphNodeParamKey::VoiceTuningMode)
+                && let toml::Value::String(ref mode_str) = value
+            {
+                VoiceTuningMode::parse(mode_str).map(VoiceTuningMode::to_param_f32)
+            } else {
+                None
+            }
+        });
         let next = edit::set_graph_node_param(&self.config, node_id, key, value)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let node = next
@@ -1832,7 +2194,8 @@ impl GuiEngineBridge {
                 GraphNodeKind::Compressor
                 | GraphNodeKind::Limiter
                 | GraphNodeKind::NoiseGate
-                | GraphNodeKind::Equalizer => {
+                | GraphNodeKind::Equalizer
+                | GraphNodeKind::VoiceConversion => {
                     if let (Some(key), Some(value)) = (param_key, param_val) {
                         self.dispatch_command(EngineCommand::SetGraphNodeParam {
                             node_index,

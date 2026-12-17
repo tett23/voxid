@@ -478,15 +478,24 @@ impl AudioEngineRuntime {
         let snapshot = config_to_snapshot(&next)?;
         let norm = next.normalized();
         let next_node_map = build_graph_node_index_map(&norm);
-        if norm.graph.is_some() {
-            let compiled =
-                CompiledAudioGraph::compile(&norm, norm.audio.buffer_frames.max(1) as usize)?;
-            self.cmd_tx
-                .push(EngineCommand::SwapCompiledGraph(compiled))?;
+        if let Some(ref mut g) = self.graph {
+            g.rebuild_from_config(&norm)?;
         } else {
-            self.cmd_tx.push(EngineCommand::ClearCompiledGraph)?;
+            if norm.graph.is_some() {
+                let compiled =
+                    CompiledAudioGraph::compile(&norm, norm.audio.buffer_frames.max(1) as usize)?;
+                self.cmd_tx
+                    .push(EngineCommand::SwapCompiledGraph(compiled))?;
+            } else {
+                self.cmd_tx.push(EngineCommand::ClearCompiledGraph)?;
+            }
+            self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
+            self.cmd_tx.push(EngineCommand::ClearDuckingRules)?;
+            for (index, rule) in super::compile_ducking_rules(&norm).into_iter().enumerate() {
+                self.cmd_tx
+                    .push(EngineCommand::SetDuckingRule { index, rule })?;
+            }
         }
-        self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         self.input_id_map = input_id_map;
         self.bus_id_map = bus_id_map;
@@ -499,6 +508,57 @@ impl AudioEngineRuntime {
     /// Marks the runtime as stopped.
     pub fn stop(&mut self) {
         self.running = false;
+    }
+
+    /// Updates a specific input device's parametric EQ and pushes a zero-alloc update command (ADR 0040).
+    pub fn set_input_eq(
+        &mut self,
+        id: &str,
+        eq: crate::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let input_id = self
+            .input_id(id)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown input `{id}`")))?;
+        let norm_eq = eq.normalized();
+        if let Some(dev) = self.config.inputs.iter_mut().find(|d| d.id == id) {
+            dev.eq = norm_eq.clone();
+        }
+        let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.send_command(EngineCommand::SetInputEq {
+            id: input_id,
+            eq: snap,
+        })
+    }
+
+    /// Updates a specific output bus's parametric EQ and pushes a zero-alloc update command (ADR 0040).
+    pub fn set_bus_eq(
+        &mut self,
+        id: &str,
+        eq: crate::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let bus_id = self
+            .bus_id(id)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown output bus `{id}`")))?;
+        let norm_eq = eq.normalized();
+        if let Some(dev) = self.config.outputs.iter_mut().find(|d| d.id == id) {
+            dev.eq = norm_eq.clone();
+        }
+        let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.send_command(EngineCommand::SetBusEq {
+            id: bus_id,
+            eq: snap,
+        })
+    }
+
+    /// Updates the master parametric EQ and pushes a zero-alloc update command (ADR 0040).
+    pub fn set_master_eq(
+        &mut self,
+        eq: crate::config::ParametricEqConfig,
+    ) -> Result<(), EngineError> {
+        let norm_eq = eq.normalized();
+        self.config.master_eq = norm_eq.clone();
+        let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
+        self.send_command(EngineCommand::SetMasterEq { eq: snap })
     }
 
     /// Resolves a [`RecordingTarget`] to an audio-thread [`RecordingTap`].

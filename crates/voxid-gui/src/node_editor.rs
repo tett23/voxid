@@ -11,6 +11,7 @@ use gpui::{
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, NodePosition,
+    VoiceTuningMode,
 };
 use voxid::engine::EngineError;
 use voxid::ui_state::{
@@ -20,7 +21,7 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    empty_state_card, pill_button, render_close_icon, small_icon_toggle, small_toggle,
+    empty_state_card, pill_button, render_close_icon, small_toggle,
 };
 use crate::bridge::GuiEngineBridge;
 
@@ -409,9 +410,11 @@ impl VoxidApp {
             GraphNodeKind::GainPan,
             GraphNodeKind::Delay,
             GraphNodeKind::NoiseGate,
+            GraphNodeKind::NoiseSuppressor,
             GraphNodeKind::Equalizer,
             GraphNodeKind::Compressor,
             GraphNodeKind::Limiter,
+            GraphNodeKind::VoiceConversion,
             GraphNodeKind::Splitter,
             GraphNodeKind::Mixer,
         ] {
@@ -927,7 +930,11 @@ impl VoxidApp {
                         cx.notify();
                     }),
                 )
-                .child(
+                .child({
+                    let nid_en = node.id.clone();
+                    let nid_byp = node.id.clone();
+                    let enabled = node.enabled;
+                    let bypass = node.bypass;
                     div()
                         .px_2()
                         .py_1()
@@ -936,8 +943,11 @@ impl VoxidApp {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap_1()
                         .child(
                             div()
+                                .flex_1()
+                                .overflow_hidden()
                                 .text_xs()
                                 .text_color(rgb(if node.enabled {
                                     TEXT_PRIMARY
@@ -946,10 +956,45 @@ impl VoxidApp {
                                 }))
                                 .child(title),
                         )
-                        .when(node.bypass, |d| {
-                            d.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child("BYP"))
-                        }),
-                )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .child(
+                                    small_toggle(
+                                        format!("card-en-{}", node.id),
+                                        if enabled { "ON" } else { "OFF" },
+                                        enabled,
+                                    )
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(bridge) = &mut this.bridge {
+                                                let _ = bridge
+                                                    .set_graph_node_enabled(&nid_en, !enabled);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    small_toggle(format!("card-byp-{}", node.id), "BYP", bypass)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(bridge) = &mut this.bridge {
+                                                let _ =
+                                                    bridge.set_graph_node_bypass(&nid_byp, !bypass);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                })
                 .when_some(param_badge, |d, badge| {
                     let badge_id = badge_debug_id.clone();
                     d.child(
@@ -1164,77 +1209,16 @@ impl VoxidApp {
             );
         }
 
-        // Edge selector strip at the bottom for easy inspection/deletion
-        let mut edge_strip = div()
-            .px_3()
-            .py_1()
-            .border_t_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_PANEL))
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_wrap()
-            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Edges:"));
-        for (idx, edge) in graph.edges.iter().enumerate() {
-            let from = edge.from.clone();
-            let to = edge.to.clone();
-            let from_del = from.clone();
-            let to_del = to.clone();
-            let is_sel = matches!(
-                &selected,
-                Some(GraphSelectionTarget::GraphEdge { from: f, to: t })
-                    if f == &from && t == &to
-            );
-            edge_strip = edge_strip.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(
-                        pill_button(
-                            format!("edge-chip-{idx}"),
-                            format!(
-                                "{}.{} -> {}.{}",
-                                from.node_id, from.port, to.node_id, to.port
-                            ),
-                            is_sel,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                                from: from.clone(),
-                                to: to.clone(),
-                            });
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        small_icon_toggle(
-                            format!("edge-del-{idx}"),
-                            render_close_icon(TEXT_MUTED),
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                                from: from_del.clone(),
-                                to: to_del.clone(),
-                            });
-                            this.delete_selected_graph_target();
-                            cx.notify();
-                        })),
-                    ),
-            );
-        }
-
         let _ = PORT_ROW_HEIGHT;
         div()
             .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
             .h_full()
             .flex()
             .flex_col()
             .child(sub_toolbar)
             .child(canvas_area)
-            .child(edge_strip)
     }
 
     pub(crate) fn render_graph_inspector(
@@ -1558,6 +1542,103 @@ impl VoxidApp {
                     ));
                 }
             }
+            GraphNodeKind::VoiceConversion => {
+                let current_mode = node_voice_mode(node);
+                let mode_row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Mode"))
+                    .child(
+                        div().flex().gap_1().children(
+                            [
+                                (VoiceTuningMode::Manual, "Manual", "vc-mode-manual"),
+                                (VoiceTuningMode::Sampled, "Sampled", "vc-mode-sampled"),
+                                (VoiceTuningMode::LiveDynamic, "Live", "vc-mode-live"),
+                            ]
+                            .into_iter()
+                            .map(|(mode, label, btn_id)| {
+                                let nid = node.id.clone();
+                                let active = current_mode == mode;
+                                pill_button(btn_id, label, active)
+                                    .debug_selector(move || btn_id.to_string())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(b) = &mut this.bridge {
+                                            let _ = b.set_graph_node_param(
+                                                &nid,
+                                                "voice_tuning_mode",
+                                                toml::Value::String(mode.as_str().to_string()),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
+                    );
+                box_el = box_el.child(mode_row);
+
+                let specs = [
+                    ("Pitch", "pitch_semitones", 0.0, 0.5, "st", 1, true),
+                    ("Formant", "formant_shift_st", 0.0, 0.5, "st", 1, true),
+                    ("Width", "stereo_width_pct", 100.0, 10.0, "%", 0, false),
+                    ("Mix", "mix_pct", 100.0, 10.0, "%", 0, false),
+                ];
+                for (label, key, default, step, unit, decimals, signed) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = if signed {
+                        format!("{label}: {val:+.decimals$} {unit}")
+                    } else {
+                        format!("{label}: {val:.decimals$} {unit}")
+                    };
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, key, display, val, step, default, cx,
+                    ));
+                }
+
+                let baseline_f0 = node_param_f64(node, "baseline_f0_hz", 0.0);
+                let live_label = if baseline_f0 > 0.0 {
+                    format!("Baseline: {baseline_f0:.1} Hz | Mode: {current_mode}")
+                } else {
+                    format!("Live Adaptation: {current_mode}")
+                };
+                let cal_nid = node.id.clone();
+                let sr = self
+                    .bridge
+                    .as_ref()
+                    .map_or(48_000, |b| b.config().audio.sample_rate.max(8_000));
+                box_el = box_el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(live_label),
+                        )
+                        .child(
+                            pill_button("vc-calibrate-sample", "Calibrate Sample", false)
+                                .debug_selector(|| "vc-calibrate-sample".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(b) = &mut this.bridge {
+                                        let n = sr as usize;
+                                        let sample: Vec<f32> = (0..n)
+                                            .map(|i| {
+                                                let t = i as f32 / sr as f32;
+                                                0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
+                                            })
+                                            .collect();
+                                        let _ = b
+                                            .calibrate_voice_conversion_node(&cal_nid, &sample, sr);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
             _ => {}
         }
         box_el
@@ -1645,12 +1726,23 @@ impl VoxidApp {
     }
 }
 
-fn node_param_f64(node: &GraphNodeConfig, key: &str, default: f64) -> f64 {
+pub(crate) fn node_param_f64(node: &GraphNodeConfig, key: &str, default: f64) -> f64 {
     node.params
         .get(key)
         .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
         .filter(|v| v.is_finite())
         .unwrap_or(default)
+}
+
+fn node_voice_mode(node: &GraphNodeConfig) -> VoiceTuningMode {
+    match node.params.get("voice_tuning_mode") {
+        Some(toml::Value::String(s)) => {
+            VoiceTuningMode::parse(s).unwrap_or(VoiceTuningMode::Manual)
+        }
+        Some(toml::Value::Float(f)) => VoiceTuningMode::from_param_f32(*f as f32),
+        Some(toml::Value::Integer(i)) => VoiceTuningMode::from_param_f32(*i as f32),
+        _ => VoiceTuningMode::Manual,
+    }
 }
 
 /// Clamps a DSP node parameter to its valid ADR 0037 range.
@@ -1674,6 +1766,13 @@ pub fn clamp_dsp_node_param(kind: GraphNodeKind, key: &str, value: f64) -> f64 {
         (GraphNodeKind::Equalizer, "low_gain_db" | "mid_gain_db" | "high_gain_db") => {
             v.clamp(-18.0, 18.0)
         }
+        (GraphNodeKind::NoiseSuppressor, "strength") => v.clamp(0.0, 1.0),
+        (GraphNodeKind::NoiseSuppressor, "threshold_db") => v.clamp(-90.0, 0.0),
+        (GraphNodeKind::VoiceConversion, "pitch_semitones" | "formant_shift_st") => {
+            v.clamp(-12.0, 12.0)
+        }
+        (GraphNodeKind::VoiceConversion, "stereo_width_pct") => v.clamp(0.0, 200.0),
+        (GraphNodeKind::VoiceConversion, "mix_pct") => v.clamp(0.0, 100.0),
         _ => v,
     }
 }
@@ -1714,8 +1813,26 @@ pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
             let high = fmt_band(node_param_f64(node, "high_gain_db", 0.0));
             Some(format!("L{low}/M{mid}/H{high}"))
         }
+        GraphNodeKind::NoiseSuppressor => {
+            let strength = node_param_f64(node, "strength", 0.7);
+            let thresh = node_param_f64(node, "threshold_db", -35.0);
+            Some(format!("{:.0}% {thresh:.0}dB", strength * 100.0))
+        }
+        GraphNodeKind::VoiceConversion => {
+            let mode = match node_voice_mode(node) {
+                VoiceTuningMode::Manual => "Manual",
+                VoiceTuningMode::Sampled => "Sampled",
+                VoiceTuningMode::LiveDynamic => "Live",
+            };
+            let pitch = node_param_f64(node, "pitch_semitones", 0.0);
+            Some(format!("{mode} {pitch:+.1}st"))
+        }
         _ => None,
     }
+}
+
+pub(crate) fn kind_slug_pub(kind: GraphNodeKind) -> &'static str {
+    kind_slug(kind)
 }
 
 fn kind_slug(kind: GraphNodeKind) -> &'static str {

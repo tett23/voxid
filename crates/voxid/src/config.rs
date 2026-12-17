@@ -42,6 +42,243 @@ pub struct VoxidConfig {
     pub window_bounds: Option<WindowBoundsConfig>,
     #[serde(default)]
     pub recording: RecordingConfig,
+    #[serde(default)]
+    pub ducking: Vec<SidechainDuckingConfig>,
+    #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
+    pub master_eq: ParametricEqConfig,
+}
+
+/// Minimum and maximum bounds for sidechain ducking parameters.
+pub const DUCKING_THRESHOLD_DB_MIN: f32 = -80.0;
+pub const DUCKING_THRESHOLD_DB_MAX: f32 = 0.0;
+pub const DUCKING_RANGE_DB_MIN: f32 = -60.0;
+pub const DUCKING_RANGE_DB_MAX: f32 = 0.0;
+pub const DUCKING_RATIO_MIN: f32 = 1.0;
+pub const DUCKING_RATIO_MAX: f32 = 20.0;
+pub const DUCKING_ATTACK_MS_MIN: f32 = 0.1;
+pub const DUCKING_ATTACK_MS_MAX: f32 = 500.0;
+pub const DUCKING_HOLD_MS_MIN: f32 = 0.0;
+pub const DUCKING_HOLD_MS_MAX: f32 = 5000.0;
+pub const DUCKING_RELEASE_MS_MIN: f32 = 5.0;
+pub const DUCKING_RELEASE_MS_MAX: f32 = 5000.0;
+
+/// Attenuation target for a sidechain ducking rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum DuckingTarget {
+    Input(String),
+    OutputBus(String),
+}
+
+/// Sidechain ducking rule persisted in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidechainDuckingConfig {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub trigger_source_id: String,
+    pub target_id: DuckingTarget,
+    pub threshold_db: f32,
+    pub range_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub hold_ms: f32,
+    pub release_ms: f32,
+}
+
+impl SidechainDuckingConfig {
+    /// Creates an enabled sidechain ducking rule with standard defaults.
+    pub fn new(
+        id: impl Into<String>,
+        trigger_source_id: impl Into<String>,
+        target_id: DuckingTarget,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            enabled: true,
+            trigger_source_id: trigger_source_id.into(),
+            target_id,
+            threshold_db: -30.0,
+            range_db: -18.0,
+            ratio: 4.0,
+            attack_ms: 10.0,
+            hold_ms: 150.0,
+            release_ms: 300.0,
+        }
+    }
+}
+
+/// Maximum number of parametric EQ bands per device or master stage (ADR 0040).
+pub const MAX_EQ_BANDS: usize = 8;
+/// Minimum EQ band center/cutoff frequency in Hz (ADR 0040).
+pub const EQ_MIN_FREQ_HZ: f32 = 20.0;
+/// Maximum EQ band center/cutoff frequency in Hz (ADR 0040).
+pub const EQ_MAX_FREQ_HZ: f32 = 20_000.0;
+/// Minimum EQ band gain in dB (ADR 0040).
+pub const EQ_MIN_GAIN_DB: f32 = -24.0;
+/// Maximum EQ band gain in dB (ADR 0040).
+pub const EQ_MAX_GAIN_DB: f32 = 24.0;
+/// Minimum EQ band Q factor (ADR 0040).
+pub const EQ_MIN_Q: f32 = 0.1;
+/// Maximum EQ band Q factor (ADR 0040).
+pub const EQ_MAX_Q: f32 = 18.0;
+
+/// Filter topology for a parametric EQ band (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EqFilterType {
+    LowShelf,
+    Peaking,
+    HighShelf,
+    LowPass,
+    HighPass,
+}
+
+impl EqFilterType {
+    /// Returns a short display label for UI controls.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LowShelf => "Low Shelf",
+            Self::Peaking => "Peaking",
+            Self::HighShelf => "High Shelf",
+            Self::LowPass => "Low Pass",
+            Self::HighPass => "High Pass",
+        }
+    }
+
+    /// Returns all supported filter types in UI cycle order.
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::LowShelf,
+            Self::Peaking,
+            Self::HighShelf,
+            Self::LowPass,
+            Self::HighPass,
+        ]
+    }
+}
+
+/// Single band configuration in a parametric EQ (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EqBandConfig {
+    pub enabled: bool,
+    pub filter_type: EqFilterType,
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+impl Default for EqBandConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            filter_type: EqFilterType::Peaking,
+            freq_hz: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+        }
+    }
+}
+
+impl EqBandConfig {
+    /// Returns a copy with `freq_hz`, `gain_db`, and `q` sanitized and clamped to ADR 0040 bounds.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        let freq_hz = if self.freq_hz.is_finite() {
+            self.freq_hz.clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ)
+        } else {
+            1000.0
+        };
+        let gain_db = if self.gain_db.is_finite() {
+            self.gain_db.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+        } else {
+            0.0
+        };
+        let q = if self.q.is_finite() {
+            self.q.clamp(EQ_MIN_Q, EQ_MAX_Q)
+        } else {
+            1.0
+        };
+        Self {
+            enabled: self.enabled,
+            filter_type: self.filter_type,
+            freq_hz,
+            gain_db,
+            q,
+        }
+    }
+}
+
+/// Parametric EQ configuration for a device or master stage (ADR 0040).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ParametricEqConfig {
+    #[serde(default)]
+    pub bypass: bool,
+    #[serde(default)]
+    pub bands: Vec<EqBandConfig>,
+}
+
+impl ParametricEqConfig {
+    /// Returns `true` when bypass is off and no bands are configured.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        !self.bypass && self.bands.is_empty()
+    }
+
+    /// Returns a default 4-band neutral EQ preset for interactive GUI editing.
+    #[must_use]
+    pub fn default_4band() -> Self {
+        Self {
+            bypass: false,
+            bands: vec![
+                EqBandConfig {
+                    enabled: true,
+                    filter_type: EqFilterType::LowShelf,
+                    freq_hz: 100.0,
+                    gain_db: 0.0,
+                    q: 0.707,
+                },
+                EqBandConfig {
+                    enabled: true,
+                    filter_type: EqFilterType::Peaking,
+                    freq_hz: 500.0,
+                    gain_db: 0.0,
+                    q: 1.0,
+                },
+                EqBandConfig {
+                    enabled: true,
+                    filter_type: EqFilterType::Peaking,
+                    freq_hz: 2500.0,
+                    gain_db: 0.0,
+                    q: 1.0,
+                },
+                EqBandConfig {
+                    enabled: true,
+                    filter_type: EqFilterType::HighShelf,
+                    freq_hz: 8000.0,
+                    gain_db: 0.0,
+                    q: 0.707,
+                },
+            ],
+        }
+    }
+
+    /// Returns a normalized copy truncated to [`MAX_EQ_BANDS`] with clamped parameters.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        Self {
+            bypass: self.bypass,
+            bands: self
+                .bands
+                .iter()
+                .take(MAX_EQ_BANDS)
+                .copied()
+                .map(EqBandConfig::clamped)
+                .collect(),
+        }
+    }
 }
 
 /// Persisted desktop window position and size in logical pixels.
@@ -382,6 +619,8 @@ pub struct InputDevice {
     /// Delay compensation in milliseconds (0.0..=500.0).
     pub delay_ms: f32,
     pub bypass: bool,
+    #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
+    pub eq: ParametricEqConfig,
 }
 
 /// An output bus or output device.
@@ -398,6 +637,8 @@ pub struct OutputDevice {
     pub mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub monitor: bool,
+    #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
+    pub eq: ParametricEqConfig,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -474,6 +715,189 @@ pub struct VoiceProfile {
     pub stages: Vec<PipelineStageConfig>,
 }
 
+/// Voice conversion tuning mode (ADR 0038).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTuningMode {
+    #[default]
+    Manual,
+    Sampled,
+    LiveDynamic,
+}
+
+impl VoiceTuningMode {
+    /// Parses a mode string (`manual`, `sampled`, `live_dynamic`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "manual" => Some(Self::Manual),
+            "sampled" => Some(Self::Sampled),
+            "live_dynamic" | "live-dynamic" | "livedynamic" => Some(Self::LiveDynamic),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical snake_case identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Sampled => "sampled",
+            Self::LiveDynamic => "live_dynamic",
+        }
+    }
+
+    /// Encodes the mode into an `f32` for lock-free `SetGraphNodeParam` updates.
+    #[must_use]
+    pub const fn to_param_f32(self) -> f32 {
+        match self {
+            Self::Manual => 0.0,
+            Self::Sampled => 1.0,
+            Self::LiveDynamic => 2.0,
+        }
+    }
+
+    /// Decodes a numeric parameter value back into a [`VoiceTuningMode`].
+    #[must_use]
+    pub fn from_param_f32(value: f32) -> Self {
+        if !value.is_finite() {
+            return Self::Manual;
+        }
+        match value.round().clamp(0.0, 2.0) as i32 {
+            1 => Self::Sampled,
+            2 => Self::LiveDynamic,
+            _ => Self::Manual,
+        }
+    }
+}
+
+impl fmt::Display for VoiceTuningMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Core DSP parameters for voice conversion (ADR 0038).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceConversionParams {
+    pub pitch_semitones: f32,
+    pub formant_shift_st: f32,
+    pub stereo_width_pct: f32,
+    pub mix_pct: f32,
+}
+
+impl Default for VoiceConversionParams {
+    fn default() -> Self {
+        Self {
+            pitch_semitones: 0.0,
+            formant_shift_st: 0.0,
+            stereo_width_pct: 100.0,
+            mix_pct: 100.0,
+        }
+    }
+}
+
+impl VoiceConversionParams {
+    /// Returns a copy with all parameters sanitized and clamped to ADR 0038 ranges.
+    #[must_use]
+    pub fn clamped(&self) -> Self {
+        let finite_or = |v: f32, default: f32| if v.is_finite() { v } else { default };
+        Self {
+            pitch_semitones: finite_or(self.pitch_semitones, 0.0).clamp(-12.0, 12.0),
+            formant_shift_st: finite_or(self.formant_shift_st, 0.0).clamp(-12.0, 12.0),
+            stereo_width_pct: finite_or(self.stereo_width_pct, 100.0).clamp(0.0, 200.0),
+            mix_pct: finite_or(self.mix_pct, 100.0).clamp(0.0, 100.0),
+        }
+    }
+
+    /// Validates that all parameters are finite and within ADR 0038 ranges.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if !self.pitch_semitones.is_finite() || !(-12.0..=12.0).contains(&self.pitch_semitones) {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "pitch_semitones",
+            });
+        }
+        if !self.formant_shift_st.is_finite() || !(-12.0..=12.0).contains(&self.formant_shift_st) {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "formant_shift_st",
+            });
+        }
+        if !self.stereo_width_pct.is_finite() || !(0.0..=200.0).contains(&self.stereo_width_pct) {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "stereo_width_pct",
+            });
+        }
+        if !self.mix_pct.is_finite() || !(0.0..=100.0).contains(&self.mix_pct) {
+            return Err(ValidationError::InvalidVoiceConversionParam { field: "mix_pct" });
+        }
+        Ok(())
+    }
+}
+
+/// Speaker baseline features extracted during sampled calibration (ADR 0038).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpeakerBaseline {
+    pub f0_median_hz: f32,
+    pub f0_iqr_hz: f32,
+    pub formant_ratios: [f32; 3],
+    pub sample_duration_ms: u32,
+}
+
+impl SpeakerBaseline {
+    /// Validates that all baseline measurements are finite and physically plausible.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if !self.f0_median_hz.is_finite() || self.f0_median_hz <= 0.0 {
+            return Err(ValidationError::InvalidSpeakerBaseline {
+                field: "f0_median_hz",
+            });
+        }
+        if !self.f0_iqr_hz.is_finite() || self.f0_iqr_hz < 0.0 {
+            return Err(ValidationError::InvalidSpeakerBaseline { field: "f0_iqr_hz" });
+        }
+        if !self
+            .formant_ratios
+            .iter()
+            .all(|r| r.is_finite() && *r > 0.0)
+        {
+            return Err(ValidationError::InvalidSpeakerBaseline {
+                field: "formant_ratios",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Plain-text voice profile persisted at `profiles/<id>.toml` (ADR 0038).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VoiceProfileConfig {
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub mode: VoiceTuningMode,
+    #[serde(default)]
+    pub params: VoiceConversionParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_f0_hz: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<SpeakerBaseline>,
+    #[serde(default)]
+    pub stages: Vec<PipelineStageConfig>,
+}
+
+/// Returns `true` when `id` is a valid profile identifier (`profiles/<id>.toml`).
+#[must_use]
+pub fn is_valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// A processing stage in a pipeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PipelineStageConfig {
@@ -490,6 +914,7 @@ pub enum Collection {
     Inputs,
     Outputs,
     Groups,
+    Ducking,
 }
 
 impl fmt::Display for Collection {
@@ -498,6 +923,7 @@ impl fmt::Display for Collection {
             Collection::Inputs => "inputs",
             Collection::Outputs => "outputs",
             Collection::Groups => "groups",
+            Collection::Ducking => "ducking",
         })
     }
 }
@@ -505,24 +931,87 @@ impl fmt::Display for Collection {
 /// A violation of the configuration invariants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
-    UnsupportedSchemaVersion { found: u32 },
+    UnsupportedSchemaVersion {
+        found: u32,
+    },
     EmptySnapshotId,
-    EmptyId { collection: Collection },
-    DuplicateId { collection: Collection, id: String },
-    DanglingSendInput { input_id: String },
-    DanglingSendOutput { output_id: String },
-    DanglingGroupMember { group_id: String, member_id: String },
-    InvalidPan { id: String },
-    InvalidDelayMs { id: String },
-    NonFiniteGain { collection: Collection, id: String },
-    NonFiniteSendLevel { input_id: String, output_id: String },
-    EmptyAppAudioSelector { id: String },
-    EmptyAudioFilePath { id: String },
+    EmptyId {
+        collection: Collection,
+    },
+    DuplicateId {
+        collection: Collection,
+        id: String,
+    },
+    DanglingSendInput {
+        input_id: String,
+    },
+    DanglingSendOutput {
+        output_id: String,
+    },
+    DanglingGroupMember {
+        group_id: String,
+        member_id: String,
+    },
+    InvalidPan {
+        id: String,
+    },
+    InvalidDelayMs {
+        id: String,
+    },
+    NonFiniteGain {
+        collection: Collection,
+        id: String,
+    },
+    NonFiniteSendLevel {
+        input_id: String,
+        output_id: String,
+    },
+    EmptyAppAudioSelector {
+        id: String,
+    },
+    EmptyAudioFilePath {
+        id: String,
+    },
     InvalidGraph(GraphValidationError),
-    InvalidHowlingGuardConfig { field: &'static str },
-    InvalidBufferFrames { buffer_frames: u32 },
-    InvalidRecordingOutputDir { reason: String },
-    DanglingRecordingTarget { target: String },
+    InvalidHowlingGuardConfig {
+        field: &'static str,
+    },
+    InvalidBufferFrames {
+        buffer_frames: u32,
+    },
+    InvalidRecordingOutputDir {
+        reason: String,
+    },
+    DanglingRecordingTarget {
+        target: String,
+    },
+    DanglingDuckingTrigger {
+        rule_id: String,
+        trigger_source_id: String,
+    },
+    DanglingDuckingTarget {
+        rule_id: String,
+        target: String,
+    },
+    SelfReferencingDucking {
+        rule_id: String,
+        device_id: String,
+    },
+    InvalidDuckingParam {
+        rule_id: String,
+        field: &'static str,
+    },
+    EmptyProfileId,
+    InvalidProfileId {
+        id: String,
+    },
+    EmptyProfileName,
+    InvalidVoiceConversionParam {
+        field: &'static str,
+    },
+    InvalidSpeakerBaseline {
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -598,8 +1087,44 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidRecordingOutputDir { reason } => {
                 write!(f, "invalid recording.output_dir: {reason}")
             }
+            ValidationError::EmptyProfileId => f.write_str("voice profile has an empty id"),
+            ValidationError::InvalidProfileId { id } => write!(
+                f,
+                "invalid profile id `{id}`: use letters, digits, `-`, `_`, and `.` without a leading `.`"
+            ),
+            ValidationError::EmptyProfileName => f.write_str("voice profile has an empty name"),
+            ValidationError::InvalidVoiceConversionParam { field } => {
+                write!(f, "invalid voice conversion parameter `{field}`")
+            }
+            ValidationError::InvalidSpeakerBaseline { field } => {
+                write!(f, "invalid speaker baseline field `{field}`")
+            }
             ValidationError::DanglingRecordingTarget { target } => {
                 write!(f, "recording.target refers to unknown device `{target}`")
+            }
+            ValidationError::DanglingDuckingTrigger {
+                rule_id,
+                trigger_source_id,
+            } => {
+                write!(
+                    f,
+                    "ducking rule `{rule_id}` refers to unknown trigger input `{trigger_source_id}`"
+                )
+            }
+            ValidationError::DanglingDuckingTarget { rule_id, target } => {
+                write!(
+                    f,
+                    "ducking rule `{rule_id}` refers to unknown target `{target}`"
+                )
+            }
+            ValidationError::SelfReferencingDucking { rule_id, device_id } => {
+                write!(
+                    f,
+                    "ducking rule `{rule_id}` cannot target its own trigger input `{device_id}`"
+                )
+            }
+            ValidationError::InvalidDuckingParam { rule_id, field } => {
+                write!(f, "ducking rule `{rule_id}` has invalid {field}")
             }
         }
     }
@@ -637,6 +1162,7 @@ impl InputDevice {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            eq: ParametricEqConfig::default(),
         }
     }
 }
@@ -669,6 +1195,7 @@ impl OutputDevice {
             gain_db: 0.0,
             mute: false,
             monitor: false,
+            eq: ParametricEqConfig::default(),
         }
     }
 }
@@ -701,6 +1228,8 @@ impl Default for VoxidConfig {
             howling_guard: HowlingGuardConfig::default(),
             window_bounds: None,
             recording: RecordingConfig::default(),
+            ducking: Vec::new(),
+            master_eq: ParametricEqConfig::default(),
         }
     }
 }
@@ -721,12 +1250,22 @@ impl VoxidConfig {
     /// devices and groups by `id`, group members by id, and sends by
     /// `(input_id, output_id)`.
     pub fn normalized(&self) -> Self {
+        let mut inputs = sorted_by_key(&self.inputs, |d| d.id.clone());
+        for d in &mut inputs {
+            d.eq = d.eq.normalized();
+        }
+        let mut outputs = sorted_by_key(&self.outputs, |d| d.id.clone());
+        for d in &mut outputs {
+            d.eq = d.eq.normalized();
+        }
         VoxidConfig {
-            inputs: sorted_by_key(&self.inputs, |d| d.id.clone()),
-            outputs: sorted_by_key(&self.outputs, |d| d.id.clone()),
+            inputs,
+            outputs,
             groups: normalize_groups(&self.groups),
             sends: normalize_sends(&self.sends),
             graph: self.graph.as_ref().map(AudioGraphConfig::normalized),
+            ducking: sorted_by_key(&self.ducking, |d| d.id.clone()),
+            master_eq: self.master_eq.normalized(),
             ..self.clone()
         }
     }
@@ -747,6 +1286,14 @@ impl VoxidConfig {
         }
         check_howling_guard(&self.howling_guard)?;
         check_recording_config(&self.recording, &self.inputs, &self.outputs)?;
+        check_ducking_rules(&self.ducking, &self.inputs, &self.outputs)?;
+        if let Some(ref profile_id) = self.active_profile
+            && !is_valid_profile_id(profile_id)
+        {
+            return Err(ValidationError::InvalidProfileId {
+                id: profile_id.clone(),
+            });
+        }
         Ok(())
     }
 }
@@ -794,6 +1341,62 @@ impl VoiceProfile {
     /// processing order; `params` are sorted by key.
     pub fn to_toml_string(&self) -> Result<String, TomlError> {
         serialize(self)
+    }
+}
+
+impl VoiceProfileConfig {
+    /// Creates a new profile with default conversion parameters.
+    #[must_use]
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            mode: VoiceTuningMode::Manual,
+            params: VoiceConversionParams::default(),
+            target_f0_hz: None,
+            baseline: None,
+            stages: Vec::new(),
+        }
+    }
+
+    /// Parses TOML text without validating it.
+    pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
+        parse(text)
+    }
+
+    /// Serializes to TOML.
+    pub fn to_toml_string(&self) -> Result<String, TomlError> {
+        serialize(self)
+    }
+
+    /// Validates schema version, identifiers, parameter bounds, and optional baseline.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        check_schema_version(self.schema_version)?;
+        if self.id.is_empty() {
+            return Err(ValidationError::EmptyProfileId);
+        }
+        if !is_valid_profile_id(&self.id) {
+            return Err(ValidationError::InvalidProfileId {
+                id: self.id.clone(),
+            });
+        }
+        if self.name.trim().is_empty() {
+            return Err(ValidationError::EmptyProfileName);
+        }
+        self.params.validate()?;
+        if let Some(target_f0) = self.target_f0_hz
+            && (!target_f0.is_finite() || !(40.0..=1000.0).contains(&target_f0))
+        {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "target_f0_hz",
+            });
+        }
+        if let Some(ref baseline) = self.baseline {
+            baseline.validate()?;
+        }
+        Ok(())
     }
 }
 
@@ -897,6 +1500,96 @@ fn check_recording_config(
                     target: format!("bus:{id}"),
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+fn check_ducking_rules(
+    rules: &[SidechainDuckingConfig],
+    inputs: &[InputDevice],
+    outputs: &[OutputDevice],
+) -> Result<(), ValidationError> {
+    check_ids(Collection::Ducking, rules.iter().map(|r| r.id.as_str()))?;
+    for rule in rules {
+        if rule.trigger_source_id.is_empty()
+            || !inputs.iter().any(|d| d.id == rule.trigger_source_id)
+        {
+            return Err(ValidationError::DanglingDuckingTrigger {
+                rule_id: rule.id.clone(),
+                trigger_source_id: rule.trigger_source_id.clone(),
+            });
+        }
+        match &rule.target_id {
+            DuckingTarget::Input(id) => {
+                if id.is_empty() || !inputs.iter().any(|d| d.id == *id) {
+                    return Err(ValidationError::DanglingDuckingTarget {
+                        rule_id: rule.id.clone(),
+                        target: format!("input:{id}"),
+                    });
+                }
+                if id == &rule.trigger_source_id {
+                    return Err(ValidationError::SelfReferencingDucking {
+                        rule_id: rule.id.clone(),
+                        device_id: id.clone(),
+                    });
+                }
+            }
+            DuckingTarget::OutputBus(id) => {
+                if id.is_empty() || !outputs.iter().any(|d| d.id == *id) {
+                    return Err(ValidationError::DanglingDuckingTarget {
+                        rule_id: rule.id.clone(),
+                        target: format!("bus:{id}"),
+                    });
+                }
+            }
+        }
+        if !rule.threshold_db.is_finite()
+            || !(DUCKING_THRESHOLD_DB_MIN..=DUCKING_THRESHOLD_DB_MAX).contains(&rule.threshold_db)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "threshold_db",
+            });
+        }
+        if !rule.range_db.is_finite()
+            || !(DUCKING_RANGE_DB_MIN..=DUCKING_RANGE_DB_MAX).contains(&rule.range_db)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "range_db",
+            });
+        }
+        if !rule.ratio.is_finite() || !(DUCKING_RATIO_MIN..=DUCKING_RATIO_MAX).contains(&rule.ratio)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "ratio",
+            });
+        }
+        if !rule.attack_ms.is_finite()
+            || !(DUCKING_ATTACK_MS_MIN..=DUCKING_ATTACK_MS_MAX).contains(&rule.attack_ms)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "attack_ms",
+            });
+        }
+        if !rule.hold_ms.is_finite()
+            || !(DUCKING_HOLD_MS_MIN..=DUCKING_HOLD_MS_MAX).contains(&rule.hold_ms)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "hold_ms",
+            });
+        }
+        if !rule.release_ms.is_finite()
+            || !(DUCKING_RELEASE_MS_MIN..=DUCKING_RELEASE_MS_MAX).contains(&rule.release_ms)
+        {
+            return Err(ValidationError::InvalidDuckingParam {
+                rule_id: rule.id.clone(),
+                field: "release_ms",
+            });
         }
     }
     Ok(())

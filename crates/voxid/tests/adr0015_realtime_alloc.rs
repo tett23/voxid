@@ -36,6 +36,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.inputs.push(InputDevice {
         id: "bgm".to_string(),
@@ -55,6 +56,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.inputs.push(InputDevice {
         id: "sfx".to_string(),
@@ -74,6 +76,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -84,6 +87,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         gain_db: 0.0,
         mute: false,
         monitor: true,
+        eq: Default::default(),
     });
     for id in ["mic", "bgm", "sfx"] {
         cfg.sends.push(MixerSend {
