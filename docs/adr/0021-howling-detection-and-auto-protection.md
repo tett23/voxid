@@ -1,6 +1,6 @@
 # ADR 0021: ハウリング検出および自動保護（減衰と一時無効化）の設計
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
