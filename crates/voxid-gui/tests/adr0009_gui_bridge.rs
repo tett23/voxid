@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use voxid::config::{InputDevice, VoxidConfig};
+use voxid::config::{InputDevice, InputSoloMode, VoxidConfig};
 use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
     lock_file_path, socket_file_path,
@@ -32,7 +32,7 @@ fn sample_config() -> VoxidConfig {
         gain_db: 0.0,
         pan: 0.0,
         mute: false,
-        solo: false,
+        solo: InputSoloMode::Off,
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
