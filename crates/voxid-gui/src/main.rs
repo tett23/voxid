@@ -53,6 +53,7 @@ fn main() {
 
     let config_path = resolve_cli_config_path();
     application().run(move |cx| {
+        cx.activate(true);
         let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
         cx.open_window(
             WindowOptions {
