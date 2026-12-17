@@ -3233,12 +3233,15 @@ impl VoxidApp {
             });
 
         div()
-            .h(px(44.0))
+            .min_h(px(44.0))
             .w_full()
             .px_3()
+            .py_1()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap_2()
             .bg(rgb(BG_PANEL))
             .border_b_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -3247,8 +3250,9 @@ impl VoxidApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .when_some(self.render_loading_indicator(cx), |row, indicator| {
                         row.child(indicator)
                     })
