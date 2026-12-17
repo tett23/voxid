@@ -116,28 +116,42 @@ fn adr0040_i3_a3_gui_device_master_eq_switch_and_pipeline_reorder(cx: &mut gpui:
         assert_eq!(this.config_snapshot().master_eq.bands[0].gain_db, -3.0);
         assert_eq!(this.config_snapshot().inputs[0].eq.bands[0].gain_db, 4.5);
 
-        // Pipeline stage management: add stages, reorder, toggle bypass
-        let eq_id = this.add_pipeline_stage(GraphNodeKind::Equalizer).unwrap();
-        let ns_id = this
-            .add_pipeline_stage(GraphNodeKind::NoiseSuppressor)
-            .unwrap();
-        let comp_id = this.add_pipeline_stage(GraphNodeKind::Compressor).unwrap();
-        assert_eq!(
-            this.pipeline_stage_ids(),
-            vec![eq_id.clone(), ns_id.clone(), comp_id.clone()]
-        );
+        // Node graph stage management via bridge API: add nodes, move position, toggle bypass
+        let bridge = this.bridge_mut().expect("bridge must be initialized");
+        bridge.ensure_graph().unwrap();
+        let eq_id = "node-eq-1".to_string();
+        let ns_id = "node-ns-1".to_string();
+        let comp_id = "node-comp-1".to_string();
+        for (id, kind, x) in [
+            (&eq_id, GraphNodeKind::Equalizer, 200.0),
+            (&ns_id, GraphNodeKind::NoiseSuppressor, 360.0),
+            (&comp_id, GraphNodeKind::Compressor, 520.0),
+        ] {
+            bridge
+                .add_graph_node(voxid::config::GraphNodeConfig {
+                    id: id.clone(),
+                    kind,
+                    label: Some(kind.display_name().to_string()),
+                    device_id: None,
+                    enabled: true,
+                    bypass: false,
+                    position: voxid::config::NodePosition { x, y: 120.0 },
+                    params: std::collections::BTreeMap::new(),
+                })
+                .unwrap();
+        }
 
-        // Move NoiseSuppressor up (swap with Equalizer)
-        assert!(this.move_pipeline_stage(&ns_id, -1));
-        assert_eq!(
-            this.pipeline_stage_ids(),
-            vec![ns_id.clone(), eq_id.clone(), comp_id.clone()]
-        );
+        // Move NoiseSuppressor node position
+        bridge
+            .move_graph_node(&ns_id, voxid::config::NodePosition { x: 240.0, y: 160.0 })
+            .unwrap();
 
         // Toggle bypass on NoiseSuppressor and verify VoxidConfig matches
-        assert!(this.toggle_pipeline_stage_bypass(&ns_id));
+        bridge.set_graph_node_bypass(&ns_id, true).unwrap();
         let graph = this.config_snapshot().graph.expect("graph must exist");
         let ns_node = graph.nodes.iter().find(|n| n.id == ns_id).unwrap();
         assert!(ns_node.bypass);
+        assert_eq!(ns_node.position.x, 240.0);
+        assert_eq!(ns_node.position.y, 160.0);
     });
 }

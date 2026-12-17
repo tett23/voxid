@@ -1831,10 +1831,6 @@ pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
     }
 }
 
-pub(crate) fn kind_slug_pub(kind: GraphNodeKind) -> &'static str {
-    kind_slug(kind)
-}
-
 fn kind_slug(kind: GraphNodeKind) -> &'static str {
     match kind {
         GraphNodeKind::Input => "input",

@@ -18,14 +18,13 @@ use voxid::asset_catalog::{
 };
 use voxid::catalog::CatalogSnapshot;
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, DUCKING_ATTACK_MS_MAX,
-    DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX,
-    DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX,
-    DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ,
-    EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType,
-    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS,
-    NodePosition, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
-    VoxidConfig,
+    AppAudioSelector, AudioAssetCategory, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
+    DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
+    DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
+    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
+    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType, GraphNodeKind,
+    GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
+    RecordingTarget, SidechainDuckingConfig, VoxidConfig,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -782,6 +781,21 @@ impl VoxidApp {
         }
 
         warn_box
+    }
+
+    /// Returns the label for the right-pane toggle button in the top bar (ADR 0048).
+    #[must_use]
+    pub fn right_pane_toggle_label(&self) -> &'static str {
+        if self.state.right_pane_collapsed {
+            "Show Voice >"
+        } else {
+            "< Hide Voice"
+        }
+    }
+
+    /// Returns a mutable reference to the engine bridge, if initialized.
+    pub fn bridge_mut(&mut self) -> Option<&mut GuiEngineBridge> {
+        self.bridge.as_mut()
     }
 
     pub fn push_waveform_bucket_for_test(&mut self, bucket: WaveformBucket) -> bool {
@@ -2267,11 +2281,7 @@ impl VoxidApp {
             lm.safety_offset_frames,
             lm.graph_latency_frames,
         );
-        let right_label = if self.state.right_pane_collapsed {
-            "Show Pipeline >"
-        } else {
-            "< Hide Pipeline"
-        };
+        let right_label = self.right_pane_toggle_label();
 
         let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
         let source_label = match &self.trial_banner.active_source {
@@ -2498,12 +2508,12 @@ impl VoxidApp {
                             .child(status_label),
                     )
                     .child(
-                        pill_button("toggle-right-pane", right_label, false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        pill_button("toggle-right-pane", right_label, false)
+                            .debug_selector(|| "toggle-right-pane".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.toggle_right_pane();
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
             )
     }
@@ -6094,246 +6104,6 @@ impl VoxidApp {
         true
     }
 
-    /// Returns intermediate pipeline stage node IDs in topological order (ADR 0040).
-    #[must_use]
-    pub fn pipeline_stage_ids(&self) -> Vec<String> {
-        let cfg = self.config_snapshot();
-        let Some(ref graph) = cfg.graph else {
-            return Vec::new();
-        };
-        let ordered = graph
-            .validate_and_sort(&cfg.inputs, &cfg.outputs)
-            .unwrap_or_else(|_| graph.nodes.iter().map(|n| n.id.clone()).collect());
-        ordered
-            .into_iter()
-            .filter(|id| {
-                graph.nodes.iter().any(|n| {
-                    n.id == *id && !matches!(n.kind, GraphNodeKind::Input | GraphNodeKind::Output)
-                })
-            })
-            .collect()
-    }
-
-    fn rebuild_pipeline_chain(graph: &mut AudioGraphConfig, stage_ids: &[String]) {
-        let input_ids: Vec<String> = graph
-            .nodes
-            .iter()
-            .filter(|n| n.kind == GraphNodeKind::Input)
-            .map(|n| n.id.clone())
-            .collect();
-        let output_ids: Vec<String> = graph
-            .nodes
-            .iter()
-            .filter(|n| n.kind == GraphNodeKind::Output)
-            .map(|n| n.id.clone())
-            .collect();
-
-        // Preserve any non-linear/splitter/mixer edges, rebuild linear pipeline chain between inputs -> stages -> outputs
-        graph.edges.clear();
-        if stage_ids.is_empty() {
-            for in_id in &input_ids {
-                for out_id in &output_ids {
-                    graph.edges.push(GraphEdgeConfig {
-                        from: GraphPortRef {
-                            node_id: in_id.clone(),
-                            port: "out".to_string(),
-                        },
-                        to: GraphPortRef {
-                            node_id: out_id.clone(),
-                            port: "in".to_string(),
-                        },
-                        enabled: true,
-                    });
-                }
-            }
-            return;
-        }
-        let first = &stage_ids[0];
-        for in_id in &input_ids {
-            graph.edges.push(GraphEdgeConfig {
-                from: GraphPortRef {
-                    node_id: in_id.clone(),
-                    port: "out".to_string(),
-                },
-                to: GraphPortRef {
-                    node_id: first.clone(),
-                    port: "in".to_string(),
-                },
-                enabled: true,
-            });
-        }
-        for pair in stage_ids.windows(2) {
-            graph.edges.push(GraphEdgeConfig {
-                from: GraphPortRef {
-                    node_id: pair[0].clone(),
-                    port: "out".to_string(),
-                },
-                to: GraphPortRef {
-                    node_id: pair[1].clone(),
-                    port: "in".to_string(),
-                },
-                enabled: true,
-            });
-        }
-        let last = &stage_ids[stage_ids.len() - 1];
-        for out_id in &output_ids {
-            graph.edges.push(GraphEdgeConfig {
-                from: GraphPortRef {
-                    node_id: last.clone(),
-                    port: "out".to_string(),
-                },
-                to: GraphPortRef {
-                    node_id: out_id.clone(),
-                    port: "in".to_string(),
-                },
-                enabled: true,
-            });
-        }
-    }
-
-    /// Appends a new intermediate processing stage to the pipeline (ADR 0040).
-    pub fn add_pipeline_stage(&mut self, kind: GraphNodeKind) -> Option<String> {
-        if matches!(kind, GraphNodeKind::Input | GraphNodeKind::Output) {
-            return None;
-        }
-        self.ensure_graph_initialized();
-        let mut graph = self.config_snapshot().graph?;
-        self.next_node_seq += 1;
-        let id = format!(
-            "stage-{}-{:03}",
-            crate::node_editor::kind_slug_pub(kind),
-            self.next_node_seq
-        );
-        let mut stage_ids = self.pipeline_stage_ids();
-        let mut params = std::collections::BTreeMap::new();
-        if kind == GraphNodeKind::NoiseSuppressor {
-            params.insert("strength".to_string(), toml::Value::Float(0.7));
-            params.insert("threshold_db".to_string(), toml::Value::Float(-35.0));
-        }
-        let x = 200.0 + stage_ids.len() as f32 * 160.0;
-        graph.nodes.push(GraphNodeConfig {
-            id: id.clone(),
-            kind,
-            label: Some(kind.display_name().to_string()),
-            device_id: None,
-            enabled: true,
-            bypass: false,
-            position: NodePosition { x, y: 120.0 },
-            params,
-        });
-        stage_ids.push(id.clone());
-        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph(graph)
-        {
-            self.last_error = Some(err.to_string());
-            return None;
-        }
-        Some(id)
-    }
-
-    /// Removes an intermediate stage from the pipeline and reconnects neighbors (ADR 0040).
-    pub fn remove_pipeline_stage(&mut self, node_id: &str) -> bool {
-        let Some(mut graph) = self.config_snapshot().graph else {
-            return false;
-        };
-        let mut stage_ids = self.pipeline_stage_ids();
-        let Some(pos) = stage_ids.iter().position(|id| id == node_id) else {
-            return false;
-        };
-        stage_ids.remove(pos);
-        graph.nodes.retain(|n| n.id != node_id);
-        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph(graph)
-        {
-            self.last_error = Some(err.to_string());
-            return false;
-        }
-        true
-    }
-
-    /// Moves an intermediate pipeline stage up (`delta = -1`) or down (`delta = +1`) (ADR 0040).
-    pub fn move_pipeline_stage(&mut self, node_id: &str, delta: isize) -> bool {
-        let Some(mut graph) = self.config_snapshot().graph else {
-            return false;
-        };
-        let mut stage_ids = self.pipeline_stage_ids();
-        let Some(idx) = stage_ids.iter().position(|id| id == node_id) else {
-            return false;
-        };
-        let target_isize = idx as isize + delta;
-        if target_isize < 0 || target_isize >= stage_ids.len() as isize {
-            return false;
-        }
-        stage_ids.swap(idx, target_isize as usize);
-        Self::rebuild_pipeline_chain(&mut graph, &stage_ids);
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph(graph)
-        {
-            self.last_error = Some(err.to_string());
-            return false;
-        }
-        true
-    }
-
-    /// Toggles `enabled` on a pipeline stage (ADR 0040).
-    pub fn toggle_pipeline_stage_enabled(&mut self, node_id: &str) -> bool {
-        let Some(graph) = self.config_snapshot().graph else {
-            return false;
-        };
-        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
-            return false;
-        };
-        let next = !node.enabled;
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph_node_enabled(node_id, next)
-        {
-            self.last_error = Some(err.to_string());
-            return false;
-        }
-        true
-    }
-
-    /// Toggles `bypass` on a pipeline stage (ADR 0040).
-    pub fn toggle_pipeline_stage_bypass(&mut self, node_id: &str) -> bool {
-        let Some(graph) = self.config_snapshot().graph else {
-            return false;
-        };
-        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
-            return false;
-        };
-        let next = !node.bypass;
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph_node_bypass(node_id, next)
-        {
-            self.last_error = Some(err.to_string());
-            return false;
-        }
-        true
-    }
-
-    /// Adjusts a numeric parameter on a pipeline stage (e.g. `NoiseSuppressor` `strength` / `threshold_db`).
-    pub fn adjust_pipeline_stage_param(&mut self, node_id: &str, key: &str, delta: f32) {
-        let Some(graph) = self.config_snapshot().graph else {
-            return;
-        };
-        let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else {
-            return;
-        };
-        let cur = crate::node_editor::node_param_f64(
-            node,
-            key,
-            if key == "strength" { 0.7 } else { -35.0 },
-        ) as f32;
-        let next = crate::node_editor::clamp_dsp_node_param(node.kind, key, f64::from(cur + delta));
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_graph_node_param(node_id, key, toml::Value::Float(next))
-        {
-            self.last_error = Some(err.to_string());
-        }
-    }
-
     fn render_eq_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let eq = self.active_eq_config();
         let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
@@ -6695,246 +6465,6 @@ impl VoxidApp {
         if self.state.right_pane_collapsed {
             return div().w(px(0.0)).h_full();
         }
-        let cfg = self.config_snapshot();
-        let stage_ids = self.pipeline_stage_ids();
-        let addable = [
-            GraphNodeKind::VoiceConversion,
-            GraphNodeKind::NoiseSuppressor,
-            GraphNodeKind::Equalizer,
-            GraphNodeKind::NoiseGate,
-            GraphNodeKind::Compressor,
-            GraphNodeKind::Limiter,
-            GraphNodeKind::GainPan,
-        ];
-
-        let mut add_row = div().flex().items_center().gap_1().flex_wrap();
-        for kind in addable {
-            let label = match kind {
-                GraphNodeKind::VoiceConversion => "+ VC",
-                GraphNodeKind::NoiseSuppressor => "+ Denoiser",
-                GraphNodeKind::Equalizer => "+ EQ",
-                GraphNodeKind::NoiseGate => "+ Gate",
-                GraphNodeKind::Compressor => "+ Comp",
-                GraphNodeKind::Limiter => "+ Limit",
-                GraphNodeKind::GainPan => "+ Gain",
-                _ => "+ Stage",
-            };
-            add_row = add_row.child(
-                small_toggle(
-                    SharedString::from(format!(
-                        "pipe-add-{}",
-                        crate::node_editor::kind_slug_pub(kind)
-                    )),
-                    label,
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.add_pipeline_stage(kind);
-                    cx.notify();
-                })),
-            );
-        }
-
-        let mut stage_list = div()
-            .id("pipeline-stages")
-            .flex()
-            .flex_col()
-            .gap_1()
-            .flex_1()
-            .overflow_y_scroll();
-        if stage_ids.is_empty() {
-            stage_list =
-                stage_list.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                    "No intermediate stages. Add Denoiser, EQ, Gate, Comp, Limiter, or Gain.",
-                ));
-        } else if let Some(ref graph) = cfg.graph {
-            for (idx, id) in stage_ids.iter().enumerate() {
-                let Some(node) = graph.nodes.iter().find(|n| n.id == *id) else {
-                    continue;
-                };
-                let id_en = id.clone();
-                let id_byp = id.clone();
-                let id_up = id.clone();
-                let id_dn = id.clone();
-                let id_rm = id.clone();
-                let title = node
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| node.kind.display_name().to_string());
-                let summary = crate::node_editor::dsp_node_param_summary(node);
-
-                let mut card = div()
-                    .p_2()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(BG_CARD))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(format!(
-                                "{}. {}",
-                                idx + 1,
-                                title
-                            )))
-                            .when_some(summary, |row, s| {
-                                row.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(s))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-en-{idx}")),
-                                    if node.enabled { "On" } else { "Off" },
-                                    node.enabled,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.toggle_pipeline_stage_enabled(&id_en);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-byp-{idx}")),
-                                    "Bypass",
-                                    node.bypass,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.toggle_pipeline_stage_bypass(&id_byp);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-up-{idx}")),
-                                    "Up",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.move_pipeline_stage(&id_up, -1);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-dn-{idx}")),
-                                    "Dn",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.move_pipeline_stage(&id_dn, 1);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("pipe-rm-{idx}")),
-                                    "Del",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.remove_pipeline_stage(&id_rm);
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    );
-
-                if node.kind == GraphNodeKind::NoiseSuppressor {
-                    let id_s1 = id.clone();
-                    let id_s2 = id.clone();
-                    let id_t1 = id.clone();
-                    let id_t2 = id.clone();
-                    card = card.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("ns-s-dn-{idx}")),
-                                    "Str-",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.adjust_pipeline_stage_param(&id_s1, "strength", -0.1);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("ns-s-up-{idx}")),
-                                    "Str+",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.adjust_pipeline_stage_param(&id_s2, "strength", 0.1);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("ns-t-dn-{idx}")),
-                                    "Thr-",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.adjust_pipeline_stage_param(
-                                            &id_t1,
-                                            "threshold_db",
-                                            -5.0,
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    SharedString::from(format!("ns-t-up-{idx}")),
-                                    "Thr+",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.adjust_pipeline_stage_param(
-                                            &id_t2,
-                                            "threshold_db",
-                                            5.0,
-                                        );
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    );
-                }
-
-                stage_list = stage_list.child(card);
-            }
-        }
-
         let (profiles, active_profile_id) = match &self.bridge {
             Some(b) => (
                 b.profiles().to_vec(),
@@ -7123,26 +6653,38 @@ impl VoxidApp {
                             .child("Voice Profiles"),
                     )
                     .child(
-                        small_toggle("prof-add-btn", "+ New", false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        small_toggle("prof-add-btn", "+ New", false)
+                            .debug_selector(|| "prof-add-btn".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.create_next_voice_profile();
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
             )
             .child(profiles_list)
             .child(
                 div()
+                    .id("voice-conversion-panel")
+                    .debug_selector(|| "voice-conversion-panel".to_string())
                     .pt_2()
                     .border_t_1()
                     .border_color(rgb(BORDER_SUBTLE))
-                    .text_sm()
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child("Conversion Pipeline"),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Voice Conversion"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Configure Voice Conversion nodes in the node editor."),
+                    ),
             )
-            .child(add_row)
-            .child(stage_list)
     }
 }
 
