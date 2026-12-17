@@ -1,6 +1,6 @@
 # ADR 0039: サイドチェインダッキングのルーティングとリアルタイム DSP
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

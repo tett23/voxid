@@ -1,6 +1,6 @@
 # ADR 0038: 声変換エンジンとプロファイル管理
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

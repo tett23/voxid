@@ -1,6 +1,6 @@
 # ADR 0040: デバイス別・マスターパラメトリック EQ パネルとノイズ抑制・パイプライン管理
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
