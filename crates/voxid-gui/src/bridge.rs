@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use voxid::config::{
-    ChannelGroup, GroupKind, InputDevice, MixerSend, OutputDevice, SendTap as ConfigSendTap,
-    VoxidConfig,
+    ChannelGroup, GroupKind, InputDevice, InputSoloMode, MixerSend, OutputDevice,
+    SendTap as ConfigSendTap, VoxidConfig,
 };
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::{AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode};
@@ -233,22 +233,33 @@ impl GuiEngineBridge {
                     message: e.to_string(),
                 },
             },
-            IpcRequest::ReloadConfig | IpcRequest::SnapshotApply { .. } => {
-                match vfs::load_config(&self.config_path) {
-                    Ok(Some(cfg)) => match self.apply_structural_config(cfg) {
-                        Ok(()) => IpcResponse::Ok,
-                        Err(e) => IpcResponse::Error {
-                            code: "reload_failed".to_string(),
-                            message: e.to_string(),
-                        },
-                    },
-                    Ok(None) => IpcResponse::Ok,
+            IpcRequest::DevicesPan { .. }
+            | IpcRequest::DevicesMute { .. }
+            | IpcRequest::DevicesSolo { .. }
+            | IpcRequest::DevicesPhase { .. }
+            | IpcRequest::DevicesDelay { .. }
+            | IpcRequest::DevicesBypass { .. }
+            | IpcRequest::GroupGain { .. }
+            | IpcRequest::GroupSolo { .. }
+            | IpcRequest::GroupEnabled { .. }
+            | IpcRequest::BusGain { .. }
+            | IpcRequest::BusMute { .. }
+            | IpcRequest::SendSet { .. }
+            | IpcRequest::ReloadConfig
+            | IpcRequest::SnapshotApply { .. } => match vfs::load_config(&self.config_path) {
+                Ok(Some(cfg)) => match self.apply_structural_config(cfg) {
+                    Ok(()) => IpcResponse::Ok,
                     Err(e) => IpcResponse::Error {
                         code: "reload_failed".to_string(),
                         message: e.to_string(),
                     },
-                }
-            }
+                },
+                Ok(None) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    code: "reload_failed".to_string(),
+                    message: e.to_string(),
+                },
+            },
             IpcRequest::DevicesGain { id, db } => {
                 if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
                     match self.set_input_gain_db(ChannelId(idx as u32), db) {
@@ -443,7 +454,7 @@ impl GuiEngineBridge {
                 direction: IoDirection::Input,
                 group_id: gid,
                 enabled: inp.enabled,
-                solo: inp.solo,
+                solo: inp.solo != InputSoloMode::Off,
                 gain_db: inp.gain_db,
                 pan: config_pan_to_ui_pan(inp.pan),
                 delay_ms: inp.delay_ms,
@@ -580,7 +591,11 @@ impl GuiEngineBridge {
                 id.0
             )));
         };
-        dev.solo = solo;
+        dev.solo = if solo {
+            InputSoloMode::Afl
+        } else {
+            InputSoloMode::Off
+        };
         self.mark_dirty();
         self.dispatch_command(EngineCommand::SetInputSolo {
             id: InputId(id.0),
@@ -782,6 +797,8 @@ impl GuiEngineBridge {
             member_ids: Vec::new(),
             gain_db: 0.0,
             mute: false,
+            enabled: true,
+            solo: false,
         });
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
