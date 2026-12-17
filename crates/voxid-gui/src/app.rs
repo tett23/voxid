@@ -1,7 +1,7 @@
 //! GPUI 3-pane application shell and vertical stacked 2D waveform view
 //! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -28,10 +28,11 @@ use voxid::driver::{
 };
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
-    ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, OperationId,
-    PickerCategoryState, PrePostMode, SelectionTarget, SidebarEmptyState, SnapshotId, Timebase,
-    TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket, WaveformConsumer,
-    WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope, picker_category_state,
+    ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, MAX_GAIN_DB,
+    MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, SelectionTarget, SidebarEmptyState,
+    SnapshotId, Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket,
+    WaveformConsumer, WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope,
+    picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -219,6 +220,8 @@ pub struct VoxidApp {
     pub active_asset_text_field: Option<AssetTextField>,
     pub asset_text_focus: gpui::FocusHandle,
     pub previewing_asset_input: Option<(String, String)>,
+    pub dragging_fader: Option<(ChannelId, f32, f32)>,
+    fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     window_activation_observed: bool,
     #[cfg(not(target_family = "wasm"))]
     started_at: std::time::Instant,
@@ -394,6 +397,8 @@ impl VoxidApp {
             active_asset_text_field: None,
             asset_text_focus: cx.focus_handle(),
             previewing_asset_input: None,
+            dragging_fader: None,
+            fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             window_activation_observed: false,
             #[cfg(not(target_family = "wasm"))]
             started_at: std::time::Instant::now(),
@@ -3233,8 +3238,8 @@ impl VoxidApp {
             .rounded_sm()
             .bg(rgb(if is_selected { 0x263248 } else { BG_TRACK }))
             .flex()
-            .items_center()
-            .justify_between()
+            .flex_col()
+            .gap_1()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.select_target(SelectionTarget::Channel(cid));
                 cx.notify();
@@ -3248,96 +3253,122 @@ impl VoxidApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .justify_between()
+                    .gap_1()
                     .child(
-                        small_toggle(format!("ch-en-{}", cid.0), "ON", ch.enabled).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
-                                this.apply_channel_enabled(cid, !cur);
-                                cx.notify();
-                            }),
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                small_toggle(format!("ch-en-{}", cid.0), "ON", ch.enabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let cur =
+                                            this.state.channel(cid).is_some_and(|c| c.enabled);
+                                        this.apply_channel_enabled(cid, !cur);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(if ch.enabled {
+                                        TEXT_PRIMARY
+                                    } else {
+                                        TEXT_MUTED
+                                    }))
+                                    .child(ch.name.clone()),
+                            ),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(if ch.enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
-                            .child(ch.name.clone()),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when_some(source_info, |row, (str_id, kind, _)| match kind {
+                                InputSourceKind::LoopAudio => {
+                                    let playing = self
+                                        .file_loop_playing
+                                        .get(&str_id)
+                                        .copied()
+                                        .unwrap_or(false);
+                                    row.child(
+                                        small_toggle(
+                                            format!("ch-play-{}", cid.0),
+                                            if playing { "Stop" } else { "Play" },
+                                            playing,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_loop_channel(cid);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                }
+                                InputSourceKind::OneShotAudio => row.child(
+                                    small_toggle(format!("ch-trig-{}", cid.0), "Trigger", false)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.trigger_one_shot_channel(cid);
+                                            cx.notify();
+                                        })),
+                                ),
+                                _ => row,
+                            })
+                            .child(match ch.direction {
+                                IoDirection::Input => {
+                                    small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let cur =
+                                                this.state.channel(cid).is_some_and(|c| c.solo);
+                                            this.apply_channel_solo(cid, !cur);
+                                            cx.notify();
+                                        }))
+                                }
+                                IoDirection::Output => {
+                                    small_toggle(format!("ch-mon-{}", cid.0), "MON", is_mon)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let cur = this
+                                                .output_monitor_enabled
+                                                .get(&cid)
+                                                .copied()
+                                                .unwrap_or(false);
+                                            this.apply_output_monitor(cid, !cur);
+                                            cx.notify();
+                                        }))
+                                }
+                            })
+                            .child(
+                                small_toggle(format!("ch-del-{}", cid.0), "x", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.request_delete_channel_consent(cid);
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
+                    .pl_6()
+                    .child(self.render_gain_bar(
+                        format!("sb-fader-{}", cid.0),
+                        cid,
+                        ch.gain_db,
+                        10.0,
+                        0x34d399,
+                        cx,
+                    ))
                     .child(
                         div()
+                            .w(px(46.0))
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
                             .child(format!("{:+.1}dB", ch.gain_db)),
-                    )
-                    .when_some(source_info, |row, (str_id, kind, _)| match kind {
-                        InputSourceKind::LoopAudio => {
-                            let playing = self
-                                .file_loop_playing
-                                .get(&str_id)
-                                .copied()
-                                .unwrap_or(false);
-                            row.child(
-                                small_toggle(
-                                    format!("ch-play-{}", cid.0),
-                                    if playing { "Stop" } else { "Play" },
-                                    playing,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.toggle_loop_channel(cid);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        }
-                        InputSourceKind::OneShotAudio => row.child(
-                            small_toggle(format!("ch-trig-{}", cid.0), "Trigger", false).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.trigger_one_shot_channel(cid);
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                        _ => row,
-                    })
-                    .child(match ch.direction {
-                        IoDirection::Input => {
-                            small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    let cur = this.state.channel(cid).is_some_and(|c| c.solo);
-                                    this.apply_channel_solo(cid, !cur);
-                                    cx.notify();
-                                }),
-                            )
-                        }
-                        IoDirection::Output => {
-                            small_toggle(format!("ch-mon-{}", cid.0), "MON", is_mon).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    let cur = this
-                                        .output_monitor_enabled
-                                        .get(&cid)
-                                        .copied()
-                                        .unwrap_or(false);
-                                    this.apply_output_monitor(cid, !cur);
-                                    cx.notify();
-                                }),
-                            )
-                        }
-                    })
-                    .child(
-                        small_toggle(format!("ch-del-{}", cid.0), "x", false).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.request_delete_channel_consent(cid);
-                                cx.notify();
-                            }),
-                        ),
                     ),
             )
     }
@@ -3634,7 +3665,15 @@ impl VoxidApp {
                                             }),
                                         )),
                                 ),
-                        );
+                        )
+                        .child(self.render_gain_bar(
+                            format!("insp-fader-{}", cid.0),
+                            cid,
+                            ch.gain_db,
+                            14.0,
+                            ACCENT_BLUE,
+                            cx,
+                        ));
 
                     if !is_output {
                         content = content
@@ -4617,6 +4656,20 @@ impl Render for VoxidApp {
             .flex_col()
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(TEXT_PRIMARY))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if let Some((cid, left_x, width)) = this.dragging_fader {
+                    let pos_x: f32 = event.position.x.into();
+                    let db = gain_db_from_bar_x(pos_x - left_x, width);
+                    this.apply_channel_gain_db(cid, db);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.dragging_fader = None;
+                }),
+            )
             .child(self.render_top_bar(cx))
             .child(
                 div()
@@ -4641,6 +4694,104 @@ impl Render for VoxidApp {
 }
 
 impl VoxidApp {
+    fn render_gain_bar(
+        &self,
+        bar_id: String,
+        cid: ChannelId,
+        gain_db: f32,
+        height_px: f32,
+        fill_color: u32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let ratio = gain_bar_ratio(gain_db);
+        let unity_ratio = gain_bar_ratio(0.0);
+        let bounds_map = Rc::clone(&self.fader_bounds_map);
+        let bounds_map_down = Rc::clone(&self.fader_bounds_map);
+        let bar_id_paint = bar_id.clone();
+        let bar_id_down = bar_id.clone();
+
+        div()
+            .id(SharedString::from(bar_id))
+            .flex_1()
+            .h(px(height_px))
+            .rounded_sm()
+            .bg(rgb(BG_WINDOW))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        this.dragging_fader = None;
+                        this.apply_channel_gain_db(cid, 0.0);
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(&(left_x, width)) = bounds_map_down.borrow().get(&bar_id_down) {
+                        let pos_x: f32 = event.position.x.into();
+                        let db = gain_db_from_bar_x(pos_x - left_x, width);
+                        this.dragging_fader = Some((cid, left_x, width));
+                        this.apply_channel_gain_db(cid, db);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    move |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let origin_x: f32 = bounds.origin.x.into();
+                        let origin_y: f32 = bounds.origin.y.into();
+                        let w: f32 = bounds.size.width.into();
+                        let h: f32 = bounds.size.height.into();
+                        bounds_map
+                            .borrow_mut()
+                            .insert(bar_id_paint.clone(), (origin_x, w));
+
+                        let fill_w = (w * ratio).clamp(0.0, w);
+                        if fill_w > 0.5 {
+                            window.paint_quad(quad(
+                                Bounds::new(
+                                    point(px(origin_x), px(origin_y)),
+                                    size(px(fill_w), px(h)),
+                                ),
+                                gpui::Corners::default(),
+                                rgb(fill_color),
+                                gpui::Edges::default(),
+                                rgb(fill_color),
+                                gpui::BorderStyle::Solid,
+                            ));
+                        }
+
+                        // 0 dB unity reference tick
+                        let unity_x = origin_x + (w * unity_ratio);
+                        window.paint_quad(quad(
+                            Bounds::new(point(px(unity_x), px(origin_y)), size(px(1.5), px(h))),
+                            gpui::Corners::default(),
+                            rgba(0xffffff66),
+                            gpui::Edges::default(),
+                            rgba(0xffffff66),
+                            gpui::BorderStyle::Solid,
+                        ));
+
+                        // Thumb handle
+                        let thumb_x = (origin_x + fill_w - 2.0)
+                            .clamp(origin_x, origin_x + (w - 4.0).max(0.0));
+                        window.paint_quad(quad(
+                            Bounds::new(point(px(thumb_x), px(origin_y)), size(px(4.0), px(h))),
+                            gpui::Corners::default(),
+                            rgb(TEXT_PRIMARY),
+                            gpui::Edges::default(),
+                            rgb(TEXT_PRIMARY),
+                            gpui::BorderStyle::Solid,
+                        ));
+                    },
+                )
+                .size_full(),
+            )
+    }
+
     /// 500 ms 以上経過した非ブロッキング操作があるときのみ上部バーにスピナーを描画する (ADR 0018 A3, A4)。
     fn render_loading_indicator(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let now_ms = self.now_ms();
@@ -4978,14 +5129,43 @@ fn format_import_skip_summary(report: &voxid::fs::AssetImportReport) -> Option<S
     }
 }
 
+fn gain_bar_ratio(gain_db: f32) -> f32 {
+    if !gain_db.is_finite() {
+        return gain_bar_ratio(0.0);
+    }
+    let span = MAX_GAIN_DB - MIN_GAIN_DB;
+    ((gain_db - MIN_GAIN_DB) / span).clamp(0.0, 1.0)
+}
+
+fn gain_db_from_bar_x(x_rel: f32, width: f32) -> f32 {
+    if !width.is_finite() || width <= 1.0 || !x_rel.is_finite() {
+        return 0.0;
+    }
+    let ratio = (x_rel / width).clamp(0.0, 1.0);
+    let raw = MIN_GAIN_DB + ratio * (MAX_GAIN_DB - MIN_GAIN_DB);
+    // Round to 0.5 dB steps for clean, predictable adjustment.
+    ((raw * 2.0).round() * 0.5).clamp(MIN_GAIN_DB, MAX_GAIN_DB)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::vox_monogram_color_at;
+    use super::{gain_bar_ratio, gain_db_from_bar_x, vox_monogram_color_at};
+    use voxid::ui_state::{MAX_GAIN_DB, MIN_GAIN_DB};
 
     #[test]
     fn vox_monogram_gradient_endpoints_match_svg() {
         assert_eq!(vox_monogram_color_at(12.0, 16.0), 0xF472B6);
         assert_eq!(vox_monogram_color_at(32.0, 32.0), 0x818CF8);
         assert_eq!(vox_monogram_color_at(52.0, 48.0), 0x38BDF8);
+    }
+
+    #[test]
+    fn gain_bar_mapping_roundtrips_endpoints_and_unity() {
+        assert!((gain_bar_ratio(MIN_GAIN_DB) - 0.0).abs() < 1e-6);
+        assert!((gain_bar_ratio(MAX_GAIN_DB) - 1.0).abs() < 1e-6);
+        assert!((gain_db_from_bar_x(0.0, 120.0) - MIN_GAIN_DB).abs() < 1e-5);
+        assert!((gain_db_from_bar_x(120.0, 120.0) - MAX_GAIN_DB).abs() < 1e-5);
+        let unity_x = gain_bar_ratio(0.0) * 120.0;
+        assert!((gain_db_from_bar_x(unity_x, 120.0) - 0.0).abs() <= 0.5);
     }
 }
