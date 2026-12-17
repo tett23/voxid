@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::backend::AudioBackendError;
 use crate::catalog::CatalogSnapshot;
 use crate::config::{InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
+use crate::file_source::{DecodedAudioClip, FilePlaybackMode};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::ui_state::AudioEngineStatus;
 
@@ -171,6 +172,23 @@ pub enum EngineCommand {
         node_index: usize,
         delay_ms: f32,
     },
+    #[serde(skip)]
+    LoadFileClip {
+        id: InputId,
+        mode: FilePlaybackMode,
+        clip: DecodedAudioClip,
+        auto_play: bool,
+    },
+    TriggerOneShot {
+        id: InputId,
+    },
+    StopFileSource {
+        id: InputId,
+    },
+    SetLoopPlaying {
+        id: InputId,
+        playing: bool,
+    },
 }
 
 /// Execution counters of the real-time audio graph.
@@ -257,6 +275,16 @@ pub enum IpcRequest {
     Shutdown,
     GetConfig,
     CatalogList,
+    InputTrigger {
+        id: String,
+    },
+    InputStop {
+        id: String,
+    },
+    InputLoopPlay {
+        id: String,
+        playing: bool,
+    },
     SendCommand(EngineCommand),
 }
 

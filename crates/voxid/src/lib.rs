@@ -16,9 +16,11 @@ pub mod config;
 pub mod driver;
 pub mod edit;
 pub mod engine;
+pub mod file_source;
 #[cfg(feature = "fs")]
 pub mod fs;
 pub mod graph;
+pub mod io;
 pub mod metering;
 pub mod mixer;
 pub mod ui_state;

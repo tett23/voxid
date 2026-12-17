@@ -34,6 +34,8 @@ use voxid::engine::{
     IpcRequest, IpcResponse, IpcServer, RuntimeLock, send_ipc_request, socket_file_path,
 };
 #[cfg(all(unix, not(target_family = "wasm")))]
+use voxid::file_source::WavFileDecoder;
+#[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::fs as vfs;
 use voxid::mixer::{BusId as EngineBusId, GroupId as EngineGroupId, InputId, SendTap, SoloMode};
 use voxid::ui_state::{
@@ -439,8 +441,37 @@ impl GuiEngineBridge {
                     }
                 }
             }
+            IpcRequest::InputTrigger { id } => match self.trigger_one_shot(&id) {
+                Ok(()) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    code: "engine_error".to_string(),
+                    message: e.to_string(),
+                },
+            },
+            IpcRequest::InputStop { id } => match self.stop_file_source(&id) {
+                Ok(()) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    code: "engine_error".to_string(),
+                    message: e.to_string(),
+                },
+            },
+            IpcRequest::InputLoopPlay { id, playing } => {
+                match self.set_loop_playing(&id, playing) {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(e) => IpcResponse::Error {
+                        code: "engine_error".to_string(),
+                        message: e.to_string(),
+                    },
+                }
+            }
             IpcRequest::Shutdown => IpcResponse::Ok,
         }
+    }
+
+    /// Exposes IPC request handling for integration tests.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn handle_ipc_request_for_test(&mut self, req: IpcRequest) -> IpcResponse {
+        self.handle_embedded_ipc(req)
     }
 
     /// Flushes pending debounced `config.toml` saves if 50 ms have elapsed.
@@ -1062,6 +1093,92 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    /// Adds a loop (`LoopAudio`) or one-shot (`OneShotAudio`) file audio source.
+    pub fn add_file_audio_input(
+        &mut self,
+        id: &str,
+        name: &str,
+        source_kind: InputSourceKind,
+        path: &str,
+        auto_play: bool,
+    ) -> Result<(), EngineError> {
+        let next = edit::add_file_audio_input(&self.config, id, name, source_kind, path, auto_play)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)
+    }
+
+    /// Triggers playback from frame 0 for a file audio input (`OneShotAudio` or `LoopAudio`).
+    pub fn trigger_one_shot(&mut self, id: &str) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            let Some(input_id) = rt.input_id(id) else {
+                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
+            };
+            return rt.send_command(EngineCommand::TriggerOneShot { id: input_id });
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::InputTrigger { id: id.to_string() },
+            )? {
+                IpcResponse::Ok => Ok(()),
+                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+                _ => Ok(()),
+            };
+        }
+        Ok(())
+    }
+
+    /// Stops playback for a file audio input (`OneShotAudio` or `LoopAudio`).
+    pub fn stop_file_source(&mut self, id: &str) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            let Some(input_id) = rt.input_id(id) else {
+                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
+            };
+            return rt.send_command(EngineCommand::StopFileSource { id: input_id });
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::InputStop { id: id.to_string() },
+            )? {
+                IpcResponse::Ok => Ok(()),
+                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+                _ => Ok(()),
+            };
+        }
+        Ok(())
+    }
+
+    /// Starts or stops loop playback for a `LoopAudio` input.
+    pub fn set_loop_playing(&mut self, id: &str, playing: bool) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            let Some(input_id) = rt.input_id(id) else {
+                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
+            };
+            return rt.send_command(EngineCommand::SetLoopPlaying {
+                id: input_id,
+                playing,
+            });
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::InputLoopPlay {
+                    id: id.to_string(),
+                    playing,
+                },
+            )? {
+                IpcResponse::Ok => Ok(()),
+                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+                _ => Ok(()),
+            };
+        }
+        Ok(())
+    }
+
     pub fn add_output_device(&mut self, id: &str, name: &str) -> Result<(), EngineError> {
         let next = edit::add_device(&self.config, DeviceKind::Output, id, name)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -1325,6 +1442,10 @@ impl GuiEngineBridge {
 
         if let Some(rt) = &mut self.runtime {
             rt.reload_config(norm.clone())?;
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            {
+                let _ = rt.load_file_sources(&WavFileDecoder);
+            }
         } else {
             #[cfg(all(unix, not(target_family = "wasm")))]
             if self.mode == RuntimeMode::AttachedClient {

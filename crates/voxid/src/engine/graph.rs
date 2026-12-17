@@ -3,6 +3,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::VoxidConfig;
+use crate::file_source::{FileClipReturnProducer, FilePlaybackSlot};
 use crate::metering::{LevelMeter, METER_SAMPLE_RATE_HZ};
 use crate::mixer::{
     BusId, ConversionStage, GroupId, InputId, MixerSnapshot, SendTap, SoloMode, StereoFrame,
@@ -256,6 +257,8 @@ pub struct AudioGraph {
     ramp_samples: usize,
     master_bypass: bool,
     inputs: Vec<GraphInput>,
+    file_slots: Vec<FilePlaybackSlot>,
+    file_scratch: Vec<StereoFrame>,
     groups: Vec<GraphGroup>,
     buses: Vec<GraphBus>,
     scratch: Vec<StereoFrame>,
@@ -266,6 +269,7 @@ pub struct AudioGraph {
     metering_tap: Box<dyn MeteringTap>,
     compiled_graph: Option<Box<CompiledAudioGraph>>,
     graph_return_tx: Option<GraphReturnProducer>,
+    file_return_tx: Option<FileClipReturnProducer>,
     stats: AudioGraphStats,
 }
 
@@ -396,12 +400,15 @@ impl AudioGraph {
             .collect();
 
         let total_meter_channels = inputs.len() + buses.len();
+        let file_slots = vec![FilePlaybackSlot::default(); inputs.len()];
         Ok(Self {
             sample_rate_hz,
             max_block_frames,
             ramp_samples,
             master_bypass: false,
             inputs,
+            file_slots,
+            file_scratch: vec![[0.0, 0.0]; max_block_frames],
             groups,
             buses,
             scratch: vec![[0.0, 0.0]; max_block_frames],
@@ -412,6 +419,7 @@ impl AudioGraph {
             metering_tap: Box::new(Bs1770MeteringTap::new(total_meter_channels)),
             compiled_graph: None,
             graph_return_tx: None,
+            file_return_tx: None,
             stats: AudioGraphStats::default(),
         })
     }
@@ -420,6 +428,12 @@ impl AudioGraph {
     /// back to the control thread for deallocation.
     pub fn set_graph_return_producer(&mut self, tx: GraphReturnProducer) {
         self.graph_return_tx = Some(tx);
+    }
+
+    /// Installs the SPSC return producer used to send replaced file clips
+    /// back to the control thread for deallocation.
+    pub fn set_file_return_producer(&mut self, tx: FileClipReturnProducer) {
+        self.file_return_tx = Some(tx);
     }
 
     /// Installs or clears the voice conversion stage hook (must be called off the audio thread).
@@ -498,8 +512,16 @@ impl AudioGraph {
 
         // Stages 2, 3, 4 (per-input) & 6 (input metering)
         for (idx, input) in self.inputs.iter_mut().enumerate() {
-            // Stage 2: Capture input slice (missing/disabled/non-finite -> sanitized silence).
-            let src = inputs.get(idx).copied().unwrap_or(&[]);
+            // Stage 2: Capture input slice or pre-decoded file slot (missing/disabled/non-finite -> sanitized silence).
+            let src: &[StereoFrame] = if let Some(slot) = self.file_slots.get_mut(idx)
+                && slot.clip.is_some()
+            {
+                let fs = &mut self.file_scratch[..n];
+                slot.fill_block(fs);
+                fs
+            } else {
+                inputs.get(idx).copied().unwrap_or(&[])
+            };
             let scratch = &mut self.scratch[..n];
             let ring_len = input.delay_ring.len();
 
@@ -839,6 +861,41 @@ impl AudioGraph {
                 } => {
                     if let Some(ref mut cg) = self.compiled_graph {
                         cg.set_node_delay_ms(node_index, delay_ms);
+                    }
+                }
+                EngineCommand::LoadFileClip {
+                    id,
+                    mode,
+                    clip,
+                    auto_play,
+                } => {
+                    if let Some(idx) = self.inputs.iter().position(|i| i.id == id)
+                        && let Some(slot) = self.file_slots.get_mut(idx)
+                        && let Some(old_clip) = slot.load_clip(mode, clip, auto_play)
+                        && let Some(tx) = &self.file_return_tx
+                    {
+                        let _ = tx.push(old_clip);
+                    }
+                }
+                EngineCommand::TriggerOneShot { id } => {
+                    if let Some(idx) = self.inputs.iter().position(|i| i.id == id)
+                        && let Some(slot) = self.file_slots.get_mut(idx)
+                    {
+                        slot.trigger_one_shot();
+                    }
+                }
+                EngineCommand::StopFileSource { id } => {
+                    if let Some(idx) = self.inputs.iter().position(|i| i.id == id)
+                        && let Some(slot) = self.file_slots.get_mut(idx)
+                    {
+                        slot.stop();
+                    }
+                }
+                EngineCommand::SetLoopPlaying { id, playing } => {
+                    if let Some(idx) = self.inputs.iter().position(|i| i.id == id)
+                        && let Some(slot) = self.file_slots.get_mut(idx)
+                    {
+                        slot.set_loop_playing(playing);
                     }
                 }
             }

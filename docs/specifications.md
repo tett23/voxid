@@ -235,6 +235,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 引数の誤りのときは、`clap` の規約に従い終了コード 2 で終了する。
 
 `voxid --help`、`voxid devices --help`、`voxid group --help`、`voxid send --help`、`voxid bus --help`、および `voxid snapshot --help` のヘルプの文面は、[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)、および [ADR 0010](adr/0010-cli-mixer-group-send-commands.md) の定義と一致する。
+`voxid devices add` は `--kind` で `loop_audio` および `one_shot_audio` と `--file <PATH>`（任意で `--auto-play`）を受け付け、`voxid devices trigger`、`voxid devices stop`、および `voxid devices play <on|off>` は稼働中のエンジンへファイル音源の再生制御コマンドを送る（[ADR 0015](adr/0015-realtime-audio-io-and-file-sources.md)）。
 `voxid run --help` と `voxid monitor --help` のヘルプの文面は、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md) の定義と一致する。
 `voxid driver` と `voxid service` のサブコマンド群およびヘルプの文面は、[ADR 0008](adr/0008-native-driver-install-and-permissions.md) に従う。
 `voxid driver install` と `voxid driver uninstall` は自ら権限を昇格せず、実効ユーザー ID が 0 でないときは終了コード 77 で終了し、人が実行する `sudo` コマンドを標準エラー出力に示す。
@@ -252,9 +253,10 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
 
 左サイドバー上部には 10 個以上の入出力に対応する高密度一覧を配置し、検索フィルタ、有効のみフィルタ、OBS 風のグループ折りたたみ、グループおよびチャンネルの追加と削除、入力チャンネルのドラッグ＆ドロップによるグループ割り当てと移動・解除（[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、有効無効トグル、ソロトグル、モニター聴取切り替え、および物理モニター先選択を提供する。
-さらに `+ Input`、`+ Output`、および `Monitor Out:` のピッカー UI を備え、仮想デバイスに加えて `AudioSourceCatalog` から列挙した物理入出力デバイス、実行中アプリケーション音声、および OS システム音声を選択して追加できる（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)）。
-`InputSourceKind`（`Virtual`、`PhysicalDevice`、`Application`、`SystemAudio`）と `OutputTargetKind`（`Virtual`、`PhysicalDevice`）は省略時に `Virtual` として後方互換を保ち、`Application` は `AppAudioSelector`（非空の `bundle_id` または `process_name`）を必須とする。
-実デバイスおよびアプリ・システム音声の取り込みは事前確保済み SPSC ロックフリーリングバッファ経由で行い、抜線・アプリ終了時は該当チャンネルのみを `DeviceLifecycleState::Faulted` として無音縮退させ、`PreflightReport` はマイク権限に加えて `SystemAudioPermission` を報告する。
+さらに `+ Input`、`+ Output`、および `Monitor Out:` のピッカー UI を備え、仮想デバイスに加えて `AudioSourceCatalog` から列挙した物理入出力デバイス、実行中アプリケーション音声、OS システム音声、ならびにファイル音源（`Loop Audio (BGM)` と `One-Shot Audio (SFX)`）を選択して追加でき、チャンネルストリップおよびインスペクタからループの再生停止（`Play` / `Stop`）とワンショットのトリガー（`Trigger`）を操作できる（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)、[ADR 0015](adr/0015-realtime-audio-io-and-file-sources.md)）。
+`InputSourceKind`（`Virtual`、`PhysicalDevice`、`Application`、`SystemAudio`、`LoopAudio`、`OneShotAudio`）と `OutputTargetKind`（`Virtual`、`PhysicalDevice`）は省略時に `Virtual` として後方互換を保ち、`Application` は `AppAudioSelector`（非空の `bundle_id` または `process_name`）を必須とし、`LoopAudio` と `OneShotAudio` は非空の `audio_file.path` を必須とする。
+実デバイスおよびアプリ・システム音声の取り込みは事前確保済み SPSC ロックフリーリングバッファ経由で行い、抜線・アプリ終了・音源ファイル読み込み失敗時は該当チャンネルのみを `DeviceLifecycleState::Faulted` として無音縮退させ、`PreflightReport` はマイク権限に加えて `SystemAudioPermission` を報告し、アンダーラン時は不足フレームを無音で補完して `xrun_count` を加算する。
+`AudioIoDriver`（テスト用合成ドライバ `MemoryIoDriver` およびネイティブ駆動 `PlatformAudioIoDriver`）は `AudioGraph` の所有権を受け取ってブロック処理を駆動し、ファイル音源は制御スレッドの `WavFileDecoder` で 48,000 Hz ステレオ `Arc<[StereoFrame]>` へ事前デコードしたうえで `FilePlaybackSlot` と返却リング `FileClipReturnQueue` によりゼロアロケーションで再生および解放する（[ADR 0015](adr/0015-realtime-audio-io-and-file-sources.md)）。
 左サイドバー上部の警告バナーは `PreflightReport` の項目ごとに `Install Driver`、`Update Driver`、`Request Access`、`Open System Settings`（`Privacy_Microphone` または `Privacy_ScreenCapture` へ遷移）、およびヘッダの `Refresh` ボタンを備え、ドライバ導入は `GuiDriverInstaller`（本番実装 `OsascriptDriverInstaller` は `osascript` の `with administrator privileges` で認証ダイアログを表示し、未生成の開発環境では `scripts/macos/build-driver-bundle.sh` 実行後に導入する）経由で行われ、操作完了後およびウィンドウ再アクティブ時に `PreflightReport` を自動再評価して解決済みの警告を消去する（[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)）。
 左サイドバー下部のミキサーインスペクタでは、選択中の入出力デバイスおよびグループの表示名のインライン編集（`Enter` 確定・`Escape` キャンセル・空白文字のみの名前拒否、[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、ゲイン（`-60.0` から `12.0` dB）、ステレオ定位（`-1.0` から `1.0`）、ディレイ補正（`0.0` から `500.0` ms）、位相反転、変換バイパス、および出力バスごとのセンド設定を編集でき、数値は許容範囲へクランプされる。
 

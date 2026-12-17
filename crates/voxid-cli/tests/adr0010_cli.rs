@@ -162,6 +162,9 @@ Commands:
   phase    Toggle input phase inversion
   delay    Set input delay compensation in milliseconds
   bypass   Toggle input voice conversion bypass
+  trigger  Trigger playback from the beginning of a file audio source
+  stop     Stop playback of a file audio source
+  play     Start or stop a loop audio source
   help     Print this message or the help of the given subcommand(s)
 
 Options:

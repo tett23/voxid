@@ -12,7 +12,7 @@ use engine_cmd::{BusCommand, CliResult, MonitorCommand, ToggleState};
 use mixer_cmd::{
     GroupCommand, SendCommand, SnapshotCommand, SoloArg, modify_and_sync, reject_output_kind,
 };
-use voxid::config::VoxidConfig;
+use voxid::config::{InputSourceKind, VoxidConfig};
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::IpcRequest;
 use voxid::fs as vfs;
@@ -104,12 +104,20 @@ enum DevicesCommand {
     },
     #[command(about = "Add an input or output device")]
     Add {
-        #[arg(long, value_enum, help = "Device kind")]
-        kind: Kind,
+        #[arg(long, value_enum, help = "Device or input source kind")]
+        kind: AddKind,
         #[arg(long, help = "Stable device id")]
         id: String,
         #[arg(long, help = "Display name (defaults to the id)")]
         name: Option<String>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Audio file path for loop_audio or one_shot_audio"
+        )]
+        file: Option<String>,
+        #[arg(long, help = "Start loop playback automatically when loaded")]
+        auto_play: bool,
     },
     #[command(about = "Remove a configured device")]
     Remove(Target),
@@ -167,6 +175,23 @@ enum DevicesCommand {
         #[arg(value_enum, help = "Enable or disable voice conversion bypass")]
         state: ToggleState,
     },
+    #[command(about = "Trigger playback from the beginning of a file audio source")]
+    Trigger {
+        #[arg(long, help = "Input device id")]
+        id: String,
+    },
+    #[command(about = "Stop playback of a file audio source")]
+    Stop {
+        #[arg(long, help = "Input device id")]
+        id: String,
+    },
+    #[command(about = "Start or stop a loop audio source")]
+    Play {
+        #[arg(long, help = "Input device id")]
+        id: String,
+        #[arg(value_enum, help = "Enable or disable loop playback")]
+        state: ToggleState,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -185,6 +210,21 @@ struct Target {
 enum Kind {
     Input,
     Output,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AddKind {
+    Input,
+    Output,
+    Virtual,
+    Physical,
+    Application,
+    #[value(name = "system_audio")]
+    SystemAudio,
+    #[value(name = "loop_audio")]
+    LoopAudio,
+    #[value(name = "one_shot_audio")]
+    OneShotAudio,
 }
 
 impl Kind {
@@ -252,11 +292,59 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             print!("{}", render_devices(&config, kind.map(DeviceKind::from)));
             Ok(())
         }
-        DevicesCommand::Add { kind, id, name } => modify_and_sync(
+        DevicesCommand::Add {
+            kind,
+            id,
+            name,
+            file,
+            auto_play,
+        } => modify_and_sync(
             path,
             |config| {
                 let name = name.as_deref().unwrap_or(&id);
-                Ok(edit::add_device(config, kind.into(), &id, name)?)
+                match kind {
+                    AddKind::Input | AddKind::Virtual => {
+                        Ok(edit::add_device(config, DeviceKind::Input, &id, name)?)
+                    }
+                    AddKind::Output => Ok(edit::add_device(config, DeviceKind::Output, &id, name)?),
+                    AddKind::Physical => {
+                        let mut next = edit::add_device(config, DeviceKind::Input, &id, name)?;
+                        if let Some(d) = next.inputs.iter_mut().find(|d| d.id == id) {
+                            d.source_kind = InputSourceKind::PhysicalDevice;
+                        }
+                        Ok(next)
+                    }
+                    AddKind::Application => {
+                        let mut next = edit::add_device(config, DeviceKind::Input, &id, name)?;
+                        if let Some(d) = next.inputs.iter_mut().find(|d| d.id == id) {
+                            d.source_kind = InputSourceKind::Application;
+                        }
+                        Ok(next)
+                    }
+                    AddKind::SystemAudio => {
+                        let mut next = edit::add_device(config, DeviceKind::Input, &id, name)?;
+                        if let Some(d) = next.inputs.iter_mut().find(|d| d.id == id) {
+                            d.source_kind = InputSourceKind::SystemAudio;
+                        }
+                        Ok(next)
+                    }
+                    AddKind::LoopAudio => Ok(edit::add_file_audio_input(
+                        config,
+                        &id,
+                        name,
+                        InputSourceKind::LoopAudio,
+                        file.as_deref().unwrap_or(""),
+                        auto_play,
+                    )?),
+                    AddKind::OneShotAudio => Ok(edit::add_file_audio_input(
+                        config,
+                        &id,
+                        name,
+                        InputSourceKind::OneShotAudio,
+                        file.as_deref().unwrap_or(""),
+                        auto_play,
+                    )?),
+                }
             },
             IpcRequest::ReloadConfig,
         ),
@@ -405,6 +493,16 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
                     bypass,
                 },
             )
+        }
+        DevicesCommand::Trigger { id } => {
+            engine_cmd::send_live_command(IpcRequest::InputTrigger { id })
+        }
+        DevicesCommand::Stop { id } => engine_cmd::send_live_command(IpcRequest::InputStop { id }),
+        DevicesCommand::Play { id, state } => {
+            engine_cmd::send_live_command(IpcRequest::InputLoopPlay {
+                id,
+                playing: state.as_bool(),
+            })
         }
     }
 }

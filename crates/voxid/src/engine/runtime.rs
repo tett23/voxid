@@ -1,8 +1,15 @@
 //! Audio engine runtime, config-to-snapshot mapping, and validated hot reload.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use crate::config::{GroupKind, InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
+use crate::config::{
+    GroupKind, InputSoloMode, InputSourceKind, SendTap as ConfigSendTap, VoxidConfig,
+};
+use crate::file_source::{
+    AudioFileDecoder, DEFAULT_FILE_RETURN_CAPACITY, FileClipReturnConsumer, FileClipReturnQueue,
+    FilePlaybackMode,
+};
 use crate::mixer::{
     BusId, BusSendConfig, DcaGroupConfig, GroupId, InputChannelConfig, InputId, MixerSnapshot,
     OutputBusConfig, SendTap, SoloMode, StereoFrame,
@@ -146,8 +153,9 @@ pub struct AudioEngineRuntime {
     graph_node_index_map: BTreeMap<String, usize>,
     cmd_tx: EngineCommandProducer,
     graph_return_rx: GraphReturnConsumer,
+    file_return_rx: FileClipReturnConsumer,
     wf_rx: WaveformConsumer,
-    graph: AudioGraph,
+    graph: Option<AudioGraph>,
 }
 
 impl AudioEngineRuntime {
@@ -159,9 +167,12 @@ impl AudioEngineRuntime {
         let norm = config.normalized();
         let (cmd_tx, cmd_rx) = EngineCommandQueue::new(DEFAULT_COMMAND_QUEUE_CAPACITY);
         let (return_tx, graph_return_rx) = GraphReturnQueue::new(DEFAULT_GRAPH_RETURN_CAPACITY);
+        let (file_return_tx, file_return_rx) =
+            FileClipReturnQueue::new(DEFAULT_FILE_RETURN_CAPACITY);
         let (wf_tx, wf_rx) = WaveformRing::new(4096);
         let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
         graph.set_graph_return_producer(return_tx);
+        graph.set_file_return_producer(file_return_tx);
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         let graph_node_index_map = build_graph_node_index_map(&norm);
 
@@ -175,8 +186,9 @@ impl AudioEngineRuntime {
             graph_node_index_map,
             cmd_tx,
             graph_return_rx,
+            file_return_rx,
             wf_rx,
-            graph,
+            graph: Some(graph),
         })
     }
 
@@ -207,8 +219,28 @@ impl AudioEngineRuntime {
 
     /// Returns graph execution statistics.
     #[must_use]
-    pub const fn stats(&self) -> AudioGraphStats {
-        self.graph.stats()
+    pub fn stats(&self) -> AudioGraphStats {
+        self.graph
+            .as_ref()
+            .map_or_else(AudioGraphStats::default, AudioGraph::stats)
+    }
+
+    /// Takes ownership of the [`AudioGraph`] to move it onto an [`AudioIoDriver`] audio thread.
+    pub fn take_graph(&mut self) -> Option<AudioGraph> {
+        self.graph.take()
+    }
+
+    /// Consumes the runtime control handle to extract its [`AudioGraph`] (useful in tests).
+    #[must_use]
+    pub fn into_graph(mut self) -> AudioGraph {
+        self.graph
+            .take()
+            .expect("AudioGraph already moved out of AudioEngineRuntime")
+    }
+
+    /// Restores the [`AudioGraph`] after [`AudioIoDriver::stop`] returns it.
+    pub fn restore_graph(&mut self, graph: AudioGraph) {
+        self.graph = Some(graph);
     }
 
     /// Looks up the numeric [`InputId`] for a string device id.
@@ -240,9 +272,61 @@ impl AudioEngineRuntime {
         self.graph_return_rx.drain_drop()
     }
 
+    /// Reclaims and drops any old [`DecodedAudioClip`]s returned by the audio thread.
+    pub fn drain_returned_clips(&mut self) -> usize {
+        self.file_return_rx.drain_drop()
+    }
+
+    /// Decodes all configured `LoopAudio` and `OneShotAudio` inputs on the control thread
+    /// and dispatches [`EngineCommand::LoadFileClip`] to the audio thread.
+    ///
+    /// Returns a list of `(input_id, error)` pairs for any sources that failed to load;
+    /// failed sources degrade to silence without stopping the engine.
+    pub fn load_file_sources(
+        &mut self,
+        decoder: &dyn AudioFileDecoder,
+    ) -> Vec<(String, EngineError)> {
+        let mut failures = Vec::new();
+        let inputs = self.config.inputs.clone();
+        for input in inputs {
+            let mode = match input.source_kind {
+                InputSourceKind::LoopAudio => FilePlaybackMode::Loop,
+                InputSourceKind::OneShotAudio => FilePlaybackMode::OneShot,
+                _ => continue,
+            };
+            let Some(ref file_cfg) = input.audio_file else {
+                failures.push((
+                    input.id.clone(),
+                    EngineError::InvalidConfig("missing audio_file config".to_string()),
+                ));
+                continue;
+            };
+            let Some(input_id) = self.input_id(&input.id) else {
+                continue;
+            };
+            match decoder.decode_stereo_48khz(Path::new(&file_cfg.path)) {
+                Ok(clip) => {
+                    if let Err(err) = self.send_command(EngineCommand::LoadFileClip {
+                        id: input_id,
+                        mode,
+                        clip,
+                        auto_play: file_cfg.auto_play,
+                    }) {
+                        failures.push((input.id, err));
+                    }
+                }
+                Err(err) => {
+                    failures.push((input.id, err));
+                }
+            }
+        }
+        failures
+    }
+
     /// Enqueues a lock-free [`EngineCommand`] for the audio thread.
     pub fn send_command(&mut self, cmd: EngineCommand) -> Result<(), EngineError> {
         self.drain_returned_graphs();
+        self.drain_returned_clips();
         self.cmd_tx.push(cmd)
     }
 
@@ -254,7 +338,9 @@ impl AudioEngineRuntime {
         monitor: &mut [StereoFrame],
         frames: usize,
     ) -> usize {
-        self.graph.process_block(inputs, outputs, monitor, frames)
+        self.graph
+            .as_mut()
+            .map_or(0, |g| g.process_block(inputs, outputs, monitor, frames))
     }
 
     /// Drains all available [`WaveformBucket`]s from the SPSC telemetry ring.
@@ -274,6 +360,7 @@ impl AudioEngineRuntime {
     /// Validates `next` and applies it to the running graph without dropping previous state on error.
     pub fn reload_config(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
         self.drain_returned_graphs();
+        self.drain_returned_clips();
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let snapshot = config_to_snapshot(&next)?;

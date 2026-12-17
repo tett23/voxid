@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::config::{
-    AudioGraphConfig, ChannelGroup, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
-    GroupKind, InputDevice, InputSoloMode, MixerSend, MixerSnapshot, NodePosition, OutputDevice,
-    SendTap, ValidationError, VoxidConfig,
+    AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, GraphEdgeConfig, GraphNodeConfig,
+    GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode, InputSourceKind, MixerSend,
+    MixerSnapshot, NodePosition, OutputDevice, SendTap, ValidationError, VoxidConfig,
 };
 
 /// Input or output.
@@ -194,6 +194,42 @@ pub fn add_device(
                     });
                 }
             }
+        }
+    }
+    validated(next)
+}
+
+/// Adds a pre-decoded file audio input (`LoopAudio` or `OneShotAudio`) with its path and auto-play flag.
+pub fn add_file_audio_input(
+    config: &VoxidConfig,
+    id: &str,
+    name: &str,
+    source_kind: InputSourceKind,
+    path: &str,
+    auto_play: bool,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let mut dev = InputDevice::new(id, name);
+    dev.source_kind = source_kind;
+    dev.audio_file = Some(AudioFileSourceConfig {
+        path: path.to_string(),
+        auto_play,
+    });
+    next.inputs.push(dev);
+    if let Some(ref mut g) = next.graph {
+        let node_id = format!("in-{id}");
+        if !g.nodes.iter().any(|n| n.id == node_id) {
+            let y = 80.0 + (g.nodes.len() as f32) * 40.0;
+            g.nodes.push(GraphNodeConfig {
+                id: node_id,
+                kind: GraphNodeKind::Input,
+                label: Some(name.to_string()),
+                device_id: Some(id.to_string()),
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 80.0, y },
+                params: BTreeMap::new(),
+            });
         }
     }
     validated(next)

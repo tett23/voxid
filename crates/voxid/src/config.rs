@@ -85,6 +85,16 @@ pub enum InputSourceKind {
     PhysicalDevice,
     Application,
     SystemAudio,
+    LoopAudio,
+    OneShotAudio,
+}
+
+/// Configuration for a pre-decoded loop or one-shot audio file source (ADR 0015).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AudioFileSourceConfig {
+    pub path: String,
+    #[serde(default)]
+    pub auto_play: bool,
 }
 
 /// Target kind for an output channel (ADR 0013).
@@ -135,6 +145,8 @@ pub struct InputDevice {
     pub app_selector: Option<AppAudioSelector>,
     #[serde(default)]
     pub driver_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_file: Option<AudioFileSourceConfig>,
     pub gain_db: f32,
     /// Normalized stereo pan (-1.0 full left, 0.0 center, +1.0 full right).
     pub pan: f32,
@@ -280,6 +292,7 @@ pub enum ValidationError {
     NonFiniteGain { collection: Collection, id: String },
     NonFiniteSendLevel { input_id: String, output_id: String },
     EmptyAppAudioSelector { id: String },
+    EmptyAudioFilePath { id: String },
     InvalidGraph(GraphValidationError),
 }
 
@@ -337,6 +350,12 @@ impl fmt::Display for ValidationError {
                     "application input `{id}` requires a non-empty bundle_id or process_name"
                 )
             }
+            ValidationError::EmptyAudioFilePath { id } => {
+                write!(
+                    f,
+                    "file audio input `{id}` requires a non-empty audio_file.path"
+                )
+            }
             ValidationError::InvalidGraph(err) => write!(f, "invalid audio graph: {err}"),
         }
     }
@@ -366,6 +385,7 @@ impl InputDevice {
             source_kind: InputSourceKind::Virtual,
             app_selector: None,
             driver_device: None,
+            audio_file: None,
             gain_db: 0.0,
             pan: 0.0,
             mute: false,
@@ -610,6 +630,15 @@ fn check_mixer_state(
                 .is_some_and(AppAudioSelector::has_non_empty_identity)
         {
             Err(ValidationError::EmptyAppAudioSelector { id: d.id.clone() })
+        } else if matches!(
+            d.source_kind,
+            InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
+        ) && !d
+            .audio_file
+            .as_ref()
+            .is_some_and(|f| !f.path.trim().is_empty())
+        {
+            Err(ValidationError::EmptyAudioFilePath { id: d.id.clone() })
         } else {
             Ok(())
         }

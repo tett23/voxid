@@ -24,7 +24,9 @@ use voxid::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, IpcResponse, RuntimeLock, RuntimeMode,
     default_runtime_dir, send_ipc_request, socket_file_path,
 };
+use voxid::file_source::WavFileDecoder;
 use voxid::fs as vfs;
+use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 use voxid::mixer::SoloMode;
 use voxid::ui_state::AudioEngineStatus;
 
@@ -114,6 +116,14 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let server = voxid::engine::IpcServer::bind(&sock_path)?;
 
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
+    for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
+        eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
+    }
+    let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
+    let mut io_driver = PlatformAudioIoDriver::new(block_frames);
+    if let Some(graph) = runtime.take_graph() {
+        io_driver.start(graph)?;
+    }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let signal_flag = Arc::clone(&stop_flag);
@@ -162,6 +172,10 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    if let Ok(Some(graph)) = io_driver.stop() {
+        runtime.restore_graph(graph);
+    }
+    let _ = runtime.drain_returned_clips();
     runtime.stop();
     drop(server);
     println!("voxid: stopped");
@@ -499,6 +513,45 @@ fn handle_ipc_request(
                 },
             }
         }
+        IpcRequest::InputTrigger { id } => {
+            let Some(input_id) = runtime.input_id(&id) else {
+                return IpcResponse::Error {
+                    code: "device_not_found".to_string(),
+                    message: format!("no input device with id `{id}`"),
+                };
+            };
+            match runtime.send_command(EngineCommand::TriggerOneShot { id: input_id }) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => engine_err_response(err),
+            }
+        }
+        IpcRequest::InputStop { id } => {
+            let Some(input_id) = runtime.input_id(&id) else {
+                return IpcResponse::Error {
+                    code: "device_not_found".to_string(),
+                    message: format!("no input device with id `{id}`"),
+                };
+            };
+            match runtime.send_command(EngineCommand::StopFileSource { id: input_id }) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => engine_err_response(err),
+            }
+        }
+        IpcRequest::InputLoopPlay { id, playing } => {
+            let Some(input_id) = runtime.input_id(&id) else {
+                return IpcResponse::Error {
+                    code: "device_not_found".to_string(),
+                    message: format!("no input device with id `{id}`"),
+                };
+            };
+            match runtime.send_command(EngineCommand::SetLoopPlaying {
+                id: input_id,
+                playing,
+            }) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => engine_err_response(err),
+            }
+        }
         IpcRequest::SendCommand(cmd) => match runtime.send_command(cmd) {
             Ok(()) => IpcResponse::Ok,
             Err(err) => engine_err_response(err),
@@ -518,6 +571,9 @@ fn engine_err_response(err: EngineError) -> IpcResponse {
 fn reload_from_disk(path: &Path, runtime: &mut AudioEngineRuntime) -> CliResult<()> {
     let text = fs::read_to_string(path)?;
     runtime.reload_config_str(&text)?;
+    for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
+        eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
+    }
     Ok(())
 }
 
@@ -570,6 +626,26 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
 #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
 pub fn notify_live_engine(_request: IpcRequest) -> CliResult<()> {
     Ok(())
+}
+
+/// Sends a live-only IPC command to the running engine, failing if not running.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
+    let sock = socket_file_path(&default_runtime_dir());
+    match send_ipc_request(&sock, &request) {
+        Ok(IpcResponse::Ok)
+        | Ok(IpcResponse::Status(_))
+        | Ok(IpcResponse::Config(_))
+        | Ok(IpcResponse::Catalog(_)) => Ok(()),
+        Ok(IpcResponse::Error { message, .. }) => Err(message.into()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Sends a live-only IPC command to the running engine.
+#[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+pub fn send_live_command(_request: IpcRequest) -> CliResult<()> {
+    Err("live IPC is not supported on this target".into())
 }
 
 /// Runs the headless audio engine daemon (`voxid run [--foreground]`).
