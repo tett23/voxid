@@ -43,7 +43,7 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 各関数は結果の設定を検証し、検証に失敗したときはエラーを返す。
 `voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
 `voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、および `MemoryAudioBackend` を提供する。
-`voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、SPSC ロックフリーリングバッファ `WaveformRing`、およびチャンネルごとの 2D 波形履歴 `TrackWaveformHistory` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。
+`voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、SPSC ロックフリーリングバッファ `WaveformRing`、チャンネルごとの 2D 波形履歴 `TrackWaveformHistory`、500 ms しきい値付き非ブロッキングローディング追跡器 `LoadingTracker`、およびユーザー同意確認専用モーダル状態 `ConsentPromptState` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)）。
 `voxid::metering` モジュールは、48 kHz ステレオ音声の Peak、RMS、True Peak、Momentary ラウドネス、および Short-term ラウドネスを計算する `LevelMeter` を提供する（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
 `voxid::engine` モジュールは、`AudioEngineRuntime`、6 段階のリアルタイム音声グラフ `AudioGraph`、SPSC 指令キュー `EngineCommandQueue`、サンプル単位平滑化 `SmoothedParam`、およびネイティブ向け単一インスタンスロックとローカル IPC を提供する（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)）。
 `voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクとシステム音声の権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)、[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)）。
@@ -274,6 +274,9 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 トポロジ変更時は DAG 検証（自己ループ・閉路・未定義ノードやポート・逆接続・非有限座標の拒否）に通った場合のみ `CompiledAudioGraph` を制御スレッドでコンパイルし、オーディオスレッドでのヒープ確保・解放およびロックを発生させずに返却用 SPSC キュー経由で旧グラフを回収する。
 
 表示対象が 0 件、または検索・フィルタの結果が 0 件のときは空白領域を残さず、`SidebarEmptyState`、`WaveformEmptyState`、`NodeEditorEmptyState`、`InspectorEmptyState`、および `PickerCategoryState` を用いて、初期未設定・絞り込み結果 0 件・環境非対応を区別した Empty State（状況説明と `+ Input`、`+ Output`、`Clear Filter`、スコープ切り替えなどの次アクション導線）を表示する（[ADR 0016](adr/0016-ui-empty-state-design-principle.md)）。
+
+UI の入力遮断理由を `UiBlockingReason::UserConsentRequired` のみに限定し、チャンネル削除やグループ削除など利用者の同意を確実に取る操作でのみ `ConsentPromptState` による確認モーダルを表示する（[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)）。
+読み込み、デバイススキャン、状態同期などのバックグラウンド処理は他の UI 操作をブロックせず、`LoadingTracker`（`LOADING_THRESHOLD_MS = 500`）で経過時間が 500 ms 以上の進行中操作があるあいだだけ 16 ms tick に連動して上部バーへ非ブロッキングな回転スピナーを描画し、完了またはキャンセル時に直ちに消去する。
 
 実ウィンドウの起動は `gpui_platform` 依存を `native-window` フィーチャーに分離しており、macOS 上で `native-window` を有効化してビルドするには `MetalToolchain` が必要である。
 

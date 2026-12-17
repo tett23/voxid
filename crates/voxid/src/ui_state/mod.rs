@@ -2,11 +2,16 @@
 //! mixer inspector state updates, and 2D waveform history ring buffer
 //! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
 
+pub mod loading;
 pub mod ring;
 
 use std::collections::{HashMap, VecDeque};
 
 use crate::config::{AudioGraphConfig, GraphPortRef};
+pub use loading::{
+    ConsentAction, ConsentPromptState, LOADING_THRESHOLD_MS, LoadingTracker, OperationId,
+    PendingOperation, UiBlockingReason,
+};
 pub use ring::{WaveformConsumer, WaveformProducer, WaveformRing};
 
 /// Maximum number of 10 ms waveform buckets retained per track (10 s).
@@ -308,6 +313,8 @@ pub struct VoxidShellState {
     pub frozen: bool,
     pub right_pane_collapsed: bool,
     pub histories: HashMap<ChannelId, TrackWaveformHistory>,
+    pub consent_prompt: Option<ConsentPromptState>,
+    pub loading_tracker: LoadingTracker,
 }
 
 /// Clamps gain in dB to `[-60.0, 12.0]`, replacing `NaN` with `0.0`.
@@ -364,6 +371,8 @@ impl VoxidShellState {
             frozen: false,
             right_pane_collapsed: true,
             histories: HashMap::new(),
+            consent_prompt: None,
+            loading_tracker: LoadingTracker::default(),
         }
     }
 
@@ -702,6 +711,36 @@ impl VoxidShellState {
             InspectorEmptyState::NothingSelected
         }
     }
+
+    /// Returns the sole permitted modal blocking reason when a consent prompt is active (ADR 0018 I1).
+    #[must_use]
+    pub fn blocking_reason(&self) -> Option<UiBlockingReason> {
+        self.consent_prompt.as_ref().map(|p| p.reason)
+    }
+
+    /// Requests user consent before deleting a channel (ADR 0018 A2).
+    pub fn request_delete_channel_consent(
+        &mut self,
+        channel_id: ChannelId,
+        name: impl Into<String>,
+    ) {
+        self.consent_prompt = Some(ConsentPromptState::delete_channel(channel_id, name));
+    }
+
+    /// Requests user consent before deleting a group (ADR 0018 A2).
+    pub fn request_delete_group_consent(&mut self, group_id: GroupId, name: impl Into<String>) {
+        self.consent_prompt = Some(ConsentPromptState::delete_group(group_id, name));
+    }
+
+    /// Confirms the active consent prompt and returns its action, clearing the modal state.
+    pub fn confirm_consent(&mut self) -> Option<ConsentAction> {
+        self.consent_prompt.take().map(|p| p.action)
+    }
+
+    /// Cancels the active consent prompt and clears the modal state.
+    pub fn cancel_consent(&mut self) {
+        self.consent_prompt = None;
+    }
 }
 
 #[cfg(test)]
@@ -880,5 +919,127 @@ mod tests {
             picker_category_state(true, 2),
             PickerCategoryState::Available(2)
         );
+    }
+
+    #[test]
+    fn adr0018_i1_blocking_reason_only_allows_user_consent() {
+        let mut shell = empty_shell();
+        assert_eq!(shell.blocking_reason(), None);
+
+        let op_id = shell.loading_tracker.start("Scanning devices", 0, false);
+        assert!(shell.loading_tracker.active_count() > 0);
+        assert_eq!(shell.blocking_reason(), None);
+        assert!(shell.loading_tracker.is_spinner_visible(1000));
+        assert_eq!(shell.blocking_reason(), None);
+
+        shell.consent_prompt = Some(ConsentPromptState {
+            reason: UiBlockingReason::UserConsentRequired,
+            action: ConsentAction::DeleteChannel {
+                channel_id: ChannelId(1),
+                name: "Mic 1".to_string(),
+            },
+            title: "Delete Channel".to_string(),
+            message: "Delete channel \"Mic 1\"?".to_string(),
+            confirm_label: "Delete".to_string(),
+            cancel_label: "Cancel".to_string(),
+        });
+        assert_eq!(
+            shell.blocking_reason(),
+            Some(UiBlockingReason::UserConsentRequired)
+        );
+
+        assert!(shell.loading_tracker.finish(op_id));
+    }
+
+    #[test]
+    fn adr0018_i2_empty_tracker_never_shows_spinner() {
+        let tracker = LoadingTracker::default();
+        assert_eq!(tracker.active_count(), 0);
+        assert!(!tracker.is_spinner_visible(0));
+        assert!(!tracker.is_spinner_visible(1000));
+        assert!(tracker.visible_operations(1000).is_empty());
+    }
+
+    #[test]
+    fn adr0018_i3_a3_below_500ms_threshold_hides_spinner() {
+        let mut tracker = LoadingTracker::default();
+        let _id = tracker.start("Loading config", 100, false);
+        assert!(!tracker.is_spinner_visible(100));
+        assert!(!tracker.is_spinner_visible(599));
+        assert!(tracker.visible_operations(599).is_empty());
+    }
+
+    #[test]
+    fn adr0018_i4_a3_at_or_above_500ms_shows_spinner() {
+        let mut tracker = LoadingTracker::default();
+        let id = tracker.start("Scanning devices", 100, true);
+        assert!(tracker.is_spinner_visible(600));
+        assert!(tracker.is_spinner_visible(1100));
+
+        let visible = tracker.visible_operations(600);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, id);
+        assert_eq!(visible[0].label, "Scanning devices");
+        assert!(visible[0].cancellable);
+    }
+
+    #[test]
+    fn adr0018_i5_a3_finishing_long_operation_clears_spinner() {
+        let mut tracker = LoadingTracker::default();
+        let long_id = tracker.start("Long scan", 100, true);
+        let short_id = tracker.start("Quick sync", 600, false);
+        // At now_ms = 700: long_id elapsed = 600 >= 500, short_id elapsed = 100 < 500
+        assert!(tracker.is_spinner_visible(700));
+        assert!(tracker.finish(long_id));
+        assert!(!tracker.is_spinner_visible(700));
+
+        let second_long_id = tracker.start("Second long", 150, true);
+        // At now_ms = 700: second_long_id elapsed = 550 >= 500
+        let third_long_id = tracker.start("Third long", 0, true);
+        // At now_ms = 700: third_long_id elapsed = 700 >= 500
+        assert!(tracker.finish(third_long_id));
+        assert!(tracker.is_spinner_visible(700));
+        assert!(tracker.finish(second_long_id));
+        assert!(tracker.finish(short_id));
+        assert!(!tracker.is_spinner_visible(700));
+    }
+
+    #[test]
+    fn adr0018_a2_consent_prompt_lifecycle_on_delete() {
+        let mut shell = empty_shell();
+        shell.add_channel(make_channel(1, "Mic 1", true));
+        assert_eq!(shell.blocking_reason(), None);
+
+        shell.request_delete_channel_consent(ChannelId(1), "Mic 1");
+        assert_eq!(
+            shell.blocking_reason(),
+            Some(UiBlockingReason::UserConsentRequired)
+        );
+        assert!(matches!(
+            shell.consent_prompt.as_ref().map(|p| &p.action),
+            Some(ConsentAction::DeleteChannel {
+                channel_id: ChannelId(1),
+                ..
+            })
+        ));
+
+        // Cancel returns consent_prompt to None without removing channel
+        shell.cancel_consent();
+        assert_eq!(shell.blocking_reason(), None);
+        assert!(shell.consent_prompt.is_none());
+        assert!(shell.channel(ChannelId(1)).is_some());
+
+        // Confirm returns action and clears consent_prompt
+        shell.request_delete_channel_consent(ChannelId(1), "Mic 1");
+        let confirmed = shell.confirm_consent();
+        assert!(matches!(
+            confirmed,
+            Some(ConsentAction::DeleteChannel {
+                channel_id: ChannelId(1),
+                ..
+            })
+        ));
+        assert_eq!(shell.blocking_reason(), None);
+        assert!(shell.consent_prompt.is_none());
     }
 }
