@@ -8445,22 +8445,18 @@ impl VoxidApp {
             let qid_clr = q.queue_id.clone();
             let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
             let q_enabled = self.is_se_queue_enabled(&q.queue_id);
-            let mut badge = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    small_toggle(
-                        format!("se-q-{}", q.queue_id),
-                        format!("{} [{}+{}]", q.name, q.active, q.queued),
-                        is_sel,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.se_selected_queue_id = Some(qid_sel.clone());
-                        this.se_page_index = 0;
-                        cx.notify();
-                    })),
-                );
+            let mut badge = div().flex().items_center().gap_1().child(
+                small_toggle(
+                    format!("se-q-{}", q.queue_id),
+                    format!("{} [{}+{}]", q.name, q.active, q.queued),
+                    is_sel,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.se_selected_queue_id = Some(qid_sel.clone());
+                    this.se_page_index = 0;
+                    cx.notify();
+                })),
+            );
             if q_enabled {
                 badge = badge.child(
                     small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false).on_click(
