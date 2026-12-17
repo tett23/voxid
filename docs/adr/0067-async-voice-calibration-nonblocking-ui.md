@@ -1,6 +1,6 @@
 # ADR 0067: 声質キャリブレーション処理のバックグラウンドスレッド化による非ブロッキング UI 維持
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
