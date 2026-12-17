@@ -6845,6 +6845,8 @@ impl VoxidApp {
         let mut root_col = div()
             .relative()
             .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .h_full()
             .min_h(px(0.0))
             .flex()
@@ -7806,6 +7808,7 @@ impl VoxidApp {
 
         div()
             .w(px(280.0))
+            .flex_shrink_0()
             .h_full()
             .bg(rgb(BG_PANEL))
             .border_l_1()
