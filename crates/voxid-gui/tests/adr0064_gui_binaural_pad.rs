@@ -57,6 +57,7 @@ fn base_config() -> VoxidConfig {
                 params: BTreeMap::new(),
             },
         ],
+        node_groups: Vec::new(),
         edges: vec![GraphEdgeConfig {
             from: GraphPortRef {
                 node_id: "n-in".to_string(),

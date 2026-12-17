@@ -57,6 +57,7 @@ fn binaural_graph_config(sample_rate: u32, params: BTreeMap<String, toml::Value>
                 params: BTreeMap::new(),
             },
         ],
+        node_groups: Vec::new(),
         edges: vec![
             GraphEdgeConfig {
                 from: GraphPortRef {
