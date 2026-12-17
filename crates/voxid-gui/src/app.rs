@@ -4838,6 +4838,7 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cid = ch.id;
+        let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history.as_ref());
         let (true_peak, lufs, clip_latched, buckets) = match history {
             Some(h) => {
                 let count = timebase.visible_bucket_count();
@@ -4906,117 +4907,28 @@ impl VoxidApp {
                     ),
             )
             .child(
-                canvas(
-                    move |_bounds, _window, _cx| buckets,
-                    move |bounds: Bounds<Pixels>,
-                          buckets: Vec<WaveformBucket>,
-                          window: &mut Window,
-                          _cx: &mut App| {
-                        let w: f32 = bounds.size.width.into();
-                        let h: f32 = bounds.size.height.into();
-                        if w <= 1.0 || h <= 1.0 {
-                            return;
-                        }
-                        let x0: f32 = bounds.origin.x.into();
-                        let y0: f32 = bounds.origin.y.into();
-                        let mid_y = y0 + h * 0.5;
-                        let half_h = h * 0.5;
-
-                        // dBFS grid lines (0, -6, -12, -24, -48 dBFS)
-                        for db in [0.0_f32, -6.0, -12.0, -24.0, -48.0] {
-                            let norm = (10.0_f32.powf(db / 20.0)).clamp(0.0, 1.0);
-                            let dy = half_h * (1.0 - norm);
-                            for gy in [y0 + dy, y0 + h - dy] {
-                                window.paint_quad(quad(
-                                    Bounds {
-                                        origin: point(px(x0), px(gy)),
-                                        size: size(px(w), px(1.0)),
-                                    },
-                                    gpui::Corners::default(),
-                                    rgb(0x232834),
-                                    gpui::Edges::default(),
-                                    gpui::transparent_black(),
-                                    gpui::BorderStyle::Solid,
-                                ));
-                            }
-                        }
-
-                        // Center L/R separator
-                        window.paint_quad(quad(
-                            Bounds {
-                                origin: point(px(x0), px(mid_y)),
-                                size: size(px(w), px(1.0)),
-                            },
-                            gpui::Corners::default(),
-                            rgb(BORDER_SUBTLE),
-                            gpui::Edges::default(),
-                            gpui::transparent_black(),
-                            gpui::BorderStyle::Solid,
-                        ));
-
-                        let total = timebase.visible_bucket_count().max(1);
-                        let bar_w = (w / total as f32).max(1.0);
-                        let start_idx = total.saturating_sub(buckets.len());
-
-                        for (idx, bucket) in buckets.iter().enumerate() {
-                            let bx = x0 + (start_idx + idx) as f32 * (w / total as f32);
-                            let peak_l = (bucket.peak_l_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
-                            let rms_l = (bucket.rms_l_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
-                            let peak_r = (bucket.peak_r_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
-                            let rms_r = (bucket.rms_r_linear.clamp(0.0, 1.0)) * (half_h - 2.0);
-
-                            // Upper lane: L channel Peak + RMS
-                            window.paint_quad(quad(
-                                Bounds {
-                                    origin: point(px(bx), px(mid_y - peak_l)),
-                                    size: size(px(bar_w), px(peak_l.max(1.0))),
+                div()
+                    .w_full()
+                    .h(px(84.0))
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .gap_2()
+                    .child(
+                        div().flex_1().h_full().child(
+                            canvas(
+                                move |_bounds, _window, _cx| buckets,
+                                move |bounds: Bounds<Pixels>,
+                                      buckets: Vec<WaveformBucket>,
+                                      window: &mut Window,
+                                      _cx: &mut App| {
+                                    paint_waveform_canvas(bounds, &buckets, timebase, window);
                                 },
-                                gpui::Corners::default(),
-                                rgb(WAVE_PEAK_L),
-                                gpui::Edges::default(),
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::Solid,
-                            ));
-                            window.paint_quad(quad(
-                                Bounds {
-                                    origin: point(px(bx), px(mid_y - rms_l)),
-                                    size: size(px(bar_w), px(rms_l.max(1.0))),
-                                },
-                                gpui::Corners::default(),
-                                rgb(WAVE_RMS_L),
-                                gpui::Edges::default(),
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::Solid,
-                            ));
-
-                            // Lower lane: R channel Peak + RMS
-                            window.paint_quad(quad(
-                                Bounds {
-                                    origin: point(px(bx), px(mid_y + 1.0)),
-                                    size: size(px(bar_w), px(peak_r.max(1.0))),
-                                },
-                                gpui::Corners::default(),
-                                rgb(WAVE_PEAK_R),
-                                gpui::Edges::default(),
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::Solid,
-                            ));
-                            window.paint_quad(quad(
-                                Bounds {
-                                    origin: point(px(bx), px(mid_y + 1.0)),
-                                    size: size(px(bar_w), px(rms_r.max(1.0))),
-                                },
-                                gpui::Corners::default(),
-                                rgb(WAVE_RMS_R),
-                                gpui::Edges::default(),
-                                gpui::transparent_black(),
-                                gpui::BorderStyle::Solid,
-                            ));
-                        }
-                    },
-                )
-                .w_full()
-                .h(px(72.0)),
+                            )
+                            .size_full(),
+                        ),
+                    )
+                    .child(render_vertical_stereo_meters(meter_levels)),
             )
     }
 
@@ -5857,6 +5769,560 @@ fn gain_db_from_bar_x(x_rel: f32, width: f32) -> f32 {
     // Round to 0.5 dB steps for clean, predictable adjustment.
     let snapped = ((raw * 2.0).round() * 0.5).clamp(MIN_GAIN_DB, MAX_GAIN_DB);
     if snapped == 0.0 { 0.0 } else { snapped }
+}
+
+/// メーター表示下限 (dBFS) (ADR 0028)。
+pub const METER_MIN_DB: f32 = -48.0;
+/// メーター表示上限 (dBFS) (ADR 0028)。
+pub const METER_MAX_DB: f32 = 0.0;
+/// dBFS 目盛り位置 (ADR 0028)。
+pub const METER_SCALE_TICKS_DB: [f32; 8] = [0.0, -3.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0];
+
+/// dBFS 値を `[0.0, 1.0]` の縦型メーター高さ比率へ写像する (ADR 0028)。
+#[must_use]
+pub fn meter_db_to_ratio(db: f32) -> f32 {
+    if db.is_nan() {
+        return 0.0;
+    }
+    let clamped = db.clamp(METER_MIN_DB, METER_MAX_DB);
+    ((clamped - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)).clamp(0.0, 1.0)
+}
+
+/// リニア振幅値を dBFS へ変換する (ADR 0028)。
+#[must_use]
+pub fn linear_to_dbfs(linear: f32) -> f32 {
+    if linear.is_nan() {
+        return METER_MIN_DB;
+    }
+    20.0 * linear.max(1e-6).log10()
+}
+
+/// 波形振幅を知覚スケール (`sign * |v|^0.55`) へ写像し、-20..-6 dBFS 帯の視認性を高める。
+#[must_use]
+pub fn shape_waveform_sample(v: f32) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let clamped = v.clamp(-1.0, 1.0);
+    clamped.signum() * clamped.abs().powf(0.55)
+}
+
+/// 縦型ステレオレベルメーター対 (`In L/R`, `Out L/R`) の表示用データ (ADR 0028)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackMeterLevels {
+    pub in_l_ratio: f32,
+    pub in_r_ratio: f32,
+    pub in_peak_l_ratio: f32,
+    pub in_peak_r_ratio: f32,
+    pub out_l_ratio: f32,
+    pub out_r_ratio: f32,
+    pub out_peak_hold_ratio: f32,
+    pub in_clipped: bool,
+    pub out_clipped: bool,
+}
+
+impl TrackMeterLevels {
+    /// チャンネル状態と波形履歴から縦型メーター表示用の比率とクリップ状態を算出する。
+    #[must_use]
+    pub fn from_channel_and_history(
+        ch: &ChannelMixerState,
+        history: Option<&TrackWaveformHistory>,
+    ) -> Self {
+        let latest = history.and_then(|h| h.buckets.back());
+        let in_rms_l_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.rms_l_linear));
+        let in_rms_r_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.rms_r_linear));
+        let in_peak_l_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.peak_l_linear));
+        let in_peak_r_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.peak_r_linear));
+        let latched = history.is_some_and(|h| h.clip_latched);
+        let in_clipped = latched || in_peak_l_db >= 0.0 || in_peak_r_db >= 0.0;
+
+        let gain_lin = if ch.enabled {
+            10.0_f32.powf(ch.gain_db / 20.0)
+        } else {
+            0.0
+        };
+        let pan_l = (1.0 - ch.pan.max(0.0)).clamp(0.0, 1.0);
+        let pan_r = (1.0 + ch.pan.min(0.0)).clamp(0.0, 1.0);
+
+        let out_rms_l_db = latest.map_or(METER_MIN_DB, |b| {
+            linear_to_dbfs(b.rms_l_linear * gain_lin * pan_l)
+        });
+        let out_rms_r_db = latest.map_or(METER_MIN_DB, |b| {
+            linear_to_dbfs(b.rms_r_linear * gain_lin * pan_r)
+        });
+        let out_peak_l_db = latest.map_or(METER_MIN_DB, |b| {
+            linear_to_dbfs(b.peak_l_linear * gain_lin * pan_l)
+        });
+        let out_peak_r_db = latest.map_or(METER_MIN_DB, |b| {
+            linear_to_dbfs(b.peak_r_linear * gain_lin * pan_r)
+        });
+        let out_peak_hold_db = if ch.enabled {
+            history.map_or(METER_MIN_DB, |h| h.true_peak_hold_dbtp + ch.gain_db)
+        } else {
+            METER_MIN_DB
+        };
+        let out_clipped = (ch.enabled && latched) || out_peak_l_db >= 0.0 || out_peak_r_db >= 0.0;
+
+        Self {
+            in_l_ratio: meter_db_to_ratio(in_rms_l_db),
+            in_r_ratio: meter_db_to_ratio(in_rms_r_db),
+            in_peak_l_ratio: meter_db_to_ratio(in_peak_l_db),
+            in_peak_r_ratio: meter_db_to_ratio(in_peak_r_db),
+            out_l_ratio: meter_db_to_ratio(out_rms_l_db),
+            out_r_ratio: meter_db_to_ratio(out_rms_r_db),
+            out_peak_hold_ratio: meter_db_to_ratio(out_peak_hold_db),
+            in_clipped,
+            out_clipped,
+        }
+    }
+}
+
+fn paint_waveform_canvas(
+    bounds: Bounds<Pixels>,
+    buckets: &[WaveformBucket],
+    timebase: Timebase,
+    window: &mut Window,
+) {
+    let w: f32 = bounds.size.width.into();
+    let h: f32 = bounds.size.height.into();
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+    let x0: f32 = bounds.origin.x.into();
+    let y0: f32 = bounds.origin.y.into();
+    let mid_y = y0 + h * 0.5;
+    let lane_h = (h * 0.5 - 3.0).max(1.0);
+
+    // Perceptual dBFS grid lines (0, -6, -12, -24, -48 dBFS)
+    for db in [0.0_f32, -6.0, -12.0, -24.0, -48.0] {
+        let shaped_norm = shape_waveform_sample(10.0_f32.powf(db / 20.0)).clamp(0.0, 1.0);
+        let dy = lane_h * shaped_norm;
+        for gy in [mid_y - dy, mid_y + 1.0 + dy] {
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(px(x0), px(gy)),
+                    size: size(px(w), px(1.0)),
+                },
+                gpui::Corners::default(),
+                rgb(0x232834),
+                gpui::Edges::default(),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            ));
+        }
+    }
+
+    // Center L/R separator
+    window.paint_quad(quad(
+        Bounds {
+            origin: point(px(x0), px(mid_y)),
+            size: size(px(w), px(1.0)),
+        },
+        gpui::Corners::default(),
+        rgb(BORDER_SUBTLE),
+        gpui::Edges::default(),
+        gpui::transparent_black(),
+        gpui::BorderStyle::Solid,
+    ));
+
+    if buckets.is_empty() {
+        return;
+    }
+
+    let total = timebase.visible_bucket_count().max(1);
+    let step_w = w / total as f32;
+    let bar_w = step_w.max(1.0);
+    let start_idx = total.saturating_sub(buckets.len());
+
+    let mut l_points = Vec::with_capacity(buckets.len());
+    let mut r_points = Vec::with_capacity(buckets.len());
+
+    for (idx, bucket) in buckets.iter().enumerate() {
+        let bx = x0 + (start_idx + idx) as f32 * step_w;
+        let cx = bx + step_w * 0.5;
+        let peak_l = shape_waveform_sample(bucket.peak_l_linear.max(0.0)) * lane_h;
+        let rms_l = shape_waveform_sample(bucket.rms_l_linear.max(0.0)) * lane_h;
+        let peak_r = shape_waveform_sample(bucket.peak_r_linear.max(0.0)) * lane_h;
+        let rms_r = shape_waveform_sample(bucket.rms_r_linear.max(0.0)) * lane_h;
+
+        l_points.push(point(px(cx), px(mid_y - peak_l)));
+        r_points.push(point(px(cx), px(mid_y + 1.0 + peak_r)));
+
+        // Translucent peak envelope + brighter RMS core per bucket
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(mid_y - peak_l)),
+                size: size(px(bar_w), px(peak_l.max(1.0))),
+            },
+            gpui::Corners::default(),
+            rgba((WAVE_PEAK_L << 8) | 0x38),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(mid_y - rms_l)),
+                size: size(px(bar_w), px(rms_l.max(1.0))),
+            },
+            gpui::Corners::default(),
+            rgba((WAVE_RMS_L << 8) | 0xa8),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(mid_y + 1.0)),
+                size: size(px(bar_w), px(peak_r.max(1.0))),
+            },
+            gpui::Corners::default(),
+            rgba((WAVE_PEAK_R << 8) | 0x38),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+        window.paint_quad(quad(
+            Bounds {
+                origin: point(px(bx), px(mid_y + 1.0)),
+                size: size(px(bar_w), px(rms_r.max(1.0))),
+            },
+            gpui::Corners::default(),
+            rgba((WAVE_RMS_R << 8) | 0xa8),
+            gpui::Edges::default(),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
+    }
+
+    // Crisp filled envelope polygon and 1.8 px peak contour strokes for L and R.
+    if l_points.len() >= 2 {
+        let mut fill_l = gpui::PathBuilder::fill();
+        fill_l.move_to(point(l_points[0].x, px(mid_y)));
+        for pt in &l_points {
+            fill_l.line_to(*pt);
+        }
+        fill_l.line_to(point(l_points[l_points.len() - 1].x, px(mid_y)));
+        fill_l.close();
+        if let Ok(path) = fill_l.build() {
+            window.paint_path(path, rgba((WAVE_PEAK_L << 8) | 0x44));
+        }
+
+        let mut stroke_l = gpui::PathBuilder::stroke(px(1.8));
+        stroke_l.move_to(l_points[0]);
+        for pt in &l_points[1..] {
+            stroke_l.line_to(*pt);
+        }
+        if let Ok(path) = stroke_l.build() {
+            window.paint_path(path, rgb(WAVE_PEAK_L));
+        }
+    }
+
+    if r_points.len() >= 2 {
+        let mut fill_r = gpui::PathBuilder::fill();
+        fill_r.move_to(point(r_points[0].x, px(mid_y + 1.0)));
+        for pt in &r_points {
+            fill_r.line_to(*pt);
+        }
+        fill_r.line_to(point(r_points[r_points.len() - 1].x, px(mid_y + 1.0)));
+        fill_r.close();
+        if let Ok(path) = fill_r.build() {
+            window.paint_path(path, rgba((WAVE_PEAK_R << 8) | 0x44));
+        }
+
+        let mut stroke_r = gpui::PathBuilder::stroke(px(1.8));
+        stroke_r.move_to(r_points[0]);
+        for pt in &r_points[1..] {
+            stroke_r.line_to(*pt);
+        }
+        if let Ok(path) = stroke_r.build() {
+            window.paint_path(path, rgb(WAVE_PEAK_R));
+        }
+    }
+}
+
+fn paint_meter_bar_segments(
+    window: &mut Window,
+    x: f32,
+    bar_bottom: f32,
+    bar_w: f32,
+    bar_h: f32,
+    ratio: f32,
+) {
+    let clamped = ratio.clamp(0.0, 1.0);
+    if clamped <= 0.0 || bar_h <= 0.0 {
+        return;
+    }
+
+    let amber_start = meter_db_to_ratio(-6.0);
+    let red_start = meter_db_to_ratio(-1.5);
+    let bands = [
+        (0.0_f32, amber_start, ACCENT_GREEN),
+        (amber_start, red_start, ACCENT_AMBER),
+        (red_start, 1.0_f32, ACCENT_RED),
+    ];
+
+    for (band_min, band_max, color) in bands {
+        let top = clamped.min(band_max);
+        if top > band_min {
+            let y_top = bar_bottom - top * bar_h;
+            let seg_h = (top - band_min) * bar_h;
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(px(x), px(y_top)),
+                    size: size(px(bar_w), px(seg_h.max(1.0))),
+                },
+                gpui::Corners::default(),
+                rgb(color),
+                gpui::Edges::default(),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            ));
+        }
+    }
+}
+
+fn paint_peak_hold_tick(
+    window: &mut Window,
+    x: f32,
+    bar_bottom: f32,
+    bar_w: f32,
+    bar_h: f32,
+    peak_ratio: f32,
+) {
+    let clamped = peak_ratio.clamp(0.0, 1.0);
+    if clamped <= 0.0 || bar_h <= 0.0 {
+        return;
+    }
+    let color = if clamped >= meter_db_to_ratio(-1.5) {
+        ACCENT_RED
+    } else if clamped >= meter_db_to_ratio(-6.0) {
+        ACCENT_AMBER
+    } else {
+        0xffffff
+    };
+    let y = (bar_bottom - clamped * bar_h - 1.0).max(bar_bottom - bar_h);
+    window.paint_quad(quad(
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(bar_w), px(2.0)),
+        },
+        gpui::Corners::default(),
+        rgb(color),
+        gpui::Edges::default(),
+        gpui::transparent_black(),
+        gpui::BorderStyle::Solid,
+    ));
+}
+
+fn render_vertical_stereo_meters(levels: TrackMeterLevels) -> impl IntoElement {
+    div()
+        .w(px(108.0))
+        .h_full()
+        .flex_shrink_0()
+        .bg(rgb(BG_WINDOW))
+        .border_1()
+        .border_color(rgb(BORDER_SUBTLE))
+        .rounded_sm()
+        .px(px(4.0))
+        .py(px(3.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(2.0))
+                .child(
+                    div().flex_1().h_full().child(
+                        canvas(
+                            move |_bounds, _window, _cx| levels,
+                            move |bounds: Bounds<Pixels>,
+                                  levels: TrackMeterLevels,
+                                  window: &mut Window,
+                                  _cx: &mut App| {
+                                let w: f32 = bounds.size.width.into();
+                                let h: f32 = bounds.size.height.into();
+                                if w <= 12.0 || h <= 10.0 {
+                                    return;
+                                }
+                                let x0: f32 = bounds.origin.x.into();
+                                let y0: f32 = bounds.origin.y.into();
+
+                                let led_h = 4.0_f32;
+                                let led_gap = 2.0_f32;
+                                let bar_top = y0 + led_h + led_gap;
+                                let bar_h = (h - led_h - led_gap).max(4.0);
+                                let bar_bottom = bar_top + bar_h;
+
+                                let ruler_w = 10.0_f32;
+                                let pair_gap = 2.0_f32;
+                                let ch_gap = 2.0_f32;
+                                let bar_w =
+                                    ((w - ruler_w - pair_gap * 2.0 - ch_gap * 2.0) / 4.0).max(4.0);
+
+                                let in_l_x = x0;
+                                let in_r_x = in_l_x + bar_w + ch_gap;
+                                let ruler_x = in_r_x + bar_w + pair_gap;
+                                let out_l_x = ruler_x + ruler_w + pair_gap;
+                                let out_r_x = out_l_x + bar_w + ch_gap;
+
+                                // Clip indicator LEDs at the top of In and Out stereo pairs.
+                                for (pair_x, clipped) in
+                                    [(in_l_x, levels.in_clipped), (out_l_x, levels.out_clipped)]
+                                {
+                                    window.paint_quad(quad(
+                                        Bounds {
+                                            origin: point(px(pair_x), px(y0)),
+                                            size: size(px(bar_w * 2.0 + ch_gap), px(led_h)),
+                                        },
+                                        gpui::Corners::default(),
+                                        rgb(if clipped { ACCENT_RED } else { 0x262934 }),
+                                        gpui::Edges::default(),
+                                        gpui::transparent_black(),
+                                        gpui::BorderStyle::Solid,
+                                    ));
+                                }
+
+                                // Meter channel backgrounds.
+                                for bx in [in_l_x, in_r_x, out_l_x, out_r_x] {
+                                    window.paint_quad(quad(
+                                        Bounds {
+                                            origin: point(px(bx), px(bar_top)),
+                                            size: size(px(bar_w), px(bar_h)),
+                                        },
+                                        gpui::Corners::default(),
+                                        rgb(BG_CARD),
+                                        gpui::Edges::default(),
+                                        gpui::transparent_black(),
+                                        gpui::BorderStyle::Solid,
+                                    ));
+                                }
+
+                                // dBFS scale ticks (0, -3, -6, -12, -18, -24, -36, -48).
+                                for db in METER_SCALE_TICKS_DB {
+                                    let tick_y = (bar_bottom - meter_db_to_ratio(db) * bar_h)
+                                        .clamp(bar_top, bar_bottom - 1.0);
+                                    let tick_color = if db >= -3.0 {
+                                        ACCENT_RED
+                                    } else if db >= -6.0 {
+                                        ACCENT_AMBER
+                                    } else {
+                                        BORDER_SUBTLE
+                                    };
+                                    window.paint_quad(quad(
+                                        Bounds {
+                                            origin: point(px(ruler_x + 1.0), px(tick_y)),
+                                            size: size(px(ruler_w - 2.0), px(1.0)),
+                                        },
+                                        gpui::Corners::default(),
+                                        rgb(tick_color),
+                                        gpui::Edges::default(),
+                                        gpui::transparent_black(),
+                                        gpui::BorderStyle::Solid,
+                                    ));
+                                }
+
+                                // Bar fills + peak-hold ticks for In L/R and Out L/R.
+                                paint_meter_bar_segments(
+                                    window,
+                                    in_l_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.in_l_ratio,
+                                );
+                                paint_meter_bar_segments(
+                                    window,
+                                    in_r_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.in_r_ratio,
+                                );
+                                paint_meter_bar_segments(
+                                    window,
+                                    out_l_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.out_l_ratio,
+                                );
+                                paint_meter_bar_segments(
+                                    window,
+                                    out_r_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.out_r_ratio,
+                                );
+
+                                paint_peak_hold_tick(
+                                    window,
+                                    in_l_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.in_peak_l_ratio,
+                                );
+                                paint_peak_hold_tick(
+                                    window,
+                                    in_r_x,
+                                    bar_bottom,
+                                    bar_w,
+                                    bar_h,
+                                    levels.in_peak_r_ratio,
+                                );
+                                paint_peak_hold_tick(
+                                    window,
+                                    out_l_x,
+                                    bar_bottom,
+                                    bar_w * 2.0 + ch_gap,
+                                    bar_h,
+                                    levels.out_peak_hold_ratio,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(22.0))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .items_end()
+                        .text_size(px(8.0))
+                        .line_height(px(8.0))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("0")
+                        .child("-6")
+                        .child("-12")
+                        .child("-24")
+                        .child("-48"),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .pr(px(24.0))
+                .text_size(px(9.0))
+                .line_height(px(10.0))
+                .text_color(rgb(TEXT_MUTED))
+                .child("In")
+                .child("Out"),
+        )
 }
 
 #[cfg(test)]
