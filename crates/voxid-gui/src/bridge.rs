@@ -16,11 +16,12 @@ use voxid::catalog::{
 };
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, BgmDeckConfig,
-    BgmTransitionMode, BuiltInVoicePreset, ChannelGroup, DuckingTarget, GraphEdgeConfig,
-    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputDevice,
-    InputSoloMode, InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind,
-    RecordingTarget, SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline,
-    UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+    BgmTransitionMode, BinauralMode, BuiltInVoicePreset, ChannelGroup, DuckingTarget,
+    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
+    HowlingProtectionMode, InputDevice, InputSoloMode, InputSourceKind, MixerSend, NodePosition,
+    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap,
+    SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode,
+    VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -2706,6 +2707,10 @@ impl GuiEngineBridge {
                 && let toml::Value::String(ref mode_str) = value
             {
                 VoiceTuningMode::parse(mode_str).map(VoiceTuningMode::to_param_f32)
+            } else if param_key == Some(voxid::engine::GraphNodeParamKey::BinauralMode)
+                && let toml::Value::String(ref mode_str) = value
+            {
+                BinauralMode::parse(mode_str).map(BinauralMode::to_param_f32)
             } else {
                 None
             }
@@ -2751,7 +2756,8 @@ impl GuiEngineBridge {
                 | GraphNodeKind::Limiter
                 | GraphNodeKind::NoiseGate
                 | GraphNodeKind::Equalizer
-                | GraphNodeKind::VoiceConversion => {
+                | GraphNodeKind::VoiceConversion
+                | GraphNodeKind::BinauralPanner => {
                     if let (Some(key), Some(value)) = (param_key, param_val) {
                         self.dispatch_command(EngineCommand::SetGraphNodeParam {
                             node_index,

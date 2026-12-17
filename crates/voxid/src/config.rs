@@ -1008,6 +1008,194 @@ impl fmt::Display for VoiceTuningMode {
     }
 }
 
+pub const BINAURAL_MIN_AZIMUTH_DEG: f32 = -180.0;
+pub const BINAURAL_MAX_AZIMUTH_DEG: f32 = 180.0;
+pub const BINAURAL_MIN_ELEVATION_DEG: f32 = -90.0;
+pub const BINAURAL_MAX_ELEVATION_DEG: f32 = 90.0;
+pub const BINAURAL_MIN_DISTANCE_M: f32 = 0.2;
+pub const BINAURAL_MAX_DISTANCE_M: f32 = 20.0;
+pub const BINAURAL_REF_DISTANCE_M: f32 = 1.0;
+
+/// Spatialization algorithm mode for `BinauralPanner` (ADR 0064).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinauralMode {
+    #[default]
+    ItdIld,
+    Hrtf,
+}
+
+impl BinauralMode {
+    /// Parses a mode string (`itd_ild`, `hrtf`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "itd_ild" => Some(Self::ItdIld),
+            "hrtf" => Some(Self::Hrtf),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical snake_case identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ItdIld => "itd_ild",
+            Self::Hrtf => "hrtf",
+        }
+    }
+
+    /// Encodes the mode into an `f32` for lock-free `SetGraphNodeParam` updates.
+    #[must_use]
+    pub const fn to_param_f32(self) -> f32 {
+        match self {
+            Self::ItdIld => 0.0,
+            Self::Hrtf => 1.0,
+        }
+    }
+
+    /// Decodes a numeric parameter value back into a [`BinauralMode`].
+    #[must_use]
+    pub fn from_param_f32(value: f32) -> Self {
+        if !value.is_finite() {
+            return Self::ItdIld;
+        }
+        match value.round().clamp(0.0, 1.0) as i32 {
+            1 => Self::Hrtf,
+            _ => Self::ItdIld,
+        }
+    }
+}
+
+impl fmt::Display for BinauralMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 8-way direction presets relative to the microphone front reference (ADR 0064).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinauralDirectionPreset {
+    Front,
+    FrontRight,
+    Right,
+    BackRight,
+    Back,
+    BackLeft,
+    Left,
+    FrontLeft,
+}
+
+impl BinauralDirectionPreset {
+    /// Azimuth offset in degrees relative to the microphone front.
+    #[must_use]
+    pub const fn offset_deg(self) -> f32 {
+        match self {
+            Self::Front => 0.0,
+            Self::FrontRight => 45.0,
+            Self::Right => 90.0,
+            Self::BackRight => 135.0,
+            Self::Back => 180.0,
+            Self::BackLeft => -135.0,
+            Self::Left => -90.0,
+            Self::FrontLeft => -45.0,
+        }
+    }
+
+    /// Full direction label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Front => "Front",
+            Self::FrontRight => "Front-Right",
+            Self::Right => "Right",
+            Self::BackRight => "Back-Right",
+            Self::Back => "Back",
+            Self::BackLeft => "Back-Left",
+            Self::Left => "Left",
+            Self::FrontLeft => "Front-Left",
+        }
+    }
+
+    /// Compact direction label for node cards and preset buttons.
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Front => "Front",
+            Self::FrontRight => "FR",
+            Self::Right => "Right",
+            Self::BackRight => "BR",
+            Self::Back => "Back",
+            Self::BackLeft => "BL",
+            Self::Left => "Left",
+            Self::FrontLeft => "FL",
+        }
+    }
+
+    /// Maps an effective azimuth in degrees into one of the 8 direction sectors.
+    #[must_use]
+    pub fn from_effective_azimuth(effective_azimuth_deg: f32) -> Self {
+        let a = wrap_azimuth_deg(effective_azimuth_deg);
+        if (-22.5..=22.5).contains(&a) {
+            Self::Front
+        } else if a > 22.5 && a < 67.5 {
+            Self::FrontRight
+        } else if (67.5..=112.5).contains(&a) {
+            Self::Right
+        } else if a > 112.5 && a < 157.5 {
+            Self::BackRight
+        } else if !(..=-157.5).contains(&a) && a < 157.5 {
+            // Remaining negative sectors: (-157.5, -22.5)
+            if a > -67.5 {
+                Self::FrontLeft
+            } else if a >= -112.5 {
+                Self::Left
+            } else {
+                Self::BackLeft
+            }
+        } else {
+            Self::Back
+        }
+    }
+}
+
+/// Wraps any finite azimuth angle into `[-180.0, 180.0]`, normalizing non-finite values to `0.0`.
+#[must_use]
+pub fn wrap_azimuth_deg(deg: f32) -> f32 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    if (BINAURAL_MIN_AZIMUTH_DEG..=BINAURAL_MAX_AZIMUTH_DEG).contains(&deg) {
+        return if deg == 0.0 { 0.0 } else { deg };
+    }
+    let wrapped = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if deg > 0.0 && wrapped == -180.0 {
+        180.0
+    } else if wrapped == 0.0 {
+        0.0
+    } else {
+        wrapped
+    }
+}
+
+/// Computes the effective azimuth relative to `reference_yaw_deg`.
+#[must_use]
+pub fn effective_binaural_azimuth_deg(azimuth_deg: f32, reference_yaw_deg: f32) -> f32 {
+    let az = wrap_azimuth_deg(azimuth_deg);
+    let yaw = wrap_azimuth_deg(reference_yaw_deg);
+    wrap_azimuth_deg(az - yaw)
+}
+
+/// Computes the absolute `azimuth_deg` for a direction preset relative to `reference_yaw_deg`.
+#[must_use]
+pub fn binaural_preset_target_azimuth(
+    preset: BinauralDirectionPreset,
+    reference_yaw_deg: f32,
+) -> f32 {
+    let yaw = wrap_azimuth_deg(reference_yaw_deg);
+    wrap_azimuth_deg(yaw + preset.offset_deg())
+}
+
 /// Core DSP parameters for voice conversion (ADR 0038).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
