@@ -9,6 +9,7 @@
 //! The [`mixer`] module holds the stereo mixer, routing engine, and
 //! snapshots (docs/adr/0003-stereo-mixer-routing-and-snapshots.md).
 
+pub mod backend;
 pub mod config;
 pub mod edit;
 #[cfg(feature = "fs")]

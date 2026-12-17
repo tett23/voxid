@@ -10,6 +10,8 @@ repository.workspace = true
 default = []
 # Filesystem I/O (loading files and atomic writes). Not used on wasm targets.
 fs = []
+# Browser WebAudio / AudioWorklet backend bridge (wasm32 only).
+web-audio = []
 
 [dependencies]
 serde.workspace = true

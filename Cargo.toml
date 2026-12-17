@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/voxid", "crates/voxid-cli", "crates/voxid-gui"]
+members = [
+    "crates/voxid",
+    "crates/voxid-cli",
+    "crates/voxid-gui",
+    "crates/voxid-hal-driver",
+    "crates/voxid-pipewire",
+]
 
 [workspace.package]
 version = "0.1.0"
