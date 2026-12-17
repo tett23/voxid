@@ -17,8 +17,10 @@ pub const MOMENTARY_BUCKETS: usize = 40;
 pub const SHORT_TERM_BUCKETS: usize = 300;
 /// Lower floor for dBFS, dBTP, and LUFS conversions.
 pub const METER_FLOOR_DB: f32 = -120.0;
-/// Sample magnitude at or above which clipping is reported.
-pub const CLIP_THRESHOLD_LINEAR: f32 = 1.0;
+/// Sample magnitude at or above which clipping is reported (-0.1 dBFS).
+pub const CLIP_THRESHOLD_LINEAR: f32 = 0.988_553_1;
+/// 4x oversampled True Peak magnitude at or above which clipping is reported (0.0 dBTP).
+pub const TRUE_PEAK_CLIP_THRESHOLD_LINEAR: f32 = 1.0;
 /// Loudness offset constant from ITU-R BS.1770-4 Eq. (2).
 pub const LOUDNESS_OFFSET_DB: f64 = -0.691;
 /// Input sample magnitude at or below which a block is eligible for the silence fast-path.
@@ -531,7 +533,12 @@ impl LevelMeter {
         self.next_seq += 1;
         self.frames_in_bucket = 0;
 
-        let clipped = self.clip_in_bucket;
+        let tp_clipped =
+            tp_l >= TRUE_PEAK_CLIP_THRESHOLD_LINEAR || tp_r >= TRUE_PEAK_CLIP_THRESHOLD_LINEAR;
+        if tp_clipped {
+            self.clip_latched = true;
+        }
+        let clipped = self.clip_in_bucket || tp_clipped;
         self.clip_in_bucket = false;
 
         LevelFrame {

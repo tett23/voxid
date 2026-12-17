@@ -8604,6 +8604,8 @@ pub const METER_MIN_DB: f32 = -48.0;
 pub const METER_MAX_DB: f32 = 0.0;
 /// dBFS 目盛り位置 (ADR 0028)。
 pub const METER_SCALE_TICKS_DB: [f32; 8] = [0.0, -3.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0];
+/// 縦型メーターのクリップ赤表示閾値 (dBFS / dBTP) (ADR 0049)。
+pub const METER_CLIP_THRESHOLD_DB: f32 = -0.1;
 
 /// dBFS 値を `[0.0, 1.0]` の縦型メーター高さ比率へ写像する (ADR 0028)。
 #[must_use]
@@ -8661,7 +8663,11 @@ impl TrackMeterLevels {
         let in_peak_l_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.peak_l_linear));
         let in_peak_r_db = latest.map_or(METER_MIN_DB, |b| linear_to_dbfs(b.peak_r_linear));
         let latched = history.is_some_and(|h| h.clip_latched);
-        let in_clipped = latched || in_peak_l_db >= 0.0 || in_peak_r_db >= 0.0;
+        let in_true_peak_hold_db = history.map_or(METER_MIN_DB, |h| h.true_peak_hold_dbtp);
+        let in_clipped = latched
+            || in_peak_l_db >= METER_CLIP_THRESHOLD_DB
+            || in_peak_r_db >= METER_CLIP_THRESHOLD_DB
+            || in_true_peak_hold_db >= METER_CLIP_THRESHOLD_DB;
 
         let gain_lin = if ch.enabled {
             10.0_f32.powf(ch.gain_db / 20.0)
@@ -8688,7 +8694,10 @@ impl TrackMeterLevels {
         } else {
             METER_MIN_DB
         };
-        let out_clipped = (ch.enabled && latched) || out_peak_l_db >= 0.0 || out_peak_r_db >= 0.0;
+        let out_clipped = (ch.enabled && latched)
+            || out_peak_l_db >= METER_CLIP_THRESHOLD_DB
+            || out_peak_r_db >= METER_CLIP_THRESHOLD_DB
+            || out_peak_hold_db >= METER_CLIP_THRESHOLD_DB;
 
         Self {
             in_l_ratio: meter_db_to_ratio(in_rms_l_db),
