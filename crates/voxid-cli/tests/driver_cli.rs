@@ -101,7 +101,6 @@ Commands:
   status     Show driver, protocol, and microphone permission status
   install    Install or update the HAL driver bundle (macOS, requires sudo)
   uninstall  Remove the HAL driver bundle (macOS, requires sudo)
-  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -202,7 +201,6 @@ Commands:
   status     Show whether the user unit file exists and is up to date
   install    Write the user unit file
   uninstall  Remove the user unit file
-  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
