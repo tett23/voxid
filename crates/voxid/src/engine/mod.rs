@@ -16,8 +16,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::AudioBackendError;
-use crate::config::VoxidConfig;
-use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap};
+use crate::config::{InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
+use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::ui_state::AudioEngineStatus;
 
 pub use graph::{AudioGraph, BasicWaveformTap, MeteringTap};
@@ -96,6 +96,18 @@ pub enum EngineCommand {
         id: InputId,
         bypass: bool,
     },
+    SetInputSolo {
+        id: InputId,
+        solo: SoloMode,
+    },
+    SetInputPhaseInvert {
+        id: InputId,
+        phase_invert: bool,
+    },
+    SetInputDelayMs {
+        id: InputId,
+        delay_ms: f32,
+    },
     SetBusGainDb {
         id: BusId,
         gain_db: f32,
@@ -123,6 +135,14 @@ pub enum EngineCommand {
         id: GroupId,
         muted: bool,
     },
+    SetGroupEnabled {
+        id: GroupId,
+        enabled: bool,
+    },
+    SetGroupSolo {
+        id: GroupId,
+        solo: bool,
+    },
     SetMonitorDevice(Option<String>),
     ApplySnapshot(MixerSnapshot),
 }
@@ -139,11 +159,74 @@ pub struct AudioGraphStats {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcRequest {
     Status,
-    DevicesList { kind: Option<String> },
-    DevicesGain { id: String, db: f32 },
-    SnapshotApply { id: String },
-    MonitorSet { device: Option<String> },
-    BusMonitor { id: String, enabled: bool },
+    DevicesList {
+        kind: Option<String>,
+    },
+    DevicesGain {
+        id: String,
+        db: f32,
+    },
+    DevicesPan {
+        id: String,
+        pan: f32,
+    },
+    DevicesMute {
+        id: String,
+        kind: Option<String>,
+        muted: bool,
+    },
+    DevicesSolo {
+        id: String,
+        solo: InputSoloMode,
+    },
+    DevicesPhase {
+        id: String,
+        phase_invert: bool,
+    },
+    DevicesDelay {
+        id: String,
+        ms: f32,
+    },
+    DevicesBypass {
+        id: String,
+        bypass: bool,
+    },
+    GroupGain {
+        id: String,
+        db: f32,
+    },
+    GroupEnabled {
+        id: String,
+        enabled: bool,
+    },
+    GroupSolo {
+        id: String,
+        solo: bool,
+    },
+    SendSet {
+        input_id: String,
+        output_id: String,
+        level_db: f32,
+        tap: Option<ConfigSendTap>,
+    },
+    BusGain {
+        id: String,
+        db: f32,
+    },
+    BusMute {
+        id: String,
+        muted: bool,
+    },
+    BusMonitor {
+        id: String,
+        enabled: bool,
+    },
+    SnapshotApply {
+        id: String,
+    },
+    MonitorSet {
+        device: Option<String>,
+    },
     ReloadConfig,
     Shutdown,
 }

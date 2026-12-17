@@ -154,6 +154,58 @@ pub fn load_snapshot(config_path: &Path, id: &str) -> Result<MixerSnapshot, FsEr
     Ok(snapshot)
 }
 
+/// Lists and validates all `snapshots/*.toml` next to `config_path`, sorted by `id`.
+/// Returns an empty vector if the `snapshots/` directory does not exist.
+pub fn list_snapshots(config_path: &Path) -> Result<Vec<MixerSnapshot>, FsError> {
+    let dir = base_dir(config_path).join("snapshots");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(FsError::Io { path: dir, source }),
+    };
+
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| FsError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("toml")
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            ids.push(stem.to_string());
+        }
+    }
+    ids.sort();
+
+    let mut snapshots = Vec::with_capacity(ids.len());
+    for id in ids {
+        snapshots.push(load_snapshot(config_path, &id)?);
+    }
+    Ok(snapshots)
+}
+
+/// Validates and atomically writes `snapshots/<id>.toml` next to `config_path`.
+pub fn save_snapshot(config_path: &Path, snapshot: &MixerSnapshot) -> Result<(), FsError> {
+    let path = snapshot_path(config_path, &snapshot.id)?;
+    snapshot.validate().map_err(|source| FsError::Invalid {
+        path: path.clone(),
+        source,
+    })?;
+    let text = snapshot.to_toml_string().map_err(|source| FsError::Toml {
+        path: path.clone(),
+        source,
+    })?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| FsError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    write_atomic(&path, text.as_bytes()).map_err(|source| FsError::Io { path, source })
+}
+
 fn entity_path(config_path: &Path, dir: &str, id: &str) -> Result<PathBuf, FsError> {
     let valid = !id.is_empty()
         && !id.starts_with('.')

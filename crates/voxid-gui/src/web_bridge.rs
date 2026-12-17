@@ -2,7 +2,9 @@
 //! configuration, and in-process `WorkletMixerProcessor`
 //! (docs/adr/0007-wasm-browser-trial-and-wasi-build.md).
 
-use voxid::config::{AudioSettings, InputDevice, MixerSend, OutputDevice, SendTap, VoxidConfig};
+use voxid::config::{
+    AudioSettings, InputDevice, InputSoloMode, MixerSend, OutputDevice, SendTap, VoxidConfig,
+};
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
     TelemetryTransport, WebAudioBridgeConfig, WorkletMixerProcessor,
@@ -124,7 +126,7 @@ fn default_trial_config() -> VoxidConfig {
             gain_db: 0.0,
             pan: 0.0,
             mute: false,
-            solo: false,
+            solo: InputSoloMode::Off,
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{GroupKind, SendTap as ConfigSendTap, VoxidConfig};
+use crate::config::{GroupKind, InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
 use crate::mixer::{
     BusId, BusSendConfig, DcaGroupConfig, GroupId, InputChannelConfig, InputId, MixerSnapshot,
     OutputBusConfig, SendTap, SoloMode, StereoFrame,
@@ -47,9 +47,9 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
             id: group_ids[&g.id],
             name: g.name.clone(),
             collapsed: false,
-            enabled: true,
+            enabled: g.enabled,
             muted: g.mute,
-            solo: false,
+            solo: g.solo,
             master_gain_db: g.gain_db,
         })
         .collect();
@@ -104,7 +104,11 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
                 gain_db: d.gain_db,
                 enabled: d.enabled,
                 muted: d.mute,
-                solo: if d.solo { SoloMode::Afl } else { SoloMode::Off },
+                solo: match d.solo {
+                    InputSoloMode::Off => SoloMode::Off,
+                    InputSoloMode::Pfl => SoloMode::Pfl,
+                    InputSoloMode::Afl => SoloMode::Afl,
+                },
                 phase_invert: d.phase_invert,
                 delay_ms: d.delay_ms,
                 conversion_bypass: d.bypass,
@@ -135,6 +139,7 @@ pub struct AudioEngineRuntime {
     config: VoxidConfig,
     input_id_map: BTreeMap<String, InputId>,
     bus_id_map: BTreeMap<String, BusId>,
+    group_id_map: BTreeMap<String, GroupId>,
     cmd_tx: EngineCommandProducer,
     wf_rx: WaveformConsumer,
     graph: AudioGraph,
@@ -150,7 +155,7 @@ impl AudioEngineRuntime {
         let (cmd_tx, cmd_rx) = EngineCommandQueue::new(DEFAULT_COMMAND_QUEUE_CAPACITY);
         let (wf_tx, wf_rx) = WaveformRing::new(4096);
         let graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
-        let (input_id_map, bus_id_map) = build_id_maps(&norm);
+        let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
 
         Ok(Self {
             mode,
@@ -158,6 +163,7 @@ impl AudioEngineRuntime {
             config: norm,
             input_id_map,
             bus_id_map,
+            group_id_map,
             cmd_tx,
             wf_rx,
             graph,
@@ -207,6 +213,12 @@ impl AudioEngineRuntime {
         self.bus_id_map.get(id).copied()
     }
 
+    /// Looks up the numeric [`GroupId`] for a string channel group id.
+    #[must_use]
+    pub fn group_id(&self, id: &str) -> Option<GroupId> {
+        self.group_id_map.get(id).copied()
+    }
+
     /// Enqueues a lock-free [`EngineCommand`] for the audio thread.
     pub fn send_command(&mut self, cmd: EngineCommand) -> Result<(), EngineError> {
         self.cmd_tx.push(cmd)
@@ -244,9 +256,10 @@ impl AudioEngineRuntime {
         let snapshot = config_to_snapshot(&next)?;
         self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
         let norm = next.normalized();
-        let (input_id_map, bus_id_map) = build_id_maps(&norm);
+        let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         self.input_id_map = input_id_map;
         self.bus_id_map = bus_id_map;
+        self.group_id_map = group_id_map;
         self.config = norm;
         Ok(())
     }
@@ -257,7 +270,13 @@ impl AudioEngineRuntime {
     }
 }
 
-fn build_id_maps(config: &VoxidConfig) -> (BTreeMap<String, InputId>, BTreeMap<String, BusId>) {
+fn build_id_maps(
+    config: &VoxidConfig,
+) -> (
+    BTreeMap<String, InputId>,
+    BTreeMap<String, BusId>,
+    BTreeMap<String, GroupId>,
+) {
     let input_id_map = config
         .inputs
         .iter()
@@ -270,5 +289,11 @@ fn build_id_maps(config: &VoxidConfig) -> (BTreeMap<String, InputId>, BTreeMap<S
         .enumerate()
         .map(|(i, d)| (d.id.clone(), BusId(i as u32)))
         .collect();
-    (input_id_map, bus_id_map)
+    let group_id_map = config
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| (g.id.clone(), GroupId(i as u32)))
+        .collect();
+    (input_id_map, bus_id_map, group_id_map)
 }

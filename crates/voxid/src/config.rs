@@ -36,6 +36,38 @@ pub struct AudioSettings {
     pub buffer_frames: u32,
 }
 
+/// Input channel solo monitor mode.
+/// Legacy `solo = true` deserializes as `Afl`, and `solo = false` as `Off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputSoloMode {
+    #[default]
+    Off,
+    Pfl,
+    Afl,
+}
+
+fn deserialize_solo_compat<'de, D>(deserializer: D) -> Result<InputSoloMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SoloCompat {
+        Bool(bool),
+        Mode(InputSoloMode),
+    }
+    match SoloCompat::deserialize(deserializer)? {
+        SoloCompat::Bool(true) => Ok(InputSoloMode::Afl),
+        SoloCompat::Bool(false) => Ok(InputSoloMode::Off),
+        SoloCompat::Mode(mode) => Ok(mode),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// An input device with its mixer parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InputDevice {
@@ -45,10 +77,13 @@ pub struct InputDevice {
     #[serde(default)]
     pub driver_device: Option<String>,
     pub gain_db: f32,
+    /// Normalized stereo pan (-1.0 full left, 0.0 center, +1.0 full right).
     pub pan: f32,
     pub mute: bool,
-    pub solo: bool,
+    #[serde(default, deserialize_with = "deserialize_solo_compat")]
+    pub solo: InputSoloMode,
     pub phase_invert: bool,
+    /// Delay compensation in milliseconds (0.0..=500.0).
     pub delay_ms: f32,
     pub bypass: bool,
 }
@@ -87,8 +122,12 @@ pub struct ChannelGroup {
     pub kind: GroupKind,
     #[serde(default)]
     pub member_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     pub gain_db: f32,
     pub mute: bool,
+    #[serde(default)]
+    pub solo: bool,
 }
 
 /// Fader position of a send.
@@ -175,6 +214,10 @@ pub enum ValidationError {
     DanglingSendInput { input_id: String },
     DanglingSendOutput { output_id: String },
     DanglingGroupMember { group_id: String, member_id: String },
+    InvalidPan { id: String },
+    InvalidDelayMs { id: String },
+    NonFiniteGain { collection: Collection, id: String },
+    NonFiniteSendLevel { input_id: String, output_id: String },
 }
 
 impl fmt::Display for ValidationError {
@@ -204,6 +247,27 @@ impl fmt::Display for ValidationError {
                 f,
                 "group `{group_id}` refers to unknown device `{member_id}`"
             ),
+            ValidationError::InvalidPan { id } => {
+                write!(f, "input `{id}` pan must be finite and within -1.0..=1.0")
+            }
+            ValidationError::InvalidDelayMs { id } => {
+                write!(
+                    f,
+                    "input `{id}` delay_ms must be finite and within 0.0..=500.0"
+                )
+            }
+            ValidationError::NonFiniteGain { collection, id } => {
+                write!(f, "{collection} entry `{id}` gain_db must be finite")
+            }
+            ValidationError::NonFiniteSendLevel {
+                input_id,
+                output_id,
+            } => {
+                write!(
+                    f,
+                    "send `{input_id}` -> `{output_id}` level_db must be finite"
+                )
+            }
         }
     }
 }
@@ -233,10 +297,26 @@ impl InputDevice {
             gain_db: 0.0,
             pan: 0.0,
             mute: false,
-            solo: false,
+            solo: InputSoloMode::Off,
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+        }
+    }
+}
+
+impl ChannelGroup {
+    /// Creates an enabled channel group with neutral parameters.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, kind: GroupKind) -> Self {
+        ChannelGroup {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            member_ids: Vec::new(),
+            enabled: true,
+            gain_db: 0.0,
+            mute: false,
+            solo: false,
         }
     }
 }
@@ -432,8 +512,50 @@ fn check_mixer_state(
     let output_ids = check_ids(Collection::Outputs, outputs.iter().map(|d| d.id.as_str()))?;
     check_ids(Collection::Groups, groups.iter().map(|g| g.id.as_str()))?;
 
+    inputs.iter().try_for_each(|d| {
+        if !d.gain_db.is_finite() {
+            Err(ValidationError::NonFiniteGain {
+                collection: Collection::Inputs,
+                id: d.id.clone(),
+            })
+        } else if !d.pan.is_finite() || !(-1.0..=1.0).contains(&d.pan) {
+            Err(ValidationError::InvalidPan { id: d.id.clone() })
+        } else if !d.delay_ms.is_finite() || !(0.0..=500.0).contains(&d.delay_ms) {
+            Err(ValidationError::InvalidDelayMs { id: d.id.clone() })
+        } else {
+            Ok(())
+        }
+    })?;
+
+    outputs.iter().try_for_each(|o| {
+        if !o.gain_db.is_finite() {
+            Err(ValidationError::NonFiniteGain {
+                collection: Collection::Outputs,
+                id: o.id.clone(),
+            })
+        } else {
+            Ok(())
+        }
+    })?;
+
+    groups.iter().try_for_each(|g| {
+        if !g.gain_db.is_finite() {
+            Err(ValidationError::NonFiniteGain {
+                collection: Collection::Groups,
+                id: g.id.clone(),
+            })
+        } else {
+            Ok(())
+        }
+    })?;
+
     sends.iter().try_for_each(|send| {
-        if !input_ids.contains(send.input_id.as_str()) {
+        if !send.level_db.is_finite() {
+            Err(ValidationError::NonFiniteSendLevel {
+                input_id: send.input_id.clone(),
+                output_id: send.output_id.clone(),
+            })
+        } else if !input_ids.contains(send.input_id.as_str()) {
             Err(ValidationError::DanglingSendInput {
                 input_id: send.input_id.clone(),
             })
