@@ -5738,7 +5738,9 @@ impl VoxidApp {
                     ))
                     .child(
                         div()
-                            .w(px(46.0))
+                            .w(px(58.0))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
                             .child(format!(
