@@ -40,6 +40,8 @@ pub struct VoxidConfig {
     pub howling_guard: HowlingGuardConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<WindowBoundsConfig>,
+    #[serde(default)]
+    pub recording: RecordingConfig,
 }
 
 /// Persisted desktop window position and size in logical pixels.
@@ -76,6 +78,30 @@ impl WindowBoundsConfig {
             overlap_w >= 64.0 && overlap_h >= 48.0 && self.y >= dy && self.y < dy + dh - 32.0
         })
     }
+}
+
+/// Recording target source persisted in `config.toml` (ADR 0026).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RecordingTarget {
+    #[default]
+    MonitorOutput,
+    Input {
+        id: String,
+    },
+    OutputBus {
+        id: String,
+    },
+}
+
+/// Recording settings persisted in `config.toml` (ADR 0026).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<String>,
+    #[serde(default)]
+    pub target: RecordingTarget,
 }
 
 /// Automatic protection mode against howling and sustained overload (ADR 0021).
@@ -493,6 +519,8 @@ pub enum ValidationError {
     InvalidGraph(GraphValidationError),
     InvalidHowlingGuardConfig { field: &'static str },
     InvalidBufferFrames { buffer_frames: u32 },
+    InvalidRecordingOutputDir { reason: String },
+    DanglingRecordingTarget { target: String },
 }
 
 impl fmt::Display for ValidationError {
@@ -564,6 +592,12 @@ impl fmt::Display for ValidationError {
                     f,
                     "invalid audio.buffer_frames {buffer_frames} (expected power of two in {MIN_BUFFER_FRAMES}..={MAX_BUFFER_FRAMES})"
                 )
+            }
+            ValidationError::InvalidRecordingOutputDir { reason } => {
+                write!(f, "invalid recording.output_dir: {reason}")
+            }
+            ValidationError::DanglingRecordingTarget { target } => {
+                write!(f, "recording.target refers to unknown device `{target}`")
             }
         }
     }
@@ -664,6 +698,7 @@ impl Default for VoxidConfig {
             assets: AudioAssetLibraryConfig::default(),
             howling_guard: HowlingGuardConfig::default(),
             window_bounds: None,
+            recording: RecordingConfig::default(),
         }
     }
 }
@@ -709,6 +744,7 @@ impl VoxidConfig {
                 .map_err(ValidationError::InvalidGraph)?;
         }
         check_howling_guard(&self.howling_guard)?;
+        check_recording_config(&self.recording, &self.inputs, &self.outputs)?;
         Ok(())
     }
 }
@@ -814,6 +850,52 @@ fn check_howling_guard(cfg: &HowlingGuardConfig) -> Result<(), ValidationError> 
         return Err(ValidationError::InvalidHowlingGuardConfig {
             field: "safety_ceiling_dbfs",
         });
+    }
+    Ok(())
+}
+
+fn check_recording_config(
+    cfg: &RecordingConfig,
+    inputs: &[InputDevice],
+    outputs: &[OutputDevice],
+) -> Result<(), ValidationError> {
+    if let Some(ref dir) = cfg.output_dir {
+        if dir.trim().is_empty() {
+            return Err(ValidationError::InvalidRecordingOutputDir {
+                reason: "output_dir must not be empty or whitespace-only".to_string(),
+            });
+        }
+        if dir.contains('\0') {
+            return Err(ValidationError::InvalidRecordingOutputDir {
+                reason: "output_dir must not contain NUL bytes".to_string(),
+            });
+        }
+        if dir.split(['/', '\\']).any(|seg| seg == "..")
+            || std::path::Path::new(dir)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(ValidationError::InvalidRecordingOutputDir {
+                reason: "output_dir must not contain `..` path traversal".to_string(),
+            });
+        }
+    }
+    match &cfg.target {
+        RecordingTarget::MonitorOutput => {}
+        RecordingTarget::Input { id } => {
+            if id.is_empty() || !inputs.iter().any(|d| d.id == *id) {
+                return Err(ValidationError::DanglingRecordingTarget {
+                    target: format!("input:{id}"),
+                });
+            }
+        }
+        RecordingTarget::OutputBus { id } => {
+            if id.is_empty() || !outputs.iter().any(|d| d.id == *id) {
+                return Err(ValidationError::DanglingRecordingTarget {
+                    target: format!("bus:{id}"),
+                });
+            }
+        }
     }
     Ok(())
 }

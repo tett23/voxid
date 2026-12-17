@@ -80,6 +80,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
         assets: Default::default(),
         howling_guard: Default::default(),
         window_bounds: None,
+        recording: Default::default(),
     }
 }
 

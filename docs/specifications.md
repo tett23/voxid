@@ -153,6 +153,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 | `groups` | テーブルの配列 | チャンネルグループ（`id`、`name`、`kind` は `dca` か `link`、`member_ids`、`enabled`、`gain_db`、`mute`、`solo`） |
 | `sends` | テーブルの配列 | 入力から出力へのセンド（`input_id`、`output_id`、`level_db`、`tap` は `pre_fader` か `post_fader`、`enabled`） |
 | `howling_guard` | テーブル（省略可） | ハウリング検出および自動保護（`mode`、`threshold_dbfs`、`sustain_ms`、`attenuation_db`、`safety_ceiling_dbfs`、[ADR 0021](adr/0021-howling-detection-and-auto-protection.md)） |
+| `recording` | テーブル（省略可） | 録音設定（`output_dir` と `target`、`MonitorOutput` / `Input` / `OutputBus`、[ADR 0026](adr/0026-audio-recording-and-output-directory.md)） |
 
 設定ファイルを読み込むときと書き出すときは、設定を検証する。
 検証は次の条件を確かめ、満たさない設定をエラーとする。
@@ -249,6 +250,8 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `--dry-run` を付けたときはファイルを変更せず、計画された手順を表示して終了コード 0 で終了する。
 `voxid perf` サブコマンド群は、[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md) および [ADR 0024](adr/0024-audio-workgroup-and-rt-scheduling.md) に従い `status`、`enable`、`disable`、`reset`、`report`、および `bench` を提供し、`--format text|json|chrome-trace`、`--top <N>`、`--out <PATH>`、および `--snapshot` を受け付け、テキスト出力と JSON 出力に `p99_upper_ns` と `rt_schedule` を含める。
 
+`voxid record` サブコマンド群は、[ADR 0026](adr/0026-audio-recording-and-output-directory.md) に従い `start [--target <monitor|input:<id>|bus:<id>>]`、`stop`、および `dir [<PATH> | --reset]` を提供し、32-bit IEEE float WAV（`format_tag = 3`、2 チャンネル、48,000 Hz）での録音開始・停止と保存先ディレクトリの参照・変更・既定復帰を行う。また、`voxid status` は `recording_active`、`recording_elapsed_ms`、および `recording_output_dir` を出力する。
+
 ## GUI
 
 `voxid-gui` は、GPUI を用いた 3 ペイン構成のデスクトップアプリケーション骨格、縦並び 2D 波形ビュー、および `GuiEngineBridge` によるエンジン統合を実装する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。
@@ -257,7 +260,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行い、`EmbeddedInGui` の終了時はエンジン停止、ロックとソケット解放、および保留中設定の保存を完了してから終了する。
 状態モデルとスレッド間データ境界は `voxid::ui_state` に分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` を含むプラットフォーム非依存環境で検証できる。
 
-ウィンドウ上部には上部バーを配置し、左端に `assets/icon.svg` 準拠の VOX Monogram アイコンとタイトルを置き、スナップショット切り替え、マスターバイパストグル、ハウリング保護モード切り替え（`Guard: Attenuate / Mute / Off`）とトリップ時の警告バッジ・ワンクリック `Reset` ボタン（[ADR 0021](adr/0021-howling-detection-and-auto-protection.md)）、バッファサイズプリセット切り替え（`64` / `128` / `256` / `512` フレーム）、`DeviceLatencyMetrics` 内訳付きの実測推定遅延およびオーディオエンジン稼働状態表示（[ADR 0023](adr/0023-hardware-buffer-size-and-latency-metrics.md)）、ならびに右ペインの折りたたみ切り替えを提供する。
+ウィンドウ上部には上部バーを配置し、左端に `assets/icon.svg` 準拠の VOX Monogram アイコンとタイトルを置き、スナップショット切り替え、マスターバイパストグル、ハウリング保護モード切り替え（`Guard: Attenuate / Mute / Off`）とトリップ時の警告バッジ・ワンクリック `Reset` ボタン（[ADR 0021](adr/0021-howling-detection-and-auto-protection.md)）、録音ボタン（`REC` / `Stop (MM:SS)`）および管理画面 `Settings` トグルボタン（[ADR 0026](adr/0026-audio-recording-and-output-directory.md)）、バッファサイズプリセット切り替え（`64` / `128` / `256` / `512` フレーム）、`DeviceLatencyMetrics` 内訳付きの実測推定遅延およびオーディオエンジン稼働状態表示（[ADR 0023](adr/0023-hardware-buffer-size-and-latency-metrics.md)）、ならびに右ペインの折りたたみ切り替えを提供する。
 右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
 
 左サイドバー上部には `Devices` タブと `Assets` タブを切り替えられる構成を置き、`Devices` タブでは 10 個以上の入出力に対応する高密度一覧、検索フィルタ、有効のみフィルタ、OBS 風のグループ折りたたみ、グループおよびチャンネルの追加と削除、入力チャンネルのドラッグ＆ドロップによるグループ割り当てと移動・解除（[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、有効無効トグル、ソロトグル、モニター聴取切り替え、および物理モニター先選択を提供する。
@@ -271,6 +274,8 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 異種クロック入力間のクロックドリフトによる遅延肥大化と xrun を防ぐため、`CaptureProducer` はリング充填残量の目標値 `target_fill_frames`（既定 `2 * block_frames`）に対する誤差を EMA 平滑化と PI 制御で `rate_adjust`（`±0.05%` = `±500 ppm` 上限）へ反映して 48,000 Hz 入力を含む全入力を適応リサンプリングし、`CaptureBridgePool` は初回読み出し時および高水位 `high_watermark_frames` 超過時に `SharedRing::discard_frames` で過剰滞留を破棄して目標充填レベルへ復帰させる（[ADR 0025](adr/0025-adaptive-asrc-for-async-inputs.md)）。
 `AudioIoDriver`（テスト用合成ドライバ `MemoryIoDriver` およびネイティブ駆動 `PlatformAudioIoDriver`）は `AudioGraph` の所有権を受け取ってブロック処理を駆動し、ファイル音源は制御スレッドの `WavFileDecoder` で 48,000 Hz ステレオ `Arc<[StereoFrame]>` へ事前デコードしたうえで `FilePlaybackSlot` と返却リング `FileClipReturnQueue` によりゼロアロケーションで再生および解放する（[ADR 0015](adr/0015-realtime-audio-io-and-file-sources.md)）。
 `PlatformAudioIoDriver` は構成に応じて駆動モード `IoClockMode`（`FullDuplexCallback`、`OutputCallbackDirect`、`TimerFallback`）を切り替え、物理出力が存在する構成では `std::thread::sleep` 中間スレッドを起動せず出力ハードウェアコールバックから直接 `AudioGraph::process_block` を駆動する（[ADR 0022](adr/0022-callback-driven-low-latency-audio-io.md)）。また `config.audio.buffer_frames` をハードウェアへ適用して実適用フレーム数・デバイス遅延・セーフティオフセットを `DeviceLatencyMetrics` へ収集し、GUI からのバッファサイズ変更時はリアルタイムスレッド外でストリーム停止・`AudioGraph` 回収・再起動を行う（[ADR 0023](adr/0023-hardware-buffer-size-and-latency-metrics.md)）。
+
+`voxid::recording` モジュールは、事前確保済みのロックフリー SPSC リングバッファ `RecordingRing`（既定 192,000 ステレオフレーム）とバックグラウンドライター `RecordingWriter` により、オーディオスレッドでのヒープ確保・解放・ロック・ファイル I/O を 0 回に保ったまま 32-bit IEEE float WAV（`format_tag = 3`、2 チャンネル、48,000 Hz）へ録音し、停止時に `RIFF` / `data` チャンクサイズを確定して `Recorded` アセット一覧へ反映する（[ADR 0026](adr/0026-audio-recording-and-output-directory.md)）。既定保存先は macOS で `$HOME/Downloads`、Windows で `%USERPROFILE%\Downloads`、Linux で `$XDG_DOWNLOAD_DIR` または `$HOME/Downloads`、その他は `recordings` とし、`wasm32` では非致命エラーまたは GUI 案内で安全に縮退する。
 macOS CoreAudio では、有効な物理入力とマスター物理出力が同一物理デバイス UID の場合に単一の全二重 `AUHAL` ストリーム（`MacOsFullDuplexStream`、入力バス 1 と出力バス 0 を同時有効化）で入力 SPSC リングを介さず同期処理し、異種 UID の入力のみ従来の SPSC リング経由で同じブロックへ統合し、`IoDriverStats` および `AudioEngineStatus` に稼働中の `clock_mode` を報告する。
 左サイドバー上部の警告バナーは `PreflightReport` の項目ごとに `Install Driver`、`Update Driver`、`Request Access`、`Open System Settings`（`Privacy_Microphone` または `Privacy_ScreenCapture` へ遷移）、およびヘッダの `Refresh` ボタンを備え、ドライバ導入は `GuiDriverInstaller`（本番実装 `OsascriptDriverInstaller` は `osascript` の `with administrator privileges` で認証ダイアログを表示し、未生成の開発環境では `scripts/macos/build-driver-bundle.sh` 実行後に導入する）経由で行われ、操作完了後およびウィンドウ再アクティブ時に `PreflightReport` を自動再評価して解決済みの警告を消去する（[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)）。
 左サイドバー下部のミキサーインスペクタでは、選択中の入出力デバイスおよびグループの表示名のインライン編集（`Enter` 確定・`Escape` キャンセル・空白文字のみの名前拒否、[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、ゲイン（`-60.0` から `12.0` dB）、ステレオ定位（`-1.0` から `1.0`）、ディレイ補正（`0.0` から `500.0` ms）、位相反転、変換バイパス、および出力バスごとのセンド設定を編集でき、数値は許容範囲へクランプされる。

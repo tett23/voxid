@@ -13,7 +13,7 @@ use engine_cmd::{BusCommand, CliResult, MonitorCommand, ToggleState};
 use mixer_cmd::{
     GroupCommand, SendCommand, SnapshotCommand, SoloArg, modify_and_sync, reject_output_kind,
 };
-use voxid::config::{InputSourceKind, VoxidConfig};
+use voxid::config::{InputSourceKind, RecordingTarget, VoxidConfig};
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::IpcRequest;
 use voxid::fs as vfs;
@@ -98,6 +98,37 @@ enum Command {
     Perf {
         #[command(subcommand)]
         command: perf_cmd::PerfCommand,
+    },
+    #[command(about = "Manage audio recording and output directory")]
+    Record {
+        #[command(subcommand)]
+        command: RecordCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RecordCommand {
+    #[command(about = "Start recording to a WAV file in the configured output directory")]
+    Start {
+        #[arg(
+            long,
+            value_name = "monitor|input:<id>|bus:<id>",
+            help = "Recording tap target (defaults to config.recording.target)"
+        )]
+        target: Option<String>,
+    },
+    #[command(about = "Stop the active recording and finalize the WAV header")]
+    Stop,
+    #[command(about = "Show, set, or reset the recording output directory")]
+    Dir {
+        #[arg(value_name = "PATH", help = "New recording output directory")]
+        path: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "path",
+            help = "Reset to platform default directory"
+        )]
+        reset: bool,
     },
 }
 
@@ -288,6 +319,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Bus { command } => engine_cmd::run_bus(path, command),
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
         Command::Perf { command } => perf_cmd::run_perf(command),
+        Command::Record { command } => run_record(path, command),
         Command::Driver { .. } | Command::Service { .. } => unreachable!(),
     }
 }
@@ -558,6 +590,18 @@ fn render_status(
         ),
         format!("groups: {}", config.groups.len()),
         format!("sends: {}", config.sends.len()),
+        format!(
+            "recording_active: {}",
+            live.is_some_and(|s| s.recording_active)
+        ),
+        format!(
+            "recording_elapsed_ms: {}",
+            live.map_or(0, |s| s.recording_elapsed_ms)
+        ),
+        format!(
+            "recording_output_dir: {}",
+            vfs::resolve_recording_dir(path, config.recording.output_dir.as_deref()).display()
+        ),
     ]
     .map(|line| line + "\n")
     .concat();
@@ -583,4 +627,65 @@ fn render_devices(config: &VoxidConfig, kind: Option<DeviceKind>) -> String {
         .filter(|_| kind != Some(DeviceKind::Input))
         .map(|d| row(DeviceKind::Output, &d.id, d.enabled, d.gain_db, &d.name));
     inputs.chain(outputs).collect()
+}
+
+fn parse_recording_target(raw: &str) -> CliResult<RecordingTarget> {
+    if raw == "monitor" {
+        Ok(RecordingTarget::MonitorOutput)
+    } else if let Some(id) = raw.strip_prefix("input:") {
+        if id.is_empty() {
+            return Err("recording target `input:` requires an input id".into());
+        }
+        Ok(RecordingTarget::Input { id: id.to_string() })
+    } else if let Some(id) = raw.strip_prefix("bus:") {
+        if id.is_empty() {
+            return Err("recording target `bus:` requires an output bus id".into());
+        }
+        Ok(RecordingTarget::OutputBus { id: id.to_string() })
+    } else {
+        Err(format!(
+            "invalid recording target `{raw}` (expected `monitor`, `input:<id>`, or `bus:<id>`)"
+        )
+        .into())
+    }
+}
+
+fn run_record(path: &Path, command: RecordCommand) -> CliResult<()> {
+    match command {
+        RecordCommand::Start { target } => {
+            let parsed = target.as_deref().map(parse_recording_target).transpose()?;
+            engine_cmd::send_live_command(IpcRequest::StartRecording { target: parsed })
+        }
+        RecordCommand::Stop => engine_cmd::send_live_command(IpcRequest::StopRecording),
+        RecordCommand::Dir {
+            path: dir_arg,
+            reset,
+        } => {
+            if reset {
+                let (mut config, _) = load_or_default(path)?;
+                config.recording.output_dir = None;
+                vfs::save_config(path, &config)?;
+                engine_cmd::notify_live_engine(IpcRequest::SetRecordingOutputDir {
+                    output_dir: None,
+                })?;
+                println!("{}", vfs::resolve_recording_dir(path, None).display());
+                Ok(())
+            } else if let Some(dir) = dir_arg {
+                let (mut config, _) = load_or_default(path)?;
+                config.recording.output_dir = Some(dir.clone());
+                vfs::save_config(path, &config)?;
+                engine_cmd::notify_live_engine(IpcRequest::SetRecordingOutputDir {
+                    output_dir: Some(dir.clone()),
+                })?;
+                println!("{}", vfs::resolve_recording_dir(path, Some(&dir)).display());
+                Ok(())
+            } else {
+                let (config, _) = load_or_default(path)?;
+                let effective =
+                    vfs::resolve_recording_dir(path, config.recording.output_dir.as_deref());
+                println!("{}", effective.display());
+                Ok(())
+            }
+        }
+    }
 }

@@ -12,10 +12,10 @@ use voxid::catalog::{
     add_output_from_catalog,
 };
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, ChannelGroup, GraphEdgeConfig,
-    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputDevice,
-    InputSoloMode, InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind,
-    SendTap as ConfigSendTap, VoxidConfig,
+    AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, ChannelGroup,
+    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
+    HowlingProtectionMode, InputDevice, InputSoloMode, InputSourceKind, MixerSend, NodePosition,
+    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -418,6 +418,10 @@ impl GuiEngineBridge {
             howling_mode: self.config.howling_guard.mode,
             howling_tripped: false,
             current_attenuation_db: 0.0,
+            recording_active: false,
+            recording_elapsed_ms: 0,
+            recording_dropped_frames: 0,
+            recording_output_path: None,
         }
     }
 
@@ -664,6 +668,58 @@ impl GuiEngineBridge {
                     message: e.to_string(),
                 },
             },
+            IpcRequest::StartRecording { target } => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    match rt.start_recording(&self.config_path, target) {
+                        Ok(_) => IpcResponse::Status(self.status()),
+                        Err(e) => IpcResponse::Error {
+                            code: "engine_error".to_string(),
+                            message: e.to_string(),
+                        },
+                    }
+                } else {
+                    IpcResponse::Error {
+                        code: "not_running".to_string(),
+                        message: "embedded runtime is not active".to_string(),
+                    }
+                }
+            }
+            IpcRequest::StopRecording => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    match rt.stop_recording() {
+                        Ok(_) => IpcResponse::Status(self.status()),
+                        Err(e) => IpcResponse::Error {
+                            code: "engine_error".to_string(),
+                            message: e.to_string(),
+                        },
+                    }
+                } else {
+                    IpcResponse::Error {
+                        code: "not_running".to_string(),
+                        message: "embedded runtime is not active".to_string(),
+                    }
+                }
+            }
+            IpcRequest::SetRecordingOutputDir { output_dir } => {
+                let mut next = self.config.clone();
+                next.recording.output_dir = output_dir.clone();
+                if let Err(e) = next.validate() {
+                    return IpcResponse::Error {
+                        code: "invalid_config".to_string(),
+                        message: e.to_string(),
+                    };
+                }
+                if let Some(rt) = self.runtime.as_mut()
+                    && let Err(e) = rt.set_recording_output_dir(output_dir)
+                {
+                    return IpcResponse::Error {
+                        code: "engine_error".to_string(),
+                        message: e.to_string(),
+                    };
+                }
+                self.config = next;
+                IpcResponse::Ok
+            }
         }
     }
 
@@ -1351,10 +1407,11 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
-    /// Scans configured asset directories and manual entries into an [`AudioAssetCatalog`] (ADR 0019).
+    /// Scans configured asset directories and manual entries into an [`AudioAssetCatalog`] (ADR 0019, ADR 0026).
     #[must_use]
     pub fn scan_audio_assets(&self) -> AudioAssetCatalog {
-        AudioAssetCatalog::scan(&self.config.assets)
+        let library = self.asset_library_with_recording_dir();
+        AudioAssetCatalog::scan(&library)
     }
 
     /// Non-destructively copies externally dropped `.wav` files into `category` (ADR 0020).
@@ -1865,6 +1922,120 @@ impl GuiEngineBridge {
         {
             self.last_dirty_at = Some(Instant::now());
         }
+    }
+
+    /// Returns the effective recording output directory (ADR 0026).
+    #[must_use]
+    pub fn effective_recording_dir(&self) -> PathBuf {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::resolve_recording_dir(
+                &self.config_path,
+                self.config.recording.output_dir.as_deref(),
+            )
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            PathBuf::from("recordings")
+        }
+    }
+
+    /// Returns a copy of `config.assets` whose `asset_dirs.recorded` includes
+    /// the current effective recording directory so `Recorded` scans find new WAVs.
+    #[must_use]
+    pub fn asset_library_with_recording_dir(&self) -> AudioAssetLibraryConfig {
+        let mut library = self.config.assets.clone();
+        let rec_dir = self.effective_recording_dir().display().to_string();
+        if !rec_dir.is_empty() && !library.asset_dirs.recorded.iter().any(|d| d == &rec_dir) {
+            library.asset_dirs.recorded.push(rec_dir);
+        }
+        library
+    }
+
+    /// Starts audio recording using `config.recording.target` and `config.recording.output_dir`.
+    pub fn start_recording(&mut self) -> Result<AudioEngineStatus, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let target = Some(self.config.recording.target.clone());
+            if let Some(rt) = self.runtime.as_mut() {
+                let _ = rt.start_recording(&self.config_path, target)?;
+                return Ok(self.status());
+            }
+            if self.mode == RuntimeMode::AttachedClient {
+                match send_ipc_request(&self.socket_path, &IpcRequest::StartRecording { target })? {
+                    IpcResponse::Status(status) => return Ok(status),
+                    IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                    _ => return Ok(self.status()),
+                }
+            }
+            Err(EngineError::NotRunning)
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            Err(EngineError::UnsupportedTarget(
+                "local WAV recording is unavailable in browser trial mode".to_string(),
+            ))
+        }
+    }
+
+    /// Stops the active audio recording and finalizes the WAV header.
+    pub fn stop_recording(&mut self) -> Result<AudioEngineStatus, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if let Some(rt) = self.runtime.as_mut() {
+                let _ = rt.stop_recording()?;
+                return Ok(self.status());
+            }
+            if self.mode == RuntimeMode::AttachedClient {
+                match send_ipc_request(&self.socket_path, &IpcRequest::StopRecording)? {
+                    IpcResponse::Status(status) => return Ok(status),
+                    IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                    _ => return Ok(self.status()),
+                }
+            }
+            Err(EngineError::NotRunning)
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            Err(EngineError::UnsupportedTarget(
+                "local WAV recording is unavailable in browser trial mode".to_string(),
+            ))
+        }
+    }
+
+    /// Validates and persists `recording.output_dir` and `recording.target` to `config.toml`.
+    pub fn save_recording_settings(
+        &mut self,
+        output_dir: Option<String>,
+        target: RecordingTarget,
+    ) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.recording.output_dir = output_dir.clone();
+        next.recording.target = target;
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            vfs::save_config(&self.config_path, &next)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            if let Some(rt) = self.runtime.as_mut() {
+                rt.set_recording_output_dir(output_dir)?;
+                rt.reload_config(next.clone())?;
+            } else if self.mode == RuntimeMode::AttachedClient {
+                match send_ipc_request(
+                    &self.socket_path,
+                    &IpcRequest::SetRecordingOutputDir { output_dir },
+                )? {
+                    IpcResponse::Ok => {}
+                    IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+                    _ => {}
+                }
+                let _ = send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig)?;
+            }
+        }
+        self.config = next;
+        Ok(())
     }
 }
 
