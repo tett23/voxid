@@ -27,6 +27,7 @@ pub mod io_macos;
 pub mod metering;
 pub mod mixer;
 pub mod profiler;
+pub mod rt_workgroup;
 pub mod ui_state;
 pub mod web_trial;
 
