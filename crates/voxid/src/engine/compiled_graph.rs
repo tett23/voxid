@@ -24,13 +24,14 @@ use crate::profiler::span::{
 };
 
 use super::EngineError;
+use super::binaural::BinauralPannerProcessor;
 use super::voice_conversion::VoiceConversionProcessor;
 
 /// Default capacity of the SPSC queue returning replaced graphs to the control thread.
 pub const DEFAULT_GRAPH_RETURN_CAPACITY: usize = 32;
 
 #[inline]
-fn sanitize_sample(x: f32) -> f32 {
+pub(crate) fn sanitize_sample(x: f32) -> f32 {
     if x.is_finite() { x } else { 0.0 }
 }
 
@@ -57,6 +58,11 @@ pub enum GraphNodeParamKey {
     VoiceTuningMode,
     TargetF0Hz,
     BaselineF0Hz,
+    AzimuthDeg,
+    ElevationDeg,
+    DistanceM,
+    ReferenceYawDeg,
+    BinauralMode,
 }
 
 impl GraphNodeParamKey {
@@ -84,13 +90,18 @@ impl GraphNodeParamKey {
             "voice_tuning_mode" => Some(Self::VoiceTuningMode),
             "target_f0_hz" => Some(Self::TargetF0Hz),
             "baseline_f0_hz" => Some(Self::BaselineF0Hz),
+            "azimuth_deg" => Some(Self::AzimuthDeg),
+            "elevation_deg" => Some(Self::ElevationDeg),
+            "distance_m" => Some(Self::DistanceM),
+            "reference_yaw_deg" => Some(Self::ReferenceYawDeg),
+            "binaural_mode" => Some(Self::BinauralMode),
             _ => None,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BiquadKind {
+pub(crate) enum BiquadKind {
     LowShelf,
     Peaking,
     HighShelf,
@@ -111,7 +122,7 @@ impl From<EqFilterType> for BiquadKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct BiquadState {
+pub(crate) struct BiquadState {
     b0: f32,
     b1: f32,
     b2: f32,
@@ -136,7 +147,14 @@ impl Default for BiquadState {
 }
 
 impl BiquadState {
-    fn set_coefficients(&mut self, kind: BiquadKind, freq_hz: f32, q: f32, gain_db: f32, sr: f32) {
+    pub(crate) fn set_coefficients(
+        &mut self,
+        kind: BiquadKind,
+        freq_hz: f32,
+        q: f32,
+        gain_db: f32,
+        sr: f32,
+    ) {
         let sr = if sr.is_finite() {
             sr.max(1.0)
         } else {
@@ -234,22 +252,26 @@ impl BiquadState {
     }
 
     #[inline]
-    fn process_frame(&mut self, frame: StereoFrame) -> StereoFrame {
-        let mut out = [0.0_f32; 2];
-        for ch in 0..2 {
-            let x = sanitize_sample(frame[ch]);
-            let y = self.b0 * x + self.z1[ch];
-            if y.is_finite() {
-                self.z1[ch] = sanitize_sample(self.b1 * x - self.a1 * y + self.z2[ch]);
-                self.z2[ch] = sanitize_sample(self.b2 * x - self.a2 * y);
-                out[ch] = y;
-            } else {
-                self.z1[ch] = 0.0;
-                self.z2[ch] = 0.0;
-                out[ch] = 0.0;
-            }
+    pub(crate) fn process_sample(&mut self, ch: usize, raw_x: f32) -> f32 {
+        let x = sanitize_sample(raw_x);
+        let y = self.b0 * x + self.z1[ch];
+        if y.is_finite() {
+            self.z1[ch] = sanitize_sample(self.b1 * x - self.a1 * y + self.z2[ch]);
+            self.z2[ch] = sanitize_sample(self.b2 * x - self.a2 * y);
+            y
+        } else {
+            self.z1[ch] = 0.0;
+            self.z2[ch] = 0.0;
+            0.0
         }
-        out
+    }
+
+    #[inline]
+    pub(crate) fn process_frame(&mut self, frame: StereoFrame) -> StereoFrame {
+        [
+            self.process_sample(0, frame[0]),
+            self.process_sample(1, frame[1]),
+        ]
     }
 
     #[inline]
@@ -886,6 +908,7 @@ struct CompiledNode {
     delay_write_pos: usize,
     dsp: DspNodeParams,
     voice_conversion: Option<VoiceConversionProcessor>,
+    binaural: Option<Box<BinauralPannerProcessor>>,
 }
 
 /// Preallocated, topologically sorted audio graph executed on the audio thread
@@ -1004,6 +1027,14 @@ impl CompiledAudioGraph {
             } else {
                 None
             };
+            let binaural = if cfg.kind == GraphNodeKind::BinauralPanner {
+                Some(Box::new(BinauralPannerProcessor::from_params(
+                    &cfg.params,
+                    sample_rate_hz,
+                )))
+            } else {
+                None
+            };
 
             nodes.push(CompiledNode {
                 id: cfg.id.clone(),
@@ -1020,6 +1051,7 @@ impl CompiledAudioGraph {
                 delay_write_pos: 0,
                 dsp,
                 voice_conversion,
+                binaural,
             });
         }
 
@@ -1214,6 +1246,11 @@ impl CompiledAudioGraph {
             (GraphNodeKind::VoiceConversion, _) => {
                 if let Some(ref mut vc) = node.voice_conversion {
                     vc.set_param(key, value);
+                }
+            }
+            (GraphNodeKind::BinauralPanner, _) => {
+                if let Some(ref mut bin) = node.binaural {
+                    bin.set_param(key, value);
                 }
             }
             _ => {}
@@ -1538,6 +1575,26 @@ impl CompiledAudioGraph {
                     profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
                     if let Some(ref mut vc) = node.voice_conversion {
                         vc.process_block(
+                            &self.scratch[..n],
+                            &mut node.output_buffer[..n],
+                            node.enabled,
+                            node.bypass,
+                        );
+                    } else if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    }
+                }
+                GraphNodeKind::BinauralPanner => {
+                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    if let Some(ref mut bin) = node.binaural {
+                        bin.process_block(
                             &self.scratch[..n],
                             &mut node.output_buffer[..n],
                             node.enabled,

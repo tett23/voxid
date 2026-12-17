@@ -43,6 +43,7 @@ pub enum GraphNodeKind {
     Limiter,
     Splitter,
     Mixer,
+    BinauralPanner,
 }
 
 impl GraphNodeKind {
@@ -62,6 +63,7 @@ impl GraphNodeKind {
             Self::Limiter => "Limiter",
             Self::Splitter => "Splitter",
             Self::Mixer => "Mixer",
+            Self::BinauralPanner => "Binaural Panner",
         }
     }
 
@@ -80,7 +82,8 @@ impl GraphNodeKind {
             | Self::NoiseSuppressor
             | Self::Equalizer
             | Self::Compressor
-            | Self::Limiter => (&["in"], &["out"]),
+            | Self::Limiter
+            | Self::BinauralPanner => (&["in"], &["out"]),
         }
     }
 
@@ -98,6 +101,7 @@ impl GraphNodeKind {
             Self::Limiter,
             Self::Splitter,
             Self::Mixer,
+            Self::BinauralPanner,
         ]
     }
 }
@@ -545,9 +549,64 @@ fn validate_node_params(node: &GraphNodeConfig) -> Result<(), GraphValidationErr
                 }
             }
         }
+        GraphNodeKind::BinauralPanner => {
+            validate_binaural_range(node, "azimuth_deg", -180.0, 180.0)?;
+            validate_binaural_range(node, "elevation_deg", -90.0, 90.0)?;
+            validate_binaural_range(node, "distance_m", 0.2, 20.0)?;
+            validate_binaural_range(node, "reference_yaw_deg", -180.0, 180.0)?;
+            if let Some(val) = node.params.get("binaural_mode") {
+                match val {
+                    toml::Value::String(s) => {
+                        if crate::config::BinauralMode::parse(s).is_none() {
+                            return Err(GraphValidationError::InvalidParameter {
+                                node_id: node.id.clone(),
+                                key: "binaural_mode".to_string(),
+                                reason: "unknown binaural_mode (expected \"itd_ild\" or \"hrtf\")"
+                                    .to_string(),
+                            });
+                        }
+                    }
+                    _ if param_as_f64(val).is_some() => {
+                        // Finite numeric value already verified at loop top.
+                    }
+                    _ => {
+                        return Err(GraphValidationError::InvalidParameter {
+                            node_id: node.id.clone(),
+                            key: "binaural_mode".to_string(),
+                            reason: "expected string or numeric value".to_string(),
+                        });
+                    }
+                }
+            }
+        }
         _ => {}
     }
 
+    Ok(())
+}
+
+fn validate_binaural_range(
+    node: &GraphNodeConfig,
+    key: &str,
+    min: f64,
+    max: f64,
+) -> Result<(), GraphValidationError> {
+    if let Some(val) = node.params.get(key) {
+        let Some(v) = param_as_f64(val) else {
+            return Err(GraphValidationError::InvalidParameter {
+                node_id: node.id.clone(),
+                key: key.to_string(),
+                reason: "expected numeric value".to_string(),
+            });
+        };
+        if !(min..=max).contains(&v) {
+            return Err(GraphValidationError::InvalidParameter {
+                node_id: node.id.clone(),
+                key: key.to_string(),
+                reason: format!("must be within {min:.1}..={max:.1}"),
+            });
+        }
+    }
     Ok(())
 }
 

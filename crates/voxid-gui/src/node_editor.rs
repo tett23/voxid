@@ -2,16 +2,20 @@
 //! (docs/adr/0011-node-editor-audio-graph.md).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::f32::consts::PI;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder,
-    StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb, size,
+    Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder,
+    Pixels, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad, rgb, size,
 };
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
-    AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, NodePosition,
-    VoiceTuningMode,
+    AudioGraphConfig, BINAURAL_MAX_DISTANCE_M, BINAURAL_MAX_ELEVATION_DEG, BINAURAL_MIN_DISTANCE_M,
+    BINAURAL_MIN_ELEVATION_DEG, BinauralDirectionPreset, BinauralMode, GraphEdgeConfig,
+    GraphNodeConfig, GraphNodeKind, GraphPortRef, NodePosition, VoiceTuningMode,
+    binaural_preset_target_azimuth, effective_binaural_azimuth_deg, wrap_azimuth_deg,
 };
 use voxid::engine::EngineError;
 use voxid::ui_state::{
@@ -172,6 +176,16 @@ fn default_intermediate_node_params(kind: GraphNodeKind) -> BTreeMap<String, tom
             params.insert("low_gain_db".to_string(), toml::Value::Float(0.0));
             params.insert("mid_gain_db".to_string(), toml::Value::Float(0.0));
             params.insert("high_gain_db".to_string(), toml::Value::Float(0.0));
+        }
+        GraphNodeKind::BinauralPanner => {
+            params.insert("azimuth_deg".to_string(), toml::Value::Float(0.0));
+            params.insert("elevation_deg".to_string(), toml::Value::Float(0.0));
+            params.insert("distance_m".to_string(), toml::Value::Float(1.0));
+            params.insert("reference_yaw_deg".to_string(), toml::Value::Float(0.0));
+            params.insert(
+                "binaural_mode".to_string(),
+                toml::Value::String(BinauralMode::ItdIld.as_str().to_string()),
+            );
         }
         _ => {}
     }
@@ -810,19 +824,19 @@ impl VoxidApp {
             GraphNodeKind::Compressor,
             GraphNodeKind::Limiter,
             GraphNodeKind::VoiceConversion,
+            GraphNodeKind::BinauralPanner,
             GraphNodeKind::Splitter,
             GraphNodeKind::Mixer,
         ] {
+            let btn_id = format!("add-node-{}", kind_slug(kind));
+            let dbg_id = btn_id.clone();
             add_bar = add_bar.child(
-                pill_button(
-                    format!("add-node-{}", kind_slug(kind)),
-                    format!("+ {}", kind.display_name()),
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.add_intermediate_node(kind);
-                    cx.notify();
-                })),
+                pill_button(btn_id, format!("+ {}", kind.display_name()), false)
+                    .debug_selector(move || dbg_id.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.add_intermediate_node(kind);
+                        cx.notify();
+                    })),
             );
         }
 
@@ -2121,6 +2135,9 @@ impl VoxidApp {
                     cx,
                 ));
             }
+            GraphNodeKind::BinauralPanner => {
+                box_el = box_el.child(self.render_binaural_controls(node, id_prefix, cx));
+            }
             _ => {}
         }
         box_el
@@ -2229,7 +2246,8 @@ impl VoxidApp {
                                             0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
                                         })
                                         .collect();
-                                    let _ = b.calibrate_voice_conversion_node(&cal_nid, &sample, sr);
+                                    let _ =
+                                        b.calibrate_voice_conversion_node(&cal_nid, &sample, sr);
                                 }
                                 cx.notify();
                             })),
@@ -2237,6 +2255,428 @@ impl VoxidApp {
                 ),
         );
         box_el
+    }
+
+    pub(crate) fn render_binaural_controls(
+        &self,
+        node: &GraphNodeConfig,
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut box_el = div().flex().flex_col().gap_1();
+        let current_mode = node_binaural_mode(node);
+        let az_deg = node_param_f64(node, "azimuth_deg", 0.0) as f32;
+        let elev_deg = node_param_f64(node, "elevation_deg", 0.0) as f32;
+        let dist_m = node_param_f64(node, "distance_m", 1.0) as f32;
+        let yaw_deg = node_param_f64(node, "reference_yaw_deg", 0.0) as f32;
+        let eff_deg = effective_binaural_azimuth_deg(az_deg, yaw_deg);
+        let active_dir = BinauralDirectionPreset::from_effective_azimuth(eff_deg);
+
+        // 1. Mode toggle (ITD+ILD / HRTF)
+        let mode_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Mode"))
+            .child(
+                div().flex().gap_1().children(
+                    [
+                        (BinauralMode::ItdIld, "ITD+ILD", "bin-mode-itd"),
+                        (BinauralMode::Hrtf, "HRTF", "bin-mode-hrtf"),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label, btn_id)| {
+                        let nid = node.id.clone();
+                        let active = current_mode == mode;
+                        let full_id = format!("{id_prefix}{btn_id}");
+                        let dbg_id = full_id.clone();
+                        pill_button(full_id, label, active)
+                            .min_h(px(24.0))
+                            .py_0()
+                            .px_2()
+                            .text_xs()
+                            .debug_selector(move || dbg_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_graph_node_param_with_undo(
+                                    &nid,
+                                    "binaural_mode",
+                                    toml::Value::String(mode.as_str().to_string()),
+                                );
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            );
+        box_el = box_el.child(mode_row);
+
+        // 2. Mic-relative direction label + Set Mic Front button
+        let set_front_nid = node.id.clone();
+        let set_front_id = format!("{id_prefix}bin-set-mic-front");
+        let set_front_dbg = set_front_id.clone();
+        box_el = box_el.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(format!("Mic Dir: {} ({eff_deg:+.0}°)", active_dir.label())),
+                )
+                .child(
+                    pill_button(set_front_id, "Set Mic Front", false)
+                        .min_h(px(24.0))
+                        .py_0()
+                        .px_2()
+                        .text_xs()
+                        .debug_selector(move || set_front_dbg.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_graph_node_param_with_undo(
+                                &set_front_nid,
+                                "reference_yaw_deg",
+                                toml::Value::Float(f64::from(az_deg)),
+                            );
+                            cx.notify();
+                        })),
+                ),
+        );
+
+        // 3. 8-way direction compass (3x3 grid with Mic 0° in center)
+        let compass_rows = [
+            [
+                Some((BinauralDirectionPreset::FrontLeft, "FL", "bin-dir-fl")),
+                Some((BinauralDirectionPreset::Front, "Front", "bin-dir-front")),
+                Some((BinauralDirectionPreset::FrontRight, "FR", "bin-dir-fr")),
+            ],
+            [
+                Some((BinauralDirectionPreset::Left, "Left", "bin-dir-left")),
+                None,
+                Some((BinauralDirectionPreset::Right, "Right", "bin-dir-right")),
+            ],
+            [
+                Some((BinauralDirectionPreset::BackLeft, "BL", "bin-dir-bl")),
+                Some((BinauralDirectionPreset::Back, "Back", "bin-dir-back")),
+                Some((BinauralDirectionPreset::BackRight, "BR", "bin-dir-br")),
+            ],
+        ];
+
+        let mut compass = div().flex().flex_col().gap_1();
+        for row_cells in compass_rows {
+            let mut row_el = div().flex().items_center().justify_between().gap_1();
+            for cell in row_cells {
+                if let Some((preset, label, btn_id)) = cell {
+                    let nid = node.id.clone();
+                    let full_id = format!("{id_prefix}{btn_id}");
+                    let dbg_id = full_id.clone();
+                    let active = active_dir == preset;
+                    row_el = row_el.child(
+                        pill_button(full_id, label, active)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(22.0))
+                            .py_0()
+                            .px_1()
+                            .text_xs()
+                            .debug_selector(move || dbg_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let target = binaural_preset_target_azimuth(preset, yaw_deg) as f64;
+                                this.set_graph_node_param_with_undo(
+                                    &nid,
+                                    "azimuth_deg",
+                                    toml::Value::Float(target),
+                                );
+                                cx.notify();
+                            })),
+                    );
+                } else {
+                    let nid = node.id.clone();
+                    let full_id = format!("{id_prefix}bin-mic-reset");
+                    let dbg_id = full_id.clone();
+                    row_el = row_el.child(
+                        pill_button(full_id, "Mic 0°", yaw_deg.abs() < 0.5)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(22.0))
+                            .py_0()
+                            .px_1()
+                            .text_xs()
+                            .debug_selector(move || dbg_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_graph_node_param_with_undo(
+                                    &nid,
+                                    "reference_yaw_deg",
+                                    toml::Value::Float(0.0),
+                                );
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
+            compass = compass.child(row_el);
+        }
+        box_el = box_el.child(compass);
+
+        // 4. 2D top-down spatial pad (144x144) + vertical elevation bar (24x144)
+        let is_inline = id_prefix == "inline-";
+        let pad_id = format!("{id_prefix}bin-spatial-pad");
+        let pad_dbg = pad_id.clone();
+        let pad_nid_down = node.id.clone();
+        let pad_nid_move = node.id.clone();
+        let pad_bounds_paint = if is_inline {
+            Rc::clone(&self.inline_binaural_pad_bounds)
+        } else {
+            Rc::clone(&self.binaural_pad_bounds)
+        };
+        let pad = div()
+            .id(pad_id)
+            .debug_selector(move || pad_dbg.clone())
+            .flex_shrink_0()
+            .w(px(144.0))
+            .h(px(144.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(0x10131a))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                    this.binaural_dragging_node = Some((pad_nid_down.clone(), is_inline));
+                    this.apply_binaural_pad_drag(&pad_nid_down, is_inline, event.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if this
+                        .binaural_dragging_node
+                        .as_ref()
+                        .map(|(id, _)| id.as_str())
+                        != Some(pad_nid_move.as_str())
+                    {
+                        return;
+                    }
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.finish_binaural_drag();
+                        return;
+                    }
+                    let inline_drag = this
+                        .binaural_dragging_node
+                        .as_ref()
+                        .is_some_and(|(_, i)| *i);
+                    this.apply_binaural_pad_drag(&pad_nid_move, inline_drag, event.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_binaural_drag();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_binaural_drag();
+                    cx.notify();
+                }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *pad_bounds_paint.borrow_mut() = Some(bounds);
+                    },
+                    move |bounds, _, window, _cx| {
+                        paint_binaural_pad(bounds, az_deg, dist_m, yaw_deg, window);
+                    },
+                )
+                .size_full(),
+            );
+
+        let elev_id = format!("{id_prefix}bin-elev-bar");
+        let elev_dbg = elev_id.clone();
+        let elev_nid_down = node.id.clone();
+        let elev_nid_move = node.id.clone();
+        let elev_bounds_paint = if is_inline {
+            Rc::clone(&self.inline_binaural_elev_bounds)
+        } else {
+            Rc::clone(&self.binaural_elev_bounds)
+        };
+        let elev_bar = div()
+            .id(elev_id)
+            .debug_selector(move || elev_dbg.clone())
+            .flex_shrink_0()
+            .w(px(24.0))
+            .h(px(144.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(0x10131a))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                    this.binaural_elev_dragging_node = Some((elev_nid_down.clone(), is_inline));
+                    this.apply_binaural_elev_drag(&elev_nid_down, is_inline, event.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if this
+                        .binaural_elev_dragging_node
+                        .as_ref()
+                        .map(|(id, _)| id.as_str())
+                        != Some(elev_nid_move.as_str())
+                    {
+                        return;
+                    }
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.finish_binaural_drag();
+                        return;
+                    }
+                    let inline_drag = this
+                        .binaural_elev_dragging_node
+                        .as_ref()
+                        .is_some_and(|(_, i)| *i);
+                    this.apply_binaural_elev_drag(&elev_nid_move, inline_drag, event.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_binaural_drag();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_binaural_drag();
+                    cx.notify();
+                }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *elev_bounds_paint.borrow_mut() = Some(bounds);
+                    },
+                    move |bounds, _, window, _cx| {
+                        paint_binaural_elev_bar(bounds, elev_deg, window);
+                    },
+                )
+                .size_full(),
+            );
+
+        box_el = box_el.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(pad)
+                .child(elev_bar),
+        );
+
+        // 5. Numeric fine-tune rows
+        let specs = [
+            ("Azimuth", "azimuth_deg", 0.0, 15.0, "°", 0, true),
+            ("Elevation", "elevation_deg", 0.0, 15.0, "°", 0, true),
+            ("Distance", "distance_m", 1.0, 0.5, "m", 1, false),
+            ("Mic Yaw", "reference_yaw_deg", 0.0, 15.0, "°", 0, true),
+        ];
+        for (label, key, default, step, unit, decimals, signed) in specs {
+            let val = node_param_f64(node, key, default);
+            let display = if signed {
+                format!("{label}: {val:+.decimals$}{unit}")
+            } else {
+                format!("{label}: {val:.decimals$}{unit}")
+            };
+            box_el = box_el.child(self.render_dsp_param_row_with_prefix(
+                &node.id, node.kind, key, display, val, step, default, id_prefix, cx,
+            ));
+        }
+
+        box_el
+    }
+
+    fn apply_binaural_pad_drag(
+        &mut self,
+        node_id: &str,
+        is_inline: bool,
+        pos: gpui::Point<Pixels>,
+    ) {
+        let bounds_ref = if is_inline {
+            &self.inline_binaural_pad_bounds
+        } else {
+            &self.binaural_pad_bounds
+        };
+        let Some(bounds) = *bounds_ref.borrow() else {
+            return;
+        };
+        let w: f32 = bounds.size.width.into();
+        let h: f32 = bounds.size.height.into();
+        if w <= 2.0 || h <= 2.0 {
+            return;
+        }
+        let x0: f32 = bounds.origin.x.into();
+        let y0: f32 = bounds.origin.y.into();
+        let lx = f32::from(pos.x) - x0;
+        let ly = f32::from(pos.y) - y0;
+        let (az, dist) = binaural_pad_pos_to_polar(lx, ly, w, h);
+        if let Some(b) = &mut self.bridge {
+            let _ =
+                b.set_graph_node_param(node_id, "azimuth_deg", toml::Value::Float(f64::from(az)));
+            let _ =
+                b.set_graph_node_param(node_id, "distance_m", toml::Value::Float(f64::from(dist)));
+        }
+    }
+
+    fn apply_binaural_elev_drag(
+        &mut self,
+        node_id: &str,
+        is_inline: bool,
+        pos: gpui::Point<Pixels>,
+    ) {
+        let bounds_ref = if is_inline {
+            &self.inline_binaural_elev_bounds
+        } else {
+            &self.binaural_elev_bounds
+        };
+        let Some(bounds) = *bounds_ref.borrow() else {
+            return;
+        };
+        let h: f32 = bounds.size.height.into();
+        if h <= 2.0 {
+            return;
+        }
+        let y0: f32 = bounds.origin.y.into();
+        let norm_y = ((f32::from(pos.y) - y0) / h).clamp(0.0, 1.0);
+        let elev = ((1.0 - 2.0 * norm_y) * 90.0)
+            .clamp(BINAURAL_MIN_ELEVATION_DEG, BINAURAL_MAX_ELEVATION_DEG);
+        if let Some(b) = &mut self.bridge {
+            let _ = b.set_graph_node_param(
+                node_id,
+                "elevation_deg",
+                toml::Value::Float(f64::from(elev)),
+            );
+        }
+    }
+
+    fn finish_binaural_drag(&mut self) {
+        self.binaural_dragging_node = None;
+        self.binaural_elev_dragging_node = None;
+        if let Some(prev) = self.drag_start_graph_snapshot.take()
+            && self.current_graph_snapshot().as_ref() != Some(&prev)
+        {
+            self.push_graph_undo(prev);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2353,6 +2793,178 @@ fn node_voice_mode(node: &GraphNodeConfig) -> VoiceTuningMode {
     }
 }
 
+fn node_binaural_mode(node: &GraphNodeConfig) -> BinauralMode {
+    match node.params.get("binaural_mode") {
+        Some(toml::Value::String(s)) => BinauralMode::parse(s).unwrap_or(BinauralMode::ItdIld),
+        Some(toml::Value::Float(f)) => BinauralMode::from_param_f32(*f as f32),
+        Some(toml::Value::Integer(i)) => BinauralMode::from_param_f32(*i as f32),
+        _ => BinauralMode::ItdIld,
+    }
+}
+
+/// Converts local 2D pad coordinates `(local_x, local_y)` into `(azimuth_deg, distance_m)`.
+#[must_use]
+pub fn binaural_pad_pos_to_polar(
+    local_x: f32,
+    local_y: f32,
+    width: f32,
+    height: f32,
+) -> (f32, f32) {
+    let w = width.max(1.0);
+    let h = height.max(1.0);
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let r_max = (0.44 * w.min(h)).max(1.0);
+    let dx = local_x - cx;
+    let dy = cy - local_y;
+    let az = if dx == 0.0 && dy == 0.0 {
+        0.0
+    } else {
+        wrap_azimuth_deg(dx.atan2(dy) * 180.0 / PI)
+    };
+    let r_norm = (dx.hypot(dy) / r_max).clamp(0.0, 1.0);
+    let dist = (BINAURAL_MIN_DISTANCE_M
+        * (BINAURAL_MAX_DISTANCE_M / BINAURAL_MIN_DISTANCE_M).powf(r_norm))
+    .clamp(BINAURAL_MIN_DISTANCE_M, BINAURAL_MAX_DISTANCE_M);
+    (az, dist)
+}
+
+/// Converts `(azimuth_deg, distance_m)` into normalized 2D pad coordinates `(norm_x, norm_y)` in `0..=1`.
+#[must_use]
+pub fn binaural_polar_to_pad_norm(azimuth_deg: f32, distance_m: f32) -> (f32, f32) {
+    let az_rad = wrap_azimuth_deg(azimuth_deg) * (PI / 180.0);
+    let d = distance_m.clamp(BINAURAL_MIN_DISTANCE_M, BINAURAL_MAX_DISTANCE_M);
+    let r_norm = ((d / BINAURAL_MIN_DISTANCE_M).ln()
+        / (BINAURAL_MAX_DISTANCE_M / BINAURAL_MIN_DISTANCE_M).ln())
+    .clamp(0.0, 1.0);
+    let nx = (0.5 + 0.44 * r_norm * az_rad.sin()).clamp(0.0, 1.0);
+    let ny = (0.5 - 0.44 * r_norm * az_rad.cos()).clamp(0.0, 1.0);
+    (nx, ny)
+}
+
+fn paint_binaural_pad(
+    bounds: Bounds<Pixels>,
+    az_deg: f32,
+    dist_m: f32,
+    yaw_deg: f32,
+    window: &mut Window,
+) {
+    let x0: f32 = bounds.origin.x.into();
+    let y0: f32 = bounds.origin.y.into();
+    let w: f32 = bounds.size.width.into();
+    let h: f32 = bounds.size.height.into();
+    let cx = x0 + w * 0.5;
+    let cy = y0 + h * 0.5;
+    let r_max = 0.44 * w.min(h);
+
+    // Concentric distance rings at 1 m, 5 m, 20 m
+    for ring_dist in [1.0_f32, 5.0, 20.0] {
+        let r_norm = ((ring_dist / BINAURAL_MIN_DISTANCE_M).ln()
+            / (BINAURAL_MAX_DISTANCE_M / BINAURAL_MIN_DISTANCE_M).ln())
+        .clamp(0.0, 1.0);
+        let radius = r_max * r_norm;
+        let mut pb = PathBuilder::stroke(px(1.0));
+        const SEGMENTS: usize = 36;
+        for s in 0..=SEGMENTS {
+            let ang = (s as f32 / SEGMENTS as f32) * 2.0 * PI;
+            let pt = point(px(cx + radius * ang.sin()), px(cy - radius * ang.cos()));
+            if s == 0 {
+                pb.move_to(pt);
+            } else {
+                pb.line_to(pt);
+            }
+        }
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, rgb(0x2a3242));
+        }
+    }
+
+    // Diagonal & cardinal guide lines
+    for deg in [0.0_f32, 45.0, 90.0, 135.0] {
+        let rad = deg * (PI / 180.0);
+        let dx = r_max * rad.sin();
+        let dy = r_max * rad.cos();
+        let mut pb = PathBuilder::stroke(px(1.0));
+        pb.move_to(point(px(cx - dx), px(cy + dy)));
+        pb.line_to(point(px(cx + dx), px(cy - dy)));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, rgb(0x232936));
+        }
+    }
+
+    // Microphone front reference ray
+    let yaw_rad = wrap_azimuth_deg(yaw_deg) * (PI / 180.0);
+    let mut ref_pb = PathBuilder::stroke(px(1.5));
+    ref_pb.move_to(point(px(cx), px(cy)));
+    ref_pb.line_to(point(
+        px(cx + r_max * yaw_rad.sin()),
+        px(cy - r_max * yaw_rad.cos()),
+    ));
+    if let Ok(path) = ref_pb.build() {
+        window.paint_path(path, rgb(ACCENT_GREEN));
+    }
+
+    // Listener head center dot
+    window.paint_quad(quad(
+        Bounds::new(point(px(cx - 4.0), px(cy - 4.0)), size(px(8.0), px(8.0))),
+        px(4.0),
+        rgb(TEXT_MUTED),
+        px(0.0),
+        rgb(0),
+        gpui::BorderStyle::Solid,
+    ));
+
+    // Source position line & dot
+    let (nx, ny) = binaural_polar_to_pad_norm(az_deg, dist_m);
+    let sx = x0 + nx * w;
+    let sy = y0 + ny * h;
+    let mut src_pb = PathBuilder::stroke(px(1.5));
+    src_pb.move_to(point(px(cx), px(cy)));
+    src_pb.line_to(point(px(sx), px(sy)));
+    if let Ok(path) = src_pb.build() {
+        window.paint_path(path, rgb(ACCENT_BLUE));
+    }
+    window.paint_quad(quad(
+        Bounds::new(point(px(sx - 5.0), px(sy - 5.0)), size(px(10.0), px(10.0))),
+        px(5.0),
+        rgb(ACCENT_AMBER),
+        px(1.0),
+        rgb(0xffffff),
+        gpui::BorderStyle::Solid,
+    ));
+}
+
+fn paint_binaural_elev_bar(bounds: Bounds<Pixels>, elev_deg: f32, window: &mut Window) {
+    let x0: f32 = bounds.origin.x.into();
+    let y0: f32 = bounds.origin.y.into();
+    let w: f32 = bounds.size.width.into();
+    let h: f32 = bounds.size.height.into();
+
+    // Horizon (0°) center tick
+    let mid_y = y0 + h * 0.5;
+    let mut mid_pb = PathBuilder::stroke(px(1.0));
+    mid_pb.move_to(point(px(x0 + 2.0), px(mid_y)));
+    mid_pb.line_to(point(px(x0 + w - 2.0), px(mid_y)));
+    if let Ok(path) = mid_pb.build() {
+        window.paint_path(path, rgb(0x3a4356));
+    }
+
+    // Current elevation knob
+    let norm_y = (0.5 - (elev_deg.clamp(-90.0, 90.0) / 180.0)).clamp(0.0, 1.0);
+    let ky = y0 + norm_y * h;
+    window.paint_quad(quad(
+        Bounds::new(
+            point(px(x0 + 3.0), px((ky - 4.0).clamp(y0 + 1.0, y0 + h - 9.0))),
+            size(px((w - 6.0).max(4.0)), px(8.0)),
+        ),
+        px(3.0),
+        rgb(ACCENT_AMBER),
+        px(0.0),
+        rgb(0),
+        gpui::BorderStyle::Solid,
+    ));
+}
+
 /// Clamps a DSP node parameter to its valid ADR 0037 range.
 #[must_use]
 pub fn clamp_dsp_node_param(kind: GraphNodeKind, key: &str, value: f64) -> f64 {
@@ -2381,6 +2993,11 @@ pub fn clamp_dsp_node_param(kind: GraphNodeKind, key: &str, value: f64) -> f64 {
         }
         (GraphNodeKind::VoiceConversion, "stereo_width_pct") => v.clamp(0.0, 200.0),
         (GraphNodeKind::VoiceConversion, "mix_pct") => v.clamp(0.0, 100.0),
+        (GraphNodeKind::BinauralPanner, "azimuth_deg" | "reference_yaw_deg") => {
+            wrap_azimuth_deg(v as f32) as f64
+        }
+        (GraphNodeKind::BinauralPanner, "elevation_deg") => v.clamp(-90.0, 90.0),
+        (GraphNodeKind::BinauralPanner, "distance_m") => v.clamp(0.2, 20.0),
         _ => v,
     }
 }
@@ -2435,6 +3052,18 @@ pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
             let pitch = node_param_f64(node, "pitch_semitones", 0.0);
             Some(format!("{mode} {pitch:+.1}st"))
         }
+        GraphNodeKind::BinauralPanner => {
+            let mode_tag = match node_binaural_mode(node) {
+                BinauralMode::ItdIld => "ITD",
+                BinauralMode::Hrtf => "HRTF",
+            };
+            let az = node_param_f64(node, "azimuth_deg", 0.0) as f32;
+            let yaw = node_param_f64(node, "reference_yaw_deg", 0.0) as f32;
+            let dist = node_param_f64(node, "distance_m", 1.0);
+            let eff = effective_binaural_azimuth_deg(az, yaw);
+            let dir = BinauralDirectionPreset::from_effective_azimuth(eff).short_label();
+            Some(format!("{mode_tag} {dir} {dist:.1}m"))
+        }
         _ => None,
     }
 }
@@ -2446,6 +3075,7 @@ fn kind_slug(kind: GraphNodeKind) -> &'static str {
         GraphNodeKind::GainPan => "gain",
         GraphNodeKind::Delay => "delay",
         GraphNodeKind::VoiceConversion => "vc",
+        GraphNodeKind::BinauralPanner => "binaural",
         GraphNodeKind::NoiseGate => "gate",
         GraphNodeKind::NoiseSuppressor => "ns",
         GraphNodeKind::Equalizer => "eq",

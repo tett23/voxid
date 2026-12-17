@@ -2,6 +2,7 @@
 //! parameter smoothing, hot reload, and native IPC/locking
 //! (docs/adr/0005-audio-engine-runtime-and-control-plane.md).
 
+pub mod binaural;
 pub mod compiled_graph;
 pub mod graph;
 pub mod howling_guard;
@@ -31,6 +32,10 @@ use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, 
 use crate::recording::RecordingTap;
 use crate::ui_state::AudioEngineStatus;
 
+pub use binaural::{
+    BinauralPannerProcessor, HRIR_AZIMUTH_POINTS, HRIR_ELEVATION_POINTS, HRIR_TAPS, HrirGridPoint,
+    HrirTable, MAX_BINAURAL_DELAY_SAMPLES,
+};
 pub use compiled_graph::{
     CompiledAudioGraph, CompiledDuckingRule, CompiledDuckingTarget, DEFAULT_GRAPH_RETURN_CAPACITY,
     GraphNodeParamKey, GraphReturnConsumer, GraphReturnProducer, GraphReturnQueue,
