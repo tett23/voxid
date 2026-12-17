@@ -1398,6 +1398,38 @@ impl Default for VoxidConfig {
 }
 
 impl VoxidConfig {
+    /// Returns `true` if at least one enabled `LoopAudio` input is configured (ADR 0058).
+    #[must_use]
+    pub fn has_enabled_loop_audio_input(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|d| d.enabled && d.source_kind == InputSourceKind::LoopAudio)
+    }
+
+    /// Returns `true` if `track_id` matches an enabled `LoopAudio` input (ADR 0058).
+    #[must_use]
+    pub fn is_loop_audio_input_enabled(&self, track_id: &str) -> bool {
+        self.inputs
+            .iter()
+            .any(|d| d.id == track_id && d.enabled && d.source_kind == InputSourceKind::LoopAudio)
+    }
+
+    /// Returns `true` if at least one enabled `SeQueue` input is configured (ADR 0058).
+    #[must_use]
+    pub fn has_enabled_se_queue_input(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|d| d.enabled && d.source_kind == InputSourceKind::SeQueue)
+    }
+
+    /// Returns `true` if `queue_id` matches an enabled `SeQueue` input (ADR 0058).
+    #[must_use]
+    pub fn is_se_queue_input_enabled(&self, queue_id: &str) -> bool {
+        self.inputs
+            .iter()
+            .any(|d| d.id == queue_id && d.enabled && d.source_kind == InputSourceKind::SeQueue)
+    }
+
     /// Parses TOML text without validating it.
     pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
         parse(text)

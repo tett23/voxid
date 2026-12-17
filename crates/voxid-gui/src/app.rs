@@ -19,13 +19,12 @@ use voxid::asset_catalog::{
 use voxid::catalog::CatalogSnapshot;
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioGraphConfig, DUCKING_ATTACK_MS_MAX,
-    DUCKING_ATTACK_MS_MIN,
-    DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
-    DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
-    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
-    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType, GraphNodeKind,
-    GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
-    RecordingTarget, SidechainDuckingConfig, VoxidConfig,
+    DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX,
+    DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX,
+    DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ,
+    EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType,
+    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
+    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, VoxidConfig,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -7396,6 +7395,42 @@ impl Render for VoxidApp {
 }
 
 impl VoxidApp {
+    /// Returns `true` when at least one enabled `LoopAudio` input is configured (ADR 0058).
+    #[must_use]
+    pub fn is_bgm_deck_enabled(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().has_enabled_loop_audio_input())
+    }
+
+    /// Returns the reason the BGM deck is disabled, or `None` when enabled (ADR 0058).
+    #[must_use]
+    pub fn bgm_deck_disabled_reason(&self) -> Option<&'static str> {
+        (!self.is_bgm_deck_enabled()).then_some("Add a Loop Audio input to enable BGM Deck")
+    }
+
+    /// Returns `true` when at least one enabled `SeQueue` input is configured (ADR 0058).
+    #[must_use]
+    pub fn is_se_deck_enabled(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().has_enabled_se_queue_input())
+    }
+
+    /// Returns `true` when `queue_id` has a matching enabled `SeQueue` input (ADR 0058).
+    #[must_use]
+    pub fn is_se_queue_enabled(&self, queue_id: &str) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().is_se_queue_input_enabled(queue_id))
+    }
+
+    /// Returns the reason the SE pads are disabled, or `None` when enabled (ADR 0058).
+    #[must_use]
+    pub fn se_deck_disabled_reason(&self) -> Option<&'static str> {
+        (!self.is_se_deck_enabled()).then_some("Add an SE Queue input to enable SE Pads")
+    }
+
     /// Returns configured `LoopAudio` tracks as `(id, display_name)` pairs (ADR 0041).
     #[must_use]
     pub fn bgm_tracks(&self) -> Vec<(String, String)> {
@@ -7412,8 +7447,11 @@ impl VoxidApp {
             .unwrap_or_default()
     }
 
-    /// Starts or resumes the bottom BGM deck playback (ADR 0041).
+    /// Starts or resumes the bottom BGM deck playback (ADR 0041, ADR 0058).
     pub fn bgm_play(&mut self) {
+        if !self.is_bgm_deck_enabled() {
+            return;
+        }
         let track_id = self.bgm_selected_track_id.clone();
         let mode = Some(self.bgm_transition_mode);
         let fade = Some(self.bgm_fade_seconds);
@@ -7428,8 +7466,11 @@ impl VoxidApp {
         }
     }
 
-    /// Stops the bottom BGM deck using the active transition mode and fade duration (ADR 0041).
+    /// Stops the bottom BGM deck using the active transition mode and fade duration (ADR 0041, ADR 0058).
     pub fn bgm_stop(&mut self) {
+        if !self.is_bgm_deck_enabled() {
+            return;
+        }
         let mode = Some(self.bgm_transition_mode);
         let fade = Some(self.bgm_fade_seconds);
         if let Some(ref mut bridge) = self.bridge {
@@ -7443,8 +7484,15 @@ impl VoxidApp {
         }
     }
 
-    /// Switches the active BGM track on the bottom BGM deck (ADR 0041).
+    /// Switches the active BGM track on the bottom BGM deck (ADR 0041, ADR 0058).
     pub fn bgm_switch_track(&mut self, track_id: &str) {
+        if !self
+            .bridge
+            .as_ref()
+            .is_some_and(|b| b.config().is_loop_audio_input_enabled(track_id))
+        {
+            return;
+        }
         self.bgm_selected_track_id = Some(track_id.to_string());
         let mode = Some(self.bgm_transition_mode);
         let fade = Some(self.bgm_fade_seconds);
@@ -7459,8 +7507,11 @@ impl VoxidApp {
         }
     }
 
-    /// Sets the BGM deck transition mode (`Instant` or `Fade`) (ADR 0041).
+    /// Sets the BGM deck transition mode (`Instant` or `Fade`) (ADR 0041, ADR 0058).
     pub fn bgm_set_transition_mode(&mut self, mode: voxid::config::BgmTransitionMode) {
+        if !self.is_bgm_deck_enabled() {
+            return;
+        }
         self.bgm_transition_mode = mode;
         if let Some(ref mut bridge) = self.bridge
             && let Err(err) = bridge.bgm_set_transition_mode(mode)
@@ -7469,8 +7520,11 @@ impl VoxidApp {
         }
     }
 
-    /// Sets the BGM deck fade duration in seconds (clamped to `0.1..=10.0`) (ADR 0041).
+    /// Sets the BGM deck fade duration in seconds (clamped to `0.1..=10.0`) (ADR 0041, ADR 0058).
     pub fn bgm_set_fade_seconds(&mut self, seconds: f32) {
+        if !self.is_bgm_deck_enabled() {
+            return;
+        }
         let clamped = voxid::config::BgmDeckConfig::clamp_fade_seconds(seconds);
         self.bgm_fade_seconds = clamped;
         if let Some(ref mut bridge) = self.bridge {
@@ -7481,7 +7535,7 @@ impl VoxidApp {
         }
     }
 
-    /// Triggers an SE pad button by `button_id` and enqueues it on its target FIFO queue (ADR 0041).
+    /// Triggers an SE pad button by `button_id` and enqueues it on its target FIFO queue (ADR 0041, ADR 0058).
     pub fn trigger_se_button(&mut self, button_id: &str) -> bool {
         let Some(btn) = self.bridge.as_ref().and_then(|b| {
             b.config()
@@ -7492,6 +7546,9 @@ impl VoxidApp {
         }) else {
             return false;
         };
+        if !self.is_se_queue_enabled(&btn.queue_id) {
+            return false;
+        }
         if let Some(ref mut bridge) = self.bridge {
             match bridge.se_enqueue(&btn.queue_id, &btn.id) {
                 Ok(()) => {
@@ -7507,8 +7564,11 @@ impl VoxidApp {
         false
     }
 
-    /// Clears queued waiting items in the given SE queue (ADR 0041).
+    /// Clears queued waiting items in the given SE queue (ADR 0041, ADR 0058).
     pub fn clear_se_queue(&mut self, queue_id: &str) {
+        if !self.is_se_queue_enabled(queue_id) {
+            return;
+        }
         if let Some(ref mut bridge) = self.bridge {
             match bridge.se_clear_queue(queue_id) {
                 Ok(()) => self.last_error = None,
@@ -7526,20 +7586,21 @@ impl VoxidApp {
             .unwrap_or_default()
     }
 
-    /// Handles a global keyboard shortcut matching `SeButtonConfig.shortcut` (ADR 0041).
+    /// Handles a global keyboard shortcut matching `SeButtonConfig.shortcut` (ADR 0041, ADR 0058).
     pub fn handle_se_shortcut(&mut self, key: &str) -> bool {
         let normalized = key.trim();
         if normalized.is_empty() {
             return false;
         }
         let matched_id = self.bridge.as_ref().and_then(|b| {
-            b.config()
-                .se_buttons
+            let cfg = b.config();
+            cfg.se_buttons
                 .iter()
                 .find(|btn| {
                     btn.shortcut
                         .as_deref()
                         .is_some_and(|s| s.eq_ignore_ascii_case(normalized))
+                        && cfg.is_se_queue_input_enabled(&btn.queue_id)
                 })
                 .map(|btn| btn.id.clone())
         });
@@ -7594,6 +7655,10 @@ impl VoxidApp {
     }
 
     fn render_bottom_bgm_se_deck(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bgm_enabled = self.is_bgm_deck_enabled();
+        let bgm_disabled_reason = self.bgm_deck_disabled_reason();
+        let se_any_enabled = self.is_se_deck_enabled();
+        let se_disabled_reason = self.se_deck_disabled_reason();
         let tracks = self.bgm_tracks();
         let active_track = self.bgm_selected_track_id.clone();
         let is_playing = self.bgm_playing;
@@ -7609,17 +7674,148 @@ impl VoxidApp {
 
         let mut track_row = div().flex().items_center().gap_1();
         for (tid, tname) in tracks {
-            let selected = active_track.as_deref() == Some(tid.as_str());
-            let tid_click = tid.clone();
-            track_row = track_row.child(
-                small_toggle(format!("bgm-track-{tid}"), tname, selected).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.bgm_switch_track(&tid_click);
-                        cx.notify();
-                    },
-                )),
+            let track_enabled = self
+                .bridge
+                .as_ref()
+                .is_some_and(|b| b.config().is_loop_audio_input_enabled(&tid));
+            if bgm_enabled && track_enabled {
+                let selected = active_track.as_deref() == Some(tid.as_str());
+                let tid_click = tid.clone();
+                track_row = track_row.child(
+                    small_toggle(format!("bgm-track-{tid}"), tname, selected).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.bgm_switch_track(&tid_click);
+                            cx.notify();
+                        }),
+                    ),
+                );
+            } else {
+                track_row =
+                    track_row.child(small_toggle_disabled(format!("bgm-track-{tid}"), tname));
+            }
+        }
+
+        let mut bgm_left = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if bgm_enabled {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child("BGM Deck"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(if is_playing && bgm_enabled {
+                        ACCENT_BLUE
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child(if is_playing && bgm_enabled {
+                        "PLAYING"
+                    } else {
+                        "STOPPED"
+                    }),
+            )
+            .child(track_row);
+        if let Some(reason) = bgm_disabled_reason {
+            bgm_left = bgm_left.child(
+                div()
+                    .id("bgm-deck-disabled-reason")
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(reason),
             );
         }
+
+        let bgm_controls = if bgm_enabled {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    small_toggle(
+                        "bgm-deck-play",
+                        if is_playing { "Stop" } else { "Play" },
+                        is_playing,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.bgm_playing {
+                            this.bgm_stop();
+                        } else {
+                            this.bgm_play();
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle(
+                        "bgm-mode-instant",
+                        "Instant",
+                        mode == voxid::config::BgmTransitionMode::Instant,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Instant);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle(
+                        "bgm-mode-fade",
+                        "Fade",
+                        mode == voxid::config::BgmTransitionMode::Fade,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Fade);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle("bgm-fade-dec", "-0.5s", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(format!("{fade_sec:.1}s")),
+                )
+                .child(
+                    small_toggle("bgm-fade-inc", "+0.5s", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
+                            cx.notify();
+                        },
+                    )),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(small_toggle_disabled("bgm-deck-play", "Play"))
+                .child(small_toggle_disabled("bgm-mode-instant", "Instant"))
+                .child(small_toggle_disabled("bgm-mode-fade", "Fade"))
+                .child(small_toggle_disabled("bgm-fade-dec", "-0.5s"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(format!("{fade_sec:.1}s")),
+                )
+                .child(small_toggle_disabled("bgm-fade-inc", "+0.5s"))
+        };
 
         let bgm_bar = div()
             .w_full()
@@ -7627,91 +7823,42 @@ impl VoxidApp {
             .items_center()
             .justify_between()
             .gap_2()
+            .child(bgm_left)
+            .child(bgm_controls);
+
+        let mut queue_left = div()
+            .flex()
+            .items_center()
+            .gap_1()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("BGM Deck"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(if is_playing { ACCENT_BLUE } else { TEXT_MUTED }))
-                            .child(if is_playing { "PLAYING" } else { "STOPPED" }),
-                    )
-                    .child(track_row),
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if se_any_enabled {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child(format!("SE Queues ({total_se_count})")),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        small_toggle(
-                            "bgm-deck-play",
-                            if is_playing { "Stop" } else { "Play" },
-                            is_playing,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.bgm_playing {
-                                this.bgm_stop();
-                            } else {
-                                this.bgm_play();
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        small_toggle(
-                            "bgm-mode-instant",
-                            "Instant",
-                            mode == voxid::config::BgmTransitionMode::Instant,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Instant);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        small_toggle(
-                            "bgm-mode-fade",
-                            "Fade",
-                            mode == voxid::config::BgmTransitionMode::Fade,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Fade);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        small_toggle("bgm-fade-dec", "-0.5s", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format!("{fade_sec:.1}s")),
-                    )
-                    .child(
-                        small_toggle("bgm-fade-inc", "+0.5s", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                small_toggle("se-filter-all", "All", self.se_selected_queue_id.is_none()).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.se_selected_queue_id = None;
+                        this.se_page_index = 0;
+                        cx.notify();
+                    }),
+                ),
             );
+        if let Some(reason) = se_disabled_reason {
+            queue_left = queue_left.child(
+                div()
+                    .id("se-deck-disabled-reason")
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(reason),
+            );
+        }
 
         let mut queue_header = div()
             .w_full()
@@ -7719,47 +7866,28 @@ impl VoxidApp {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("SE Queues ({total_se_count})")),
-                    )
-                    .child(
-                        small_toggle("se-filter-all", "All", self.se_selected_queue_id.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.se_selected_queue_id = None;
-                                this.se_page_index = 0;
-                                cx.notify();
-                            })),
-                    ),
-            );
+            .child(queue_left);
 
         let mut queue_badges = div().flex().items_center().gap_1();
-        for q in queues {
+        for q in &queues {
             let qid_sel = q.queue_id.clone();
             let qid_clr = q.queue_id.clone();
             let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
-            queue_badges = queue_badges
-                .child(
-                    small_toggle(
-                        format!("se-q-{}", q.queue_id),
-                        format!("{} [{}+{}]", q.name, q.active, q.queued),
-                        is_sel,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.se_selected_queue_id = Some(qid_sel.clone());
-                        this.se_page_index = 0;
-                        cx.notify();
-                    })),
+            let q_enabled = self.is_se_queue_enabled(&q.queue_id);
+            queue_badges = queue_badges.child(
+                small_toggle(
+                    format!("se-q-{}", q.queue_id),
+                    format!("{} [{}+{}]", q.name, q.active, q.queued),
+                    is_sel,
                 )
-                .child(
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.se_selected_queue_id = Some(qid_sel.clone());
+                    this.se_page_index = 0;
+                    cx.notify();
+                })),
+            );
+            if q_enabled {
+                queue_badges = queue_badges.child(
                     small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.clear_se_queue(&qid_clr);
@@ -7767,6 +7895,12 @@ impl VoxidApp {
                         }),
                     ),
                 );
+            } else {
+                queue_badges = queue_badges.child(small_toggle_disabled(
+                    format!("se-clr-{}", q.queue_id),
+                    "Clear",
+                ));
+            }
         }
         queue_header = queue_header.child(queue_badges);
 
@@ -7843,7 +7977,7 @@ impl VoxidApp {
             .gap_1()
             .child(bgm_bar);
 
-        if !visible_buttons.is_empty() || total_se_count > 0 {
+        if !visible_buttons.is_empty() || total_se_count > 0 || !queues.is_empty() {
             se_container = se_container.child(queue_header);
             if !self.se_panel_collapsed {
                 let mut pad_list = if compact_mode {
@@ -7863,14 +7997,19 @@ impl VoxidApp {
                         Some(ref k) => format!("[{k}] {}", btn.label),
                         None => btn.label.clone(),
                     };
-                    pad_list = pad_list.child(
-                        small_toggle(format!("se-pad-{}", btn.id), label, false).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.trigger_se_button(&bid);
-                                cx.notify();
-                            }),
-                        ),
-                    );
+                    if self.is_se_queue_enabled(&btn.queue_id) {
+                        pad_list = pad_list.child(
+                            small_toggle(format!("se-pad-{}", btn.id), label, false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.trigger_se_button(&bid);
+                                    cx.notify();
+                                }),
+                            ),
+                        );
+                    } else {
+                        pad_list = pad_list
+                            .child(small_toggle_disabled(format!("se-pad-{}", btn.id), label));
+                    }
                 }
                 se_container = se_container.child(pad_list);
             }
@@ -8531,6 +8670,24 @@ pub(crate) fn small_toggle(
         .text_color(rgb(if active { 0xffffff } else { TEXT_PRIMARY }))
         .cursor_pointer()
         .hover(|s| s.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x2d3544)))
+        .child(label.into())
+}
+
+pub(crate) fn small_toggle_disabled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(BORDER_SUBTLE))
+        .bg(rgb(BG_CARD))
+        .text_xs()
+        .text_color(rgb(TEXT_MUTED))
+        .opacity(0.5)
         .child(label.into())
 }
 
