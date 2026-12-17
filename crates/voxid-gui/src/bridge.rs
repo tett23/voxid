@@ -1732,7 +1732,7 @@ impl GuiEngineBridge {
         &mut self,
         bounds: voxid::config::WindowBoundsConfig,
     ) -> Result<(), EngineError> {
-        if self.config.window_bounds == Some(bounds) {
+        if self.config.window_bounds.as_ref() == Some(&bounds) {
             return Ok(());
         }
         let mut next = self.config.clone();

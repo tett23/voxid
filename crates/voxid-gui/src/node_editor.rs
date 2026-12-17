@@ -20,7 +20,7 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    empty_state_card, pill_button, small_toggle,
+    empty_state_card, pill_button, render_close_icon, small_icon_toggle, small_toggle,
 };
 use crate::bridge::GuiEngineBridge;
 
@@ -568,6 +568,7 @@ impl VoxidApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.node_context_menu = None;
                     if this.dragging_node.is_none() {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
@@ -674,6 +675,7 @@ impl VoxidApp {
             let (in_ports, out_ports) = node.kind.ports();
             let node_id = node.id.clone();
             let node_id_drag = node.id.clone();
+            let node_id_ctx = node.id.clone();
             let title = node
                 .label
                 .clone()
@@ -749,6 +751,7 @@ impl VoxidApp {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
+                        this.node_context_menu = None;
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         this.dragging_node = Some((node_id_drag.clone(), px_x, px_y));
@@ -760,6 +763,20 @@ impl VoxidApp {
                             .map(|n| n.position);
                         this.state.graph_selection =
                             Some(GraphSelectionTarget::GraphNode(node_id.clone()));
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let (ox, oy) = this.graph_canvas_origin.get();
+                        let mx: f32 = ev.position.x.into();
+                        let my: f32 = ev.position.y.into();
+                        this.state.graph_selection =
+                            Some(GraphSelectionTarget::GraphNode(node_id_ctx.clone()));
+                        this.node_context_menu =
+                            Some((node_id_ctx.clone(), (mx - ox).max(4.0), (my - oy).max(4.0)));
                         cx.notify();
                     }),
                 )
@@ -789,6 +806,88 @@ impl VoxidApp {
                 .child(ports_row);
 
             canvas_area = canvas_area.child(card);
+        }
+
+        if let Some((ctx_node_id, mx, my)) = self.node_context_menu.clone() {
+            let cur_bypass = graph
+                .nodes
+                .iter()
+                .find(|n| n.id == ctx_node_id)
+                .is_some_and(|n| n.bypass);
+            let cur_enabled = graph
+                .nodes
+                .iter()
+                .find(|n| n.id == ctx_node_id)
+                .is_none_or(|n| n.enabled);
+            let id_del = ctx_node_id.clone();
+            let id_byp = ctx_node_id.clone();
+            let id_en = ctx_node_id;
+            canvas_area = canvas_area.child(
+                div()
+                    .id("node-context-menu")
+                    .absolute()
+                    .left(px(mx))
+                    .top(px(my))
+                    .w(px(150.0))
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        pill_button(
+                            "ctx-node-enable",
+                            if cur_enabled {
+                                "Disable Node"
+                            } else {
+                                "Enable Node"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(bridge) = &mut this.bridge {
+                                let _ = bridge.set_graph_node_enabled(&id_en, !cur_enabled);
+                            }
+                            this.node_context_menu = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button(
+                            "ctx-node-bypass",
+                            if cur_bypass {
+                                "Unbypass Node"
+                            } else {
+                                "Bypass Node"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(bridge) = &mut this.bridge {
+                                let _ = bridge.set_graph_node_bypass(&id_byp, !cur_bypass);
+                            }
+                            this.node_context_menu = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button("ctx-node-delete", "Delete Node", true).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.state.graph_selection =
+                                    Some(GraphSelectionTarget::GraphNode(id_del.clone()));
+                                this.delete_selected_graph_target();
+                                this.node_context_menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
         }
 
         if node_editor_empty_state(&graph) == NodeEditorEmptyState::NoNodes {
@@ -825,27 +924,50 @@ impl VoxidApp {
         for (idx, edge) in graph.edges.iter().enumerate() {
             let from = edge.from.clone();
             let to = edge.to.clone();
+            let from_del = from.clone();
+            let to_del = to.clone();
             let is_sel = matches!(
                 &selected,
                 Some(GraphSelectionTarget::GraphEdge { from: f, to: t })
                     if f == &from && t == &to
             );
             edge_strip = edge_strip.child(
-                pill_button(
-                    format!("edge-chip-{idx}"),
-                    format!(
-                        "{}.{} -> {}.{}",
-                        from.node_id, from.port, to.node_id, to.port
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        pill_button(
+                            format!("edge-chip-{idx}"),
+                            format!(
+                                "{}.{} -> {}.{}",
+                                from.node_id, from.port, to.node_id, to.port
+                            ),
+                            is_sel,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                                from: from.clone(),
+                                to: to.clone(),
+                            });
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_icon_toggle(
+                            format!("edge-del-{idx}"),
+                            render_close_icon(TEXT_MUTED),
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                                from: from_del.clone(),
+                                to: to_del.clone(),
+                            });
+                            this.delete_selected_graph_target();
+                            cx.notify();
+                        })),
                     ),
-                    is_sel,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                        from: from.clone(),
-                        to: to.clone(),
-                    });
-                    cx.notify();
-                })),
             );
         }
 

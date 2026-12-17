@@ -293,6 +293,7 @@ fn window_bounds_visibility_checks_displays() {
         y: 80.0,
         width: 1200.0,
         height: 800.0,
+        display_uuid: None,
     };
     assert!(visible.is_visible_within_displays(&displays));
 
@@ -302,6 +303,7 @@ fn window_bounds_visibility_checks_displays() {
         y: 100.0,
         width: 1200.0,
         height: 800.0,
+        display_uuid: None,
     };
     assert!(!off_right.is_visible_within_displays(&displays));
 
@@ -311,6 +313,7 @@ fn window_bounds_visibility_checks_displays() {
         y: -50.0,
         width: 1200.0,
         height: 800.0,
+        display_uuid: None,
     };
     assert!(!off_top.is_visible_within_displays(&displays));
 
@@ -320,6 +323,7 @@ fn window_bounds_visibility_checks_displays() {
         y: 100.0,
         width: 200.0,
         height: 150.0,
+        display_uuid: None,
     };
     assert!(!too_small.is_visible_within_displays(&displays));
 }

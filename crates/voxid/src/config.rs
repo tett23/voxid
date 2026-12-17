@@ -45,12 +45,14 @@ pub struct VoxidConfig {
 }
 
 /// Persisted desktop window position and size in logical pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowBoundsConfig {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_uuid: Option<String>,
 }
 
 impl WindowBoundsConfig {

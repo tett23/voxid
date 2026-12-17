@@ -49,34 +49,75 @@ pub fn wasm_main() {
 fn resolve_initial_window_bounds(
     config_path: &std::path::Path,
     cx: &gpui::App,
-) -> gpui::Bounds<gpui::Pixels> {
+) -> (Option<gpui::DisplayId>, gpui::Bounds<gpui::Pixels>) {
     use gpui::{Bounds, point, px, size};
 
-    let displays: Vec<(f32, f32, f32, f32)> = cx
-        .displays()
-        .into_iter()
+    struct DisplayEntry {
+        uuid: Option<String>,
+        id: gpui::DisplayId,
+        rect: (f32, f32, f32, f32),
+    }
+
+    let all_displays = cx.displays();
+    let displays_info: Vec<DisplayEntry> = all_displays
+        .iter()
         .map(|d| {
             let b = d.bounds();
-            (
-                b.origin.x.into(),
-                b.origin.y.into(),
-                b.size.width.into(),
-                b.size.height.into(),
-            )
+            DisplayEntry {
+                uuid: d.uuid().ok().map(|u| u.to_string()),
+                id: d.id(),
+                rect: (
+                    b.origin.x.into(),
+                    b.origin.y.into(),
+                    b.size.width.into(),
+                    b.size.height.into(),
+                ),
+            }
         })
         .collect();
 
     if let Ok(text) = std::fs::read_to_string(config_path)
         && let Ok(cfg) = voxid::config::VoxidConfig::from_toml_str(&text)
         && let Some(wb) = cfg.window_bounds
-        && wb.is_visible_within_displays(&displays)
     {
-        return Bounds {
-            origin: point(px(wb.x), px(wb.y)),
-            size: size(px(wb.width), px(wb.height)),
-        };
+        if let Some(target_uuid) = wb.display_uuid.as_deref()
+            && let Some(entry) = displays_info
+                .iter()
+                .find(|e| e.uuid.as_deref() == Some(target_uuid))
+            && wb.is_visible_within_displays(&[entry.rect])
+        {
+            #[cfg(target_os = "macos")]
+            let open_y = (wb.y + wb.height).min(entry.rect.3);
+            #[cfg(not(target_os = "macos"))]
+            let open_y = wb.y;
+            return (
+                Some(entry.id),
+                Bounds {
+                    origin: point(px(wb.x), px(open_y)),
+                    size: size(px(wb.width), px(wb.height)),
+                },
+            );
+        }
+
+        let rects: Vec<(f32, f32, f32, f32)> = displays_info.iter().map(|e| e.rect).collect();
+        if wb.is_visible_within_displays(&rects) {
+            #[cfg(target_os = "macos")]
+            let open_y = rects.first().map_or(wb.y, |r| (wb.y + wb.height).min(r.3));
+            #[cfg(not(target_os = "macos"))]
+            let open_y = wb.y;
+            return (
+                None,
+                Bounds {
+                    origin: point(px(wb.x), px(open_y)),
+                    size: size(px(wb.width), px(wb.height)),
+                },
+            );
+        }
     }
-    Bounds::centered(None, size(px(1360.0), px(860.0)), cx)
+    (
+        None,
+        Bounds::centered(None, size(px(1360.0), px(860.0)), cx),
+    )
 }
 
 #[cfg(all(not(target_family = "wasm"), feature = "native-window"))]
@@ -90,10 +131,11 @@ fn main() {
         cx.activate(true);
         #[cfg(target_os = "macos")]
         set_macos_dock_icon();
-        let bounds = resolve_initial_window_bounds(&config_path, cx);
+        let (display_id, bounds) = resolve_initial_window_bounds(&config_path, cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                display_id,
                 ..Default::default()
             },
             move |_, cx| {

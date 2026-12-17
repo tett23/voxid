@@ -195,6 +195,7 @@ pub struct VoxidApp {
     pub(crate) dragging_node_raw: Option<voxid::config::NodePosition>,
     pub(crate) panning_canvas: Option<(f32, f32)>,
     pub(crate) active_snap_guides: (Option<f32>, Option<f32>),
+    pub(crate) node_context_menu: Option<(String, f32, f32)>,
     pub(crate) pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
@@ -403,6 +404,7 @@ impl VoxidApp {
             dragging_node_raw: None,
             panning_canvas: None,
             active_snap_guides: (None, None),
+            node_context_menu: None,
             pending_wire_from: None,
             next_node_seq: 1,
             inline_rename: None,
@@ -4972,13 +4974,18 @@ impl Render for VoxidApp {
                 }
             })
             .detach();
-            cx.observe_window_bounds(window, |this, window, _cx| {
+            cx.observe_window_bounds(window, |this, window, cx| {
                 let b = window.bounds();
+                let display_uuid = window
+                    .display(cx)
+                    .and_then(|d| d.uuid().ok())
+                    .map(|u| u.to_string());
                 let wb = voxid::config::WindowBoundsConfig {
                     x: b.origin.x.into(),
                     y: b.origin.y.into(),
                     width: b.size.width.into(),
                     height: b.size.height.into(),
+                    display_uuid,
                 };
                 if wb.width >= 320.0
                     && wb.height >= 240.0
