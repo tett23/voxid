@@ -222,16 +222,34 @@ impl AudioEngineRuntime {
         &self.config
     }
 
+    /// Updates `config.audio.buffer_frames` after validating the configuration (ADR 0023).
+    pub fn update_buffer_frames(&mut self, buffer_frames: u32) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.audio.buffer_frames = buffer_frames;
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.config.audio.buffer_frames = buffer_frames;
+        if let Some(ref mut graph) = self.graph {
+            graph.set_max_block_frames(buffer_frames as usize);
+        }
+        Ok(())
+    }
+
     /// Returns the current [`AudioEngineStatus`].
     #[must_use]
     pub fn status(&self) -> AudioEngineStatus {
         let sr = self.config.audio.sample_rate.max(1);
         let frames = self.config.audio.buffer_frames;
+        let latency_metrics = crate::ui_state::DeviceLatencyMetrics {
+            actual_buffer_frames: frames,
+            ..Default::default()
+        };
         AudioEngineStatus {
             running: self.running,
             sample_rate_hz: sr,
             block_size_frames: frames,
-            estimated_latency_ms: (frames as f32) * 1000.0 / (sr as f32),
+            estimated_latency_ms: latency_metrics.total_latency_ms(sr),
+            latency_metrics,
             clock_mode: crate::ui_state::IoClockMode::default(),
             howling_mode: self.howling_telemetry.mode(),
             howling_tripped: self.howling_telemetry.tripped(),

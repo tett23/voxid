@@ -246,6 +246,10 @@ impl VoxidApp {
                 sample_rate_hz: 48_000,
                 block_size_frames: 256,
                 estimated_latency_ms: 5.33,
+                latency_metrics: voxid::ui_state::DeviceLatencyMetrics {
+                    actual_buffer_frames: 256,
+                    ..Default::default()
+                },
                 clock_mode: voxid::ui_state::IoClockMode::default(),
                 howling_mode: voxid::config::HowlingProtectionMode::default(),
                 howling_tripped: false,
@@ -1659,16 +1663,29 @@ impl VoxidApp {
         }
     }
 
+    fn apply_buffer_frames(&mut self, buffer_frames: u32) {
+        if let Some(bridge) = &mut self.bridge
+            && let Ok(status) = bridge.set_buffer_frames(buffer_frames)
+        {
+            self.state.audio_status = status;
+        }
+    }
+
     fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
         let bypass_active = self.state.master_bypass;
         let status = &self.state.audio_status;
+        let lm = status.latency_metrics;
         let status_label = format!(
-            "{} | {} Hz | {} frames | {:.1} ms",
+            "{} | {} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{})",
             if status.running { "ACTIVE" } else { "STOPPED" },
             status.sample_rate_hz,
             status.block_size_frames,
-            status.estimated_latency_ms
+            status.estimated_latency_ms,
+            lm.actual_buffer_frames,
+            lm.device_latency_frames,
+            lm.safety_offset_frames,
+            lm.graph_latency_frames,
         );
         let right_label = if self.state.right_pane_collapsed {
             "Show Pipeline >"
@@ -1826,6 +1843,31 @@ impl VoxidApp {
                     .gap_3()
                     .when_some(self.render_loading_indicator(cx), |row, indicator| {
                         row.child(indicator)
+                    })
+                    .when(!is_browser_demo, |row| {
+                        let current_frames = status.block_size_frames;
+                        let mut selector = div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Buf:"));
+                        for preset in voxid::config::BUFFER_FRAME_PRESETS {
+                            let active = current_frames == preset;
+                            selector = selector.child(
+                                pill_button(
+                                    format!("buffer-preset-{preset}"),
+                                    format!("{preset}"),
+                                    active,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.apply_buffer_frames(preset);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                        row.child(selector)
                     })
                     .child(
                         div()

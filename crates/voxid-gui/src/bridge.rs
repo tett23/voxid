@@ -188,7 +188,8 @@ impl GuiEngineBridge {
         let ipc_server = IpcServer::bind(&socket_path)?;
         let mut runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::EmbeddedInGui)?;
-        let mut io_driver = voxid::io::PlatformAudioIoDriver::new(128);
+        let mut io_driver =
+            voxid::io::PlatformAudioIoDriver::new(config.audio.buffer_frames as usize);
         if let Some(graph) = runtime.take_graph()
             && let Err(_err) = io_driver.start_with_config(graph, &config)
         {
@@ -348,7 +349,22 @@ impl GuiEngineBridge {
     #[must_use]
     pub fn status(&self) -> AudioEngineStatus {
         if let Some(rt) = &self.runtime {
-            return rt.status();
+            #[cfg_attr(not(all(unix, not(target_family = "wasm"))), allow(unused_mut))]
+            let mut status = rt.status();
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            if let Some(driver) = &self.io_driver {
+                use voxid::io::AudioIoDriver;
+                let stats = driver.stats();
+                status.clock_mode = stats.clock_mode;
+                if stats.latency_metrics.actual_buffer_frames > 0 {
+                    status.latency_metrics = stats.latency_metrics;
+                    status.block_size_frames = stats.latency_metrics.actual_buffer_frames;
+                    status.estimated_latency_ms = stats
+                        .latency_metrics
+                        .total_latency_ms(status.sample_rate_hz);
+                }
+            }
+            return status;
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient
@@ -360,25 +376,103 @@ impl GuiEngineBridge {
         let sr = self.config.audio.sample_rate.max(1);
         let frames = self.config.audio.buffer_frames;
         #[cfg(all(unix, not(target_family = "wasm")))]
-        let clock_mode =
-            self.io_driver
-                .as_ref()
-                .map_or(voxid::ui_state::IoClockMode::default(), |d| {
-                    use voxid::io::AudioIoDriver;
-                    d.stats().clock_mode
-                });
+        let (clock_mode, latency_metrics) = self.io_driver.as_ref().map_or_else(
+            || {
+                (
+                    voxid::ui_state::IoClockMode::default(),
+                    voxid::ui_state::DeviceLatencyMetrics {
+                        actual_buffer_frames: frames,
+                        ..Default::default()
+                    },
+                )
+            },
+            |d| {
+                use voxid::io::AudioIoDriver;
+                let stats = d.stats();
+                let metrics = if stats.latency_metrics.actual_buffer_frames > 0 {
+                    stats.latency_metrics
+                } else {
+                    voxid::ui_state::DeviceLatencyMetrics {
+                        actual_buffer_frames: frames,
+                        ..Default::default()
+                    }
+                };
+                (stats.clock_mode, metrics)
+            },
+        );
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
-        let clock_mode = voxid::ui_state::IoClockMode::default();
+        let (clock_mode, latency_metrics) = (
+            voxid::ui_state::IoClockMode::default(),
+            voxid::ui_state::DeviceLatencyMetrics {
+                actual_buffer_frames: frames,
+                ..Default::default()
+            },
+        );
         AudioEngineStatus {
             running: true,
             sample_rate_hz: sr,
-            block_size_frames: frames,
-            estimated_latency_ms: (frames as f32) * 1000.0 / (sr as f32),
+            block_size_frames: latency_metrics.actual_buffer_frames.max(1),
+            estimated_latency_ms: latency_metrics.total_latency_ms(sr),
+            latency_metrics,
             clock_mode,
             howling_mode: self.config.howling_guard.mode,
             howling_tripped: false,
             current_attenuation_db: 0.0,
         }
+    }
+
+    /// Returns the configured block size of the active `PlatformAudioIoDriver`, if any.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[must_use]
+    pub fn io_block_frames(&self) -> Option<usize> {
+        self.io_driver.as_ref().map(|d| d.block_frames())
+    }
+
+    /// Safely updates `audio.buffer_frames` outside the real-time audio thread by stopping
+    /// the active I/O driver, resizing the recovered `AudioGraph`, persisting the config,
+    /// and restarting the driver with the new hardware buffer size (ADR 0023).
+    pub fn set_buffer_frames(
+        &mut self,
+        buffer_frames: u32,
+    ) -> Result<AudioEngineStatus, EngineError> {
+        let mut next = self.config.clone();
+        next.audio.buffer_frames = buffer_frames;
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        if self.config.audio.buffer_frames == buffer_frames {
+            return Ok(self.status());
+        }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let recovered_graph = if let Some(mut driver) = self.io_driver.take() {
+            use voxid::io::AudioIoDriver;
+            driver.stop()?
+        } else {
+            None
+        };
+
+        self.config.audio.buffer_frames = buffer_frames;
+        if let Some(rt) = &mut self.runtime {
+            rt.update_buffer_frames(buffer_frames)?;
+        }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let mut graph_opt =
+                recovered_graph.or_else(|| self.runtime.as_mut().and_then(|rt| rt.take_graph()));
+            if let Some(ref mut graph) = graph_opt {
+                graph.set_max_block_frames(buffer_frames as usize);
+            }
+            let mut new_driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames as usize);
+            if let Some(graph) = graph_opt {
+                let _ = new_driver.start_with_config(graph, &self.config);
+            }
+            self.io_driver = Some(new_driver);
+        }
+
+        let _ = self.save_config_now();
+        Ok(self.status())
     }
 
     /// Polls the embedded IPC server when running in `EmbeddedInGui` mode.

@@ -176,11 +176,30 @@ pub struct AudioAssetLibraryConfig {
     pub manual_assets: Vec<ManualAudioAsset>,
 }
 
+/// Minimum supported hardware buffer size in frames (ADR 0023).
+pub const MIN_BUFFER_FRAMES: u32 = 64;
+
+/// Maximum supported hardware buffer size in frames (ADR 0023).
+pub const MAX_BUFFER_FRAMES: u32 = 4096;
+
+/// Standard buffer size presets exposed in the GUI top bar (ADR 0023).
+pub const BUFFER_FRAME_PRESETS: [u32; 4] = [64, 128, 256, 512];
+
 /// Basic audio processing settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioSettings {
     pub sample_rate: u32,
     pub buffer_frames: u32,
+}
+
+impl AudioSettings {
+    /// Returns `true` when `buffer_frames` is a power of two within `64..=4096` (ADR 0023).
+    #[must_use]
+    pub const fn is_valid_buffer_frames(buffer_frames: u32) -> bool {
+        buffer_frames >= MIN_BUFFER_FRAMES
+            && buffer_frames <= MAX_BUFFER_FRAMES
+            && buffer_frames.is_power_of_two()
+    }
 }
 
 /// Input channel solo monitor mode.
@@ -435,6 +454,7 @@ pub enum ValidationError {
     EmptyAudioFilePath { id: String },
     InvalidGraph(GraphValidationError),
     InvalidHowlingGuardConfig { field: &'static str },
+    InvalidBufferFrames { buffer_frames: u32 },
 }
 
 impl fmt::Display for ValidationError {
@@ -500,6 +520,12 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidGraph(err) => write!(f, "invalid audio graph: {err}"),
             ValidationError::InvalidHowlingGuardConfig { field } => {
                 write!(f, "invalid howling_guard.{field}")
+            }
+            ValidationError::InvalidBufferFrames { buffer_frames } => {
+                write!(
+                    f,
+                    "invalid audio.buffer_frames {buffer_frames} (expected power of two in {MIN_BUFFER_FRAMES}..={MAX_BUFFER_FRAMES})"
+                )
             }
         }
     }
@@ -632,6 +658,11 @@ impl VoxidConfig {
     /// Checks `schema_version` and the invariants I3, I4, and I5 of ADR 0001.
     pub fn validate(&self) -> Result<(), ValidationError> {
         check_schema_version(self.schema_version)?;
+        if !AudioSettings::is_valid_buffer_frames(self.audio.buffer_frames) {
+            return Err(ValidationError::InvalidBufferFrames {
+                buffer_frames: self.audio.buffer_frames,
+            });
+        }
         check_mixer_state(&self.inputs, &self.outputs, &self.groups, &self.sends)?;
         if let Some(ref graph) = self.graph {
             graph

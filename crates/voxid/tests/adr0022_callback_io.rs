@@ -285,6 +285,7 @@ fn adr0022_a3_macos_direct_and_full_duplex_stream_handles_missing_device() {
     let direct_res = voxid::io_macos::MacOsDirectOutputDriver::open(
         Some("non-existent-voxid-device-uid-99999"),
         proc1,
+        128,
     );
     assert!(
         direct_res.is_err(),
@@ -302,6 +303,7 @@ fn adr0022_a3_macos_direct_and_full_duplex_stream_handles_missing_device() {
     let duplex_res = voxid::io_macos::MacOsFullDuplexStream::open(
         Some("non-existent-voxid-device-uid-99999"),
         proc2,
+        128,
     );
     assert!(
         duplex_res.is_err(),

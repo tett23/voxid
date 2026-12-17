@@ -12,6 +12,7 @@ use crate::capture::{CaptureProducer, MAX_CAPTURE_FRAMES};
 use crate::engine::{AudioGraph, EngineError};
 use crate::io::DirectCallbackProcessor;
 use crate::mixer::StereoFrame;
+use crate::ui_state::DeviceLatencyMetrics;
 
 type AudioObjectID = u32;
 type AudioUnit = *mut c_void;
@@ -23,7 +24,12 @@ const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE: u32 = u32::from_be_bytes(*
 const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE: u32 = u32::from_be_bytes(*b"dOut");
 const K_AUDIO_DEVICE_PROPERTY_DEVICE_UID: u32 = u32::from_be_bytes(*b"uid ");
 const K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE: u32 = u32::from_be_bytes(*b"nsrt");
+const K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE: u32 = u32::from_be_bytes(*b"fsiz");
+const K_AUDIO_DEVICE_PROPERTY_LATENCY: u32 = u32::from_be_bytes(*b"ltnc");
+const K_AUDIO_DEVICE_PROPERTY_SAFETY_OFFSET: u32 = u32::from_be_bytes(*b"saft");
 const K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL: u32 = u32::from_be_bytes(*b"glob");
+const K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT: u32 = u32::from_be_bytes(*b"inpt");
+const K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT: u32 = u32::from_be_bytes(*b"outp");
 const K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN: u32 = 0;
 
 const K_AUDIO_UNIT_TYPE_OUTPUT: u32 = u32::from_be_bytes(*b"auou");
@@ -117,6 +123,14 @@ unsafe extern "C" {
         qualifier_data: *const c_void,
         io_data_size: *mut u32,
         out_data: *mut c_void,
+    ) -> OSStatus;
+    fn AudioObjectSetPropertyData(
+        object_id: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_data_size: u32,
+        qualifier_data: *const c_void,
+        in_data_size: u32,
+        in_data: *const c_void,
     ) -> OSStatus;
 }
 
@@ -245,6 +259,112 @@ fn device_sample_rate(dev: AudioObjectID) -> u32 {
 pub fn default_device_uid(is_input: bool) -> Option<String> {
     let id = resolve_audio_object_id(None, is_input)?;
     device_uid(id)
+}
+
+fn get_u32_property(dev: AudioObjectID, selector: u32, scope: u32) -> Option<u32> {
+    if dev == 0 {
+        return None;
+    }
+    let addr = AudioObjectPropertyAddress {
+        selector,
+        scope,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut val: u32 = 0;
+    let mut size = size_of::<u32>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            dev,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+            (&raw mut val).cast::<c_void>(),
+        )
+    };
+    if status == 0 { Some(val) } else { None }
+}
+
+fn set_device_buffer_frame_size(dev: AudioObjectID, requested_frames: u32) -> u32 {
+    let requested = requested_frames.max(1);
+    if dev == 0 {
+        return requested;
+    }
+    let addr = AudioObjectPropertyAddress {
+        selector: K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let val = requested;
+    let _ = unsafe {
+        AudioObjectSetPropertyData(
+            dev,
+            &addr,
+            0,
+            ptr::null(),
+            size_of::<u32>() as u32,
+            (&raw const val).cast::<c_void>(),
+        )
+    };
+    get_u32_property(
+        dev,
+        K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE,
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+    )
+    .filter(|&v| v > 0)
+    .unwrap_or(requested)
+}
+
+/// Sets `kAudioDevicePropertyBufferFrameSize` on `dev_id` (if valid) and reads back
+/// actual buffer size, device latency, and safety offset (ADR 0023).
+/// Never panics; returns safe fallback metrics if the device or property is unavailable.
+#[must_use]
+pub fn configure_device_buffer_and_query_metrics(
+    dev_id: AudioObjectID,
+    requested_frames: u32,
+    is_input: bool,
+) -> DeviceLatencyMetrics {
+    let requested = requested_frames.max(1);
+    if dev_id == 0 {
+        return DeviceLatencyMetrics {
+            actual_buffer_frames: requested,
+            device_latency_frames: 0,
+            safety_offset_frames: 0,
+            graph_latency_frames: 0,
+        };
+    }
+    let actual_buffer_frames = set_device_buffer_frame_size(dev_id, requested);
+    let dir_scope = if is_input {
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT
+    } else {
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT
+    };
+    let device_latency_frames =
+        get_u32_property(dev_id, K_AUDIO_DEVICE_PROPERTY_LATENCY, dir_scope)
+            .or_else(|| {
+                get_u32_property(
+                    dev_id,
+                    K_AUDIO_DEVICE_PROPERTY_LATENCY,
+                    K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+                )
+            })
+            .unwrap_or(0);
+    let safety_offset_frames =
+        get_u32_property(dev_id, K_AUDIO_DEVICE_PROPERTY_SAFETY_OFFSET, dir_scope)
+            .or_else(|| {
+                get_u32_property(
+                    dev_id,
+                    K_AUDIO_DEVICE_PROPERTY_SAFETY_OFFSET,
+                    K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+                )
+            })
+            .unwrap_or(0);
+    DeviceLatencyMetrics {
+        actual_buffer_frames,
+        device_latency_frames,
+        safety_offset_frames,
+        graph_latency_frames: 0,
+    }
 }
 
 fn resolve_exact_audio_object_id(uid: Option<&str>, is_input: bool) -> Option<AudioObjectID> {
@@ -458,13 +578,20 @@ unsafe impl Send for MacOsInputStream {}
 
 impl MacOsInputStream {
     /// Opens a CoreAudio AUHAL input stream for `uid` (or the default input device).
-    pub fn open(uid: Option<&str>, mut producer: CaptureProducer) -> Result<Self, EngineError> {
+    pub fn open(
+        uid: Option<&str>,
+        mut producer: CaptureProducer,
+        requested_buffer_frames: Option<u32>,
+    ) -> Result<Self, EngineError> {
         let dev_id = resolve_audio_object_id(uid, true).ok_or_else(|| {
             EngineError::Ipc(format!(
                 "no macOS input device found for {}",
                 uid.unwrap_or("default")
             ))
         })?;
+        if let Some(frames) = requested_buffer_frames {
+            let _ = configure_device_buffer_and_query_metrics(dev_id, frames, true);
+        }
         let dev_rate = device_sample_rate(dev_id);
         producer.set_source_sample_rate_hz(dev_rate);
 
@@ -609,13 +736,20 @@ unsafe impl Send for MacOsOutputStream {}
 
 impl MacOsOutputStream {
     /// Opens a CoreAudio AUHAL output stream for `uid` (or the default output device).
-    pub fn open(uid: Option<&str>, ring: Arc<OwnedSharedRing>) -> Result<Self, EngineError> {
+    pub fn open(
+        uid: Option<&str>,
+        ring: Arc<OwnedSharedRing>,
+        requested_buffer_frames: Option<u32>,
+    ) -> Result<Self, EngineError> {
         let dev_id = resolve_audio_object_id(uid, false).ok_or_else(|| {
             EngineError::Ipc(format!(
                 "no macOS output device found for {}",
                 uid.unwrap_or("default")
             ))
         })?;
+        if let Some(frames) = requested_buffer_frames {
+            let _ = configure_device_buffer_and_query_metrics(dev_id, frames, false);
+        }
         let unit = new_hal_unit()?;
         let enable_one: u32 = 1;
         let disable_zero: u32 = 0;
@@ -819,6 +953,7 @@ unsafe fn set_hal_device_and_render_callback(
 pub struct MacOsDirectOutputDriver {
     unit: AudioUnit,
     state: Option<Box<DirectOutputCallbackState>>,
+    latency_metrics: DeviceLatencyMetrics,
 }
 
 unsafe impl Send for MacOsDirectOutputDriver {}
@@ -829,6 +964,7 @@ impl MacOsDirectOutputDriver {
     pub fn open(
         uid: Option<&str>,
         processor: DirectCallbackProcessor,
+        requested_buffer_frames: u32,
     ) -> Result<Self, EngineError> {
         let dev_id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
             EngineError::Ipc(format!(
@@ -836,6 +972,8 @@ impl MacOsDirectOutputDriver {
                 uid.unwrap_or("default")
             ))
         })?;
+        let latency_metrics =
+            configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
         let unit = new_hal_unit()?;
         unsafe {
             let s1 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_OUTPUT, 0, true);
@@ -863,7 +1001,14 @@ impl MacOsDirectOutputDriver {
         Ok(Self {
             unit,
             state: Some(state),
+            latency_metrics,
         })
+    }
+
+    /// Returns the measured hardware buffer size and device latency metrics (ADR 0023).
+    #[must_use]
+    pub const fn latency_metrics(&self) -> DeviceLatencyMetrics {
+        self.latency_metrics
     }
 
     /// Stops the AUHAL stream and returns the owned [`AudioGraph`].
@@ -957,6 +1102,7 @@ unsafe extern "C" fn full_duplex_render_callback(
 pub struct MacOsFullDuplexStream {
     unit: AudioUnit,
     state: Option<Box<FullDuplexCallbackState>>,
+    latency_metrics: DeviceLatencyMetrics,
 }
 
 unsafe impl Send for MacOsFullDuplexStream {}
@@ -967,6 +1113,7 @@ impl MacOsFullDuplexStream {
     pub fn open(
         uid: Option<&str>,
         processor: DirectCallbackProcessor,
+        requested_buffer_frames: u32,
     ) -> Result<Self, EngineError> {
         let dev_id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
             EngineError::Ipc(format!(
@@ -974,6 +1121,8 @@ impl MacOsFullDuplexStream {
                 uid.unwrap_or("default")
             ))
         })?;
+        let latency_metrics =
+            configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
         let unit = new_hal_unit()?;
         unsafe {
             let s1 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_INPUT, 1, true);
@@ -1012,7 +1161,14 @@ impl MacOsFullDuplexStream {
         Ok(Self {
             unit,
             state: Some(state),
+            latency_metrics,
         })
+    }
+
+    /// Returns the measured hardware buffer size and device latency metrics (ADR 0023).
+    #[must_use]
+    pub const fn latency_metrics(&self) -> DeviceLatencyMetrics {
+        self.latency_metrics
     }
 
     /// Stops the full-duplex AUHAL stream and returns the owned [`AudioGraph`].

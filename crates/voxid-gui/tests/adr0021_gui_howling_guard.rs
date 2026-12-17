@@ -66,6 +66,7 @@ fn adr0021_a4_gui_top_bar_mode_switch_and_reset() {
             sample_rate_hz: 48_000,
             block_size_frames: 128,
             estimated_latency_ms: 2.667,
+            latency_metrics: Default::default(),
             clock_mode: Default::default(),
             howling_mode: HowlingProtectionMode::AutoAttenuate,
             howling_tripped: true,
