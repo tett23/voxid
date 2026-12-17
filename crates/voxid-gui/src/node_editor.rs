@@ -2205,31 +2205,35 @@ impl VoxidApp {
         box_el = box_el.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_1()
                 .child(
                     div()
+                        .min_w_0()
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED))
                         .child(live_label),
                 )
                 .child(
-                    pill_button(cal_id, calibrate_label, false)
-                        .debug_selector(move || cal_dbg.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(b) = &mut this.bridge {
-                                let n = (sr as usize) * 3;
-                                let sample: Vec<f32> = (0..n)
-                                    .map(|i| {
-                                        let t = i as f32 / sr as f32;
-                                        0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
-                                    })
-                                    .collect();
-                                let _ = b.calibrate_voice_conversion_node(&cal_nid, &sample, sr);
-                            }
-                            cx.notify();
-                        })),
+                    div().flex_shrink_0().child(
+                        pill_button(cal_id, calibrate_label, false)
+                            .debug_selector(move || cal_dbg.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let n = (sr as usize) * 3;
+                                    let sample: Vec<f32> = (0..n)
+                                        .map(|i| {
+                                            let t = i as f32 / sr as f32;
+                                            0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
+                                        })
+                                        .collect();
+                                    let _ = b.calibrate_voice_conversion_node(&cal_nid, &sample, sr);
+                                }
+                                cx.notify();
+                            })),
+                    ),
                 ),
         );
         box_el
