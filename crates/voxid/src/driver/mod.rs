@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::backend::{DeviceLifecycleState, SharedRing};
-use crate::config::VoxidConfig;
+use crate::config::{InputSourceKind, VoxidConfig};
 
 /// Shared-memory protocol version written into `SharedRingHeader::version` (ADR 0002).
 pub const SHM_PROTOCOL_VERSION: u32 = 1;
@@ -140,6 +140,28 @@ impl MicrophonePermission {
     }
 }
 
+/// System audio recording permission status (macOS 14.2+ TCC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemAudioPermission {
+    NotDetermined,
+    Denied,
+    Authorized,
+    NotApplicable,
+}
+
+impl SystemAudioPermission {
+    /// Returns a stable string representation for status output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotDetermined => "not_determined",
+            Self::Denied => "denied",
+            Self::Authorized => "authorized",
+            Self::NotApplicable => "not_applicable",
+        }
+    }
+}
+
 /// PipeWire server status (Linux only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipeWireStatus {
@@ -156,6 +178,7 @@ pub struct DriverStatus {
     pub engine_protocol_version: u32,
     pub compatibility: Compatibility,
     pub microphone: MicrophonePermission,
+    pub system_audio: SystemAudioPermission,
     pub pipewire: Option<PipeWireStatus>,
 }
 
@@ -464,21 +487,28 @@ pub fn attach_shared_ring_or_fault(
     }
 }
 
-/// Evaluates runtime lifecycle states for configured inputs given microphone permission.
+/// Evaluates runtime lifecycle states for configured inputs given microphone and system audio permissions.
 #[must_use]
-pub fn evaluate_input_states(
+pub fn evaluate_input_states_with_permissions(
     config: &VoxidConfig,
     permission: MicrophonePermission,
+    system_audio: SystemAudioPermission,
 ) -> Vec<(String, DeviceLifecycleState)> {
     let mic_blocked = matches!(
         permission,
         MicrophonePermission::Denied | MicrophonePermission::Restricted
     );
+    let sys_blocked = matches!(system_audio, SystemAudioPermission::Denied);
     config
         .inputs
         .iter()
         .map(|input| {
-            let state = if mic_blocked && input.driver_device.is_some() {
+            let blocked = match input.source_kind {
+                InputSourceKind::Application | InputSourceKind::SystemAudio => sys_blocked,
+                InputSourceKind::PhysicalDevice => mic_blocked,
+                InputSourceKind::Virtual => mic_blocked && input.driver_device.is_some(),
+            };
+            let state = if blocked {
                 DeviceLifecycleState::Faulted
             } else if input.enabled {
                 DeviceLifecycleState::Enabled
@@ -488,6 +518,15 @@ pub fn evaluate_input_states(
             (input.id.clone(), state)
         })
         .collect()
+}
+
+/// Evaluates runtime lifecycle states for configured inputs given microphone permission.
+#[must_use]
+pub fn evaluate_input_states(
+    config: &VoxidConfig,
+    permission: MicrophonePermission,
+) -> Vec<(String, DeviceLifecycleState)> {
+    evaluate_input_states_with_permissions(config, permission, SystemAudioPermission::NotApplicable)
 }
 
 /// Formats the warning emitted when microphone access is denied or restricted.
@@ -580,24 +619,26 @@ pub fn render_systemd_unit(voxid_bin: &Path, config_path: &Path) -> String {
     )
 }
 
-/// Warning emitted by `voxid run` pre-flight diagnostics (ADR 0009).
+/// Warning emitted by `voxid run` pre-flight diagnostics (ADR 0009, ADR 0013).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreflightWarning {
     DriverNotInstalled,
     DriverProtocolMismatch { driver: u32, engine: u32 },
     MicrophonePermissionNotAuthorized(MicrophonePermission),
+    SystemAudioPermissionNotAuthorized(SystemAudioPermission),
 }
 
-/// Result of `voxid run` pre-flight driver and permission diagnostics (ADR 0009).
+/// Result of `voxid run` pre-flight driver and permission diagnostics (ADR 0009, ADR 0013).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreflightReport {
     pub compatibility: Compatibility,
     pub microphone: MicrophonePermission,
+    pub system_audio: SystemAudioPermission,
     pub warnings: Vec<PreflightWarning>,
     pub virtual_routing_ready: bool,
 }
 
-/// Evaluates driver compatibility and microphone permission without blocking virtual routing.
+/// Evaluates driver compatibility and permissions without blocking virtual routing.
 #[must_use]
 pub fn evaluate_preflight(status: &DriverStatus, _config: &VoxidConfig) -> PreflightReport {
     let mut warnings = Vec::new();
@@ -615,9 +656,19 @@ pub fn evaluate_preflight(status: &DriverStatus, _config: &VoxidConfig) -> Prefl
         ));
     }
 
+    if status.platform == Platform::MacOs
+        && status.system_audio != SystemAudioPermission::Authorized
+        && status.system_audio != SystemAudioPermission::NotApplicable
+    {
+        warnings.push(PreflightWarning::SystemAudioPermissionNotAuthorized(
+            status.system_audio,
+        ));
+    }
+
     PreflightReport {
         compatibility: status.compatibility,
         microphone: status.microphone,
+        system_audio: status.system_audio,
         warnings,
         virtual_routing_ready: true,
     }
@@ -635,6 +686,10 @@ pub fn format_preflight_warning(warning: &PreflightWarning) -> String {
         ),
         PreflightWarning::MicrophonePermissionNotAuthorized(perm) => format!(
             "voxid: warning: macOS microphone permission is `{}` (allow microphone access in System Settings -> Privacy & Security -> Microphone)",
+            perm.as_str()
+        ),
+        PreflightWarning::SystemAudioPermissionNotAuthorized(perm) => format!(
+            "voxid: warning: macOS system audio recording permission is `{}` (allow access in System Settings -> Privacy & Security -> Screen & System Audio Recording)",
             perm.as_str()
         ),
     }

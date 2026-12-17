@@ -17,6 +17,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::AudioBackendError;
+use crate::catalog::CatalogSnapshot;
 use crate::config::{InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::ui_state::AudioEngineStatus;
@@ -255,6 +256,7 @@ pub enum IpcRequest {
     ReloadConfig,
     Shutdown,
     GetConfig,
+    CatalogList,
     SendCommand(EngineCommand),
 }
 
@@ -264,6 +266,7 @@ pub enum IpcResponse {
     Ok,
     Status(AudioEngineStatus),
     Config(VoxidConfig),
+    Catalog(CatalogSnapshot),
     Error { code: String, message: String },
 }
 

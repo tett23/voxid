@@ -28,6 +28,8 @@ fn sample_config() -> VoxidConfig {
         id: "mic-1".to_string(),
         name: "Mic 1".to_string(),
         enabled: true,
+        source_kind: voxid::config::InputSourceKind::Virtual,
+        app_selector: None,
         driver_device: None,
         gain_db: 0.0,
         pan: 0.0,
