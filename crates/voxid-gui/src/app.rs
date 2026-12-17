@@ -173,6 +173,221 @@ pub struct EqCurveSample {
     pub gain_db: f32,
 }
 
+/// Minimum height of the EQ curve canvas container when paired with the frequency axis strip (ADR 0068).
+pub const EQ_CURVE_MIN_HEIGHT_PX: f32 = 48.0;
+/// Fixed height of the logarithmic frequency axis label strip below `eq-curve-box` (ADR 0068).
+pub const EQ_FREQ_AXIS_HEIGHT_PX: f32 = 16.0;
+/// Estimated character advance in CSS px for `text_xs()` EQ axis labels (ADR 0068).
+pub const EQ_AXIS_CHAR_WIDTH_PX: f32 = 7.0;
+/// Minimum horizontal gap in CSS px between adjacent visible EQ axis labels (ADR 0068).
+pub const EQ_AXIS_LABEL_MIN_GAP_PX: f32 = 8.0;
+
+/// Horizontal anchor alignment for an EQ frequency axis label (ADR 0068).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqAxisLabelAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Static specification of a logarithmic EQ frequency tick (ADR 0068).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EqFreqTickSpec {
+    pub freq_hz: f32,
+    pub label: &'static str,
+    pub is_major: bool,
+    pub priority: u8,
+    pub align: EqAxisLabelAlign,
+}
+
+/// Visible EQ frequency axis label placement for a given axis pixel width (ADR 0068).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EqAxisTickPlacement {
+    pub freq_hz: f32,
+    pub label: &'static str,
+    pub norm_x: f32,
+    pub align: EqAxisLabelAlign,
+    pub left_px: f32,
+    pub right_px: f32,
+    pub is_major: bool,
+}
+
+/// Canonical 1-2-5 logarithmic frequency ticks across `20 Hz..=20 kHz` (ADR 0068).
+pub const EQ_FREQ_AXIS_TICKS: [EqFreqTickSpec; 10] = [
+    EqFreqTickSpec {
+        freq_hz: 20.0,
+        label: "20",
+        is_major: true,
+        priority: 0,
+        align: EqAxisLabelAlign::Left,
+    },
+    EqFreqTickSpec {
+        freq_hz: 50.0,
+        label: "50",
+        is_major: false,
+        priority: 2,
+        align: EqAxisLabelAlign::Center,
+    },
+    EqFreqTickSpec {
+        freq_hz: 100.0,
+        label: "100",
+        is_major: true,
+        priority: 1,
+        align: EqAxisLabelAlign::Center,
+    },
+    EqFreqTickSpec {
+        freq_hz: 200.0,
+        label: "200",
+        is_major: false,
+        priority: 3,
+        align: EqAxisLabelAlign::Center,
+    },
+    EqFreqTickSpec {
+        freq_hz: 500.0,
+        label: "500",
+        is_major: false,
+        priority: 2,
+        align: EqAxisLabelAlign::Center,
+    },
+    EqFreqTickSpec {
+        freq_hz: 1000.0,
+        label: "1k",
+        is_major: true,
+        priority: 1,
+        align: EqAxisLabelAlign::Center,
+    },
+    EqFreqTickSpec {
+        freq_hz: 2000.0,
+        label: "2k",
+        is_major: false,
+        priority: 3,
+        align: EqAxisLabelAlign::Center,
+    },
+    EqFreqTickSpec {
+        freq_hz: 5000.0,
+        label: "5k",
+        is_major: false,
+        priority: 2,
+        align: EqAxisLabelAlign::Center,
+    },
+    EqFreqTickSpec {
+        freq_hz: 10_000.0,
+        label: "10k",
+        is_major: true,
+        priority: 1,
+        align: EqAxisLabelAlign::Center,
+    },
+    EqFreqTickSpec {
+        freq_hz: 20_000.0,
+        label: "20k",
+        is_major: true,
+        priority: 0,
+        align: EqAxisLabelAlign::Right,
+    },
+];
+
+/// Maps a frequency in Hz to a normalized logarithmic X coordinate in `0.0..=1.0` (ADR 0068).
+#[must_use]
+pub fn eq_freq_to_norm_x(freq_hz: f32) -> f32 {
+    if !freq_hz.is_finite() {
+        return 0.0;
+    }
+    let clamped = freq_hz.clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
+    let min_log = EQ_MIN_FREQ_HZ.ln();
+    let max_log = EQ_MAX_FREQ_HZ.ln();
+    ((clamped.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0)
+}
+
+/// Maps a normalized logarithmic X coordinate in `0.0..=1.0` back to a frequency in Hz (ADR 0068).
+#[must_use]
+pub fn eq_norm_x_to_freq(tx: f32) -> f32 {
+    if !tx.is_finite() || tx <= 0.0 {
+        return EQ_MIN_FREQ_HZ;
+    }
+    if tx >= 1.0 {
+        return EQ_MAX_FREQ_HZ;
+    }
+    let min_log = EQ_MIN_FREQ_HZ.ln();
+    let max_log = EQ_MAX_FREQ_HZ.ln();
+    (min_log + tx * (max_log - min_log))
+        .exp()
+        .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ)
+}
+
+/// Plans visible logarithmic frequency axis labels for `axis_width_px`, thinning by priority (ADR 0068).
+#[must_use]
+pub fn plan_eq_freq_axis_labels(axis_width_px: f32) -> Vec<EqAxisTickPlacement> {
+    if !axis_width_px.is_finite() || axis_width_px <= 0.0 {
+        return Vec::new();
+    }
+
+    let left_spec = EQ_FREQ_AXIS_TICKS[0];
+    let w_left = left_spec.label.len() as f32 * EQ_AXIS_CHAR_WIDTH_PX;
+    if w_left > axis_width_px {
+        return Vec::new();
+    }
+
+    let mut placed = vec![EqAxisTickPlacement {
+        freq_hz: left_spec.freq_hz,
+        label: left_spec.label,
+        norm_x: eq_freq_to_norm_x(left_spec.freq_hz),
+        align: left_spec.align,
+        left_px: 0.0,
+        right_px: w_left,
+        is_major: left_spec.is_major,
+    }];
+
+    let right_spec = EQ_FREQ_AXIS_TICKS[EQ_FREQ_AXIS_TICKS.len() - 1];
+    let w_right = right_spec.label.len() as f32 * EQ_AXIS_CHAR_WIDTH_PX;
+    let right_left_px = axis_width_px - w_right;
+    if w_left + EQ_AXIS_LABEL_MIN_GAP_PX > right_left_px {
+        return placed;
+    }
+    placed.push(EqAxisTickPlacement {
+        freq_hz: right_spec.freq_hz,
+        label: right_spec.label,
+        norm_x: eq_freq_to_norm_x(right_spec.freq_hz),
+        align: right_spec.align,
+        left_px: right_left_px,
+        right_px: axis_width_px,
+        is_major: right_spec.is_major,
+    });
+
+    for priority in 1..=3_u8 {
+        for tick in EQ_FREQ_AXIS_TICKS
+            .iter()
+            .filter(|t| t.priority == priority && t.align == EqAxisLabelAlign::Center)
+        {
+            let norm_x = eq_freq_to_norm_x(tick.freq_hz);
+            let cx = norm_x * axis_width_px;
+            let lw = tick.label.len() as f32 * EQ_AXIS_CHAR_WIDTH_PX;
+            let left_px = cx - lw * 0.5;
+            let right_px = cx + lw * 0.5;
+            if left_px < 0.0 || right_px > axis_width_px {
+                continue;
+            }
+            let fits = placed.iter().all(|other| {
+                other.right_px + EQ_AXIS_LABEL_MIN_GAP_PX <= left_px
+                    || right_px + EQ_AXIS_LABEL_MIN_GAP_PX <= other.left_px
+            });
+            if fits {
+                placed.push(EqAxisTickPlacement {
+                    freq_hz: tick.freq_hz,
+                    label: tick.label,
+                    norm_x,
+                    align: tick.align,
+                    left_px,
+                    right_px,
+                    is_major: tick.is_major,
+                });
+            }
+        }
+    }
+
+    placed.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
+    placed
+}
+
 /// Samples the combined EQ magnitude response into a fixed-size stack buffer (ADR 0040).
 pub fn sample_eq_curve_columns(
     eq: &ParametricEqConfig,
@@ -182,12 +397,10 @@ pub fn sample_eq_curve_columns(
 ) -> usize {
     let cols = ((width_px.max(EQ_CURVE_STEP_PX) / EQ_CURVE_STEP_PX).floor() as usize)
         .clamp(1, MAX_EQ_CURVE_COLUMNS);
-    let min_log = EQ_MIN_FREQ_HZ.ln();
-    let max_log = EQ_MAX_FREQ_HZ.ln();
     let denom = (cols.saturating_sub(1)).max(1) as f32;
     for (i, slot) in out.iter_mut().take(cols).enumerate() {
         let t = if cols == 1 { 0.5 } else { i as f32 / denom };
-        let freq_hz = (min_log + (max_log - min_log) * t).exp();
+        let freq_hz = eq_norm_x_to_freq(t);
         let gain_db = eq_magnitude_db(&eq.bands, eq.bypass, freq_hz, sample_rate_hz);
         *slot = EqCurveSample { freq_hz, gain_db };
     }
@@ -2262,7 +2475,7 @@ impl VoxidApp {
         }
     }
 
-    fn eq_curve_norm_from_pos(
+    pub fn eq_curve_norm_from_pos(
         bounds: Bounds<Pixels>,
         pos: gpui::Point<Pixels>,
     ) -> Option<(f32, f32)> {
@@ -7196,7 +7409,7 @@ impl VoxidApp {
             .id("eq-curve-box")
             .w_full()
             .flex_1()
-            .min_h(px(64.0))
+            .min_h(px(EQ_CURVE_MIN_HEIGHT_PX))
             .rounded_sm()
             .border_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -7548,6 +7761,61 @@ impl VoxidApp {
             None => desired_h,
         };
 
+        let axis_width_px = if let Some(bounds) = *self.eq_curve_bounds.borrow() {
+            f32::from(bounds.size.width)
+        } else if let Some(center_bounds) = *self.center_pane_bounds.borrow() {
+            (f32::from(center_bounds.size.width) - 18.0).max(0.0)
+        } else {
+            320.0
+        };
+        let mut axis_inner = div().relative().w_full().h_full();
+        for p in plan_eq_freq_axis_labels(axis_width_px) {
+            let label_el = match p.align {
+                EqAxisLabelAlign::Left => div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top_0()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(p.label),
+                EqAxisLabelAlign::Right => div()
+                    .absolute()
+                    .right(px(0.0))
+                    .top_0()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(p.label),
+                EqAxisLabelAlign::Center => div()
+                    .absolute()
+                    .left(px(p.left_px))
+                    .top_0()
+                    .w(px(p.right_px - p.left_px))
+                    .flex()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(p.label),
+            };
+            axis_inner = axis_inner.child(label_el);
+        }
+        let freq_axis = div()
+            .id("eq-freq-axis")
+            .w_full()
+            .h(px(EQ_FREQ_AXIS_HEIGHT_PX))
+            .flex_shrink_0()
+            .px(px(1.0))
+            .overflow_hidden()
+            .child(axis_inner);
+        let curve_section = div()
+            .w_full()
+            .flex_1()
+            .min_h(px(64.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(curve_box)
+            .child(freq_axis);
+
         div()
             .h(px(effective_h))
             .flex_shrink_0()
@@ -7560,7 +7828,7 @@ impl VoxidApp {
             .flex_col()
             .gap_2()
             .child(header)
-            .child(curve_box)
+            .child(curve_section)
             .child(band_pills)
             .child(band_controls)
     }
@@ -9709,11 +9977,7 @@ pub fn eq_curve_drag_params_from_norm(
 ) -> (f32, f32, f32) {
     let tx = tx.clamp(0.0, 1.0);
     let ty = ty.clamp(0.0, 1.0);
-    let min_log = EQ_MIN_FREQ_HZ.ln();
-    let max_log = EQ_MAX_FREQ_HZ.ln();
-    let freq_hz = (min_log + tx * (max_log - min_log))
-        .exp()
-        .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
+    let freq_hz = eq_norm_x_to_freq(tx);
     if eq_band_uses_q_vertical_axis(filter_type) {
         let min_q_log = EQ_MIN_Q.ln();
         let max_q_log = EQ_MAX_Q.ln();
@@ -9732,9 +9996,7 @@ pub fn eq_curve_drag_params_from_norm(
 #[must_use]
 pub fn eq_band_handle_norm_pos(band: EqBandConfig) -> (f32, f32) {
     let b = band.clamped();
-    let min_log = EQ_MIN_FREQ_HZ.ln();
-    let max_log = EQ_MAX_FREQ_HZ.ln();
-    let tx = ((b.freq_hz.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0);
+    let tx = eq_freq_to_norm_x(b.freq_hz);
     let ty = if eq_band_uses_q_vertical_axis(b.filter_type) {
         let min_q_log = EQ_MIN_Q.ln();
         let max_q_log = EQ_MAX_Q.ln();
@@ -9797,19 +10059,24 @@ fn paint_eq_curve_canvas(
         ));
     }
 
-    // Vertical logarithmic frequency grid lines (100 Hz, 1 kHz, 10 kHz)
-    let min_log = EQ_MIN_FREQ_HZ.ln();
-    let max_log = EQ_MAX_FREQ_HZ.ln();
-    for freq in [100.0_f32, 1000.0, 10_000.0] {
-        let t = ((freq.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0);
-        let gx = x0 + t * w;
+    // Vertical logarithmic frequency grid lines (internal 1-2-5 ticks, excluding 20 Hz and 20 kHz edges)
+    for tick in EQ_FREQ_AXIS_TICKS
+        .iter()
+        .filter(|t| t.align == EqAxisLabelAlign::Center)
+    {
+        let gx = x0 + eq_freq_to_norm_x(tick.freq_hz) * w;
+        let color = if tick.is_major {
+            BORDER_SUBTLE
+        } else {
+            0x202530
+        };
         window.paint_quad(quad(
             Bounds {
                 origin: point(px(gx), px(y0)),
                 size: size(px(1.0), px(h)),
             },
             gpui::Corners::default(),
-            rgb(0x202530),
+            rgb(color),
             gpui::Edges::default(),
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,
@@ -10428,5 +10695,148 @@ mod tests {
             key: ".".to_string(),
             key_char: Some(".".to_string()),
         }));
+    }
+
+    #[test]
+    fn adr0068_i1_a1_log_freq_mapping_roundtrip_and_clamping() {
+        use super::{
+            eq_band_handle_norm_pos, eq_curve_drag_params_from_norm, eq_freq_to_norm_x,
+            eq_norm_x_to_freq,
+        };
+        use voxid::config::{EQ_MAX_FREQ_HZ, EQ_MIN_FREQ_HZ, EqBandConfig, EqFilterType};
+
+        // Endpoints and geometric midpoints: 20 -> 0.0, 200 -> 1/3, 2000 -> 2/3, 20000 -> 1.0
+        assert!((eq_freq_to_norm_x(20.0) - 0.0).abs() < 1e-6);
+        assert!((eq_freq_to_norm_x(200.0) - (1.0 / 3.0)).abs() < 1e-5);
+        assert!((eq_freq_to_norm_x(2000.0) - (2.0 / 3.0)).abs() < 1e-5);
+        assert!((eq_freq_to_norm_x(20_000.0) - 1.0).abs() < 1e-6);
+
+        // Out-of-range and non-finite clamping
+        assert_eq!(eq_freq_to_norm_x(1.0), 0.0);
+        assert_eq!(eq_freq_to_norm_x(-100.0), 0.0);
+        assert_eq!(eq_freq_to_norm_x(100_000.0), 1.0);
+        assert_eq!(eq_freq_to_norm_x(f32::NAN), 0.0);
+        assert_eq!(eq_freq_to_norm_x(f32::INFINITY), 0.0);
+        assert_eq!(eq_freq_to_norm_x(f32::NEG_INFINITY), 0.0);
+
+        assert_eq!(eq_norm_x_to_freq(-0.5), EQ_MIN_FREQ_HZ);
+        assert_eq!(eq_norm_x_to_freq(1.5), EQ_MAX_FREQ_HZ);
+        assert_eq!(eq_norm_x_to_freq(f32::NAN), EQ_MIN_FREQ_HZ);
+        assert_eq!(eq_norm_x_to_freq(f32::INFINITY), EQ_MIN_FREQ_HZ);
+        assert_eq!(eq_norm_x_to_freq(f32::NEG_INFINITY), EQ_MIN_FREQ_HZ);
+
+        // Roundtrip consistency and strict monotonicity
+        let mut prev_t = -1.0_f32;
+        for &f in &[
+            20.0_f32, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
+        ] {
+            let t = eq_freq_to_norm_x(f);
+            assert!(
+                t > prev_t,
+                "eq_freq_to_norm_x must be strictly increasing at {f}"
+            );
+            prev_t = t;
+            let back = eq_norm_x_to_freq(t);
+            assert!(
+                (back - f).abs() / f < 1e-5,
+                "roundtrip mismatch at {f}: got {back}"
+            );
+        }
+
+        // Consistency with eq_band_handle_norm_pos, eq_curve_drag_params_from_norm, and sample_eq_curve_columns
+        use super::{EqCurveSample, MAX_EQ_CURVE_COLUMNS, sample_eq_curve_columns};
+        use voxid::config::ParametricEqConfig;
+
+        let band = EqBandConfig {
+            enabled: true,
+            filter_type: EqFilterType::Peaking,
+            freq_hz: 1000.0,
+            gain_db: 3.0,
+            q: 1.4,
+            ..EqBandConfig::default()
+        };
+        let (hx, hy) = eq_band_handle_norm_pos(band);
+        assert!((hx - eq_freq_to_norm_x(1000.0)).abs() < 1e-6);
+        let (drag_f, _, _) =
+            eq_curve_drag_params_from_norm(EqFilterType::Peaking, hx, hy, band.gain_db, band.q);
+        assert!((drag_f - 1000.0).abs() < 0.05);
+
+        let mut cols = [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS];
+        let count =
+            sample_eq_curve_columns(&ParametricEqConfig::default(), 48_000.0, 200.0, &mut cols);
+        assert!(count > 1);
+        for (i, sample) in cols.iter().take(count).enumerate() {
+            let expected_t = i as f32 / (count - 1) as f32;
+            assert!((eq_freq_to_norm_x(sample.freq_hz) - expected_t).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn adr0068_i2_a2_freq_axis_labels_thinning_and_edge_clamping() {
+        use super::{
+            EQ_AXIS_LABEL_MIN_GAP_PX, EQ_FREQ_AXIS_TICKS, EqAxisLabelAlign,
+            plan_eq_freq_axis_labels,
+        };
+
+        // Zero, negative, NaN -> empty
+        for bad_w in [0.0_f32, -50.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                plan_eq_freq_axis_labels(bad_w).is_empty(),
+                "expected empty placements for width {bad_w}"
+            );
+        }
+
+        // 10.0 px (< 14.0 px for "20") -> empty
+        assert!(plan_eq_freq_axis_labels(10.0).is_empty());
+
+        // 36.0 px (< 14.0 + 8.0 + 21.0 = 43.0 px) -> only "20"
+        let only_20 = plan_eq_freq_axis_labels(36.0);
+        assert_eq!(only_20.len(), 1);
+        assert_eq!(only_20[0].label, "20");
+        assert_eq!(only_20[0].align, EqAxisLabelAlign::Left);
+
+        // Narrow width 160.0 px -> priority ticks, non-overlapping with >= 8 px gap
+        let narrow = plan_eq_freq_axis_labels(160.0);
+        assert!(narrow.len() >= 2 && narrow.len() < EQ_FREQ_AXIS_TICKS.len());
+        assert_eq!(narrow.first().unwrap().label, "20");
+        assert_eq!(narrow.last().unwrap().label, "20k");
+
+        // Normal & wide widths: invariants across all tested widths
+        for &w in &[160.0_f32, 320.0, 480.0, 640.0, 1200.0] {
+            let placed = plan_eq_freq_axis_labels(w);
+            assert!(!placed.is_empty(), "width {w} should place labels");
+            assert_eq!(placed.first().unwrap().align, EqAxisLabelAlign::Left);
+            assert_eq!(placed.last().unwrap().align, EqAxisLabelAlign::Right);
+            for item in &placed {
+                assert!(
+                    item.left_px >= 0.0 && item.right_px <= w,
+                    "label {} out of bounds [0, {w}]: [{}, {}]",
+                    item.label,
+                    item.left_px,
+                    item.right_px
+                );
+            }
+            for pair in placed.windows(2) {
+                assert!(
+                    pair[0].freq_hz < pair[1].freq_hz,
+                    "labels not sorted by freq_hz at width {w}"
+                );
+                assert!(
+                    pair[0].right_px + EQ_AXIS_LABEL_MIN_GAP_PX <= pair[1].left_px,
+                    "gap violation between {} and {} at width {w}: {} + {} > {}",
+                    pair[0].label,
+                    pair[1].label,
+                    pair[0].right_px,
+                    EQ_AXIS_LABEL_MIN_GAP_PX,
+                    pair[1].left_px
+                );
+            }
+        }
+
+        // 640.0 px and 1200.0 px should display all 10 ticks
+        let wide_640 = plan_eq_freq_axis_labels(640.0);
+        assert_eq!(wide_640.len(), EQ_FREQ_AXIS_TICKS.len());
+        let wide_1200 = plan_eq_freq_axis_labels(1200.0);
+        assert_eq!(wide_1200.len(), EQ_FREQ_AXIS_TICKS.len());
     }
 }
