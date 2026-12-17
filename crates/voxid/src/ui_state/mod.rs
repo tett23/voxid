@@ -731,6 +731,20 @@ impl VoxidShellState {
         }
     }
 
+    /// Returns true when the waveform view is filtered to enabled channels only (ADR 0071).
+    #[must_use]
+    pub const fn is_waveform_enabled_only(&self) -> bool {
+        matches!(self.waveform_scope, WaveformScope::EnabledOnly)
+    }
+
+    /// Toggles `waveform_scope` between `WaveformScope::EnabledOnly` and `WaveformScope::All` (ADR 0071).
+    pub fn toggle_waveform_enabled_only(&mut self) {
+        self.waveform_scope = match self.waveform_scope {
+            WaveformScope::EnabledOnly => WaveformScope::All,
+            WaveformScope::All | WaveformScope::SelectedOnly => WaveformScope::EnabledOnly,
+        };
+    }
+
     /// Drains all buckets from `consumer`. When `frozen` is true, displayed
     /// histories are preserved without modification (ADR 0004 I4, I5, I6).
     pub fn drain_waveform_ring(&mut self, consumer: &mut WaveformConsumer) {
@@ -1140,5 +1154,53 @@ mod tests {
         ));
         assert_eq!(shell.blocking_reason(), None);
         assert!(shell.consent_prompt.is_none());
+    }
+
+    #[test]
+    fn adr0071_i3_toggle_waveform_enabled_only_transitions() {
+        let mut shell = empty_shell();
+        shell.channels.push(make_channel(1, "Mic 1", true));
+        shell.channels.push(make_channel(2, "Mic 2", false));
+
+        // Initial state: WaveformScope::All
+        assert_eq!(shell.waveform_scope, WaveformScope::All);
+        assert!(!shell.is_waveform_enabled_only());
+        assert_eq!(shell.visible_waveform_channels().len(), 2);
+        assert_eq!(shell.filtered_channels().len(), 2);
+
+        // Toggle from All -> EnabledOnly
+        shell.toggle_waveform_enabled_only();
+        assert_eq!(shell.waveform_scope, WaveformScope::EnabledOnly);
+        assert!(shell.is_waveform_enabled_only());
+        let visible = shell.visible_waveform_channels();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, ChannelId(1));
+        assert_eq!(shell.waveform_empty_state(), WaveformEmptyState::None);
+        // Sidebar filtered_channels remains unaffected (2 channels)
+        assert_eq!(shell.filtered_channels().len(), 2);
+        assert!(!shell.sidebar_filter.enabled_only);
+
+        // Toggle from EnabledOnly -> All
+        shell.toggle_waveform_enabled_only();
+        assert_eq!(shell.waveform_scope, WaveformScope::All);
+        assert!(!shell.is_waveform_enabled_only());
+        assert_eq!(shell.visible_waveform_channels().len(), 2);
+
+        // Toggle from SelectedOnly -> EnabledOnly
+        shell.waveform_scope = WaveformScope::SelectedOnly;
+        shell.selected_target = Some(SelectionTarget::Channel(ChannelId(2)));
+        assert!(!shell.is_waveform_enabled_only());
+        shell.toggle_waveform_enabled_only();
+        assert_eq!(shell.waveform_scope, WaveformScope::EnabledOnly);
+        assert!(shell.is_waveform_enabled_only());
+
+        // When no enabled channels exist, EnabledOnly reports NoEnabledChannels
+        shell.channels[0].enabled = false;
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoEnabledChannels
+        );
+        // Sidebar still shows both disabled channels
+        assert_eq!(shell.filtered_channels().len(), 2);
     }
 }

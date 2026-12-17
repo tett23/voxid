@@ -23,11 +23,11 @@ use voxid::config::{
     BUILT_IN_VOICE_PRESETS, DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
     DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
     DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
-    DUCKING_THRESHOLD_DB_MAX,
-    DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
-    EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType, GraphNodeKind,
-    GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig,
-    RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig, normalize_eq_slope,
+    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
+    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
+    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
+    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig,
+    normalize_eq_slope,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -535,6 +535,36 @@ pub fn plan_se_header_layout(
         se_search_box_flex_shrink_zero: true,
         splits_into_two_rows,
         search_box_rendered_width_px,
+    }
+}
+
+/// Minimum center-pane width (px) required to fit the waveform toolbar on a single row (ADR 0071).
+pub const WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX: f32 = 540.0;
+
+/// Pure layout plan for the waveform toolbar above the 2D waveform view (ADR 0071).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaveformToolbarLayoutPlan {
+    pub wraps: bool,
+    pub wraps_onto_multiple_rows: bool,
+    pub button_min_width_px: f32,
+    pub button_min_height_px: f32,
+    pub buttons_flex_shrink_zero: bool,
+    pub clipped_button_count: usize,
+}
+
+/// Computes the waveform toolbar layout plan for a given center-pane width (ADR 0071).
+#[must_use]
+pub fn plan_waveform_toolbar_layout(available_width_px: f32) -> WaveformToolbarLayoutPlan {
+    let spec = button_target_spec(InteractiveButtonKind::PillButton);
+    let wraps_onto_multiple_rows = !available_width_px.is_finite()
+        || available_width_px < WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX;
+    WaveformToolbarLayoutPlan {
+        wraps: true,
+        wraps_onto_multiple_rows,
+        button_min_width_px: spec.min_width_px,
+        button_min_height_px: spec.min_height_px,
+        buttons_flex_shrink_zero: true,
+        clipped_button_count: 0,
     }
 }
 pub(crate) const ACCENT_BLUE: u32 = 0x3b82f6;
@@ -4091,89 +4121,78 @@ impl VoxidApp {
             );
 
         let header = if self.sidebar_tab == SidebarTab::Devices {
-            div()
+            let mut header_col = div()
                 .p_2()
                 .border_b_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(tab_bar)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                            if query.is_empty() {
-                                "Filter: (all)".to_string()
-                            } else {
-                                format!("Filter: {query}")
+                .child(tab_bar);
+            if !query.is_empty() || enabled_only {
+                let filter_label = match (query.is_empty(), enabled_only) {
+                    (false, true) => format!("Filter: {query} (enabled only)"),
+                    (false, false) => format!("Filter: {query}"),
+                    (true, true) => "Filter: (enabled only)".to_string(),
+                    (true, false) => unreachable!(),
+                };
+                header_col = header_col.child(
+                    div().flex().items_center().justify_between().gap_1().child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(filter_label),
+                    ),
+                );
+            }
+            header_col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        pill_button(
+                            "add-in",
+                            "+ Input",
+                            self.active_picker == Some(PickerKind::InputSource),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_picker(PickerKind::InputSource);
+                            if this.active_picker.is_some() {
+                                window.focus(&this.picker_focus, cx);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button(
+                            "add-out",
+                            "+ Output",
+                            self.active_picker == Some(PickerKind::OutputTarget),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_picker(PickerKind::OutputTarget);
+                            if this.active_picker.is_some() {
+                                window.focus(&this.picker_focus, cx);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button("add-grp", "+ Group", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.add_new_group();
+                                cx.notify();
                             },
-                        ))
-                        .child(
-                            pill_button("filter-enabled", "Enabled Only", enabled_only).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.sidebar_filter.enabled_only =
-                                        !this.state.sidebar_filter.enabled_only;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            pill_button(
-                                "add-in",
-                                "+ Input",
-                                self.active_picker == Some(PickerKind::InputSource),
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_picker(PickerKind::InputSource);
-                                    if this.active_picker.is_some() {
-                                        window.focus(&this.picker_focus, cx);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            pill_button(
-                                "add-out",
-                                "+ Output",
-                                self.active_picker == Some(PickerKind::OutputTarget),
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_picker(PickerKind::OutputTarget);
-                                    if this.active_picker.is_some() {
-                                        window.focus(&this.picker_focus, cx);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            pill_button("add-grp", "+ Group", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.add_new_group();
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                )
+                        )),
+                    ),
+            )
         } else {
             div()
                 .p_2()
@@ -6973,22 +6992,31 @@ impl VoxidApp {
             }
         }
 
-        let toolbar = div()
-            .h(px(40.0))
+        let center_toolbar = div()
+            .id("center-toolbar")
+            .debug_selector(|| "center-toolbar".to_string())
+            .w_full()
+            .min_h(px(40.0))
             .px_3()
+            .py_1()
             .border_b_1()
             .border_color(rgb(BORDER_SUBTLE))
             .bg(rgb(BG_PANEL))
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap_2()
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .child(
                         pill_button("mode-wf", "Waveform", mode == CenterPaneMode::Waveform2D)
+                            .flex_shrink_0()
+                            .debug_selector(|| "mode-wf".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.center_pane_mode = CenterPaneMode::Waveform2D;
                                 cx.notify();
@@ -6996,6 +7024,8 @@ impl VoxidApp {
                     )
                     .child(
                         pill_button("mode-ne", "Node Editor", mode == CenterPaneMode::NodeEditor)
+                            .flex_shrink_0()
+                            .debug_selector(|| "mode-ne".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ensure_graph_initialized();
                                 this.state.center_pane_mode = CenterPaneMode::NodeEditor;
@@ -7003,41 +7033,68 @@ impl VoxidApp {
                             })),
                     )
                     .child(
-                        pill_button("mode-split", "Split", mode == CenterPaneMode::Split).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("mode-split", "Split", mode == CenterPaneMode::Split)
+                            .flex_shrink_0()
+                            .debug_selector(|| "mode-split".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.ensure_graph_initialized();
                                 this.state.center_pane_mode = CenterPaneMode::Split;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                     .child(
-                        pill_button("toggle-eq-panel", "EQ", self.show_eq_panel).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("toggle-eq-panel", "EQ", self.show_eq_panel)
+                            .flex_shrink_0()
+                            .debug_selector(|| "toggle-eq-panel".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_eq_panel = !this.show_eq_panel;
                                 cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(div().w(px(8.0)))
+                            })),
+                    ),
+            );
+
+        let waveform_toolbar = div()
+            .id("waveform-toolbar")
+            .debug_selector(|| "waveform-toolbar".to_string())
+            .w_full()
+            .min_h(px(40.0))
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_PANEL))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
                     .child(
                         pill_button(
-                            "scope-enabled",
-                            "Enabled",
+                            "waveform-enabled-only",
+                            "Enabled Only",
                             scope == WaveformScope::EnabledOnly,
                         )
+                        .flex_shrink_0()
+                        .debug_selector(|| "waveform-enabled-only".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.waveform_scope = WaveformScope::EnabledOnly;
+                            this.state.toggle_waveform_enabled_only();
                             cx.notify();
                         })),
                     )
                     .child(
-                        pill_button("scope-all", "All", scope == WaveformScope::All).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("scope-all", "All", scope == WaveformScope::All)
+                            .flex_shrink_0()
+                            .debug_selector(|| "scope-all".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.waveform_scope = WaveformScope::All;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         pill_button(
@@ -7045,6 +7102,8 @@ impl VoxidApp {
                             "Selected",
                             scope == WaveformScope::SelectedOnly,
                         )
+                        .flex_shrink_0()
+                        .debug_selector(|| "scope-selected".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.waveform_scope = WaveformScope::SelectedOnly;
                             cx.notify();
@@ -7054,31 +7113,35 @@ impl VoxidApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .child(
-                        pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-500ms".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.timebase = Timebase::Ms500;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                     .child(
-                        pill_button("tb-2s", "2 s", timebase == Timebase::Sec2).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-2s".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.timebase = Timebase::Sec2;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                     .child(
-                        pill_button("tb-10s", "10 s", timebase == Timebase::Sec10).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-10s".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.timebase = Timebase::Sec10;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         pill_button(
@@ -7086,6 +7149,8 @@ impl VoxidApp {
                             if frozen { "FROZEN" } else { "Freeze" },
                             frozen,
                         )
+                        .flex_shrink_0()
+                        .debug_selector(|| "freeze-toggle".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.toggle_freeze();
                             cx.notify();
@@ -7095,10 +7160,21 @@ impl VoxidApp {
 
         let body = match mode {
             CenterPaneMode::Waveform2D => div()
-                .id("waveform-scroll")
                 .flex_1()
-                .overflow_y_scroll()
-                .child(tracks)
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(waveform_toolbar)
+                .child(
+                    div()
+                        .id("waveform-scroll")
+                        .debug_selector(|| "waveform-scroll".to_string())
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .child(tracks),
+                )
                 .into_any_element(),
             CenterPaneMode::NodeEditor => div()
                 .flex_1()
@@ -7143,11 +7219,21 @@ impl VoxidApp {
                     ))
                     .child(
                         div()
-                            .id("waveform-scroll-split")
                             .flex_1()
                             .min_h(px(0.0))
-                            .overflow_y_scroll()
-                            .child(tracks),
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .child(waveform_toolbar)
+                            .child(
+                                div()
+                                    .id("waveform-scroll-split")
+                                    .debug_selector(|| "waveform-scroll-split".to_string())
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .overflow_y_scroll()
+                                    .child(tracks),
+                            ),
                     )
                     .into_any_element()
             }
@@ -7164,7 +7250,7 @@ impl VoxidApp {
             .flex_col()
             .bg(rgb(BG_WINDOW))
             .child(bounds_tracker(Rc::clone(&self.center_pane_bounds)))
-            .child(toolbar)
+            .child(center_toolbar)
             .child(body);
         if self.show_eq_panel {
             root_col = root_col
@@ -10973,5 +11059,36 @@ mod tests {
         assert_eq!(wide_640.len(), EQ_FREQ_AXIS_TICKS.len());
         let wide_1200 = plan_eq_freq_axis_labels(1200.0);
         assert_eq!(wide_1200.len(), EQ_FREQ_AXIS_TICKS.len());
+    }
+
+    #[test]
+    fn adr0071_i4_waveform_toolbar_layout_wraps_without_clipping() {
+        use super::{WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, plan_waveform_toolbar_layout};
+
+        for width in [360.0_f32, 539.0, f32::NAN] {
+            let plan = plan_waveform_toolbar_layout(width);
+            assert!(plan.wraps);
+            assert!(
+                plan.wraps_onto_multiple_rows,
+                "width {width} should wrap onto multiple rows"
+            );
+            assert!(plan.button_min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+            assert!(plan.buttons_flex_shrink_zero);
+            assert_eq!(plan.clipped_button_count, 0);
+        }
+
+        for width in [WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, 540.0_f32, 1280.0] {
+            let plan = plan_waveform_toolbar_layout(width);
+            assert!(plan.wraps);
+            assert!(
+                !plan.wraps_onto_multiple_rows,
+                "width {width} should fit on a single row"
+            );
+            assert!(plan.button_min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+            assert!(plan.buttons_flex_shrink_zero);
+            assert_eq!(plan.clipped_button_count, 0);
+        }
     }
 }
