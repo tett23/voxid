@@ -4,6 +4,7 @@
 
 pub mod compiled_graph;
 pub mod graph;
+pub mod howling_guard;
 #[cfg(all(unix, feature = "ipc"))]
 pub mod ipc;
 #[cfg(all(unix, feature = "fs"))]
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::AudioBackendError;
 use crate::catalog::CatalogSnapshot;
-use crate::config::{InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
+use crate::config::{HowlingProtectionMode, InputSoloMode, SendTap as ConfigSendTap, VoxidConfig};
 use crate::file_source::{DecodedAudioClip, FilePlaybackMode};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::ui_state::AudioEngineStatus;
@@ -28,6 +29,7 @@ pub use compiled_graph::{
     GraphReturnQueue,
 };
 pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
+pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 #[cfg(all(unix, feature = "ipc"))]
 pub use ipc::{IpcClient, IpcServer, send_ipc_request};
 #[cfg(all(unix, feature = "fs"))]
@@ -189,6 +191,8 @@ pub enum EngineCommand {
         id: InputId,
         playing: bool,
     },
+    SetHowlingProtectionMode(HowlingProtectionMode),
+    ResetHowlingGuard,
 }
 
 /// Execution counters of the real-time audio graph.
@@ -295,6 +299,10 @@ pub enum IpcRequest {
         top_n: usize,
     },
     ProfilerTrace,
+    SetHowlingProtectionMode {
+        mode: HowlingProtectionMode,
+    },
+    ResetHowlingGuard,
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.

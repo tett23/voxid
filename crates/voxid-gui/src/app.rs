@@ -243,6 +243,9 @@ impl VoxidApp {
                 sample_rate_hz: 48_000,
                 block_size_frames: 256,
                 estimated_latency_ms: 5.33,
+                howling_mode: voxid::config::HowlingProtectionMode::default(),
+                howling_tripped: false,
+                current_attenuation_db: 0.0,
             },
         );
 
@@ -1550,6 +1553,21 @@ impl VoxidApp {
         }
     }
 
+    fn apply_howling_protection_mode(&mut self) {
+        let next = self.state.cycle_howling_protection_mode();
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_howling_protection_mode(next);
+        }
+    }
+
+    fn apply_reset_howling_guard(&mut self) {
+        self.state.audio_status.howling_tripped = false;
+        self.state.audio_status.current_attenuation_db = 0.0;
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.reset_howling_guard();
+        }
+    }
+
     fn apply_channel_enabled(&mut self, cid: ChannelId, enabled: bool) {
         self.state.set_channel_enabled(cid, enabled);
         if let Some(bridge) = &mut self.bridge {
@@ -1660,6 +1678,10 @@ impl VoxidApp {
         let audio_ctx_running = self.trial_banner.audio_context_running;
         let banner_notice = self.trial_banner.banner_notice();
 
+        let guard_label = self.state.howling_mode_label();
+        let guard_tripped = self.state.audio_status.howling_tripped;
+        let guard_badge = self.state.howling_tripped_badge_label();
+
         let mut left_controls = div()
             .flex()
             .items_center()
@@ -1694,7 +1716,37 @@ impl VoxidApp {
                     this.apply_master_bypass();
                     cx.notify();
                 })),
-            );
+            )
+            .child(
+                pill_button("howling-guard-mode", guard_label, guard_tripped).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.apply_howling_protection_mode();
+                        cx.notify();
+                    }),
+                ),
+            )
+            .when_some(guard_badge, |row, badge| {
+                row.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(BG_CARD))
+                        .border_1()
+                        .border_color(rgb(ACCENT_RED))
+                        .text_xs()
+                        .text_color(rgb(ACCENT_RED))
+                        .child(badge),
+                )
+                .child(
+                    pill_button("howling-guard-reset", "Reset", true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.apply_reset_howling_guard();
+                            cx.notify();
+                        },
+                    )),
+                )
+            });
 
         if is_browser_demo {
             left_controls = left_controls

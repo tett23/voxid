@@ -63,8 +63,9 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 第 1 段階で SPSC キュー `EngineCommandQueue`（既定容量 1024 件、満杯時は `EngineError::CommandQueueFull`）をドレインし、第 2 段階で入力バッファを取得する。
 第 3 段階で非有限値のサニタイズ、有効化、位相反転、ディレイ補正、および変換バイパスフックを適用し、第 4 段階で `SmoothedParam`（時定数 10 ms、48 kHz で 480 サンプル）を用いたミキサー処理を行う。
 第 5 段階で出力バスとモニターミックスを書き出し、第 6 段階で `Bs1770MeteringTap` へブロックを供給して 480 フレームごとに `WaveformBucket` を `WaveformRing` へ送る（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。
-`EngineCommand` はゲインやミュートに加えて、入力のディレイ補正（`SetInputDelayMs`）、位相反転（`SetInputPhaseInvert`）、ソロモード（`SetInputSolo`）、グループの有効化（`SetGroupEnabled`）、およびグループソロ（`SetGroupSolo`）を受け付ける。
-ローカル IPC の `IpcRequest` は設定取得の `GetConfig` と指令転送の `SendCommand` を備え、外部クライアントからの状態取得とリアルタイム指令を受け付ける。
+`EngineCommand` はゲインやミュートに加えて、入力のディレイ補正（`SetInputDelayMs`）、位相反転（`SetInputPhaseInvert`）、ソロモード（`SetInputSolo`）、グループの有効化（`SetGroupEnabled`）、グループソロ（`SetGroupSolo`）、およびハウリング保護制御（`SetHowlingProtectionMode`、`ResetHowlingGuard`）を受け付ける。
+ローカル IPC の `IpcRequest` は設定取得の `GetConfig` と指令転送の `SendCommand` に加え、`SetHowlingProtectionMode` と `ResetHowlingGuard` を備え、外部クライアントからの状態取得とリアルタイム指令を受け付ける。
+6 段階ミキサー経路と `CompiledAudioGraph` 経路双方の最終出力段およびモニター段にはゼロアロケーションの `HowlingGuard` を配置し、持続的な狭帯域発振または高エネルギー信号を検出すると `HowlingProtectionMode`（`AutoAttenuate`、`AutoDisable`、`Off`）に従って減衰＋天井クランプまたは即時無音化を行い、`ResetHowlingGuard` までラッチ保持するとともに `Arc<HowlingGuardTelemetry>` 経由で `AudioEngineStatus` へ状態を通知する（[ADR 0021](adr/0021-howling-detection-and-auto-protection.md)）。
 
 ネイティブの制御スレッドは `config.toml` と適用中スナップショットの更新を 50 ms のデバウンスで監視し、検証に成功した場合のみ設定をホットリロードする。
 構文エラーや未定義の参照を含む不正な設定が検出された場合は、エラーを報告して直前の有効なエンジン状態を維持する。
@@ -150,6 +151,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 | `outputs` | テーブルの配列 | 出力デバイス（`id`、`name`、`enabled`、`driver_device`、`gain_db`、`mute`） |
 | `groups` | テーブルの配列 | チャンネルグループ（`id`、`name`、`kind` は `dca` か `link`、`member_ids`、`enabled`、`gain_db`、`mute`、`solo`） |
 | `sends` | テーブルの配列 | 入力から出力へのセンド（`input_id`、`output_id`、`level_db`、`tap` は `pre_fader` か `post_fader`、`enabled`） |
+| `howling_guard` | テーブル（省略可） | ハウリング検出および自動保護（`mode`、`threshold_dbfs`、`sustain_ms`、`attenuation_db`、`safety_ceiling_dbfs`、[ADR 0021](adr/0021-howling-detection-and-auto-protection.md)） |
 
 設定ファイルを読み込むときと書き出すときは、設定を検証する。
 検証は次の条件を確かめ、満たさない設定をエラーとする。
@@ -160,6 +162,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 - `groups` の `member_ids` の各要素が、`inputs` または `outputs` に存在する。
 - `pan` が有限かつ `-1.0` から `1.0` の範囲にあり、`delay_ms` が有限かつ `0.0` から `500.0` の範囲にある。
 - `gain_db` と `level_db` がすべて有限値である。
+- `howling_guard` の各パラメータが許容範囲内（`threshold_dbfs` は `-60.0..=0.0`、`sustain_ms` は `10..=5000`、`attenuation_db` は `-60.0..=0.0`、`safety_ceiling_dbfs` は `-24.0..=0.0`）である。
 
 `id` の一意性は配列ごとに確かめるため、入力と出力は同じ `id` を持ってよい。
 
@@ -253,7 +256,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行い、`EmbeddedInGui` の終了時はエンジン停止、ロックとソケット解放、および保留中設定の保存を完了してから終了する。
 状態モデルとスレッド間データ境界は `voxid::ui_state` に分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` を含むプラットフォーム非依存環境で検証できる。
 
-ウィンドウ上部には上部バーを配置し、左端に `assets/icon.svg` 準拠の VOX Monogram アイコンとタイトルを置き、スナップショット切り替え、マスターバイパストグル、オーディオエンジン稼働状態表示、および右ペインの折りたたみ切り替えを提供する。
+ウィンドウ上部には上部バーを配置し、左端に `assets/icon.svg` 準拠の VOX Monogram アイコンとタイトルを置き、スナップショット切り替え、マスターバイパストグル、ハウリング保護モード切り替え（`Guard: Attenuate / Mute / Off`）とトリップ時の警告バッジ・ワンクリック `Reset` ボタン（[ADR 0021](adr/0021-howling-detection-and-auto-protection.md)）、オーディオエンジン稼働状態表示、および右ペインの折りたたみ切り替えを提供する。
 右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
 
 左サイドバー上部には `Devices` タブと `Assets` タブを切り替えられる構成を置き、`Devices` タブでは 10 個以上の入出力に対応する高密度一覧、検索フィルタ、有効のみフィルタ、OBS 風のグループ折りたたみ、グループおよびチャンネルの追加と削除、入力チャンネルのドラッグ＆ドロップによるグループ割り当てと移動・解除（[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)）、有効無効トグル、ソロトグル、モニター聴取切り替え、および物理モニター先選択を提供する。

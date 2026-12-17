@@ -154,5 +154,6 @@ fn default_trial_config() -> VoxidConfig {
         }],
         graph: None,
         assets: Default::default(),
+        howling_guard: Default::default(),
     }
 }

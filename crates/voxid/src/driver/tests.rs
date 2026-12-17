@@ -376,6 +376,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
         sends: vec![],
         graph: None,
         assets: Default::default(),
+        howling_guard: Default::default(),
     };
 
     for perm in [

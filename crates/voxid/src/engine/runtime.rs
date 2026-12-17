@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::config::{
     GroupKind, InputSoloMode, InputSourceKind, SendTap as ConfigSendTap, VoxidConfig,
@@ -27,6 +28,7 @@ use super::compiled_graph::{
     CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnQueue,
 };
 use super::graph::AudioGraph;
+use super::howling_guard::HowlingGuardTelemetry;
 use super::queue::{DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandProducer, EngineCommandQueue};
 use super::{AudioGraphStats, EngineCommand, EngineError, RuntimeMode};
 
@@ -163,6 +165,7 @@ pub struct AudioEngineRuntime {
     file_return_rx: FileClipReturnConsumer,
     wf_rx: WaveformConsumer,
     graph: Option<AudioGraph>,
+    howling_telemetry: Arc<HowlingGuardTelemetry>,
     profiler_aggregator: ProfilerAggregator,
 }
 
@@ -181,6 +184,7 @@ impl AudioEngineRuntime {
         let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
         graph.set_graph_return_producer(return_tx);
         graph.set_file_return_producer(file_return_tx);
+        let howling_telemetry = graph.howling_telemetry();
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         let graph_node_index_map = build_graph_node_index_map(&norm);
         let profiler_aggregator = ProfilerAggregator::for_audio(
@@ -201,6 +205,7 @@ impl AudioEngineRuntime {
             file_return_rx,
             wf_rx,
             graph: Some(graph),
+            howling_telemetry,
             profiler_aggregator,
         })
     }
@@ -227,6 +232,9 @@ impl AudioEngineRuntime {
             sample_rate_hz: sr,
             block_size_frames: frames,
             estimated_latency_ms: (frames as f32) * 1000.0 / (sr as f32),
+            howling_mode: self.howling_telemetry.mode(),
+            howling_tripped: self.howling_telemetry.tripped(),
+            current_attenuation_db: self.howling_telemetry.current_attenuation_db(),
         }
     }
 

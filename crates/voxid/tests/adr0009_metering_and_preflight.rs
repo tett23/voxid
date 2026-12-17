@@ -92,6 +92,9 @@ fn adr0009_i5_frozen_view_drains_ring_without_mutating_history() {
             sample_rate_hz: 48_000,
             block_size_frames: 128,
             estimated_latency_ms: 2.67,
+            howling_mode: Default::default(),
+            howling_tripped: false,
+            current_attenuation_db: 0.0,
         },
     );
     let ch = ChannelId(1);

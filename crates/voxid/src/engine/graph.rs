@@ -1,8 +1,9 @@
 //! Real-time 6-stage audio graph execution with zero heap allocations and zero locks.
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-use crate::config::VoxidConfig;
+use crate::config::{HowlingGuardConfig, VoxidConfig};
 use crate::file_source::{FileClipReturnProducer, FilePlaybackSlot};
 use crate::metering::{LevelMeter, METER_SAMPLE_RATE_HZ};
 use crate::mixer::{
@@ -18,6 +19,7 @@ use crate::profiler::span::{
 use crate::ui_state::{ChannelId, WaveformBucket, WaveformProducer};
 
 use super::compiled_graph::{CompiledAudioGraph, GraphReturnProducer};
+use super::howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 use super::queue::EngineCommandConsumer;
 use super::smoothing::{SmoothedParam, smoothing_samples_for_rate};
 use super::{AudioGraphStats, EngineCommand, EngineError};
@@ -277,6 +279,7 @@ pub struct AudioGraph {
     compiled_graph: Option<Box<CompiledAudioGraph>>,
     graph_return_tx: Option<GraphReturnProducer>,
     file_return_tx: Option<FileClipReturnProducer>,
+    howling_guard: HowlingGuard,
     stats: AudioGraphStats,
 }
 
@@ -298,6 +301,7 @@ impl AudioGraph {
             cmd_rx,
             waveform_tx,
         )?;
+        graph.howling_guard = HowlingGuard::new(&config.howling_guard, config.audio.sample_rate);
         if config.graph.is_some() {
             graph.compiled_graph = Some(CompiledAudioGraph::compile(
                 config,
@@ -428,6 +432,7 @@ impl AudioGraph {
             compiled_graph: None,
             graph_return_tx: None,
             file_return_tx: None,
+            howling_guard: HowlingGuard::new(&HowlingGuardConfig::default(), sample_rate_hz),
             stats: AudioGraphStats::default(),
         })
     }
@@ -456,6 +461,12 @@ impl AudioGraph {
     pub fn set_metering_tap(&mut self, mut tap: Box<dyn MeteringTap>) {
         tap.reset(self.inputs.len() + self.buses.len());
         self.metering_tap = tap;
+    }
+
+    /// Returns a shared handle to the lock-free howling guard telemetry.
+    #[must_use]
+    pub fn howling_telemetry(&self) -> Arc<HowlingGuardTelemetry> {
+        self.howling_guard.telemetry()
     }
 
     /// Returns execution counters for processed blocks and xruns.
@@ -487,7 +498,7 @@ impl AudioGraph {
             self.drain_commands();
         }
 
-        if self.compiled_graph.is_some() {
+        if let Some(mut cg) = self.compiled_graph.take() {
             let san = |x: f32| if x.is_finite() { x } else { 0.0 };
             let count = self.inputs.len().min(32);
             for i in 0..count {
@@ -525,8 +536,8 @@ impl AudioGraph {
             for (dst, inp) in input_refs.iter_mut().zip(self.inputs.iter()).take(count) {
                 *dst = &inp.compiled_scratch[..n];
             }
-            let cg = self.compiled_graph.as_mut().expect("checked is_some");
             let processed = cg.process_block(&input_refs[..count], outputs, n);
+            self.compiled_graph = Some(cg);
 
             monitor[..processed].fill([0.0, 0.0]);
             for (i, inp) in self.inputs.iter().enumerate().take(count) {
@@ -559,6 +570,8 @@ impl AudioGraph {
                     &mut self.waveform_tx,
                 );
             }
+            self.howling_guard
+                .process(outputs, monitor, processed, self.sample_rate_hz);
             self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
             self.stats.last_block_frames = processed as u32;
             return processed;
@@ -720,6 +733,8 @@ impl AudioGraph {
         }
 
         monitor[..n].copy_from_slice(&self.monitor_buffer[..n]);
+        self.howling_guard
+            .process(outputs, monitor, n, self.sample_rate_hz);
         self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
         self.stats.last_block_frames = n as u32;
         n
@@ -978,6 +993,12 @@ impl AudioGraph {
                     {
                         slot.set_loop_playing(playing);
                     }
+                }
+                EngineCommand::SetHowlingProtectionMode(mode) => {
+                    self.howling_guard.set_mode(mode);
+                }
+                EngineCommand::ResetHowlingGuard => {
+                    self.howling_guard.reset();
                 }
             }
         }

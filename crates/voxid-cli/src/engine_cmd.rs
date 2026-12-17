@@ -568,6 +568,18 @@ fn handle_ipc_request(
             IpcResponse::ProfilerReport(runtime.profiler_report(top_n))
         }
         IpcRequest::ProfilerTrace => IpcResponse::ProfilerTraceJson(runtime.profiler_trace_json()),
+        IpcRequest::SetHowlingProtectionMode { mode } => {
+            match runtime.send_command(EngineCommand::SetHowlingProtectionMode(mode)) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => engine_err_response(err),
+            }
+        }
+        IpcRequest::ResetHowlingGuard => {
+            match runtime.send_command(EngineCommand::ResetHowlingGuard) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => engine_err_response(err),
+            }
+        }
     }
 }
 

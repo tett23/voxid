@@ -26,6 +26,7 @@ fn empty_config() -> VoxidConfig {
         sends: vec![],
         graph: None,
         assets: Default::default(),
+        howling_guard: Default::default(),
     }
 }
 
