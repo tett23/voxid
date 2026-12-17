@@ -1,6 +1,6 @@
 # ADR 0063: フォーリー録音済み音声の波形エディタとトリムおよびオフライン EQ 書き出し
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
