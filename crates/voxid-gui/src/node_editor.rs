@@ -11,6 +11,7 @@ use gpui::{
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, NodePosition,
+    VoiceTuningMode,
 };
 use voxid::engine::EngineError;
 use voxid::ui_state::{
@@ -1558,6 +1559,103 @@ impl VoxidApp {
                     ));
                 }
             }
+            GraphNodeKind::VoiceConversion => {
+                let current_mode = node_voice_mode(node);
+                let mode_row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Mode"))
+                    .child(
+                        div().flex().gap_1().children(
+                            [
+                                (VoiceTuningMode::Manual, "Manual", "vc-mode-manual"),
+                                (VoiceTuningMode::Sampled, "Sampled", "vc-mode-sampled"),
+                                (VoiceTuningMode::LiveDynamic, "Live", "vc-mode-live"),
+                            ]
+                            .into_iter()
+                            .map(|(mode, label, btn_id)| {
+                                let nid = node.id.clone();
+                                let active = current_mode == mode;
+                                pill_button(btn_id, label, active)
+                                    .debug_selector(move || btn_id.to_string())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(b) = &mut this.bridge {
+                                            let _ = b.set_graph_node_param(
+                                                &nid,
+                                                "voice_tuning_mode",
+                                                toml::Value::String(mode.as_str().to_string()),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
+                    );
+                box_el = box_el.child(mode_row);
+
+                let specs = [
+                    ("Pitch", "pitch_semitones", 0.0, 0.5, "st", 1, true),
+                    ("Formant", "formant_shift_st", 0.0, 0.5, "st", 1, true),
+                    ("Width", "stereo_width_pct", 100.0, 10.0, "%", 0, false),
+                    ("Mix", "mix_pct", 100.0, 10.0, "%", 0, false),
+                ];
+                for (label, key, default, step, unit, decimals, signed) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = if signed {
+                        format!("{label}: {val:+.decimals$} {unit}")
+                    } else {
+                        format!("{label}: {val:.decimals$} {unit}")
+                    };
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, key, display, val, step, default, cx,
+                    ));
+                }
+
+                let baseline_f0 = node_param_f64(node, "baseline_f0_hz", 0.0);
+                let live_label = if baseline_f0 > 0.0 {
+                    format!("Baseline: {baseline_f0:.1} Hz | Mode: {current_mode}")
+                } else {
+                    format!("Live Adaptation: {current_mode}")
+                };
+                let cal_nid = node.id.clone();
+                let sr = self
+                    .bridge
+                    .as_ref()
+                    .map_or(48_000, |b| b.config().audio.sample_rate.max(8_000));
+                box_el = box_el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(live_label),
+                        )
+                        .child(
+                            pill_button("vc-calibrate-sample", "Calibrate Sample", false)
+                                .debug_selector(|| "vc-calibrate-sample".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(b) = &mut this.bridge {
+                                        let n = sr as usize;
+                                        let sample: Vec<f32> = (0..n)
+                                            .map(|i| {
+                                                let t = i as f32 / sr as f32;
+                                                0.4 * (std::f32::consts::TAU * 165.0 * t).sin()
+                                            })
+                                            .collect();
+                                        let _ = b
+                                            .calibrate_voice_conversion_node(&cal_nid, &sample, sr);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
             _ => {}
         }
         box_el
@@ -1653,6 +1751,17 @@ fn node_param_f64(node: &GraphNodeConfig, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+fn node_voice_mode(node: &GraphNodeConfig) -> VoiceTuningMode {
+    match node.params.get("voice_tuning_mode") {
+        Some(toml::Value::String(s)) => {
+            VoiceTuningMode::parse(s).unwrap_or(VoiceTuningMode::Manual)
+        }
+        Some(toml::Value::Float(f)) => VoiceTuningMode::from_param_f32(*f as f32),
+        Some(toml::Value::Integer(i)) => VoiceTuningMode::from_param_f32(*i as f32),
+        _ => VoiceTuningMode::Manual,
+    }
+}
+
 /// Clamps a DSP node parameter to its valid ADR 0037 range.
 #[must_use]
 pub fn clamp_dsp_node_param(kind: GraphNodeKind, key: &str, value: f64) -> f64 {
@@ -1674,6 +1783,11 @@ pub fn clamp_dsp_node_param(kind: GraphNodeKind, key: &str, value: f64) -> f64 {
         (GraphNodeKind::Equalizer, "low_gain_db" | "mid_gain_db" | "high_gain_db") => {
             v.clamp(-18.0, 18.0)
         }
+        (GraphNodeKind::VoiceConversion, "pitch_semitones" | "formant_shift_st") => {
+            v.clamp(-12.0, 12.0)
+        }
+        (GraphNodeKind::VoiceConversion, "stereo_width_pct") => v.clamp(0.0, 200.0),
+        (GraphNodeKind::VoiceConversion, "mix_pct") => v.clamp(0.0, 100.0),
         _ => v,
     }
 }
@@ -1713,6 +1827,15 @@ pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
             let mid = fmt_band(node_param_f64(node, "mid_gain_db", 0.0));
             let high = fmt_band(node_param_f64(node, "high_gain_db", 0.0));
             Some(format!("L{low}/M{mid}/H{high}"))
+        }
+        GraphNodeKind::VoiceConversion => {
+            let mode = match node_voice_mode(node) {
+                VoiceTuningMode::Manual => "Manual",
+                VoiceTuningMode::Sampled => "Sampled",
+                VoiceTuningMode::LiveDynamic => "Live",
+            };
+            let pitch = node_param_f64(node, "pitch_semitones", 0.0);
+            Some(format!("{mode} {pitch:+.1}st"))
         }
         _ => None,
     }

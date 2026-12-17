@@ -11,7 +11,8 @@ use crate::config::{
     AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, GraphEdgeConfig,
     GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputDevice, InputSoloMode,
     InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition, OutputDevice,
-    SendTap, ValidationError, VoxidConfig,
+    SendTap, SpeakerBaseline, ValidationError, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+    is_valid_profile_id,
 };
 
 /// Input or output.
@@ -973,4 +974,147 @@ pub fn set_file_playback_loop_enabled(
     };
     audio_file.auto_play = loop_enabled;
     validated(next)
+}
+
+/// Purely updates `VoxidConfig::active_profile` and validates the result (ADR 0038).
+pub fn set_active_profile(
+    config: &VoxidConfig,
+    profile_id: Option<&str>,
+) -> Result<VoxidConfig, EditError> {
+    if let Some(id) = profile_id
+        && !is_valid_profile_id(id)
+    {
+        return Err(EditError::Invalid(ValidationError::InvalidProfileId {
+            id: id.to_string(),
+        }));
+    }
+    let mut next = config.clone();
+    next.active_profile = profile_id.map(str::to_string);
+    validated(next)
+}
+
+/// Applies a validated [`VoiceProfileConfig`] to `VoxidConfig`, updating `active_profile`
+/// and synchronizing any `VoiceConversion` nodes in `config.graph` (ADR 0038).
+pub fn apply_voice_profile_to_config(
+    config: &VoxidConfig,
+    profile: &VoiceProfileConfig,
+) -> Result<VoxidConfig, EditError> {
+    profile.validate().map_err(EditError::Invalid)?;
+    let mut next = config.clone();
+    next.active_profile = Some(profile.id.clone());
+    if let Some(ref mut graph) = next.graph {
+        for node in &mut graph.nodes {
+            if node.kind == GraphNodeKind::VoiceConversion {
+                node.params.insert(
+                    "voice_tuning_mode".to_string(),
+                    toml::Value::Float(profile.mode.to_param_f32() as f64),
+                );
+                node.params.insert(
+                    "pitch_semitones".to_string(),
+                    toml::Value::Float(f64::from(profile.params.pitch_semitones)),
+                );
+                node.params.insert(
+                    "formant_shift_st".to_string(),
+                    toml::Value::Float(f64::from(profile.params.formant_shift_st)),
+                );
+                node.params.insert(
+                    "stereo_width_pct".to_string(),
+                    toml::Value::Float(f64::from(profile.params.stereo_width_pct)),
+                );
+                node.params.insert(
+                    "mix_pct".to_string(),
+                    toml::Value::Float(f64::from(profile.params.mix_pct)),
+                );
+                if let Some(target_f0) = profile.target_f0_hz {
+                    node.params.insert(
+                        "target_f0_hz".to_string(),
+                        toml::Value::Float(f64::from(target_f0)),
+                    );
+                }
+                if let Some(baseline) = profile.baseline {
+                    node.params.insert(
+                        "baseline_f0_hz".to_string(),
+                        toml::Value::Float(f64::from(baseline.f0_median_hz)),
+                    );
+                }
+            }
+        }
+    }
+    validated(next)
+}
+
+/// Creates and validates a new [`VoiceProfileConfig`] (ADR 0038).
+pub fn create_voice_profile(
+    id: &str,
+    name: Option<&str>,
+    mode: VoiceTuningMode,
+) -> Result<VoiceProfileConfig, EditError> {
+    let resolved_name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id)
+        .to_string();
+    let mut profile = VoiceProfileConfig::new(id, resolved_name);
+    profile.mode = mode;
+    profile.validate().map_err(EditError::Invalid)?;
+    Ok(profile)
+}
+
+/// Returns an updated, validated [`VoiceProfileConfig`] without mutating the input (ADR 0038).
+pub fn update_voice_profile_params(
+    profile: &VoiceProfileConfig,
+    mode: Option<VoiceTuningMode>,
+    pitch_semitones: Option<f32>,
+    formant_shift_st: Option<f32>,
+    stereo_width_pct: Option<f32>,
+    mix_pct: Option<f32>,
+) -> Result<VoiceProfileConfig, EditError> {
+    let mut next = profile.clone();
+    if let Some(m) = mode {
+        next.mode = m;
+    }
+    if let Some(p) = pitch_semitones {
+        next.params.pitch_semitones = p;
+    }
+    if let Some(f) = formant_shift_st {
+        next.params.formant_shift_st = f;
+    }
+    if let Some(w) = stereo_width_pct {
+        next.params.stereo_width_pct = w;
+    }
+    if let Some(mx) = mix_pct {
+        next.params.mix_pct = mx;
+    }
+    next.validate().map_err(EditError::Invalid)?;
+    Ok(next)
+}
+
+/// Renames a [`VoiceProfileConfig`] and validates it (ADR 0038).
+pub fn rename_voice_profile(
+    profile: &VoiceProfileConfig,
+    name: &str,
+) -> Result<VoiceProfileConfig, EditError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(EditError::EmptyName);
+    }
+    let mut next = profile.clone();
+    next.name = trimmed.to_string();
+    next.validate().map_err(EditError::Invalid)?;
+    Ok(next)
+}
+
+/// Attaches a validated [`SpeakerBaseline`] to a [`VoiceProfileConfig`] (ADR 0038).
+pub fn set_voice_profile_baseline(
+    profile: &VoiceProfileConfig,
+    baseline: SpeakerBaseline,
+    target_f0_hz: Option<f32>,
+) -> Result<VoiceProfileConfig, EditError> {
+    let mut next = profile.clone();
+    next.baseline = Some(baseline);
+    if let Some(t) = target_f0_hz {
+        next.target_f0_hz = Some(t);
+    }
+    next.validate().map_err(EditError::Invalid)?;
+    Ok(next)
 }

@@ -19,6 +19,7 @@ use crate::profiler::span::{
 };
 
 use super::EngineError;
+use super::voice_conversion::VoiceConversionProcessor;
 
 /// Default capacity of the SPSC queue returning replaced graphs to the control thread.
 pub const DEFAULT_GRAPH_RETURN_CAPACITY: usize = 32;
@@ -43,6 +44,11 @@ pub enum GraphNodeParamKey {
     LowGainDb,
     MidGainDb,
     HighGainDb,
+    PitchSemitones,
+    FormantShiftSt,
+    StereoWidthPct,
+    MixPct,
+    VoiceTuningMode,
 }
 
 impl GraphNodeParamKey {
@@ -62,6 +68,11 @@ impl GraphNodeParamKey {
             "low_gain_db" => Some(Self::LowGainDb),
             "mid_gain_db" => Some(Self::MidGainDb),
             "high_gain_db" => Some(Self::HighGainDb),
+            "pitch_semitones" => Some(Self::PitchSemitones),
+            "formant_shift_st" => Some(Self::FormantShiftSt),
+            "stereo_width_pct" => Some(Self::StereoWidthPct),
+            "mix_pct" => Some(Self::MixPct),
+            "voice_tuning_mode" => Some(Self::VoiceTuningMode),
             _ => None,
         }
     }
@@ -274,6 +285,7 @@ struct CompiledNode {
     delay_ring: Vec<StereoFrame>,
     delay_write_pos: usize,
     dsp: DspNodeParams,
+    voice_conversion: Option<VoiceConversionProcessor>,
 }
 
 /// Preallocated, topologically sorted audio graph executed on the audio thread
@@ -378,6 +390,14 @@ impl CompiledAudioGraph {
             };
 
             let dsp = DspNodeParams::from_params(&cfg.params, sample_rate_hz);
+            let voice_conversion = if cfg.kind == GraphNodeKind::VoiceConversion {
+                Some(VoiceConversionProcessor::from_params(
+                    &cfg.params,
+                    sample_rate_hz,
+                ))
+            } else {
+                None
+            };
 
             nodes.push(CompiledNode {
                 id: cfg.id.clone(),
@@ -393,6 +413,7 @@ impl CompiledAudioGraph {
                 delay_ring,
                 delay_write_pos: 0,
                 dsp,
+                voice_conversion,
             });
         }
 
@@ -422,6 +443,17 @@ impl CompiledAudioGraph {
     #[must_use]
     pub fn node_index(&self, node_id: &str) -> Option<usize> {
         self.nodes.iter().position(|n| n.id == node_id)
+    }
+
+    /// Returns a reference to the preallocated [`VoiceConversionProcessor`] for `node_index`, if any.
+    #[must_use]
+    pub fn voice_conversion_processor(
+        &self,
+        node_index: usize,
+    ) -> Option<&VoiceConversionProcessor> {
+        self.nodes
+            .get(node_index)
+            .and_then(|n| n.voice_conversion.as_ref())
     }
 
     /// Updates `enabled` on node `node_index` without allocating.
@@ -531,6 +563,11 @@ impl CompiledAudioGraph {
             (GraphNodeKind::Equalizer, GraphNodeParamKey::HighGainDb) => {
                 node.dsp.eq_high_gain_db = value.clamp(-18.0, 18.0);
                 node.dsp.update_eq_coefficients(sr);
+            }
+            (GraphNodeKind::VoiceConversion, _) => {
+                if let Some(ref mut vc) = node.voice_conversion {
+                    vc.set_param(key, value);
+                }
             }
             _ => {}
         }
@@ -814,7 +851,27 @@ impl CompiledAudioGraph {
                         }
                     }
                 }
-                GraphNodeKind::VoiceConversion | GraphNodeKind::NoiseSuppressor => {
+                GraphNodeKind::VoiceConversion => {
+                    profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+                    if let Some(ref mut vc) = node.voice_conversion {
+                        vc.process_block(
+                            &self.scratch[..n],
+                            &mut node.output_buffer[..n],
+                            node.enabled,
+                            node.bypass,
+                        );
+                    } else if !node.enabled {
+                        node.output_buffer[..n].fill([0.0, 0.0]);
+                    } else {
+                        for i in 0..n {
+                            node.output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                    }
+                }
+                GraphNodeKind::NoiseSuppressor => {
                     profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
                     if !node.enabled {
                         node.output_buffer[..n].fill([0.0, 0.0]);

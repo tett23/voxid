@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{
     AudioAssetCategory, AudioAssetDirsConfig, MixerSnapshot, TomlError, ValidationError,
-    VoxidConfig,
+    VoiceProfileConfig, VoxidConfig,
 };
 
 /// Failure while reading or writing configuration files.
@@ -37,6 +37,20 @@ pub enum FsError {
         expected: String,
         found: String,
     },
+    ProfileNotFound {
+        id: String,
+        path: PathBuf,
+    },
+    ProfileIdMismatch {
+        expected: String,
+        found: String,
+    },
+    ProfileInUse {
+        id: String,
+    },
+    ProfileAlreadyExists {
+        id: String,
+    },
     InvalidId {
         id: String,
     },
@@ -53,6 +67,18 @@ impl fmt::Display for FsError {
             }
             FsError::SnapshotIdMismatch { expected, found } => {
                 write!(f, "snapshot file `{expected}` declares id `{found}`")
+            }
+            FsError::ProfileNotFound { id, path } => {
+                write!(f, "voice profile `{id}` not found at {}", path.display())
+            }
+            FsError::ProfileIdMismatch { expected, found } => {
+                write!(f, "voice profile file `{expected}` declares id `{found}`")
+            }
+            FsError::ProfileInUse { id } => {
+                write!(f, "cannot delete active voice profile `{id}`")
+            }
+            FsError::ProfileAlreadyExists { id } => {
+                write!(f, "voice profile `{id}` already exists")
             }
             FsError::InvalidId { id } => write!(
                 f,
@@ -207,6 +233,129 @@ pub fn save_snapshot(config_path: &Path, snapshot: &MixerSnapshot) -> Result<(),
         })?;
     }
     write_atomic(&path, text.as_bytes()).map_err(|source| FsError::Io { path, source })
+}
+
+/// Reads and validates `profiles/<id>.toml` next to `config_path` (ADR 0038).
+pub fn load_profile(config_path: &Path, id: &str) -> Result<VoiceProfileConfig, FsError> {
+    let path = profile_path(config_path, id)?;
+    let text = fs::read_to_string(&path).map_err(|source| {
+        if source.kind() == io::ErrorKind::NotFound {
+            FsError::ProfileNotFound {
+                id: id.to_string(),
+                path: path.clone(),
+            }
+        } else {
+            FsError::Io {
+                path: path.clone(),
+                source,
+            }
+        }
+    })?;
+    let profile = VoiceProfileConfig::from_toml_str(&text).map_err(|source| FsError::Toml {
+        path: path.clone(),
+        source,
+    })?;
+    profile
+        .validate()
+        .map_err(|source| FsError::Invalid { path, source })?;
+    if profile.id != id {
+        return Err(FsError::ProfileIdMismatch {
+            expected: id.to_string(),
+            found: profile.id,
+        });
+    }
+    Ok(profile)
+}
+
+/// Lists and validates all `profiles/*.toml` next to `config_path`, sorted by `id` (ADR 0038).
+/// Returns an empty vector if the `profiles/` directory does not exist.
+pub fn list_profiles(config_path: &Path) -> Result<Vec<VoiceProfileConfig>, FsError> {
+    let dir = base_dir(config_path).join("profiles");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(FsError::Io { path: dir, source }),
+    };
+
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| FsError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("toml")
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            ids.push(stem.to_string());
+        }
+    }
+    ids.sort();
+
+    let mut profiles = Vec::with_capacity(ids.len());
+    for id in ids {
+        profiles.push(load_profile(config_path, &id)?);
+    }
+    Ok(profiles)
+}
+
+/// Validates and atomically writes `profiles/<id>.toml` next to `config_path` (ADR 0038).
+pub fn save_profile(config_path: &Path, profile: &VoiceProfileConfig) -> Result<(), FsError> {
+    let path = profile_path(config_path, &profile.id)?;
+    profile.validate().map_err(|source| FsError::Invalid {
+        path: path.clone(),
+        source,
+    })?;
+    let text = profile.to_toml_string().map_err(|source| FsError::Toml {
+        path: path.clone(),
+        source,
+    })?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| FsError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    write_atomic(&path, text.as_bytes()).map_err(|source| FsError::Io { path, source })
+}
+
+/// Deletes an inactive `profiles/<id>.toml` next to `config_path` (ADR 0038).
+/// Rejects deleting the currently active profile (`config.active_profile`).
+pub fn delete_profile(config_path: &Path, id: &str, config: &VoxidConfig) -> Result<(), FsError> {
+    let path = profile_path(config_path, id)?;
+    if config.active_profile.as_deref() == Some(id) {
+        return Err(FsError::ProfileInUse { id: id.to_string() });
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Err(FsError::ProfileNotFound {
+            id: id.to_string(),
+            path,
+        }),
+        Err(source) => Err(FsError::Io { path, source }),
+    }
+}
+
+/// Atomically switches `VoxidConfig::active_profile` to `id` after loading and validating
+/// `profiles/<id>.toml`, synchronizing any `VoiceConversion` nodes and saving `config.toml` (ADR 0038).
+pub fn switch_active_profile(
+    config_path: &Path,
+    config: &VoxidConfig,
+    id: &str,
+) -> Result<(VoxidConfig, VoiceProfileConfig), FsError> {
+    let profile = load_profile(config_path, id)?;
+    let next = crate::edit::apply_voice_profile_to_config(config, &profile).map_err(|e| {
+        let source = match e {
+            crate::edit::EditError::Invalid(v) => v,
+            _ => ValidationError::InvalidProfileId { id: id.to_string() },
+        };
+        FsError::Invalid {
+            path: config_path.to_path_buf(),
+            source,
+        }
+    })?;
+    save_config(config_path, &next)?;
+    Ok((next, profile))
 }
 
 fn entity_path(config_path: &Path, dir: &str, id: &str) -> Result<PathBuf, FsError> {

@@ -834,6 +834,25 @@ impl VoxidApp {
         self.state.switch_snapshot(target);
     }
 
+    fn cycle_profile(&mut self) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        bridge.refresh_profiles();
+        let profiles = bridge.profiles().to_vec();
+        if profiles.is_empty() {
+            return;
+        }
+        let active = bridge.active_profile_id();
+        let cur = active
+            .and_then(|id| profiles.iter().position(|p| p.id == id))
+            .map_or(0, |idx| (idx + 1) % profiles.len());
+        let target_id = profiles[cur].id.clone();
+        if let Err(err) = bridge.switch_profile(&target_id) {
+            self.last_error = Some(err.to_string());
+        }
+    }
+
     pub(crate) fn open_picker(&mut self, kind: PickerKind) {
         if let Some(bridge) = &mut self.bridge
             && let Ok(snap) = bridge.refresh_catalog()
@@ -1981,6 +2000,13 @@ impl VoxidApp {
 
     fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
+        let profile_label = format!(
+            "Profile: {}",
+            self.bridge
+                .as_ref()
+                .and_then(|b| b.active_profile_id())
+                .unwrap_or("(none)")
+        );
         let bypass_active = self.state.master_bypass;
         let status = &self.state.audio_status;
         let lm = status.latency_metrics;
@@ -2032,6 +2058,14 @@ impl VoxidApp {
                         cx.notify();
                     },
                 )),
+            )
+            .child(
+                pill_button("profile-cycle", profile_label, false)
+                    .debug_selector(|| "profile-cycle".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cycle_profile();
+                        cx.notify();
+                    })),
             )
             .child(
                 pill_button(

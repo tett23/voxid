@@ -12,6 +12,7 @@ pub mod lock;
 pub mod queue;
 pub mod runtime;
 pub mod smoothing;
+pub mod voice_conversion;
 
 use std::fmt;
 
@@ -43,6 +44,7 @@ pub use queue::{
 };
 pub use runtime::{AudioEngineRuntime, config_to_snapshot};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
+pub use voice_conversion::{VoiceConversionProcessor, calibrate_speaker_baseline};
 
 /// Errors produced by the audio engine runtime and control plane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +286,9 @@ pub enum IpcRequest {
         enabled: bool,
     },
     SnapshotApply {
+        id: String,
+    },
+    ProfileUse {
         id: String,
     },
     MonitorSet {

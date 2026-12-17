@@ -4,6 +4,7 @@ mod driver_cmd;
 mod engine_cmd;
 mod mixer_cmd;
 mod perf_cmd;
+mod profile_cmd;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -70,6 +71,11 @@ enum Command {
     Snapshot {
         #[command(subcommand)]
         command: SnapshotCommand,
+    },
+    #[command(about = "Manage voice conversion profiles (profiles/<id>.toml)")]
+    Profile {
+        #[command(subcommand)]
+        command: profile_cmd::ProfileCommand,
     },
     #[command(about = "Manage physical monitor output device")]
     Monitor {
@@ -315,6 +321,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Group { command } => mixer_cmd::run_group(path, command),
         Command::Send { command } => mixer_cmd::run_send(path, command),
         Command::Snapshot { command } => mixer_cmd::run_snapshot(path, command),
+        Command::Profile { command } => profile_cmd::run_profile(path, command),
         Command::Monitor { command } => engine_cmd::run_monitor(path, command),
         Command::Bus { command } => engine_cmd::run_bus(path, command),
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
