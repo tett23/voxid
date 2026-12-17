@@ -1,6 +1,6 @@
 # ADR 0014: GUI からのワンクリックドライバ導入と macOS TCC 権限アクション
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
