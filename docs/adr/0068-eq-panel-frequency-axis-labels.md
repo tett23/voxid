@@ -1,6 +1,6 @@
 # ADR 0068: EQ パネル横軸への対数周波数目盛り線とラベルの表示
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
