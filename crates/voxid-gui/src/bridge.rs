@@ -44,6 +44,7 @@ use voxid::engine::{
     IpcRequest, IpcResponse, IpcServer, LocalBridgeServer, RuntimeLock, send_ipc_request,
     socket_file_path,
 };
+use voxid::file_source::DecodedAudioClip;
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::file_source::{AudioFileDecoder, WavFileDecoder};
 #[cfg(all(unix, not(target_family = "wasm")))]
@@ -3001,6 +3002,106 @@ impl GuiEngineBridge {
         }
         self.config = next;
         Ok(())
+    }
+
+    /// Decodes a WAV file into a 48 kHz stereo clip for the foley waveform editor (ADR 0063).
+    pub fn decode_audio_file_for_editor(
+        &self,
+        path: &Path,
+    ) -> Result<DecodedAudioClip, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            WavFileDecoder.decode_stereo_48khz(path)
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            let _ = path;
+            Err(EngineError::InvalidConfig(
+                "ローカル WAV 読み込みはブラウザ試用モードでは利用できません".to_string(),
+            ))
+        }
+    }
+
+    /// Loads a temporary edited clip into the audio graph's non-persistent preview slot (ADR 0063).
+    pub fn load_foley_preview_clip(
+        &mut self,
+        clip: DecodedAudioClip,
+        auto_play: bool,
+    ) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            return rt.send_command(EngineCommand::LoadPreviewClip { clip, auto_play });
+        }
+        Ok(())
+    }
+
+    /// Stops playback on the audio graph's non-persistent preview slot (ADR 0063).
+    pub fn stop_foley_preview(&mut self) -> Result<(), EngineError> {
+        if let Some(rt) = &mut self.runtime {
+            return rt.send_command(EngineCommand::StopPreview);
+        }
+        Ok(())
+    }
+
+    /// Returns the lock-free foley preview cursor in frames (ADR 0063).
+    #[must_use]
+    pub fn foley_preview_cursor_frames(&self) -> u64 {
+        self.runtime
+            .as_ref()
+            .map_or(0, AudioEngineRuntime::preview_cursor_frames)
+    }
+
+    /// Returns `true` while the foley preview slot is actively playing (ADR 0063).
+    #[must_use]
+    pub fn is_foley_preview_playing(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(AudioEngineRuntime::is_preview_playing)
+    }
+
+    /// Persists edited WAV bytes (`SaveAsNew` or `OverwriteWithBackup`) and reloads any
+    /// matching `LoopAudio` / `OneShotAudio` / `SeButton` file sources on overwrite (ADR 0063).
+    pub fn save_edited_foley_wav(
+        &mut self,
+        source_path: &Path,
+        wav_bytes: &[u8],
+        overwrite_with_backup: bool,
+    ) -> Result<(PathBuf, Option<PathBuf>), EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let mode = if overwrite_with_backup {
+                vfs::SaveEditedWavMode::OverwriteWithBackup
+            } else {
+                vfs::SaveEditedWavMode::SaveAsNew
+            };
+            let report = vfs::save_edited_wav(source_path, wav_bytes, mode)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            if overwrite_with_backup {
+                let references_source = self.config.inputs.iter().any(|inp| {
+                    matches!(
+                        inp.source_kind,
+                        InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
+                    ) && inp
+                        .audio_file
+                        .as_ref()
+                        .is_some_and(|f| Path::new(&f.path) == source_path)
+                }) || self
+                    .config
+                    .se_buttons
+                    .iter()
+                    .any(|btn| Path::new(&btn.asset_path) == source_path);
+                if references_source && let Some(rt) = &mut self.runtime {
+                    let _ = rt.load_file_sources(&WavFileDecoder);
+                }
+            }
+            Ok((report.output_path, report.backup_path))
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            let _ = (source_path, wav_bytes, overwrite_with_backup);
+            Err(EngineError::InvalidConfig(
+                "ローカル WAV 保存はブラウザ試用モードでは利用できません".to_string(),
+            ))
+        }
     }
 }
 

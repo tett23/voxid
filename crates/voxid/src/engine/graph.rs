@@ -1,11 +1,12 @@
 //! Real-time 6-stage audio graph execution with zero heap allocations and zero locks.
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::config::{HowlingGuardConfig, InputSourceKind, VoxidConfig};
 use crate::file_source::{
-    BgmDeckProcessor, DecodedAudioClip, FileClipReturnProducer, FilePlaybackSlot, SeQueueSlot,
+    BgmDeckProcessor, DecodedAudioClip, FileClipReturnProducer, FilePlaybackMode, FilePlaybackSlot,
+    SeQueueSlot,
 };
 use crate::metering::{LevelMeter, METER_SAMPLE_RATE_HZ};
 use crate::mixer::{
@@ -285,6 +286,9 @@ pub struct AudioGraph {
     inputs: Vec<GraphInput>,
     file_slots: Vec<FilePlaybackSlot>,
     file_scratch: Vec<StereoFrame>,
+    preview_slot: FilePlaybackSlot,
+    preview_cursor_frames: Arc<AtomicU64>,
+    preview_playing: Arc<AtomicBool>,
     bgm_deck: BgmDeckProcessor,
     bgm_track_input_indices: Vec<usize>,
     bgm_scratch: Vec<StereoFrame>,
@@ -518,6 +522,9 @@ impl AudioGraph {
             inputs,
             file_slots,
             file_scratch: vec![[0.0, 0.0]; max_block_frames],
+            preview_slot: FilePlaybackSlot::default(),
+            preview_cursor_frames: Arc::new(AtomicU64::new(0)),
+            preview_playing: Arc::new(AtomicBool::new(false)),
             bgm_deck,
             bgm_track_input_indices,
             bgm_scratch: vec![[0.0, 0.0]; max_block_frames],
@@ -562,6 +569,12 @@ impl AudioGraph {
         std::mem::swap(&mut self.conversion_stage, &mut rebuilt.conversion_stage);
         std::mem::swap(&mut self.graph_return_tx, &mut rebuilt.graph_return_tx);
         std::mem::swap(&mut self.file_return_tx, &mut rebuilt.file_return_tx);
+        std::mem::swap(&mut self.preview_slot, &mut rebuilt.preview_slot);
+        std::mem::swap(
+            &mut self.preview_cursor_frames,
+            &mut rebuilt.preview_cursor_frames,
+        );
+        std::mem::swap(&mut self.preview_playing, &mut rebuilt.preview_playing);
         std::mem::swap(&mut self.recording_tx, &mut rebuilt.recording_tx);
         rebuilt.recording_active = self.recording_active;
         rebuilt.recording_tap = self.recording_tap;
@@ -621,6 +634,18 @@ impl AudioGraph {
     #[must_use]
     pub const fn bgm_deck(&self) -> &BgmDeckProcessor {
         &self.bgm_deck
+    }
+
+    /// Returns a shared handle to the lock-free foley preview playhead cursor in frames (ADR 0063).
+    #[must_use]
+    pub fn preview_cursor_frames(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.preview_cursor_frames)
+    }
+
+    /// Returns a shared handle to the lock-free foley preview playing flag (ADR 0063).
+    #[must_use]
+    pub fn preview_playing(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.preview_playing)
     }
 
     /// Returns execution counters for processed blocks and xruns.
@@ -808,6 +833,7 @@ impl AudioGraph {
             self.howling_guard
                 .process(outputs, monitor, processed, self.sample_rate_hz);
             self.push_compiled_recording_tap(outputs, monitor, processed);
+            self.mix_preview_to_monitor(monitor, processed);
             self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
             self.stats.last_block_frames = processed as u32;
             return processed;
@@ -1016,6 +1042,7 @@ impl AudioGraph {
         self.howling_guard
             .process(outputs, monitor, n, self.sample_rate_hz);
         self.push_standard_recording_tap(outputs, monitor, n);
+        self.mix_preview_to_monitor(monitor, n);
         self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
         self.stats.last_block_frames = n as u32;
         n
@@ -1403,8 +1430,43 @@ impl AudioGraph {
                         }
                     }
                 }
+                EngineCommand::LoadPreviewClip { clip, auto_play } => {
+                    if let Some(old_clip) =
+                        self.preview_slot
+                            .load_clip(FilePlaybackMode::OneShot, clip, auto_play)
+                        && let Some(tx) = &self.file_return_tx
+                    {
+                        let _ = tx.push(old_clip);
+                    }
+                    self.preview_cursor_frames
+                        .store(self.preview_slot.cursor as u64, Ordering::Release);
+                    self.preview_playing
+                        .store(self.preview_slot.playing, Ordering::Release);
+                }
+                EngineCommand::StopPreview => {
+                    self.preview_slot.stop();
+                    self.preview_cursor_frames.store(0, Ordering::Release);
+                    self.preview_playing.store(false, Ordering::Release);
+                }
             }
         }
+    }
+
+    fn mix_preview_to_monitor(&mut self, monitor: &mut [StereoFrame], frames: usize) {
+        if !self.preview_slot.playing {
+            self.preview_playing.store(false, Ordering::Release);
+            return;
+        }
+        let n = frames.min(monitor.len()).min(self.file_scratch.len());
+        self.preview_slot.fill_block(&mut self.file_scratch[..n]);
+        for (dst, src) in monitor[..n].iter_mut().zip(self.file_scratch[..n].iter()) {
+            dst[0] += super::compiled_graph::sanitize_sample(src[0]);
+            dst[1] += super::compiled_graph::sanitize_sample(src[1]);
+        }
+        self.preview_cursor_frames
+            .store(self.preview_slot.cursor as u64, Ordering::Release);
+        self.preview_playing
+            .store(self.preview_slot.playing, Ordering::Release);
     }
 
     fn push_compiled_recording_tap(
