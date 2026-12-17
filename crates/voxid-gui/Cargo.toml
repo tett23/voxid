@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = []
 # Launches a native OS window via gpui_platform (requires MetalToolchain on macOS).
-native-window = ["dep:gpui_platform"]
+native-window = ["dep:gpui_platform", "gpui_platform?/font-kit"]
 
 [dependencies]
 voxid.workspace = true
