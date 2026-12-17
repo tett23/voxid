@@ -11,11 +11,11 @@ use gpui::{
 use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, NodePosition,
 };
-use voxid::ui_state::GraphSelectionTarget;
+use voxid::ui_state::{GraphSelectionTarget, NodeEditorEmptyState, node_editor_empty_state};
 
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
-    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, VoxidApp, pill_button, small_toggle,
+    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, VoxidApp, empty_state_card, pill_button, small_toggle,
 };
 
 const NODE_WIDTH: f32 = 176.0;
@@ -478,6 +478,25 @@ impl VoxidApp {
                 .child(ports_row);
 
             canvas_area = canvas_area.child(card);
+        }
+
+        if node_editor_empty_state(&graph) == NodeEditorEmptyState::NoNodes {
+            canvas_area = canvas_area.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(
+                        empty_state_card(
+                            "No nodes in audio graph",
+                            "Add an input or output device, or insert an intermediate processing node from the bar above.",
+                        )
+                        .child(self.render_io_picker_buttons("ne-empty", cx)),
+                    ),
+            );
         }
 
         // Edge selector strip at the bottom for easy inspection/deletion
