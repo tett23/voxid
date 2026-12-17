@@ -45,7 +45,8 @@ fn adr0032_i1_a1_channel_context_menu_open_and_dismiss(cx: &mut gpui::TestAppCon
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let window = cx.add_window(|_window, cx| VoxidApp::new_with_config(cx, cfg_path));
+    let window =
+        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -175,7 +176,8 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let window = cx.add_window(|_window, cx| VoxidApp::new_with_config(cx, cfg_path));
+    let window =
+        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -361,7 +363,8 @@ fn adr0032_i3_a3_sidebar_double_click_inline_rename(cx: &mut gpui::TestAppContex
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let window = cx.add_window(|_window, cx| VoxidApp::new_with_config(cx, cfg_path));
+    let window =
+        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 

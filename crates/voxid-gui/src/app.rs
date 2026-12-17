@@ -258,6 +258,18 @@ impl VoxidApp {
     }
 
     pub fn new_with_config(cx: &mut Context<Self>, config_path: PathBuf) -> Self {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let runtime_dir = voxid::engine::default_runtime_dir();
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        let runtime_dir = PathBuf::new();
+        Self::new_with_config_and_runtime_dir(cx, config_path, runtime_dir)
+    }
+
+    pub fn new_with_config_and_runtime_dir(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+    ) -> Self {
         let mut state = VoxidShellState::new(
             SnapshotId("default".to_string()),
             vec![SnapshotId("default".to_string())],
@@ -312,20 +324,19 @@ impl VoxidApp {
 
         let mut last_error = None;
         #[cfg(all(unix, not(target_family = "wasm")))]
-        let mut bridge =
-            match GuiEngineBridge::startup(config_path, voxid::engine::default_runtime_dir()) {
-                Ok(b) => {
-                    b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
-                    Some(b)
-                }
-                Err(err) => {
-                    last_error = Some(err.to_string());
-                    None
-                }
-            };
+        let mut bridge = match GuiEngineBridge::startup(config_path, runtime_dir) {
+            Ok(b) => {
+                b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
+                Some(b)
+            }
+            Err(err) => {
+                last_error = Some(err.to_string());
+                None
+            }
+        };
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
         let mut bridge = {
-            let _ = config_path;
+            let _ = (config_path, runtime_dir);
             match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
                 Ok(b) => {
                     b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
@@ -717,6 +728,11 @@ impl VoxidApp {
 
     pub fn push_waveform_bucket_for_test(&mut self, bucket: WaveformBucket) -> bool {
         self.producer.push(bucket)
+    }
+
+    #[doc(hidden)]
+    pub fn detach_bridge_for_test(&mut self) {
+        self.bridge = None;
     }
 
     pub fn tick_waveform(&mut self) -> bool {
