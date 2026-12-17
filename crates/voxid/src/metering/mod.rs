@@ -23,6 +23,8 @@ pub const CLIP_THRESHOLD_LINEAR: f32 = 1.0;
 pub const LOUDNESS_OFFSET_DB: f64 = -0.691;
 /// Input sample magnitude at or below which a block is eligible for the silence fast-path.
 const SILENCE_INPUT_THRESHOLD: f32 = 1e-7;
+/// Block peak magnitude below which the 4x12 True Peak FIR oversampling is skipped (-12 dBFS).
+pub const TRUE_PEAK_GATE_LINEAR: f32 = 0.25;
 /// Filter/FIR state magnitude at or below which internal history is considered settled.
 const STATE_SETTLED_THRESHOLD: f64 = 1e-12;
 
@@ -175,6 +177,15 @@ impl TruePeakDetector {
         self.bucket_max = 0.0;
     }
 
+    /// Updates the 12-tap FIR delay line without running the 4x oversampling convolution.
+    #[inline]
+    fn push_history_only(&mut self, sample: f32) {
+        let pos = self.position;
+        self.history[pos] = sample;
+        self.history[pos + 12] = sample;
+        self.position = if pos == 11 { 0 } else { pos + 1 };
+    }
+
     #[inline]
     fn is_settled(&self, threshold: f32) -> bool {
         self.history[..12].iter().all(|&s| s.abs() <= threshold)
@@ -252,7 +263,7 @@ impl ChannelMeterState {
     }
 
     #[inline]
-    fn process_sample(&mut self, sample: f32) {
+    fn process_sample<const RUN_TRUE_PEAK: bool>(&mut self, sample: f32) {
         let abs = sample.abs();
         self.bucket_peak = self.bucket_peak.max(abs);
 
@@ -263,7 +274,9 @@ impl ChannelMeterState {
         let k2 = self.k_stage2.process(k1);
         self.bucket_k_energy += k2 * k2;
 
-        self.true_peak.process_sample(sample);
+        if RUN_TRUE_PEAK {
+            self.true_peak.process_sample(sample);
+        }
     }
 
     fn finish_bucket(&mut self) -> (f32, f32, f32, f64) {
@@ -376,8 +389,23 @@ impl LevelMeter {
             self.skip_silent_frames(frames.len(), &mut emit);
             return;
         }
-        for &frame in frames {
-            self.push_frame(frame, &mut emit);
+        if Self::block_max_abs(frames) < TRUE_PEAK_GATE_LINEAR {
+            for &frame in frames {
+                self.push_frame::<_, false>(frame, &mut emit);
+            }
+            let tail_start = frames.len().saturating_sub(12);
+            for &[l, r] in &frames[tail_start..] {
+                self.channels[0]
+                    .true_peak
+                    .push_history_only(if l.is_finite() { l } else { 0.0 });
+                self.channels[1]
+                    .true_peak
+                    .push_history_only(if r.is_finite() { r } else { 0.0 });
+            }
+        } else {
+            for &frame in frames {
+                self.push_frame::<_, true>(frame, &mut emit);
+            }
         }
     }
 
@@ -395,6 +423,20 @@ impl LevelMeter {
         let (pairs, _) = samples.as_chunks::<2>();
         self.process_frames(pairs, emit);
         Ok(())
+    }
+
+    #[inline]
+    fn block_max_abs(frames: &[StereoFrame]) -> f32 {
+        let mut max_abs = 0.0_f32;
+        for &[l, r] in frames {
+            if l.is_finite() {
+                max_abs = max_abs.max(l.abs());
+            }
+            if r.is_finite() {
+                max_abs = max_abs.max(r.abs());
+            }
+        }
+        max_abs
     }
 
     #[inline]
@@ -444,7 +486,11 @@ impl LevelMeter {
     }
 
     #[inline]
-    fn push_frame<F: FnMut(&LevelFrame)>(&mut self, frame: StereoFrame, emit: &mut F) {
+    fn push_frame<F: FnMut(&LevelFrame), const RUN_TRUE_PEAK: bool>(
+        &mut self,
+        frame: StereoFrame,
+        emit: &mut F,
+    ) {
         let mut clean = [0.0_f32; 2];
         for (c, &sample) in frame.iter().enumerate() {
             if !sample.is_finite() || sample.abs() >= CLIP_THRESHOLD_LINEAR {
@@ -454,8 +500,8 @@ impl LevelMeter {
             clean[c] = if sample.is_finite() { sample } else { 0.0 };
         }
 
-        self.channels[0].process_sample(clean[0]);
-        self.channels[1].process_sample(clean[1]);
+        self.channels[0].process_sample::<RUN_TRUE_PEAK>(clean[0]);
+        self.channels[1].process_sample::<RUN_TRUE_PEAK>(clean[1]);
         self.frames_in_bucket += 1;
 
         if self.frames_in_bucket == BUCKET_FRAMES {
