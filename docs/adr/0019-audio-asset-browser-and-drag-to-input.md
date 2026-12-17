@@ -1,6 +1,6 @@
 # ADR 0019: 音声アセット一覧ブラウザとドラッグ＆ドロップによる入力追加およびループ再生統合
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
