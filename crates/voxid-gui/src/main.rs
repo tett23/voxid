@@ -45,6 +45,47 @@ pub fn wasm_main() {
     });
 }
 
+#[cfg(all(target_os = "macos", feature = "native-window"))]
+fn macos_cocoa_screen_origin(display_id: gpui::DisplayId, cx: &gpui::App) -> (f32, f32) {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+    }
+
+    let target_id = u64::from(display_id) as u32;
+    let primary_id = cx.primary_display().map_or_else(
+        || unsafe { CGMainDisplayID() },
+        |d| u64::from(d.id()) as u32,
+    );
+    unsafe {
+        let primary_rect = CGDisplayBounds(primary_id);
+        let target_rect = CGDisplayBounds(target_id);
+        let sx = target_rect.origin.x as f32;
+        let sy =
+            (primary_rect.size.height - (target_rect.origin.y + target_rect.size.height)) as f32;
+        (sx, sy)
+    }
+}
+
 #[cfg(all(not(target_family = "wasm"), feature = "native-window"))]
 fn resolve_initial_window_bounds(
     config_path: &std::path::Path,
@@ -87,13 +128,16 @@ fn resolve_initial_window_bounds(
             && wb.is_visible_within_displays(&[entry.rect])
         {
             #[cfg(target_os = "macos")]
-            let open_y = (wb.y + wb.height).min(entry.rect.3);
+            let (open_x, open_y) = {
+                let (sx, sy) = macos_cocoa_screen_origin(entry.id, cx);
+                (wb.x - sx, wb.y + wb.height + sy)
+            };
             #[cfg(not(target_os = "macos"))]
-            let open_y = wb.y;
+            let (open_x, open_y) = (wb.x, wb.y);
             return (
                 Some(entry.id),
                 Bounds {
-                    origin: point(px(wb.x), px(open_y)),
+                    origin: point(px(open_x), px(open_y)),
                     size: size(px(wb.width), px(wb.height)),
                 },
             );
