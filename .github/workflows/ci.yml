@@ -91,8 +91,16 @@ jobs:
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins
-          pulseaudio --start --exit-idle-time=-1 --daemonize=yes
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin pipewire-pulse pulseaudio-utils libasound2-plugins
+          mkdir -p /tmp/voxid-ci-runtime
+          chmod 700 /tmp/voxid-ci-runtime
+          echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime
+          nohup pipewire >/tmp/pipewire.log 2>&1 &
+          for i in $(seq 1 20); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.25; done
+          nohup pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
+          for i in $(seq 1 20); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
+          pw-cli info 0
           pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
           pactl set-default-sink voxid_ci_sink
@@ -120,8 +128,16 @@ jobs:
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins
-          pulseaudio --start --exit-idle-time=-1 --daemonize=yes
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin pipewire-pulse pulseaudio-utils libasound2-plugins
+          mkdir -p /tmp/voxid-ci-runtime
+          chmod 700 /tmp/voxid-ci-runtime
+          echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime
+          nohup pipewire >/tmp/pipewire.log 2>&1 &
+          for i in $(seq 1 20); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.25; done
+          nohup pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
+          for i in $(seq 1 20); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
+          pw-cli info 0
           pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
           pactl set-default-sink voxid_ci_sink
