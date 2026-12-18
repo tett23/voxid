@@ -26,10 +26,10 @@ use voxid::config::{
     DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
     DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
     EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
-    GraphNodeKind, GraphPortRef, InputChannelMode, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
-    ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig,
-    eligible_recording_targets, is_recording_target_active, normalize_eq_slope,
-    resolve_effective_recording_target,
+    GraphNodeKind, GraphPortRef, INSPECTOR_HEIGHT_MIN_PX, InputChannelMode, InputSourceKind,
+    MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
+    UiLayoutConfig, VoxidConfig, eligible_recording_targets, is_recording_target_active,
+    normalize_eq_slope, resolve_effective_recording_target,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -59,15 +59,18 @@ pub const PENDING_RECORDED_PATHS_LIMIT: usize = 32;
 
 /// Minimum height reserved for the center main pane body + toolbar (ADR 0060).
 pub const MAIN_PANE_MIN_HEIGHT_PX: f32 = 120.0;
+/// Minimum height reserved for the left sidebar scrollable list above the inspector (ADR 0084).
+pub const SIDEBAR_LIST_MIN_HEIGHT_PX: f32 = 120.0;
 /// Thickness of horizontal pane height splitters in logical pixels (ADR 0060).
 pub const PANE_DIVIDER_HEIGHT_PX: f32 = 6.0;
 
-/// Active splitter target during a vertical pane-height drag (ADR 0060).
+/// Active splitter target during a vertical pane-height drag (ADR 0060, ADR 0084).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneHeightDragTarget {
     SplitRatio,
     EqPanelHeight,
     BottomDeckHeight,
+    InspectorHeight,
 }
 
 /// Snapshot of pointer and container state at the start of a splitter drag (ADR 0060).
@@ -109,6 +112,12 @@ pub fn clamp_deck_height(height_px: f32) -> f32 {
     UiLayoutConfig::clamp_deck_height_px(height_px)
 }
 
+/// Clamps `inspector_height_px` into `[280.0, 720.0]` (ADR 0084).
+#[must_use]
+pub fn clamp_inspector_height(height_px: f32) -> f32 {
+    UiLayoutConfig::clamp_inspector_height_px(height_px)
+}
+
 /// Computes the next clamped splitter value from a drag state and pointer Y coordinate (ADR 0060).
 #[must_use]
 pub fn apply_pane_height_drag(drag: PaneHeightDragState, current_mouse_y: f32) -> f32 {
@@ -120,6 +129,7 @@ pub fn apply_pane_height_drag(drag: PaneHeightDragState, current_mouse_y: f32) -
             PaneHeightDragTarget::SplitRatio => clamp_split_ratio(drag.start_value),
             PaneHeightDragTarget::EqPanelHeight => clamp_eq_panel_height(drag.start_value),
             PaneHeightDragTarget::BottomDeckHeight => clamp_deck_height(drag.start_value),
+            PaneHeightDragTarget::InspectorHeight => clamp_inspector_height(drag.start_value),
         };
     }
     let dy = current_mouse_y - drag.start_mouse_y;
@@ -132,6 +142,16 @@ pub fn apply_pane_height_drag(drag: PaneHeightDragState, current_mouse_y: f32) -
         }
         PaneHeightDragTarget::EqPanelHeight => clamp_eq_panel_height(drag.start_value - dy),
         PaneHeightDragTarget::BottomDeckHeight => clamp_deck_height(drag.start_value - dy),
+        PaneHeightDragTarget::InspectorHeight => {
+            let raw = clamp_inspector_height(drag.start_value - dy);
+            if drag.container_height_px.is_finite() && drag.container_height_px > 0.0 {
+                let container_cap = (drag.container_height_px - SIDEBAR_LIST_MIN_HEIGHT_PX)
+                    .max(INSPECTOR_HEIGHT_MIN_PX);
+                raw.min(container_cap)
+            } else {
+                raw
+            }
+        }
     }
 }
 
@@ -982,10 +1002,12 @@ pub struct VoxidApp {
     pub split_ratio: f32,
     pub eq_panel_height_px: f32,
     pub deck_height_px: f32,
+    pub inspector_height_px: f32,
     pub pane_height_drag: Option<PaneHeightDragState>,
     split_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     center_pane_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     window_root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    sidebar_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub input_row_bounds: Rc<RefCell<HashMap<ChannelId, Bounds<Pixels>>>>,
     #[cfg(not(target_family = "wasm"))]
     started_at: std::time::Instant,
@@ -1292,10 +1314,12 @@ impl VoxidApp {
             split_ratio: ui_layout.split_ratio,
             eq_panel_height_px: ui_layout.eq_panel_height_px,
             deck_height_px: ui_layout.deck_height_px,
+            inspector_height_px: ui_layout.inspector_height_px,
             pane_height_drag: None,
             split_body_bounds: Rc::new(RefCell::new(None)),
             center_pane_bounds: Rc::new(RefCell::new(None)),
             window_root_bounds: Rc::new(RefCell::new(None)),
+            sidebar_body_bounds: Rc::new(RefCell::new(None)),
             input_row_bounds: Rc::new(RefCell::new(HashMap::new())),
             #[cfg(not(target_family = "wasm"))]
             started_at: std::time::Instant::now(),
@@ -4883,12 +4907,30 @@ impl VoxidApp {
             .child(header)
             .child(
                 div()
-                    .id("sidebar-scroll")
+                    .id("sidebar-body")
+                    .relative()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .child(scroll_content),
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(bounds_tracker(Rc::clone(&self.sidebar_body_bounds)))
+                    .child(
+                        div()
+                            .id("sidebar-scroll")
+                            .debug_selector(|| "sidebar-scroll".to_string())
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .child(scroll_content),
+                    )
+                    .child(self.render_pane_height_divider(
+                        "inspector-height-divider",
+                        PaneHeightDragTarget::InspectorHeight,
+                        cx,
+                    ))
+                    .child(self.render_inspector(cx)),
             )
-            .child(self.render_inspector(cx))
     }
 
     fn render_assets_sidebar_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7802,10 +7844,25 @@ impl VoxidApp {
             },
         }
 
+        let desired_h = clamp_inspector_height(self.inspector_height_px);
+        let effective_h = match *self.sidebar_body_bounds.borrow() {
+            Some(b) => {
+                let available_px = (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0);
+                effective_panel_height(
+                    desired_h,
+                    INSPECTOR_HEIGHT_MIN_PX,
+                    available_px,
+                    SIDEBAR_LIST_MIN_HEIGHT_PX,
+                )
+            }
+            None => desired_h,
+        };
+
         div()
             .id("inspector-scroll")
             .debug_selector(|| "inspector-scroll".to_string())
-            .h(px(280.0))
+            .h(px(effective_h))
+            .flex_shrink_0()
             .p_2()
             .border_t_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -7837,6 +7894,25 @@ impl VoxidApp {
                     .map(|b| f32::from(b.size.height))
                     .unwrap_or(0.0),
             ),
+            PaneHeightDragTarget::InspectorHeight => {
+                let container_height_px = self
+                    .sidebar_body_bounds
+                    .borrow()
+                    .map(|b| (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0))
+                    .unwrap_or(0.0);
+                let start_value = if container_height_px > 0.0 {
+                    effective_panel_height(
+                        self.inspector_height_px,
+                        INSPECTOR_HEIGHT_MIN_PX,
+                        container_height_px,
+                        SIDEBAR_LIST_MIN_HEIGHT_PX,
+                    )
+                    .max(INSPECTOR_HEIGHT_MIN_PX)
+                } else {
+                    clamp_inspector_height(self.inspector_height_px)
+                };
+                (start_value, container_height_px)
+            }
         };
         self.pane_height_drag = Some(PaneHeightDragState {
             target,
@@ -7855,6 +7931,7 @@ impl VoxidApp {
             PaneHeightDragTarget::SplitRatio => self.split_ratio = next,
             PaneHeightDragTarget::EqPanelHeight => self.eq_panel_height_px = next,
             PaneHeightDragTarget::BottomDeckHeight => self.deck_height_px = next,
+            PaneHeightDragTarget::InspectorHeight => self.inspector_height_px = next,
         }
         true
     }
@@ -7868,6 +7945,7 @@ impl VoxidApp {
                 split_ratio: self.split_ratio,
                 eq_panel_height_px: self.eq_panel_height_px,
                 deck_height_px: self.deck_height_px,
+                inspector_height_px: self.inspector_height_px,
             });
         }
         true
@@ -7881,6 +7959,7 @@ impl VoxidApp {
     ) -> impl IntoElement {
         div()
             .id(id)
+            .debug_selector(move || id.to_string())
             .w_full()
             .h(px(PANE_DIVIDER_HEIGHT_PX))
             .flex_shrink_0()
