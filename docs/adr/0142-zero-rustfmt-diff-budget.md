@@ -1,6 +1,6 @@
 # ADR 0142: rustfmt 差分件数ゼロの予算
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
