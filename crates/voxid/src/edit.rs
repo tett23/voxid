@@ -1151,7 +1151,6 @@ pub fn remove_graph_node(config: &VoxidConfig, node_id: &str) -> Result<VoxidCon
     for group in &mut graph.node_groups {
         group.node_ids.retain(|id| id != node_id);
     }
-    graph.node_groups.retain(|g| !g.node_ids.is_empty());
     next.graph = Some(graph);
     validated(next)
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use voxid::config::{
     AudioGraphConfig, EqBandConfig, EqFilterType, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind,
     GraphPortRef, GraphValidationError, InputDevice, NodeGroupConfig, NodePosition, OutputDevice,
-    ValidationError, VoxidConfig,
+    ValidationError, VoxidConfig, default_group_position,
 };
 use voxid::edit;
 use voxid::engine::CompiledAudioGraph;
@@ -35,6 +35,23 @@ fn make_edge(from_node: &str, from_port: &str, to_node: &str, to_port: &str) -> 
             port: to_port.to_string(),
         },
         enabled: true,
+    }
+}
+
+fn make_group(
+    id: &str,
+    name: &str,
+    node_ids: Vec<&str>,
+    enabled: bool,
+    bypass: bool,
+) -> NodeGroupConfig {
+    NodeGroupConfig {
+        id: id.to_string(),
+        name: name.to_string(),
+        node_ids: node_ids.into_iter().map(str::to_string).collect(),
+        enabled,
+        bypass,
+        position: default_group_position(),
     }
 }
 
@@ -116,13 +133,8 @@ port = "in"
 fn adr0061_i1_empty_and_duplicate_group_id_rejected() {
     let mut cfg = make_base_config();
     let mut graph = make_chain_graph();
-    graph.node_groups = vec![NodeGroupConfig {
-        id: String::new(),
-        name: "Empty".to_string(),
-        node_ids: vec!["n-gate".to_string()],
-        enabled: true,
-        bypass: false,
-    }];
+    graph.node_groups = vec![make_group("", "Empty", vec!["n-gate"], true, false)];
+    graph.edges.clear();
     cfg.graph = Some(graph.clone());
     assert!(matches!(
         cfg.validate(),
@@ -132,20 +144,8 @@ fn adr0061_i1_empty_and_duplicate_group_id_rejected() {
     ));
 
     graph.node_groups = vec![
-        NodeGroupConfig {
-            id: "grp-1".to_string(),
-            name: "First".to_string(),
-            node_ids: vec!["n-gate".to_string()],
-            enabled: true,
-            bypass: false,
-        },
-        NodeGroupConfig {
-            id: "grp-1".to_string(),
-            name: "Second".to_string(),
-            node_ids: vec!["n-comp".to_string()],
-            enabled: true,
-            bypass: false,
-        },
+        make_group("grp-1", "First", vec!["n-gate"], true, false),
+        make_group("grp-1", "Second", vec!["n-comp"], true, false),
     ];
     cfg.graph = Some(graph);
     assert!(matches!(
@@ -157,31 +157,20 @@ fn adr0061_i1_empty_and_duplicate_group_id_rejected() {
 }
 
 #[test]
-fn adr0061_i1_empty_group_members_and_unknown_node_rejected() {
+fn adr0061_i1_empty_group_members_allowed_and_unknown_node_rejected() {
     let mut cfg = make_base_config();
     let mut graph = make_chain_graph();
-    graph.node_groups = vec![NodeGroupConfig {
-        id: "grp-empty".to_string(),
-        name: "Empty".to_string(),
-        node_ids: Vec::new(),
-        enabled: true,
-        bypass: false,
-    }];
+    graph.node_groups = vec![make_group("grp-empty", "Empty", vec![], true, false)];
     cfg.graph = Some(graph.clone());
-    assert!(matches!(
-        cfg.validate(),
-        Err(ValidationError::InvalidGraph(
-            GraphValidationError::EmptyGroupMembers(ref id)
-        )) if id == "grp-empty"
-    ));
+    assert!(cfg.validate().is_ok());
 
-    graph.node_groups = vec![NodeGroupConfig {
-        id: "grp-unknown".to_string(),
-        name: "Unknown".to_string(),
-        node_ids: vec!["n-missing".to_string()],
-        enabled: true,
-        bypass: false,
-    }];
+    graph.node_groups = vec![make_group(
+        "grp-unknown",
+        "Unknown",
+        vec!["n-missing"],
+        true,
+        false,
+    )];
     cfg.graph = Some(graph);
     assert!(matches!(
         cfg.validate(),
@@ -195,15 +184,16 @@ fn adr0061_i1_empty_group_members_and_unknown_node_rejected() {
 fn adr0061_i1_duplicate_group_membership_rejected() {
     let mut cfg = make_base_config();
     let mut graph = make_chain_graph();
+    graph.edges.clear();
 
     // Same node twice in the same group
-    graph.node_groups = vec![NodeGroupConfig {
-        id: "grp-dup".to_string(),
-        name: "Dup".to_string(),
-        node_ids: vec!["n-gate".to_string(), "n-gate".to_string()],
-        enabled: true,
-        bypass: false,
-    }];
+    graph.node_groups = vec![make_group(
+        "grp-dup",
+        "Dup",
+        vec!["n-gate", "n-gate"],
+        true,
+        false,
+    )];
     cfg.graph = Some(graph.clone());
     assert!(matches!(
         cfg.validate(),
@@ -214,20 +204,8 @@ fn adr0061_i1_duplicate_group_membership_rejected() {
 
     // Same node in two different groups
     graph.node_groups = vec![
-        NodeGroupConfig {
-            id: "grp-a".to_string(),
-            name: "A".to_string(),
-            node_ids: vec!["n-gate".to_string()],
-            enabled: true,
-            bypass: false,
-        },
-        NodeGroupConfig {
-            id: "grp-b".to_string(),
-            name: "B".to_string(),
-            node_ids: vec!["n-gate".to_string()],
-            enabled: true,
-            bypass: false,
-        },
+        make_group("grp-a", "A", vec!["n-gate"], true, false),
+        make_group("grp-b", "B", vec!["n-gate"], true, false),
     ];
     cfg.graph = Some(graph);
     assert!(matches!(
@@ -250,17 +228,18 @@ fn adr0061_i1_incompatible_group_node_arity_rejected() {
         .push(make_node("n-mix", GraphNodeKind::Mixer, None));
 
     for (node_id, expected_kind) in [
+        ("n-in", GraphNodeKind::Input),
         ("n-out", GraphNodeKind::Output),
         ("n-split", GraphNodeKind::Splitter),
         ("n-mix", GraphNodeKind::Mixer),
     ] {
-        graph.node_groups = vec![NodeGroupConfig {
-            id: "grp-bad-node".to_string(),
-            name: "Bad".to_string(),
-            node_ids: vec![node_id.to_string()],
-            enabled: true,
-            bypass: false,
-        }];
+        graph.node_groups = vec![make_group(
+            "grp-bad-node",
+            "Bad",
+            vec![node_id],
+            true,
+            false,
+        )];
         cfg.graph = Some(graph.clone());
         assert!(matches!(
             cfg.validate(),
@@ -276,70 +255,31 @@ fn adr0061_i1_incompatible_group_node_arity_rejected() {
 }
 
 #[test]
-fn adr0061_i1_incompatible_group_subgraph_arity_rejected_and_fanout_allowed() {
+fn adr0061_i1_group_member_direct_edge_rejected_and_fanout_allowed() {
     let mut cfg = make_base_config();
-    cfg.inputs.push(InputDevice::new("in-2", "Mic 2"));
     cfg.outputs.push(OutputDevice::new("out-2", "Monitor"));
 
-    // Two independent serial chains grouped together -> external_inputs = 2, external_outputs = 2
-    let parallel_graph = AudioGraphConfig {
-        nodes: vec![
-            make_node("n-in-1", GraphNodeKind::Input, Some("in-1")),
-            make_node("n-gain-1", GraphNodeKind::GainPan, None),
-            make_node("n-out-1", GraphNodeKind::Output, Some("out-1")),
-            make_node("n-in-2", GraphNodeKind::Input, Some("in-2")),
-            make_node("n-gain-2", GraphNodeKind::GainPan, None),
-            make_node("n-out-2", GraphNodeKind::Output, Some("out-2")),
-        ],
-        edges: vec![
-            make_edge("n-in-1", "out", "n-gain-1", "in"),
-            make_edge("n-gain-1", "out", "n-out-1", "in"),
-            make_edge("n-in-2", "out", "n-gain-2", "in"),
-            make_edge("n-gain-2", "out", "n-out-2", "in"),
-        ],
-        node_groups: vec![NodeGroupConfig {
-            id: "grp-parallel".to_string(),
-            name: "Parallel".to_string(),
-            node_ids: vec!["n-gain-1".to_string(), "n-gain-2".to_string()],
-            enabled: true,
-            bypass: false,
-        }],
-    };
-    cfg.graph = Some(parallel_graph.clone());
+    // Direct edge to a group member is rejected under ADR 0091
+    let mut direct_graph = make_chain_graph();
+    direct_graph.node_groups = vec![make_group(
+        "grp-direct",
+        "Direct",
+        vec!["n-gate"],
+        true,
+        false,
+    )];
+    cfg.graph = Some(direct_graph);
     assert!(matches!(
         cfg.validate(),
         Err(ValidationError::InvalidGraph(
-            GraphValidationError::IncompatibleGroupSubgraphArity {
+            GraphValidationError::GroupMemberDirectEdge {
                 ref group_id,
-                external_inputs: 2,
-                external_outputs: 2,
+                ref node_id,
             }
-        )) if group_id == "grp-parallel"
+        )) if group_id == "grp-direct" && node_id == "n-gate"
     ));
 
-    // Multiple Input nodes in one group -> rejected
-    let mut multi_input_graph = parallel_graph.clone();
-    multi_input_graph.node_groups = vec![NodeGroupConfig {
-        id: "grp-multi-in".to_string(),
-        name: "MultiIn".to_string(),
-        node_ids: vec![
-            "n-in-1".to_string(),
-            "n-gain-1".to_string(),
-            "n-in-2".to_string(),
-            "n-gain-2".to_string(),
-        ],
-        enabled: true,
-        bypass: false,
-    }];
-    cfg.graph = Some(multi_input_graph);
-    assert!(matches!(
-        cfg.validate(),
-        Err(ValidationError::InvalidGraph(
-            GraphValidationError::IncompatibleGroupSubgraphArity { .. }
-        ))
-    ));
-
-    // Single exit port with fan-out to two outputs -> allowed
+    // Group out port with fan-out to two outputs -> allowed
     let fanout_graph = AudioGraphConfig {
         nodes: vec![
             make_node("n-in-1", GraphNodeKind::Input, Some("in-1")),
@@ -348,41 +288,34 @@ fn adr0061_i1_incompatible_group_subgraph_arity_rejected_and_fanout_allowed() {
             make_node("n-out-2", GraphNodeKind::Output, Some("out-2")),
         ],
         edges: vec![
-            make_edge("n-in-1", "out", "n-gain-1", "in"),
-            make_edge("n-gain-1", "out", "n-out-1", "in"),
-            make_edge("n-gain-1", "out", "n-out-2", "in"),
+            make_edge("n-in-1", "out", "grp-fanout", "in"),
+            make_edge("grp-fanout", "out", "n-out-1", "in"),
+            make_edge("grp-fanout", "out", "n-out-2", "in"),
         ],
-        node_groups: vec![NodeGroupConfig {
-            id: "grp-fanout".to_string(),
-            name: "Fanout".to_string(),
-            node_ids: vec!["n-in-1".to_string(), "n-gain-1".to_string()],
-            enabled: true,
-            bypass: false,
-        }],
+        node_groups: vec![make_group(
+            "grp-fanout",
+            "Fanout",
+            vec!["n-gain-1"],
+            true,
+            false,
+        )],
     };
     cfg.graph = Some(fanout_graph);
     assert!(cfg.validate().is_ok());
 }
 
 #[test]
-fn adr0061_a1_valid_input_chain_and_normalized_order() {
+fn adr0061_a1_valid_group_chain_and_normalized_order() {
     let mut cfg = make_base_config();
     let mut graph = make_chain_graph();
+    graph.edges = vec![
+        make_edge("n-in", "out", "grp-a", "in"),
+        make_edge("grp-a", "out", "grp-b", "in"),
+        make_edge("grp-b", "out", "n-out", "in"),
+    ];
     graph.node_groups = vec![
-        NodeGroupConfig {
-            id: "grp-b".to_string(),
-            name: "B".to_string(),
-            node_ids: vec!["n-comp".to_string()],
-            enabled: true,
-            bypass: false,
-        },
-        NodeGroupConfig {
-            id: "grp-a".to_string(),
-            name: "A".to_string(),
-            node_ids: vec!["n-in".to_string(), "n-gate".to_string()],
-            enabled: true,
-            bypass: false,
-        },
+        make_group("grp-b", "B", vec!["n-comp"], true, false),
+        make_group("grp-a", "A", vec!["n-gate", "n-gain"], true, false),
     ];
     cfg.graph = Some(graph);
     assert!(cfg.validate().is_ok());
@@ -400,24 +333,17 @@ fn adr0061_a1_valid_input_chain_and_normalized_order() {
 }
 
 #[test]
-fn adr0061_a1_remove_graph_node_prunes_group_and_deletes_empty_group() {
+fn adr0061_a1_remove_graph_node_prunes_group_and_keeps_empty_group() {
     let mut cfg = make_base_config();
     let mut graph = make_chain_graph();
+    graph.edges = vec![
+        make_edge("n-in", "out", "grp-two", "in"),
+        make_edge("grp-two", "out", "grp-one", "in"),
+        make_edge("grp-one", "out", "n-out", "in"),
+    ];
     graph.node_groups = vec![
-        NodeGroupConfig {
-            id: "grp-two".to_string(),
-            name: "Two".to_string(),
-            node_ids: vec!["n-gate".to_string(), "n-gain".to_string()],
-            enabled: true,
-            bypass: false,
-        },
-        NodeGroupConfig {
-            id: "grp-one".to_string(),
-            name: "One".to_string(),
-            node_ids: vec!["n-comp".to_string()],
-            enabled: true,
-            bypass: false,
-        },
+        make_group("grp-two", "Two", vec!["n-gate", "n-gain"], true, false),
+        make_group("grp-one", "One", vec!["n-comp"], true, false),
     ];
     cfg.graph = Some(graph);
 
@@ -433,25 +359,30 @@ fn adr0061_a1_remove_graph_node_prunes_group_and_deletes_empty_group() {
 
     let after_second = edit::remove_graph_node(&after_first, "n-comp").expect("remove n-comp");
     let g2 = after_second.graph.as_ref().unwrap();
-    assert_eq!(g2.node_groups.len(), 1);
-    assert_eq!(g2.node_groups[0].id, "grp-two");
+    assert_eq!(g2.node_groups.len(), 2);
+    let grp_one = g2
+        .node_groups
+        .iter()
+        .find(|g| g.id == "grp-one")
+        .expect("grp-one remains as empty group");
+    assert!(grp_one.node_ids.is_empty());
 }
 
 #[test]
 fn adr0061_i2_group_disabled_silences_all_nodes_and_output() {
     let mut cfg = make_base_config();
     let mut graph = make_chain_graph();
-    graph.node_groups = vec![NodeGroupConfig {
-        id: "grp-mic".to_string(),
-        name: "Mic Chain".to_string(),
-        node_ids: vec![
-            "n-gate".to_string(),
-            "n-gain".to_string(),
-            "n-comp".to_string(),
-        ],
-        enabled: false,
-        bypass: false,
-    }];
+    graph.edges = vec![
+        make_edge("n-in", "out", "grp-mic", "in"),
+        make_edge("grp-mic", "out", "n-out", "in"),
+    ];
+    graph.node_groups = vec![make_group(
+        "grp-mic",
+        "Mic Chain",
+        vec!["n-gate", "n-gain", "n-comp"],
+        false,
+        false,
+    )];
     cfg.graph = Some(graph);
 
     let mut compiled = CompiledAudioGraph::compile(&cfg, 128).expect("compile graph");
@@ -472,17 +403,17 @@ fn adr0061_i2_group_bypass_passes_entry_to_exit_including_input_eq_and_ducking()
     // 1. Intermediate-only group bypass: n-gain (+6 dB) and n-comp (+12 dB) bypassed -> raw input passes through
     let mut cfg = make_base_config();
     let mut graph = make_chain_graph();
-    graph.node_groups = vec![NodeGroupConfig {
-        id: "grp-fx".to_string(),
-        name: "FX".to_string(),
-        node_ids: vec![
-            "n-gate".to_string(),
-            "n-gain".to_string(),
-            "n-comp".to_string(),
-        ],
-        enabled: true,
-        bypass: true,
-    }];
+    graph.edges = vec![
+        make_edge("n-in", "out", "grp-fx", "in"),
+        make_edge("grp-fx", "out", "n-out", "in"),
+    ];
+    graph.node_groups = vec![make_group(
+        "grp-fx",
+        "FX",
+        vec!["n-gate", "n-gain", "n-comp"],
+        true,
+        true,
+    )];
     cfg.graph = Some(graph);
 
     let mut compiled = CompiledAudioGraph::compile(&cfg, 128).expect("compile graph");
@@ -499,7 +430,7 @@ fn adr0061_i2_group_bypass_passes_entry_to_exit_including_input_eq_and_ducking()
         );
     }
 
-    // 2. Input-rooted group bypass: Input EQ is still applied, intermediate DSP is bypassed
+    // 2. Input EQ upstream of bypassed group: Input EQ is still applied, intermediate DSP is bypassed
     let mut cfg_in = make_base_config();
     cfg_in.inputs[0].eq.bypass = false;
     cfg_in.inputs[0].eq.bands = vec![EqBandConfig {
@@ -511,18 +442,17 @@ fn adr0061_i2_group_bypass_passes_entry_to_exit_including_input_eq_and_ducking()
         enabled: true,
     }];
     let mut graph_in = make_chain_graph();
-    graph_in.node_groups = vec![NodeGroupConfig {
-        id: "grp-in".to_string(),
-        name: "Input Chain".to_string(),
-        node_ids: vec![
-            "n-in".to_string(),
-            "n-gate".to_string(),
-            "n-gain".to_string(),
-            "n-comp".to_string(),
-        ],
-        enabled: true,
-        bypass: true,
-    }];
+    graph_in.edges = vec![
+        make_edge("n-in", "out", "grp-in", "in"),
+        make_edge("grp-in", "out", "n-out", "in"),
+    ];
+    graph_in.node_groups = vec![make_group(
+        "grp-in",
+        "Input Chain",
+        vec!["n-gate", "n-gain", "n-comp"],
+        true,
+        true,
+    )];
     cfg_in.graph = Some(graph_in);
 
     // Reference graph with only Input -> Output (same Input EQ)
@@ -558,17 +488,17 @@ fn adr0061_i2_member_disabled_halts_downstream_and_silences_exit() {
     // Disable n-gate; n-comp has +12dB makeup_db (and n-gain has +6dB),
     // but downstream processing inside the group must halt and stay silent.
     graph.nodes[1].enabled = false;
-    graph.node_groups = vec![NodeGroupConfig {
-        id: "grp-fx".to_string(),
-        name: "FX".to_string(),
-        node_ids: vec![
-            "n-gate".to_string(),
-            "n-gain".to_string(),
-            "n-comp".to_string(),
-        ],
-        enabled: true,
-        bypass: false,
-    }];
+    graph.edges = vec![
+        make_edge("n-in", "out", "grp-fx", "in"),
+        make_edge("grp-fx", "out", "n-out", "in"),
+    ];
+    graph.node_groups = vec![make_group(
+        "grp-fx",
+        "FX",
+        vec!["n-gate", "n-gain", "n-comp"],
+        true,
+        false,
+    )];
     cfg.graph = Some(graph);
 
     let mut compiled = CompiledAudioGraph::compile(&cfg, 128).expect("compile graph");
@@ -593,17 +523,17 @@ fn adr0061_a2_member_bypass_passes_through_without_halting() {
     graph.nodes[3]
         .params
         .insert("makeup_db".to_string(), toml::Value::Float(0.0));
-    graph.node_groups = vec![NodeGroupConfig {
-        id: "grp-fx".to_string(),
-        name: "FX".to_string(),
-        node_ids: vec![
-            "n-gate".to_string(),
-            "n-gain".to_string(),
-            "n-comp".to_string(),
-        ],
-        enabled: true,
-        bypass: false,
-    }];
+    graph.edges = vec![
+        make_edge("n-in", "out", "grp-fx", "in"),
+        make_edge("grp-fx", "out", "n-out", "in"),
+    ];
+    graph.node_groups = vec![make_group(
+        "grp-fx",
+        "FX",
+        vec!["n-gate", "n-gain", "n-comp"],
+        true,
+        false,
+    )];
     cfg.graph = Some(graph);
 
     let mut compiled = CompiledAudioGraph::compile(&cfg, 128).expect("compile graph");

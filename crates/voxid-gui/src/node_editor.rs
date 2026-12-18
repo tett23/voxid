@@ -39,6 +39,13 @@ const PORT_ROW_HEIGHT: f32 = 24.0;
 const NODE_GRID_SNAP_PX: f32 = 16.0;
 const CANVAS_GRID_STEP_PX: f32 = 32.0;
 
+const GROUP_PAD_X: f32 = 18.0;
+const GROUP_PAD_TOP: f32 = 38.0;
+const GROUP_PAD_BOTTOM: f32 = 16.0;
+const GROUP_EMPTY_WIDTH: f32 = NODE_WIDTH + GROUP_PAD_X * 2.0;
+const GROUP_EMPTY_HEIGHT: f32 = 110.0;
+const GROUP_STACK_GAP_Y: f32 = 14.0;
+
 const AUTO_ALIGN_START_X: f32 = 32.0;
 const AUTO_ALIGN_START_Y: f32 = 32.0;
 const AUTO_ALIGN_COL_PITCH_X: f32 = NODE_WIDTH + 64.0;
@@ -124,7 +131,6 @@ pub fn build_graph_after_node_delete_with_reconnect(
     for group in &mut node_groups {
         group.node_ids.retain(|id| id != node_id);
     }
-    node_groups.retain(|g| !g.node_ids.is_empty());
 
     Ok(AudioGraphConfig {
         nodes,
@@ -139,7 +145,8 @@ fn estimate_node_height(kind: GraphNodeKind) -> f32 {
     NODE_HEADER_HEIGHT + rows * PORT_ROW_HEIGHT + 12.0
 }
 
-/// Computes `(x, y, width, height)` in world coordinates enclosing all members of `group`.
+/// Computes `(x, y, width, height)` in world coordinates enclosing all members of `group`,
+/// or the default empty-group frame bounds when `group.node_ids` has no present nodes.
 #[must_use]
 pub fn compute_group_bounds(
     group: &NodeGroupConfig,
@@ -162,18 +169,176 @@ pub fn compute_group_bounds(
     }
 
     if !found {
-        return None;
+        return Some((
+            group.position.x,
+            group.position.y,
+            GROUP_EMPTY_WIDTH,
+            GROUP_EMPTY_HEIGHT,
+        ));
     }
 
-    let pad_x = 18.0;
-    let pad_top = 38.0;
-    let pad_bottom = 16.0;
     Some((
-        min_x - pad_x,
-        min_y - pad_top,
-        (max_x - min_x) + pad_x * 2.0,
-        (max_y - min_y) + pad_top + pad_bottom,
+        min_x - GROUP_PAD_X,
+        min_y - GROUP_PAD_TOP,
+        (max_x - min_x) + GROUP_PAD_X * 2.0,
+        (max_y - min_y) + GROUP_PAD_TOP + GROUP_PAD_BOTTOM,
     ))
+}
+
+fn layout_group_members(group: &NodeGroupConfig, nodes: &mut [GraphNodeConfig]) {
+    let mut cur_y = group.position.y + GROUP_PAD_TOP;
+    for nid in &group.node_ids {
+        if let Some(node) = nodes.iter_mut().find(|n| &n.id == nid) {
+            node.position.x = group.position.x + GROUP_PAD_X;
+            node.position.y = cur_y;
+            cur_y += estimate_node_height(node.kind) + GROUP_STACK_GAP_Y;
+        }
+    }
+}
+
+fn rewire_group_edges(graph: &mut AudioGraphConfig, group_id: &str) -> Result<(), String> {
+    let Some(group) = graph.node_groups.iter().find(|g| g.id == group_id) else {
+        return Err(format!("node group `{group_id}` not found"));
+    };
+    let member_set: BTreeSet<String> = group.node_ids.iter().cloned().collect();
+    if member_set.is_empty() {
+        return Ok(());
+    }
+
+    let mut ext_in_count = 0usize;
+    let mut ext_in_targets: BTreeSet<String> = BTreeSet::new();
+    let mut ext_out_sources: BTreeSet<String> = BTreeSet::new();
+    let mut int_out_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut int_in_counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for edge in &graph.edges {
+        let from_in = member_set.contains(&edge.from.node_id);
+        let to_in = member_set.contains(&edge.to.node_id);
+        match (from_in, to_in) {
+            (false, true) => {
+                ext_in_count += 1;
+                ext_in_targets.insert(edge.to.node_id.clone());
+            }
+            (true, false) => {
+                ext_out_sources.insert(edge.from.node_id.clone());
+            }
+            (true, true) => {
+                *int_out_counts.entry(edge.from.node_id.clone()).or_default() += 1;
+                *int_in_counts.entry(edge.to.node_id.clone()).or_default() += 1;
+            }
+            (false, false) => {}
+        }
+    }
+
+    if ext_in_targets.len() > 1 || ext_in_count > 1 {
+        return Err(format!(
+            "group `{group_id}` cannot absorb multiple external input edges"
+        ));
+    }
+    if ext_out_sources.len() > 1 {
+        return Err(format!(
+            "group `{group_id}` cannot absorb external outputs from multiple member nodes"
+        ));
+    }
+    if int_out_counts.values().any(|&c| c > 1) || int_in_counts.values().any(|&c| c > 1) {
+        return Err(format!(
+            "group `{group_id}` only supports a single serial chain without internal branches"
+        ));
+    }
+
+    let mut next_edges = Vec::with_capacity(graph.edges.len());
+    let mut seen_pairs: BTreeSet<(GraphPortRef, GraphPortRef)> = BTreeSet::new();
+
+    for mut edge in graph.edges.drain(..) {
+        let from_in = member_set.contains(&edge.from.node_id);
+        let to_in = member_set.contains(&edge.to.node_id);
+        if from_in && to_in {
+            continue;
+        }
+        if to_in {
+            edge.to = GraphPortRef {
+                node_id: group_id.to_string(),
+                port: "in".to_string(),
+            };
+        }
+        if from_in {
+            edge.from = GraphPortRef {
+                node_id: group_id.to_string(),
+                port: "out".to_string(),
+            };
+        }
+        if seen_pairs.insert((edge.from.clone(), edge.to.clone())) {
+            next_edges.push(edge);
+        }
+    }
+    graph.edges = next_edges;
+    Ok(())
+}
+
+fn insert_node_into_group(
+    graph: &mut AudioGraphConfig,
+    group_id: &str,
+    node_id: &str,
+) -> Result<(), String> {
+    let node_y = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == node_id)
+        .map(|n| n.position.y)
+        .ok_or_else(|| format!("graph node `{node_id}` not found"))?;
+
+    let node_pos_y: BTreeMap<String, f32> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.clone(), n.position.y))
+        .collect();
+
+    {
+        let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == group_id) else {
+            return Err(format!("node group `{group_id}` not found"));
+        };
+        if !group.node_ids.iter().any(|id| id == node_id) {
+            let insert_idx = group
+                .node_ids
+                .iter()
+                .position(|existing_id| {
+                    node_pos_y
+                        .get(existing_id)
+                        .is_some_and(|&existing_y| node_y < existing_y)
+                })
+                .unwrap_or(group.node_ids.len());
+            group.node_ids.insert(insert_idx, node_id.to_string());
+        }
+    }
+
+    rewire_group_edges(graph, group_id)?;
+
+    if let Some(group) = graph.node_groups.iter().find(|g| g.id == group_id).cloned() {
+        layout_group_members(&group, &mut graph.nodes);
+    }
+    Ok(())
+}
+
+fn reorder_group_members_by_y(graph: &mut AudioGraphConfig, group_id: &str) -> Result<(), String> {
+    let node_pos_y: BTreeMap<String, f32> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.clone(), n.position.y))
+        .collect();
+    {
+        let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == group_id) else {
+            return Err(format!("node group `{group_id}` not found"));
+        };
+        group.node_ids.sort_by(|a, b| {
+            let ya = node_pos_y.get(a).copied().unwrap_or(0.0);
+            let yb = node_pos_y.get(b).copied().unwrap_or(0.0);
+            ya.total_cmp(&yb).then_with(|| a.cmp(b))
+        });
+    }
+    if let Some(group) = graph.node_groups.iter().find(|g| g.id == group_id).cloned() {
+        layout_group_members(&group, &mut graph.nodes);
+    }
+    Ok(())
 }
 
 fn next_node_group_id(groups: &[NodeGroupConfig]) -> String {
@@ -389,9 +554,14 @@ pub fn compute_insert_node_on_edge(
 
 type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
 
-fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
+fn edge_bezier_geometry_with_width(
+    from: (f32, f32),
+    from_width_screen: f32,
+    to: (f32, f32),
+    zoom: f32,
+) -> BezierQuad {
     let start = (
-        from.0 + NODE_WIDTH * zoom,
+        from.0 + from_width_screen,
         from.1 + (NODE_HEADER_HEIGHT + 12.0) * zoom,
     );
     let end = (to.0, to.1 + (NODE_HEADER_HEIGHT + 12.0) * zoom);
@@ -399,6 +569,11 @@ fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQu
     let ctrl1 = (start.0 + dx, start.1);
     let ctrl2 = (end.0 - dx, end.1);
     (start, ctrl1, ctrl2, end)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
+    edge_bezier_geometry_with_width(from, NODE_WIDTH * zoom, to, zoom)
 }
 
 fn eval_cubic_bezier(
@@ -426,17 +601,30 @@ pub fn hit_test_edge(
     node_positions: &BTreeMap<String, (f32, f32, usize, usize)>,
     zoom: f32,
 ) -> Option<(GraphEdgeConfig, (f32, f32))> {
+    let widths: BTreeMap<String, (f32, f32, f32)> = node_positions
+        .iter()
+        .map(|(id, &(x, y, _, _))| (id.clone(), (x, y, NODE_WIDTH * zoom)))
+        .collect();
+    hit_test_edge_with_widths(cursor, edges, &widths, zoom)
+}
+
+fn hit_test_edge_with_widths(
+    cursor: (f32, f32),
+    edges: &[GraphEdgeConfig],
+    endpoint_rects: &BTreeMap<String, (f32, f32, f32)>,
+    zoom: f32,
+) -> Option<(GraphEdgeConfig, (f32, f32))> {
     let mut best_dist_sq = EDGE_HIT_THRESHOLD_PX * EDGE_HIT_THRESHOLD_PX;
     let mut best: Option<(GraphEdgeConfig, (f32, f32))> = None;
 
     for edge in edges {
-        let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
-            node_positions.get(&edge.from.node_id),
-            node_positions.get(&edge.to.node_id),
+        let (Some(&(fx, fy, fw)), Some(&(tx, ty, _))) = (
+            endpoint_rects.get(&edge.from.node_id),
+            endpoint_rects.get(&edge.to.node_id),
         ) else {
             continue;
         };
-        let (p0, p1, p2, p3) = edge_bezier_geometry((fx, fy), (tx, ty), zoom);
+        let (p0, p1, p2, p3) = edge_bezier_geometry_with_width((fx, fy), fw, (tx, ty), zoom);
         let mut min_d2 = f32::MAX;
         for step in 0..=24 {
             let t = step as f32 / 24.0;
@@ -702,23 +890,68 @@ impl VoxidApp {
                             || (cn.position.y - pn.position.y).abs() > f32::EPSILON
                     })
             });
-            if moved {
-                self.push_graph_undo(prev);
-            }
-            if let Some(ref nid) = dragged_id
-                && !curr.node_groups.iter().any(|g| g.node_ids.contains(nid))
-                && let Some(node) = curr.nodes.iter().find(|n| &n.id == nid)
-            {
-                let cx_world = node.position.x + NODE_WIDTH * 0.5;
-                let cy_world = node.position.y + estimate_node_height(node.kind) * 0.5;
-                let target_gid = curr.node_groups.iter().find_map(|g| {
-                    let (gx, gy, gw, gh) = compute_group_bounds(g, &curr.nodes)?;
-                    (cx_world >= gx && cx_world <= gx + gw && cy_world >= gy && cy_world <= gy + gh)
-                        .then(|| g.id.clone())
-                });
-                if let Some(gid) = target_gid {
-                    self.add_node_to_group_with_undo(&gid, nid);
+            if let Some(ref nid) = dragged_id {
+                let existing_group_id = curr
+                    .node_groups
+                    .iter()
+                    .find(|g| g.node_ids.contains(nid))
+                    .map(|g| g.id.clone());
+                if let Some(gid) = existing_group_id {
+                    let mut next = curr.clone();
+                    if let Err(err) = reorder_group_members_by_y(&mut next, &gid) {
+                        self.last_error = Some(err);
+                    } else if let Some(bridge) = &mut self.bridge {
+                        match bridge.set_graph(next) {
+                            Ok(()) => {
+                                self.push_graph_undo(prev);
+                                self.last_error = None;
+                            }
+                            Err(err) => self.last_error = Some(err.to_string()),
+                        }
+                    }
+                } else if let Some(node) = curr.nodes.iter().find(|n| &n.id == nid) {
+                    let cx_world = node.position.x + NODE_WIDTH * 0.5;
+                    let cy_world = node.position.y + estimate_node_height(node.kind) * 0.5;
+                    let target_gid = curr.node_groups.iter().find_map(|g| {
+                        let (gx, gy, gw, gh) = compute_group_bounds(g, &curr.nodes)?;
+                        (cx_world >= gx
+                            && cx_world <= gx + gw
+                            && cy_world >= gy
+                            && cy_world <= gy + gh)
+                            .then(|| g.id.clone())
+                    });
+                    if let Some(gid) = target_gid {
+                        let mut next = curr.clone();
+                        match insert_node_into_group(&mut next, &gid, nid) {
+                            Ok(()) => {
+                                if let Some(bridge) = &mut self.bridge {
+                                    match bridge.set_graph(next) {
+                                        Ok(()) => {
+                                            self.push_graph_undo(prev);
+                                            self.last_error = None;
+                                        }
+                                        Err(err) => {
+                                            let _ = bridge.set_graph(prev);
+                                            self.last_error = Some(err.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                if let Some(bridge) = &mut self.bridge {
+                                    let _ = bridge.set_graph(prev);
+                                }
+                                self.last_error = Some(err);
+                            }
+                        }
+                    } else if moved {
+                        self.push_graph_undo(prev);
+                    }
+                } else if moved {
+                    self.push_graph_undo(prev);
                 }
+            } else if moved {
+                self.push_graph_undo(prev);
             }
         }
         self.dragging_node = None;
@@ -803,6 +1036,11 @@ impl VoxidApp {
 
     pub fn delete_selected_graph_target(&mut self) {
         let Some(target) = self.state.graph_selection.clone() else {
+            if let Some(gid) = self.selected_graph_group.take()
+                && !self.ungroup_node_group_with_undo(&gid)
+            {
+                self.selected_graph_group = Some(gid);
+            }
             return;
         };
         let prev = self.current_graph_snapshot();
@@ -847,7 +1085,7 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn complete_wire_to(&mut self, to: GraphPortRef) {
+    pub fn complete_wire_to(&mut self, to: GraphPortRef) {
         let Some(from) = self.pending_wire_from.take() else {
             return;
         };
@@ -898,42 +1136,155 @@ impl VoxidApp {
         }
     }
 
+    pub fn add_empty_group(&mut self) -> bool {
+        self.ensure_graph_initialized();
+        let seq = self.next_node_seq;
+        self.next_node_seq = self.next_node_seq.saturating_add(1);
+        let offset = (seq as f32 % 5.0) * 32.0;
+        let position = NodePosition {
+            x: 260.0 + offset,
+            y: 120.0 + offset,
+        };
+        let mut created_id = None;
+        let ok = self.apply_graph_mutation_with_undo(|graph| {
+            let id = next_node_group_id(&graph.node_groups);
+            let group_num = graph.node_groups.len() + 1;
+            graph.node_groups.push(NodeGroupConfig {
+                id: id.clone(),
+                name: format!("Group {group_num}"),
+                node_ids: Vec::new(),
+                enabled: true,
+                bypass: false,
+                position,
+            });
+            created_id = Some(id);
+            Ok(())
+        });
+        if ok {
+            self.selected_graph_nodes.clear();
+            self.state.graph_selection = None;
+            self.selected_graph_group = created_id;
+        }
+        ok
+    }
+
     pub fn create_node_group_from_selection(&mut self, name: Option<&str>) -> bool {
         if self.selected_graph_nodes.is_empty() {
             return false;
         }
-        let node_ids: Vec<String> = self.selected_graph_nodes.iter().cloned().collect();
+        let selected: BTreeSet<String> = self.selected_graph_nodes.iter().cloned().collect();
         let custom_name = name
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        self.apply_graph_mutation_with_undo(|graph| {
+        let mut created_id = None;
+        let ok = self.apply_graph_mutation_with_undo(|graph| {
+            // Order selected nodes by existing serial edges when acyclic, falling back to Y coordinate.
+            let mut ordered: Vec<String> = selected.iter().cloned().collect();
+            let pos_map: BTreeMap<String, (f32, f32)> = graph
+                .nodes
+                .iter()
+                .map(|n| (n.id.clone(), (n.position.x, n.position.y)))
+                .collect();
+            ordered.sort_by(|a, b| {
+                let pa = pos_map.get(a).copied().unwrap_or((0.0, 0.0));
+                let pb = pos_map.get(b).copied().unwrap_or((0.0, 0.0));
+                pa.1.total_cmp(&pb.1)
+                    .then_with(|| pa.0.total_cmp(&pb.0))
+                    .then_with(|| a.cmp(b))
+            });
+
+            // Refine order by directed edges within the selected set if unambiguous.
+            let mut indeg: BTreeMap<String, usize> =
+                ordered.iter().map(|id| (id.clone(), 0)).collect();
+            let mut adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for edge in &graph.edges {
+                if selected.contains(&edge.from.node_id) && selected.contains(&edge.to.node_id) {
+                    adj.entry(edge.from.node_id.clone())
+                        .or_default()
+                        .push(edge.to.node_id.clone());
+                    if let Some(d) = indeg.get_mut(&edge.to.node_id) {
+                        *d += 1;
+                    }
+                }
+            }
+            let mut ready: Vec<String> = ordered
+                .iter()
+                .filter(|id| indeg.get(*id).copied().unwrap_or(0) == 0)
+                .cloned()
+                .collect();
+            let mut topo_ordered = Vec::with_capacity(ordered.len());
+            while !ready.is_empty() {
+                let curr = ready.remove(0);
+                topo_ordered.push(curr.clone());
+                if let Some(nexts) = adj.get(&curr) {
+                    for next in nexts {
+                        if let Some(d) = indeg.get_mut(next) {
+                            *d -= 1;
+                            if *d == 0 {
+                                ready.push(next.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            let node_ids = if topo_ordered.len() == ordered.len() {
+                topo_ordered
+            } else {
+                ordered
+            };
+
+            let min_x = node_ids
+                .iter()
+                .filter_map(|id| pos_map.get(id).map(|p| p.0))
+                .fold(f32::INFINITY, f32::min);
+            let min_y = node_ids
+                .iter()
+                .filter_map(|id| pos_map.get(id).map(|p| p.1))
+                .fold(f32::INFINITY, f32::min);
+            let position = NodePosition {
+                x: if min_x.is_finite() {
+                    min_x - GROUP_PAD_X
+                } else {
+                    260.0
+                },
+                y: if min_y.is_finite() {
+                    min_y - GROUP_PAD_TOP
+                } else {
+                    120.0
+                },
+            };
+
             let id = next_node_group_id(&graph.node_groups);
             let group_num = graph.node_groups.len() + 1;
             let group_name = custom_name.unwrap_or_else(|| format!("Group {group_num}"));
             graph.node_groups.push(NodeGroupConfig {
-                id,
+                id: id.clone(),
                 name: group_name,
                 node_ids,
                 enabled: true,
                 bypass: false,
+                position,
             });
+            rewire_group_edges(graph, &id)?;
+            if let Some(group) = graph.node_groups.iter().find(|g| g.id == id).cloned() {
+                layout_group_members(&group, &mut graph.nodes);
+            }
+            created_id = Some(id);
             Ok(())
-        })
+        });
+        if ok {
+            self.selected_graph_nodes.clear();
+            self.state.graph_selection = None;
+            self.selected_graph_group = created_id;
+        }
+        ok
     }
 
     pub fn add_node_to_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {
         let gid = group_id.to_string();
         let nid = node_id.to_string();
-        self.apply_graph_mutation_with_undo(|graph| {
-            let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
-                return Err(format!("node group `{gid}` not found"));
-            };
-            if !group.node_ids.iter().any(|id| id == &nid) {
-                group.node_ids.push(nid);
-            }
-            Ok(())
-        })
+        self.apply_graph_mutation_with_undo(|graph| insert_node_into_group(graph, &gid, &nid))
     }
 
     pub fn remove_node_from_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {
@@ -944,7 +1295,8 @@ impl VoxidApp {
                 return Err(format!("node group `{gid}` not found"));
             };
             group.node_ids.retain(|id| id != &nid);
-            graph.node_groups.retain(|g| !g.node_ids.is_empty());
+            let cloned_group = group.clone();
+            layout_group_members(&cloned_group, &mut graph.nodes);
             Ok(())
         })
     }
@@ -988,14 +1340,21 @@ impl VoxidApp {
 
     pub fn ungroup_node_group_with_undo(&mut self, group_id: &str) -> bool {
         let gid = group_id.to_string();
-        self.apply_graph_mutation_with_undo(|graph| {
+        let ok = self.apply_graph_mutation_with_undo(|graph| {
             let before = graph.node_groups.len();
             graph.node_groups.retain(|g| g.id != gid);
             if graph.node_groups.len() == before {
                 return Err(format!("node group `{gid}` not found"));
             }
+            graph
+                .edges
+                .retain(|e| e.from.node_id != gid && e.to.node_id != gid);
             Ok(())
-        })
+        });
+        if ok && self.selected_graph_group.as_deref() == Some(group_id) {
+            self.selected_graph_group = None;
+        }
+        ok
     }
 
     pub(crate) fn canvas_drop_position(&self, window: &Window) -> NodePosition {
@@ -1132,10 +1491,24 @@ impl VoxidApp {
             );
         }
 
+        add_bar = add_bar.child(
+            pill_button_with_icon(
+                "add-empty-group",
+                render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                "Group",
+                false,
+            )
+            .debug_selector(|| "add-empty-group".to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.add_empty_group();
+                cx.notify();
+            })),
+        );
+
         let has_graph_sel = matches!(
             selected,
             Some(GraphSelectionTarget::GraphNode(_)) | Some(GraphSelectionTarget::GraphEdge { .. })
-        );
+        ) || self.selected_graph_group.is_some();
         let selected_count = self.selected_graph_nodes.len();
 
         let sub_toolbar = div()
@@ -1259,8 +1632,21 @@ impl VoxidApp {
             })
             .collect();
 
+        let mut endpoint_rects: BTreeMap<String, (f32, f32, f32)> = node_positions
+            .iter()
+            .map(|(id, &(x, y, _, _))| (id.clone(), (x, y, NODE_WIDTH * zoom)))
+            .collect();
+        for group in &graph.node_groups {
+            if let Some((gx_w, gy_w, gw_w, _)) = compute_group_bounds(group, &graph.nodes) {
+                endpoint_rects.insert(
+                    group.id.clone(),
+                    ((gx_w + pan.0) * zoom, (gy_w + pan.1) * zoom, gw_w * zoom),
+                );
+            }
+        }
+
         let edges_for_canvas = graph.edges.clone();
-        let node_positions_for_canvas = node_positions.clone();
+        let endpoint_rects_for_canvas = endpoint_rects.clone();
         let selected_for_canvas = selected.clone();
         let canvas_origin_cell = self.graph_canvas_origin.clone();
         let canvas_bounds_cell = self.canvas_bounds.clone();
@@ -1342,14 +1728,14 @@ impl VoxidApp {
 
                 // Draw directed edges as cubic bezier curves
                 for edge in &edges_for_canvas {
-                    let (Some(&(fx, fy, _, _)), Some(&(tx, ty, _, _))) = (
-                        node_positions_for_canvas.get(&edge.from.node_id),
-                        node_positions_for_canvas.get(&edge.to.node_id),
+                    let (Some(&(fx, fy, fw)), Some(&(tx, ty, _))) = (
+                        endpoint_rects_for_canvas.get(&edge.from.node_id),
+                        endpoint_rects_for_canvas.get(&edge.to.node_id),
                     ) else {
                         continue;
                     };
                     let start = point(
-                        bounds.origin.x + px(fx + NODE_WIDTH * zoom),
+                        bounds.origin.x + px(fx + fw),
                         bounds.origin.y + px(fy + (NODE_HEADER_HEIGHT + 12.0) * zoom),
                     );
                     let end = point(
@@ -1405,9 +1791,9 @@ impl VoxidApp {
         .size_full();
 
         let edges_for_left_hit = graph.edges.clone();
-        let node_pos_for_left_hit = node_positions.clone();
+        let endpoint_rects_for_left_hit = endpoint_rects.clone();
         let edges_for_right_hit = graph.edges.clone();
-        let node_pos_for_right_hit = node_positions.clone();
+        let endpoint_rects_for_right_hit = endpoint_rects;
 
         let mut canvas_area = div()
             .id("node-editor-canvas")
@@ -1440,12 +1826,13 @@ impl VoxidApp {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         let (ox, oy) = this.graph_canvas_origin.get();
-                        if let Some((edge, _)) = hit_test_edge(
+                        if let Some((edge, _)) = hit_test_edge_with_widths(
                             (px_x - ox, px_y - oy),
                             &edges_for_left_hit,
-                            &node_pos_for_left_hit,
+                            &endpoint_rects_for_left_hit,
                             this.graph_zoom,
                         ) {
+                            this.selected_graph_group = None;
                             this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
                                 from: edge.from,
                                 to: edge.to,
@@ -1465,6 +1852,7 @@ impl VoxidApp {
                             this.marquee_select = Some(((lx, ly), (lx, ly)));
                         } else {
                             this.selected_graph_nodes.clear();
+                            this.selected_graph_group = None;
                             this.panning_canvas = Some((px_x, px_y));
                         }
                         cx.notify();
@@ -1481,10 +1869,10 @@ impl VoxidApp {
                     let (ox, oy) = this.graph_canvas_origin.get();
                     let lx = px_x - ox;
                     let ly = px_y - oy;
-                    if let Some((edge, _)) = hit_test_edge(
+                    if let Some((edge, _)) = hit_test_edge_with_widths(
                         (lx, ly),
                         &edges_for_right_hit,
-                        &node_pos_for_right_hit,
+                        &endpoint_rects_for_right_hit,
                         this.graph_zoom,
                     ) {
                         this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
@@ -1610,22 +1998,37 @@ impl VoxidApp {
             let gy = (gy_w + pan.1) * zoom;
             let gw = gw_w * zoom;
             let gh = gh_w * zoom;
-            let border_color = if !group.enabled {
+            let is_group_selected = self.selected_graph_group.as_deref() == Some(group.id.as_str());
+            let border_color = if is_group_selected {
+                ACCENT_AMBER
+            } else if !group.enabled {
                 TEXT_MUTED
             } else if group.bypass {
                 ACCENT_AMBER
             } else {
                 ACCENT_BLUE
             };
+            let gid_sel = group.id.clone();
             let gid_en = group.id.clone();
             let gid_byp = group.id.clone();
             let gid_ungroup = group.id.clone();
+            let gid_port_in = group.id.clone();
+            let gid_port_out = group.id.clone();
             let g_enabled = group.enabled;
             let g_bypass = group.bypass;
+            let group_out_ref = GraphPortRef {
+                node_id: group.id.clone(),
+                port: "out".to_string(),
+            };
+            let is_group_out_pending = pending_from.as_ref() == Some(&group_out_ref);
+            let port_in_dbg = format!("port-group-in-{}", group.id);
+            let port_out_dbg = format!("port-group-out-{}", group.id);
+            let frame_dbg = format!("node-group-frame-{}", group.id);
 
             canvas_area = canvas_area.child(
                 div()
-                    .id(format!("node-group-frame-{}", group.id))
+                    .id(frame_dbg.clone())
+                    .debug_selector(move || frame_dbg.clone())
                     .absolute()
                     .left(px(gx))
                     .top(px(gy))
@@ -1635,6 +2038,16 @@ impl VoxidApp {
                     .border_1()
                     .border_color(rgb(border_color))
                     .bg(gpui::rgba(0x1f263344))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.selected_graph_group = Some(gid_sel.clone());
+                            this.selected_graph_nodes.clear();
+                            this.state.graph_selection = None;
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .px_2()
@@ -1705,6 +2118,82 @@ impl VoxidApp {
                                         ),
                                     ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id(port_in_dbg.clone())
+                            .debug_selector(move || port_in_dbg.clone())
+                            .absolute()
+                            .left(px(4.0))
+                            .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom))
+                            .min_h(px(WCAG_TARGET_MIN_PX))
+                            .px_1()
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .bg(rgb(if pending_from.is_some() {
+                                ACCENT_BLUE
+                            } else {
+                                BG_TRACK
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(render_svg_icon(
+                                IconKind::PortPin,
+                                ICON_SIZE_XS_PX,
+                                TEXT_PRIMARY,
+                            ))
+                            .child("in")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.complete_wire_to(GraphPortRef {
+                                    node_id: gid_port_in.clone(),
+                                    port: "in".to_string(),
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(port_out_dbg.clone())
+                            .debug_selector(move || port_out_dbg.clone())
+                            .absolute()
+                            .right(px(4.0))
+                            .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom))
+                            .min_h(px(WCAG_TARGET_MIN_PX))
+                            .px_1()
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .bg(rgb(if is_group_out_pending {
+                                ACCENT_AMBER
+                            } else {
+                                BG_TRACK
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child("out")
+                            .child(render_svg_icon(
+                                IconKind::PortPin,
+                                ICON_SIZE_XS_PX,
+                                TEXT_PRIMARY,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pending_wire_from = Some(GraphPortRef {
+                                    node_id: gid_port_out.clone(),
+                                    port: "out".to_string(),
+                                });
+                                cx.notify();
+                            })),
                     ),
             );
         }
