@@ -48,9 +48,8 @@ use voxid::engine::{
     IpcRequest, IpcResponse, IpcServer, LocalBridgeServer, RuntimeLock, send_ipc_request,
     socket_file_path,
 };
-use voxid::file_source::DecodedAudioClip;
-#[cfg(all(unix, not(target_family = "wasm")))]
-use voxid::file_source::{AudioFileDecoder, WavFileDecoder};
+use voxid::engine::audio_edit::AudioExportFormat;
+use voxid::file_source::{AudioFileDecoder, AudioFormat, DecodedAudioClip, SymphoniaAudioDecoder};
 #[cfg(not(target_family = "wasm"))]
 use voxid::fs as vfs;
 use voxid::mixer::{BusId as EngineBusId, GroupId as EngineGroupId, InputId, SendTap, SoloMode};
@@ -2861,8 +2860,8 @@ impl GuiEngineBridge {
         AudioAssetCatalog::scan_from_config_dir(base_dir.as_deref(), &library, &options)
     }
 
-    /// Non-destructively copies externally dropped `.wav` files into `category` (ADR 0020).
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    /// Non-destructively copies externally dropped audio files into `category` (ADR 0020, ADR 0126).
+    #[cfg(not(target_family = "wasm"))]
     pub fn import_external_assets(
         &self,
         category: AudioAssetCategory,
@@ -2896,16 +2895,16 @@ impl GuiEngineBridge {
         self.persist_metadata_only(next)
     }
 
-    /// Adds a file audio input from a catalog asset entry, validating the WAV file before mutating state (ADR 0019).
+    /// Adds a file audio input from a catalog asset entry, validating the audio file before mutating state (ADR 0019, ADR 0126).
     pub fn add_file_audio_input_from_asset(
         &mut self,
         asset: &AudioAssetEntry,
         group_id: Option<&str>,
         loop_override: Option<bool>,
     ) -> Result<String, EngineError> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
-            WavFileDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
+            SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
         }
         let (source_kind, auto_play) = resolve_drop_source_kind(asset.category, loop_override);
         let (id, _) = self.next_unique_input_id();
@@ -2967,9 +2966,9 @@ impl GuiEngineBridge {
         asset: &AudioAssetEntry,
         preferred_queue_id: Option<&str>,
     ) -> Result<SeButtonConfig, EngineError> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
-            WavFileDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
+            SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
         }
 
         let mut next = self.config.clone();
@@ -4394,7 +4393,7 @@ impl GuiEngineBridge {
             self.backend_warnings.extend(rt.take_backend_warnings());
             #[cfg(all(unix, not(target_family = "wasm")))]
             {
-                let _ = rt.load_file_sources(&WavFileDecoder);
+                let _ = rt.load_file_sources(&SymphoniaAudioDecoder);
                 if let Some(driver) = &mut self.io_driver
                     && let Some(graph) = rt.take_graph()
                     && let Some(unrecovered) = start_driver_with_fallback(
@@ -4605,22 +4604,32 @@ impl GuiEngineBridge {
         Ok(())
     }
 
-    /// Decodes a WAV file into a 48 kHz stereo clip for the foley waveform editor (ADR 0063).
+    /// Decodes an audio file into a 48 kHz stereo clip for the foley waveform editor (ADR 0063, ADR 0126).
     pub fn decode_audio_file_for_editor(
         &self,
         path: &Path,
     ) -> Result<DecodedAudioClip, EngineError> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
-            WavFileDecoder.decode_stereo_48khz(path)
+            SymphoniaAudioDecoder.decode_stereo_48khz(path)
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             let _ = path;
             Err(EngineError::InvalidConfig(
-                "ローカル WAV 読み込みはブラウザ試用モードでは利用できません".to_string(),
+                "ローカルファイル読み込みはブラウザ試用モードでは利用できません（バイト列デコードを使用してください）".to_string(),
             ))
         }
+    }
+
+    /// Decodes in-memory audio bytes into a 48 kHz stereo clip for the foley waveform editor
+    /// on all targets including `wasm32` (ADR 0126).
+    pub fn decode_audio_bytes_for_editor(
+        &self,
+        bytes: &[u8],
+        format_hint: Option<AudioFormat>,
+    ) -> Result<DecodedAudioClip, EngineError> {
+        SymphoniaAudioDecoder.decode_bytes(bytes, format_hint)
     }
 
     /// Loads a temporary edited clip into the audio graph's non-persistent preview slot (ADR 0063).
@@ -4659,24 +4668,26 @@ impl GuiEngineBridge {
             .is_some_and(AudioEngineRuntime::is_preview_playing)
     }
 
-    /// Persists edited WAV bytes (`SaveAsNew` or `OverwriteWithBackup`) and reloads any
-    /// matching `LoopAudio` / `OneShotAudio` / `SeButton` file sources on overwrite (ADR 0063).
-    pub fn save_edited_foley_wav(
+    /// Persists edited audio bytes in `export_format` (`SaveAsNew` or `OverwriteWithBackup`)
+    /// and reloads any matching `LoopAudio` / `OneShotAudio` / `SeButton` file sources on
+    /// overwrite (ADR 0063, ADR 0126).
+    pub fn save_edited_foley_audio(
         &mut self,
         source_path: &Path,
-        wav_bytes: &[u8],
+        audio_bytes: &[u8],
+        export_format: AudioExportFormat,
         overwrite_with_backup: bool,
     ) -> Result<(PathBuf, Option<PathBuf>), EngineError> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let mode = if overwrite_with_backup {
                 vfs::SaveEditedWavMode::OverwriteWithBackup
             } else {
                 vfs::SaveEditedWavMode::SaveAsNew
             };
-            let report = vfs::save_edited_wav(source_path, wav_bytes, mode)
+            let report = vfs::save_edited_audio(source_path, audio_bytes, export_format, mode)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-            if overwrite_with_backup {
+            if report.backup_path.is_some() {
                 let references_source = self.config.inputs.iter().any(|inp| {
                     matches!(
                         inp.source_kind,
@@ -4691,18 +4702,33 @@ impl GuiEngineBridge {
                     .iter()
                     .any(|btn| Path::new(&btn.asset_path) == source_path);
                 if references_source && let Some(rt) = &mut self.runtime {
-                    let _ = rt.load_file_sources(&WavFileDecoder);
+                    let _ = rt.load_file_sources(&SymphoniaAudioDecoder);
                 }
             }
             Ok((report.output_path, report.backup_path))
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
-            let _ = (source_path, wav_bytes, overwrite_with_backup);
+            let _ = (source_path, audio_bytes, export_format, overwrite_with_backup);
             Err(EngineError::InvalidConfig(
-                "ローカル WAV 保存はブラウザ試用モードでは利用できません".to_string(),
+                "ローカルファイル保存はブラウザ試用モードでは利用できません".to_string(),
             ))
         }
+    }
+
+    /// Backward-compatible WAV-only wrapper for [`Self::save_edited_foley_audio`] (ADR 0063).
+    pub fn save_edited_foley_wav(
+        &mut self,
+        source_path: &Path,
+        wav_bytes: &[u8],
+        overwrite_with_backup: bool,
+    ) -> Result<(PathBuf, Option<PathBuf>), EngineError> {
+        self.save_edited_foley_audio(
+            source_path,
+            wav_bytes,
+            AudioExportFormat::WavF32,
+            overwrite_with_backup,
+        )
     }
 }
 

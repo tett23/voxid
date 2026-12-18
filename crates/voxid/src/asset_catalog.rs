@@ -350,11 +350,7 @@ fn scan_wav_dir(
             }
             continue;
         }
-        let is_wav = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-        if !is_wav {
+        if !crate::file_source::is_supported_audio_path(&path) {
             continue;
         }
         let raw = path.to_string_lossy().into_owned();

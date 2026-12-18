@@ -391,3 +391,190 @@ pub fn encode_wav_f32_stereo(
     }
     Ok(out)
 }
+
+/// Target audio export format for the foley waveform editor and export API (ADR 0126).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AudioExportFormat {
+    #[default]
+    WavF32,
+    Flac,
+    OggVorbis,
+    Mp3,
+    M4a,
+}
+
+impl AudioExportFormat {
+    /// Returns the canonical lowercase file extension without a leading dot.
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::WavF32 => "wav",
+            Self::Flac => "flac",
+            Self::OggVorbis => "ogg",
+            Self::Mp3 => "mp3",
+            Self::M4a => "m4a",
+        }
+    }
+
+    /// Returns a human-readable label for UI selectors and error messages.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::WavF32 => "WAV (32-bit float)",
+            Self::Flac => "FLAC (24-bit lossless)",
+            Self::OggVorbis => "Ogg Vorbis",
+            Self::Mp3 => "MP3",
+            Self::M4a => "M4A (AAC)",
+        }
+    }
+
+    /// Maps a decoded [`crate::file_source::AudioFormat`] to its corresponding export format.
+    #[must_use]
+    pub const fn from_audio_format(format: crate::file_source::AudioFormat) -> Self {
+        match format {
+            crate::file_source::AudioFormat::Wav => Self::WavF32,
+            crate::file_source::AudioFormat::Flac => Self::Flac,
+            crate::file_source::AudioFormat::Mp3 => Self::Mp3,
+            crate::file_source::AudioFormat::OggVorbis => Self::OggVorbis,
+            crate::file_source::AudioFormat::M4a => Self::M4a,
+        }
+    }
+
+    /// Returns `true` if the current compilation target supports encoding this format.
+    #[must_use]
+    pub const fn is_supported_on_current_target(self) -> bool {
+        matches!(self, Self::WavF32 | Self::Flac)
+    }
+}
+
+/// Export format availability and encoding error (ADR 0126).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioExportError {
+    UnsupportedExportFormat {
+        format: AudioExportFormat,
+        target: &'static str,
+    },
+    EncodingFailed(String),
+    BufferTooLarge {
+        bytes: usize,
+    },
+}
+
+impl std::fmt::Display for AudioExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedExportFormat { format, target } => write!(
+                f,
+                "{} export is not supported on target `{target}`; save as WAV or FLAC instead",
+                format.display_name()
+            ),
+            Self::EncodingFailed(msg) => write!(f, "audio encoding failed: {msg}"),
+            Self::BufferTooLarge { bytes } => {
+                write!(f, "audio buffer too large to encode ({bytes} bytes)")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AudioExportError {}
+
+#[must_use]
+const fn current_export_target_label() -> &'static str {
+    #[cfg(target_arch = "wasm32")]
+    {
+        #[cfg(target_os = "wasi")]
+        {
+            "wasm32-wasi"
+        }
+        #[cfg(not(target_os = "wasi"))]
+        {
+            "wasm32-unknown-unknown"
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        #[cfg(target_os = "macos")]
+        {
+            "macos"
+        }
+        #[cfg(target_os = "windows")]
+        {
+            "windows"
+        }
+        #[cfg(target_os = "linux")]
+        {
+            "linux"
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            "native"
+        }
+    }
+}
+
+/// Encodes stereo `f32` frames into a pure-Rust 24-bit lossless FLAC byte buffer (ADR 0126).
+pub fn encode_flac_i24_stereo(
+    frames: &[StereoFrame],
+    sample_rate_hz: u32,
+) -> Result<Vec<u8>, AudioExportError> {
+    use flacenc::component::BitRepr as _;
+    use flacenc::error::Verify as _;
+
+    if frames.is_empty() {
+        return Err(AudioExportError::EncodingFailed(
+            AudioEditError::EmptyResult.to_string(),
+        ));
+    }
+    if sample_rate_hz == 0 {
+        return Err(AudioExportError::EncodingFailed(
+            AudioEditError::InvalidSampleRate(sample_rate_hz).to_string(),
+        ));
+    }
+
+    const SCALE_24: f32 = 8_388_607.0;
+    let mut interleaved = Vec::with_capacity(frames.len() * 2);
+    for &[l, r] in frames {
+        let ql = (sanitize_sample(l).clamp(-1.0, 1.0) * SCALE_24).round() as i32;
+        let qr = (sanitize_sample(r).clamp(-1.0, 1.0) * SCALE_24).round() as i32;
+        interleaved.push(ql);
+        interleaved.push(qr);
+    }
+
+    let config = flacenc::config::Encoder::default()
+        .into_verified()
+        .map_err(|(_, e)| AudioExportError::EncodingFailed(format!("FLAC config error: {e:?}")))?;
+    let source =
+        flacenc::source::MemSource::from_samples(&interleaved, 2, 24, sample_rate_hz as usize);
+    let block_size = frames.len().clamp(16, config.block_size);
+    let flac_stream = flacenc::encode_with_fixed_block_size(&config, source, block_size)
+        .map_err(|e| AudioExportError::EncodingFailed(format!("FLAC encode failed: {e}")))?;
+
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    flac_stream
+        .write(&mut sink)
+        .map_err(|e| AudioExportError::EncodingFailed(format!("FLAC bitstream write: {e}")))?;
+    Ok(sink.as_slice().to_vec())
+}
+
+/// Encodes stereo `f32` frames into the requested [`AudioExportFormat`] (ADR 0126).
+pub fn encode_export_audio(
+    frames: &[StereoFrame],
+    sample_rate_hz: u32,
+    format: AudioExportFormat,
+) -> Result<Vec<u8>, AudioExportError> {
+    match format {
+        AudioExportFormat::WavF32 => encode_wav_f32_stereo(frames, sample_rate_hz).map_err(|e| {
+            match e {
+                AudioEditError::DataTooLarge(bytes) => AudioExportError::BufferTooLarge { bytes },
+                other => AudioExportError::EncodingFailed(other.to_string()),
+            }
+        }),
+        AudioExportFormat::Flac => encode_flac_i24_stereo(frames, sample_rate_hz),
+        AudioExportFormat::OggVorbis | AudioExportFormat::Mp3 | AudioExportFormat::M4a => {
+            Err(AudioExportError::UnsupportedExportFormat {
+                format,
+                target: current_export_target_label(),
+            })
+        }
+    }
+}

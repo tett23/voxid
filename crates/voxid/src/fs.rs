@@ -629,11 +629,7 @@ pub fn import_external_assets(
             continue;
         }
 
-        let is_wav = Path::new(&file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-        if !meta.is_file() || !is_wav {
+        if !meta.is_file() || !crate::file_source::is_supported_audio_path(Path::new(&file_name)) {
             report.skipped.push(SkippedAssetItem {
                 source_path: src.clone(),
                 reason: AssetImportSkipReason::UnsupportedExtension,
@@ -704,20 +700,21 @@ pub struct EditedWavSaveReport {
     pub backup_path: Option<PathBuf>,
 }
 
-fn next_edited_wav_path(source_path: &Path) -> PathBuf {
+fn next_edited_audio_path(source_path: &Path, ext: &str) -> PathBuf {
     let dir = base_dir(source_path);
     let stem = source_path
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("audio");
-    let first = dir.join(format!("{stem}-edited.wav"));
+    let ext = ext.trim_start_matches('.');
+    let first = dir.join(format!("{stem}-edited.{ext}"));
     if !first.exists() {
         return first;
     }
     let mut idx = 1usize;
     loop {
-        let candidate = dir.join(format!("{stem}-edited-{idx}.wav"));
+        let candidate = dir.join(format!("{stem}-edited-{idx}.{ext}"));
         if !candidate.exists() {
             return candidate;
         }
@@ -749,6 +746,67 @@ fn next_backup_wav_path(source_path: &Path) -> Result<PathBuf, FsError> {
     }
 }
 
+/// Persists edited audio bytes in `export_format` (ADR 0126).
+///
+/// `SaveAsNew` creates `<stem>-edited.<ext>`. `OverwriteWithBackup` overwrites `source_path`
+/// with a `.bak` backup only when `source_path` already has the same extension as `export_format`;
+/// otherwise it saves as a new `<stem>-edited.<ext>` file.
+pub fn save_edited_audio(
+    source_path: &Path,
+    audio_bytes: &[u8],
+    export_format: crate::engine::audio_edit::AudioExportFormat,
+    mode: SaveEditedWavMode,
+) -> Result<EditedWavSaveReport, FsError> {
+    let ext = export_format.extension();
+    let source_matches_ext = source_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+
+    if mode == SaveEditedWavMode::SaveAsNew || !source_matches_ext {
+        let output_path = next_edited_audio_path(source_path, ext);
+        write_atomic(&output_path, audio_bytes).map_err(|source| FsError::Io {
+            path: output_path.clone(),
+            source,
+        })?;
+        return Ok(EditedWavSaveReport {
+            output_path,
+            backup_path: None,
+        });
+    }
+
+    let original_bytes = fs::read(source_path).map_err(|source| FsError::Io {
+        path: source_path.to_path_buf(),
+        source,
+    })?;
+    let backup_path = next_backup_wav_path(source_path)?;
+    {
+        let mut backup_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup_path)
+            .map_err(|source| FsError::Io {
+                path: backup_path.clone(),
+                source,
+            })?;
+        backup_file
+            .write_all(&original_bytes)
+            .and_then(|()| backup_file.sync_all())
+            .map_err(|source| FsError::Io {
+                path: backup_path.clone(),
+                source,
+            })?;
+    }
+    write_atomic(source_path, audio_bytes).map_err(|source| FsError::Io {
+        path: source_path.to_path_buf(),
+        source,
+    })?;
+    Ok(EditedWavSaveReport {
+        output_path: source_path.to_path_buf(),
+        backup_path: Some(backup_path),
+    })
+}
+
 /// Persists edited WAV bytes either to a new `-edited.wav` file or by backing up and
 /// atomically replacing `source_path` (ADR 0063).
 pub fn save_edited_wav(
@@ -756,51 +814,12 @@ pub fn save_edited_wav(
     wav_bytes: &[u8],
     mode: SaveEditedWavMode,
 ) -> Result<EditedWavSaveReport, FsError> {
-    match mode {
-        SaveEditedWavMode::SaveAsNew => {
-            let output_path = next_edited_wav_path(source_path);
-            write_atomic(&output_path, wav_bytes).map_err(|source| FsError::Io {
-                path: output_path.clone(),
-                source,
-            })?;
-            Ok(EditedWavSaveReport {
-                output_path,
-                backup_path: None,
-            })
-        }
-        SaveEditedWavMode::OverwriteWithBackup => {
-            let original_bytes = fs::read(source_path).map_err(|source| FsError::Io {
-                path: source_path.to_path_buf(),
-                source,
-            })?;
-            let backup_path = next_backup_wav_path(source_path)?;
-            {
-                let mut backup_file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&backup_path)
-                    .map_err(|source| FsError::Io {
-                        path: backup_path.clone(),
-                        source,
-                    })?;
-                backup_file
-                    .write_all(&original_bytes)
-                    .and_then(|()| backup_file.sync_all())
-                    .map_err(|source| FsError::Io {
-                        path: backup_path.clone(),
-                        source,
-                    })?;
-            }
-            write_atomic(source_path, wav_bytes).map_err(|source| FsError::Io {
-                path: source_path.to_path_buf(),
-                source,
-            })?;
-            Ok(EditedWavSaveReport {
-                output_path: source_path.to_path_buf(),
-                backup_path: Some(backup_path),
-            })
-        }
-    }
+    save_edited_audio(
+        source_path,
+        wav_bytes,
+        crate::engine::audio_edit::AudioExportFormat::WavF32,
+        mode,
+    )
 }
 
 #[cfg(test)]

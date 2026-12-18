@@ -6214,7 +6214,7 @@ impl VoxidApp {
                         div()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
-                            .child("Register Manual WAV Asset"),
+                            .child("Register Manual Audio Asset"),
                     )
                     .child(
                         div()
@@ -6266,7 +6266,7 @@ impl VoxidApp {
                                 TEXT_PRIMARY
                             }))
                             .child(if self.manual_asset_path.is_empty() {
-                                "Path to .wav file...".to_string()
+                                "Path to audio file (.wav, .flac, .mp3, .ogg, .m4a)...".to_string()
                             } else {
                                 self.manual_asset_path.clone()
                             })
@@ -6348,7 +6348,7 @@ impl VoxidApp {
                 panel = panel.child(
                     empty_state_card(
                         "No audio assets found",
-                        "Place .wav files in assets/bgm, assets/sfx, or recordings, or register a file manually.",
+                        "Place audio files (.wav, .flac, .mp3, .ogg, .m4a, .aac) in assets/bgm, assets/sfx, or recordings, or register a file manually.",
                     )
                     .child(
                         div()
@@ -6381,7 +6381,7 @@ impl VoxidApp {
                 panel = panel.child(
                     empty_state_card(
                         &format!("No {} assets", cat.display_name()),
-                        "No .wav assets were found in this category.",
+                        "No supported audio assets were found in this category.",
                     )
                     .child(
                         pill_button("empty-cat-all", "Show All", false).on_click(cx.listener(
@@ -13037,7 +13037,7 @@ fn format_import_skip_summary(report: &voxid::fs::AssetImportReport) -> Option<S
             let reason = match &item.reason {
                 voxid::fs::AssetImportSkipReason::NotFound => "not found",
                 voxid::fs::AssetImportSkipReason::IsDirectory => "directory",
-                voxid::fs::AssetImportSkipReason::UnsupportedExtension => "non-.wav file",
+                voxid::fs::AssetImportSkipReason::UnsupportedExtension => "unsupported audio format",
                 voxid::fs::AssetImportSkipReason::InvalidFileName => "invalid filename",
                 voxid::fs::AssetImportSkipReason::CopyFailed(msg) => msg.as_str(),
             };
