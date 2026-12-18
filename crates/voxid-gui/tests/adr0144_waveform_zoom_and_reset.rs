@@ -75,11 +75,13 @@ fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAp
     let app_rs = include_str!("../src/app.rs");
     let node_editor_rs = include_str!("../src/node_editor.rs");
     assert!(
-        app_rs.contains(r#"pill_button("waveform-zoom-reset", "100%", false)"#),
+        app_rs.contains(r#"pill_button(ids.reset, "100%", false)"#)
+            && app_rs.contains(r#"reset: "waveform-zoom-reset""#),
         "waveform-zoom-reset must display fixed \"100%\" label (I4)"
     );
     assert!(
-        node_editor_rs.contains(r#"pill_button("zoom-reset", "100%", false)"#),
+        app_rs.contains(r#"pill_button(ids.reset, "100%", false)"#)
+            && node_editor_rs.contains(r#"reset: "zoom-reset""#),
         "zoom-reset must display fixed \"100%\" label (I4, A4)"
     );
     assert!(
@@ -450,13 +452,13 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
 fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::TestAppContext) {
     // Structural check (A3): zoom buttons must have .cursor_pointer() and stop_propagation().
     let app_rs = include_str!("../src/app.rs");
-    let zoom_out_idx = app_rs
-        .find(r#"pill_button("waveform-zoom-out""#)
-        .expect("waveform-zoom-out must exist");
-    let zoom_end_idx = app_rs[zoom_out_idx..]
-        .find("waveform-buffer-presets")
-        .expect("waveform-buffer-presets must follow zoom controls");
-    let zoom_section = &app_rs[zoom_out_idx..zoom_out_idx + zoom_end_idx];
+    let zoom_start_idx = app_rs
+        .find("pub(crate) fn render_zoom_controls(")
+        .expect("render_zoom_controls must exist");
+    let zoom_end_idx = app_rs[zoom_start_idx..]
+        .find("\n}\n")
+        .expect("render_zoom_controls closing brace");
+    let zoom_section = &app_rs[zoom_start_idx..zoom_start_idx + zoom_end_idx];
     assert_eq!(
         zoom_section.matches(".cursor_pointer()").count(),
         3,
@@ -466,6 +468,10 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
         zoom_section.matches("cx.stop_propagation()").count(),
         3,
         "all 3 waveform zoom buttons must call cx.stop_propagation() in on_click (A3)"
+    );
+    assert!(
+        app_rs.contains(r#"zoom_out: "waveform-zoom-out""#),
+        "waveform_toolbar must use render_zoom_controls with waveform-zoom-out (A3)"
     );
 
     let dir = temp_dir("tb");
