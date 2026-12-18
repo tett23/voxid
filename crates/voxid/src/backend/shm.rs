@@ -33,6 +33,9 @@ pub const SHM_ARENA_NAME: &str = "/voxid-shm-v1";
 /// File-backed shared memory path in `coreaudiod`-writable directory (ADR 0113, ADR 0115).
 pub const SHM_FILE_FALLBACK_PATH: &str = "/Library/Preferences/Audio/Data/voxid-shm-v1";
 
+/// `ShmArenaHeader::reserved[0]` に格納する、セグメントが `umask(0)` 下の `0o666` で作成済みであることを示すフラグ (ADR 0117)。
+pub const SHM_HEADER_FLAG_WORLD_RW: u8 = 0x01;
+
 /// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 code point.
 #[must_use]
 pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
@@ -260,6 +263,10 @@ pub struct ShmArenaLayout {
     pub device_names: [ShmDeviceNameSlot; SHM_ARENA_TOTAL_SLOTS],
 }
 
+/// Process-wide lock serializing `umask(0)` around `shm_open(O_CREAT | O_EXCL, 0o666)` (ADR 0117).
+#[cfg(unix)]
+static SHM_UMASK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Owned `mmap` mapping over a POSIX `shm_open` region.
 #[cfg(unix)]
 pub struct ShmArena {
@@ -362,6 +369,53 @@ impl ShmArena {
         }
     }
 
+    /// Opens a new POSIX shared memory object with `O_CREAT | O_EXCL | O_RDWR` and `0o666`
+    /// under a `umask(0)` guard, restoring the previous `umask` immediately afterward.
+    ///
+    /// # Safety
+    ///
+    /// `c_name` must be a valid POSIX shared memory object name.
+    unsafe fn shm_open_excl_world_rw(c_name: &std::ffi::CStr) -> Result<libc::c_int, std::io::Error> {
+        let _guard = SHM_UMASK_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // SAFETY: Serialized by `SHM_UMASK_LOCK` so `umask` is modified and restored
+        // without racing other `shm_open_excl_world_rw` callers in this process.
+        unsafe {
+            let prev_umask = libc::umask(0);
+            let fd = libc::shm_open(
+                c_name.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o666,
+            );
+            let err = (fd < 0).then(std::io::Error::last_os_error);
+            libc::umask(prev_umask);
+            match err {
+                Some(e) => Err(e),
+                None => Ok(fd),
+            }
+        }
+    }
+
+    /// Configures `fd`, maps `ShmArenaLayout`, and sets `SHM_HEADER_FLAG_WORLD_RW` in `reserved[0]`.
+    ///
+    /// # Safety
+    ///
+    /// `fd` must be a valid open descriptor for a newly created `0o666` shared memory object.
+    unsafe fn map_world_rw_fd(
+        fd: libc::c_int,
+        len: usize,
+        label: &str,
+    ) -> Result<Self, AudioBackendError> {
+        // SAFETY: caller guarantees `fd` is a valid open descriptor.
+        unsafe {
+            Self::configure_rw_fd(fd, len, label)?;
+            let mut arena = Self::map_and_close_fd(fd, len, label)?;
+            arena.header_mut().reserved[0] |= SHM_HEADER_FLAG_WORLD_RW;
+            Ok(arena)
+        }
+    }
+
     /// Creates or opens `name`, sizes it to `ShmArenaLayout`, and `mmap`s it read-write.
     pub fn create_or_open(name: &str) -> Result<Self, AudioBackendError> {
         use std::ffi::CString;
@@ -370,18 +424,52 @@ impl ShmArena {
             .map_err(|e| AudioBackendError::IpcError(format!("invalid shm name: {e}")))?;
         let len = core::mem::size_of::<ShmArenaLayout>();
 
-        // SAFETY: POSIX `shm_open`, `fchmod`, `ftruncate`, `mmap`, and `close` with validated `c_name` and `len`.
-        unsafe {
-            let fd = libc::shm_open(c_name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o666);
-            if fd < 0 {
+        // SAFETY: `c_name` is a valid NUL-terminated string.
+        match unsafe { Self::shm_open_excl_world_rw(&c_name) } {
+            Ok(fd) => return unsafe { Self::map_world_rw_fd(fd, len, name) },
+            Err(err) if err.raw_os_error() == Some(libc::EEXIST) => {}
+            Err(err) => {
                 return Err(AudioBackendError::IpcError(format!(
-                    "shm_open({name}) failed: {}",
-                    std::io::Error::last_os_error()
+                    "shm_open({name}) failed: {err}"
                 )));
             }
-            Self::configure_rw_fd(fd, len, name)?;
-            Self::map_and_close_fd(fd, len, name)
         }
+
+        // Existing segment: open and inspect `SHM_HEADER_FLAG_WORLD_RW`.
+        // SAFETY: `c_name` is a valid NUL-terminated string.
+        let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0) };
+        if fd < 0 {
+            return Err(AudioBackendError::IpcError(format!(
+                "shm_open({name}) failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: `fd` is a valid open descriptor from `shm_open`.
+        let arena = unsafe {
+            Self::configure_rw_fd(fd, len, name)?;
+            Self::map_and_close_fd(fd, len, name)?
+        };
+        if (arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW) != 0 {
+            return Ok(arena);
+        }
+
+        // Stale segment without `SHM_HEADER_FLAG_WORLD_RW`: unmap, unlink, and recreate as `0o666`.
+        drop(arena);
+        // SAFETY: `c_name` is a valid NUL-terminated string.
+        if unsafe { libc::shm_unlink(c_name.as_ptr()) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ENOENT) {
+                return Err(AudioBackendError::IpcError(format!(
+                    "shm_unlink({name}) failed: {err}"
+                )));
+            }
+        }
+        // SAFETY: `c_name` is a valid NUL-terminated string.
+        let fd = unsafe { Self::shm_open_excl_world_rw(&c_name) }.map_err(|err| {
+            AudioBackendError::IpcError(format!("shm_open({name}) failed: {err}"))
+        })?;
+        // SAFETY: `fd` is a valid open descriptor from `shm_open_excl_world_rw`.
+        unsafe { Self::map_world_rw_fd(fd, len, name) }
     }
 
     /// Creates or opens a file-backed shared memory arena at `path` with `0o666` permissions.
@@ -502,7 +590,9 @@ impl ShmArena {
             .engine_pid
             .store(engine_pid, Ordering::Release);
         layout.header.peer_alive.store(true, Ordering::Release);
-        layout.header.reserved = [0; 3];
+        layout.header.reserved[0] &= SHM_HEADER_FLAG_WORLD_RW;
+        layout.header.reserved[1] = 0;
+        layout.header.reserved[2] = 0;
         for slot in &mut layout.slots {
             slot.init();
         }
@@ -769,6 +859,7 @@ mod tests {
 
     #[test]
     fn adr0115_i1_a1_shm_arena_create_or_open_succeeds_on_existing_region_without_einval() {
+        let _umask_guard = TestUmaskGuard::lock_only();
         let shm_name = format!("/voxid-t115-i1-{}", std::process::id());
         assert!(shm_name.len() < 31, "shm name too long: {shm_name}");
         let _ = ShmArena::unlink(&shm_name);
@@ -804,11 +895,8 @@ mod tests {
             std::env::temp_dir().join(format!("voxid-adr0115-i2-{}.bin", std::process::id()));
         let _ = std::fs::remove_file(&path);
 
-        let prev_umask = unsafe { libc::umask(0o022) };
+        let _umask_guard = TestUmaskGuard::set(0o022);
         let first = ShmArena::create_or_open_file(&path);
-        unsafe {
-            libc::umask(prev_umask);
-        }
         let mut first = first.expect("first create_or_open_file");
         first.initialize_arena(3, 54321);
 
@@ -823,5 +911,151 @@ mod tests {
         drop(second);
         drop(first);
         let _ = std::fs::remove_file(&path);
+    }
+
+    struct TestUmaskGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        prev: Option<libc::mode_t>,
+    }
+
+    impl TestUmaskGuard {
+        fn lock() -> std::sync::MutexGuard<'static, ()> {
+            static TEST_UMASK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            TEST_UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        fn lock_only() -> Self {
+            Self {
+                _lock: Self::lock(),
+                prev: None,
+            }
+        }
+
+        fn set(mask: libc::mode_t) -> Self {
+            let lock = Self::lock();
+            // SAFETY: serialized by `TEST_UMASK_LOCK` within unit tests.
+            let prev = unsafe { libc::umask(mask) };
+            Self {
+                _lock: lock,
+                prev: Some(prev),
+            }
+        }
+    }
+
+    impl Drop for TestUmaskGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = self.prev {
+                // SAFETY: restores the original process umask before releasing `TEST_UMASK_LOCK`.
+                unsafe {
+                    libc::umask(prev);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adr0117_i1_i2_a1_create_or_open_sets_world_rw_flag_and_restores_umask() {
+        let _umask_guard = TestUmaskGuard::set(0o022);
+        let shm_name = format!("/voxid-t117-a1-{}", std::process::id());
+        assert!(shm_name.len() < 31, "shm name too long: {shm_name}");
+        let _ = ShmArena::unlink(&shm_name);
+
+        let mut arena = ShmArena::create_or_open(&shm_name).expect("create_or_open");
+        assert_ne!(
+            arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
+            0,
+            "newly created segment must have SHM_HEADER_FLAG_WORLD_RW set"
+        );
+
+        // Verify process umask was restored to 0o022.
+        let current_umask = unsafe { libc::umask(0o022) };
+        assert_eq!(
+            current_umask, 0o022,
+            "process umask must be restored to 0o022 after create_or_open"
+        );
+
+        // Verify initialize_arena preserves SHM_HEADER_FLAG_WORLD_RW and zeroes reserved[1..].
+        arena.header_mut().reserved[1] = 0xAA;
+        arena.header_mut().reserved[2] = 0x55;
+        arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, 12345);
+        assert_ne!(
+            arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
+            0,
+            "initialize_arena must preserve SHM_HEADER_FLAG_WORLD_RW"
+        );
+        assert_eq!(arena.header().reserved[1..], [0, 0]);
+        assert_eq!(crate::driver::SHM_PROTOCOL_VERSION, 3);
+
+        drop(arena);
+        let _ = ShmArena::unlink(&shm_name);
+    }
+
+    #[test]
+    fn adr0117_i2_i3_a2_create_or_open_recreates_stale_segment_without_world_rw_flag() {
+        use std::ffi::CString;
+
+        let _umask_guard = TestUmaskGuard::lock_only();
+        let shm_name = format!("/voxid-t117-a2-{}", std::process::id());
+        assert!(shm_name.len() < 31, "shm name too long: {shm_name}");
+        let _ = ShmArena::unlink(&shm_name);
+
+        // Simulate a stale segment created without SHM_HEADER_FLAG_WORLD_RW (e.g. 0o644).
+        let c_name = CString::new(shm_name.as_str()).unwrap();
+        let len = core::mem::size_of::<ShmArenaLayout>();
+        let stale = unsafe {
+            let fd = libc::shm_open(
+                c_name.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o644,
+            );
+            assert!(fd >= 0, "stale shm_open failed: {}", std::io::Error::last_os_error());
+            ShmArena::configure_rw_fd(fd, len, &shm_name).expect("configure stale fd");
+            let mut arena = ShmArena::map_and_close_fd(fd, len, &shm_name).expect("map stale fd");
+            arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, 99999);
+            arena.header_mut().reserved[0] = 0;
+            arena
+        };
+        assert_eq!(stale.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW, 0);
+        drop(stale);
+
+        let recreated = ShmArena::create_or_open(&shm_name).expect("recreate stale segment");
+        assert_ne!(
+            recreated.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
+            0,
+            "recreated segment must have SHM_HEADER_FLAG_WORLD_RW set"
+        );
+        assert_eq!(
+            recreated.header().engine_pid.load(Ordering::Acquire),
+            0,
+            "stale segment must have been unlinked and zero-initialized"
+        );
+
+        drop(recreated);
+        let _ = ShmArena::unlink(&shm_name);
+    }
+
+    #[test]
+    fn adr0117_i4_a3_create_or_open_preserves_existing_world_rw_segment() {
+        let _umask_guard = TestUmaskGuard::lock_only();
+        let shm_name = format!("/voxid-t117-a3-{}", std::process::id());
+        assert!(shm_name.len() < 31, "shm name too long: {shm_name}");
+        let _ = ShmArena::unlink(&shm_name);
+
+        let mut first = ShmArena::create_or_open(&shm_name).expect("first create_or_open");
+        first.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, 42424);
+        assert_ne!(first.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW, 0);
+
+        let second = ShmArena::create_or_open(&shm_name).expect("second create_or_open");
+        assert_eq!(second.header().magic, SHM_ARENA_MAGIC);
+        assert_eq!(
+            second.header().protocol_version,
+            crate::driver::SHM_PROTOCOL_VERSION
+        );
+        assert_eq!(second.header().engine_pid.load(Ordering::Acquire), 42424);
+        assert_ne!(second.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW, 0);
+
+        drop(second);
+        drop(first);
+        let _ = ShmArena::unlink(&shm_name);
     }
 }
