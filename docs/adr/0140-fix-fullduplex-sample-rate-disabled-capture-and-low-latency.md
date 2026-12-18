@@ -1,6 +1,6 @@
 # ADR 0140: 無効入力の非オープン化、FullDuplex 異レート修正、低遅延 VC 配線、および [ADR 0134](0134-startup-master-and-bus-fade-in-ramp.md) と既存音声不変条件の整合
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -214,9 +214,9 @@ fn adr0129_a2_disabled_channels_preallocate_slots_and_resume_waveform() {
     cfg.sends.push(send_post("virt-in", "virt-out"));
 
     let plan = select_clock_plan_with_resolver(&cfg, |_| Some("dev-main".to_string()));
-    assert_eq!(plan.mode, IoClockMode::FullDuplexCallback);
+    assert_eq!(plan.mode, IoClockMode::OutputCallbackDirect);
     assert_eq!(plan.master_output_bus, Some(0));
-    assert!(plan.direct_input_slots[0]);
+    assert!(!plan.direct_input_slots[0]);
 
     let (mut cmd_tx, cmd_rx) = EngineCommandQueue::new(32);
     let (wf_tx, mut wf_rx) = WaveformRing::new(64);

@@ -1527,6 +1527,10 @@ fn write_voice_profile_dsp_params(
         toml::Value::Float(profile.mode.to_param_f32() as f64),
     );
     params.insert(
+        "latency_mode".to_string(),
+        toml::Value::String(profile.params.latency_mode.as_str().to_string()),
+    );
+    params.insert(
         "pitch_semitones".to_string(),
         toml::Value::Float(f64::from(profile.params.pitch_semitones)),
     );

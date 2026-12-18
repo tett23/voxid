@@ -96,6 +96,7 @@ pub enum GraphNodeParamKey {
     BreathinessPct,
     SpectralTiltDb,
     VoiceTuningMode,
+    LatencyMode,
     TargetF0Hz,
     BaselineF0Hz,
     AzimuthDeg,
@@ -130,6 +131,7 @@ impl GraphNodeParamKey {
             "breathiness_pct" => Some(Self::BreathinessPct),
             "spectral_tilt_db" => Some(Self::SpectralTiltDb),
             "voice_tuning_mode" => Some(Self::VoiceTuningMode),
+            "latency_mode" => Some(Self::LatencyMode),
             "target_f0_hz" => Some(Self::TargetF0Hz),
             "baseline_f0_hz" => Some(Self::BaselineF0Hz),
             "azimuth_deg" => Some(Self::AzimuthDeg),
@@ -1256,8 +1258,12 @@ impl CompiledAudioGraph {
                 input_sources: Vec::new(),
                 member_indices,
                 output_buffer: vec![[0.0, 0.0]; alloc_frames],
-                enable_gain: SmoothedParam::new(if group_cfg.enabled { 1.0 } else { 0.0 }),
-                wet_mix: SmoothedParam::new(if group_cfg.bypass { 0.0 } else { 1.0 }),
+                enable_gain: SmoothedParam::new(1.0),
+                wet_mix: SmoothedParam::new(if !group_cfg.enabled || group_cfg.bypass {
+                    0.0
+                } else {
+                    1.0
+                }),
                 ramp_samples: group_ramp_samples,
                 needs_state_reset: false,
             });
@@ -1533,14 +1539,12 @@ impl CompiledAudioGraph {
             && group.enabled != enabled
         {
             group.enabled = enabled;
+            let eff_bypass = !group.enabled || group.bypass;
+            group.enable_gain = SmoothedParam::new(1.0);
             group
-                .enable_gain
-                .set_target(if enabled { 1.0 } else { 0.0 }, group.ramp_samples);
-            if !enabled {
-                group.needs_state_reset = true;
-            } else if !group.bypass {
-                group.needs_state_reset = false;
-            }
+                .wet_mix
+                .set_target(if eff_bypass { 0.0 } else { 1.0 }, group.ramp_samples);
+            group.needs_state_reset = eff_bypass;
         }
     }
 
@@ -1550,14 +1554,12 @@ impl CompiledAudioGraph {
             && group.bypass != bypass
         {
             group.bypass = bypass;
+            let eff_bypass = !group.enabled || group.bypass;
+            group.enable_gain = SmoothedParam::new(1.0);
             group
                 .wet_mix
-                .set_target(if bypass { 0.0 } else { 1.0 }, group.ramp_samples);
-            if bypass {
-                group.needs_state_reset = true;
-            } else if group.enabled {
-                group.needs_state_reset = false;
-            }
+                .set_target(if eff_bypass { 0.0 } else { 1.0 }, group.ramp_samples);
+            group.needs_state_reset = eff_bypass;
         }
     }
 
@@ -1784,24 +1786,8 @@ impl CompiledAudioGraph {
                     let group_bypass = self.node_groups[g_idx].bypass;
                     let member_len = self.node_groups[g_idx].member_indices.len();
 
-                    let settled_off = !group_enabled
-                        && self.node_groups[g_idx].enable_gain.is_settled()
-                        && self.node_groups[g_idx].enable_gain.current <= 0.0;
-                    if settled_off {
-                        if self.node_groups[g_idx].needs_state_reset {
-                            for m_pos in 0..member_len {
-                                let m_idx = self.node_groups[g_idx].member_indices[m_pos];
-                                reset_compiled_node_state(&mut self.nodes[m_idx]);
-                                self.nodes[m_idx].needs_state_reset = false;
-                            }
-                            self.node_groups[g_idx].needs_state_reset = false;
-                        }
-                        self.node_groups[g_idx].output_buffer[..n].fill([0.0, 0.0]);
-                        continue;
-                    }
-
-                    let settled_bypass = group_bypass
-                        && self.node_groups[g_idx].enable_gain.is_settled()
+                    let eff_bypass = !group_enabled || group_bypass;
+                    let settled_bypass = eff_bypass
                         && self.node_groups[g_idx].wet_mix.is_settled()
                         && self.node_groups[g_idx].wet_mix.current <= 0.0;
                     if settled_bypass {
@@ -1860,12 +1846,9 @@ impl CompiledAudioGraph {
                     }
 
                     if self.node_groups[g_idx].needs_state_reset
-                        && ((!group_enabled
-                            && self.node_groups[g_idx].enable_gain.is_settled()
-                            && self.node_groups[g_idx].enable_gain.current <= 0.0)
-                            || (group_bypass
-                                && self.node_groups[g_idx].wet_mix.is_settled()
-                                && self.node_groups[g_idx].wet_mix.current <= 0.0))
+                        && eff_bypass
+                        && self.node_groups[g_idx].wet_mix.is_settled()
+                        && self.node_groups[g_idx].wet_mix.current <= 0.0
                     {
                         for m_pos in 0..member_len {
                             let m_idx = self.node_groups[g_idx].member_indices[m_pos];

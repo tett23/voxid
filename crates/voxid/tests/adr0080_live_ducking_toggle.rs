@@ -142,7 +142,9 @@ fn adr0080_i2_i3_a2_zero_alloc_live_ducking_toggle_in_graph_and_compiled() {
         compiled.set_ducking_rule_enabled(idx, false);
     }
     compiled.set_ducking_rule_enabled(MAX_DUCKING_RULES, false);
-    compiled.process_block(&[&bgm_tone, &mic_loud], &mut [&mut out_buf], 128);
+    for _ in 0..5 {
+        compiled.process_block(&[&bgm_tone, &mic_loud], &mut [&mut out_buf], 128);
+    }
     set_thread_counting(false);
 
     assert_eq!(
@@ -232,12 +234,14 @@ fn adr0080_i2_i3_a2_zero_alloc_live_ducking_toggle_in_graph_and_compiled() {
 
     reset_thread_counters();
     set_thread_counting(true);
-    graph.process_block(
-        &[&bgm_tone, &mic_loud],
-        &mut [&mut out_buf],
-        &mut mon_buf,
-        128,
-    );
+    for _ in 0..5 {
+        graph.process_block(
+            &[&bgm_tone, &mic_loud],
+            &mut [&mut out_buf],
+            &mut mon_buf,
+            128,
+        );
+    }
     set_thread_counting(false);
 
     assert_eq!(thread_alloc_count(), 0, "AudioGraph allocated on disable");

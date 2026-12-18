@@ -188,7 +188,8 @@ fn adr0134_a3_capture_producer_initial_frames_fade_in() {
             enabled: false,
             ..voxid::capture::AsrcConfig::for_block_frames(BLOCK_FRAMES, 4096)
         },
-    );
+    )
+    .with_startup_fade(true);
     let mut pool = voxid::capture::CaptureBridgePool::new(&[slot_cfg], BLOCK_FRAMES);
     let producer = pool.producer(0).expect("producer");
     let frames = vec![[0.8_f32, 0.8_f32]; 1024];
@@ -455,7 +456,8 @@ fn adr0134_a7_capture_pool_burst_watermark_and_priming_fade_in() {
         asrc.target_fill_frames
     );
 
-    let slot_cfg = voxid::capture::CaptureSlotConfig::with_asrc("in-1", SAMPLE_RATE_HZ, 4096, asrc);
+    let slot_cfg = voxid::capture::CaptureSlotConfig::with_asrc("in-1", SAMPLE_RATE_HZ, 4096, asrc)
+        .with_prime_wait(true);
     let mut pool = voxid::capture::CaptureBridgePool::new(&[slot_cfg], 64);
     let producer = pool.producer(0).expect("producer");
 
