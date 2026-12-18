@@ -1585,7 +1585,64 @@ pub fn binaural_preset_target_azimuth(
     wrap_azimuth_deg(yaw + preset.offset_deg())
 }
 
-/// Core DSP parameters for voice conversion (ADR 0038, ADR 0085).
+/// STFT latency mode for voice conversion (ADR 0123).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceConversionLatencyMode {
+    #[default]
+    Standard,
+    LowLatency,
+}
+
+impl VoiceConversionLatencyMode {
+    /// Parses a latency mode string (`standard`, `low_latency`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "standard" => Some(Self::Standard),
+            "low_latency" | "low-latency" | "lowlatency" => Some(Self::LowLatency),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical snake_case identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::LowLatency => "low_latency",
+        }
+    }
+
+    /// Encodes the mode into an `f32` for parameter maps.
+    #[must_use]
+    pub const fn to_param_f32(self) -> f32 {
+        match self {
+            Self::Standard => 0.0,
+            Self::LowLatency => 1.0,
+        }
+    }
+
+    /// Decodes a numeric parameter value back into a [`VoiceConversionLatencyMode`].
+    #[must_use]
+    pub fn from_param_f32(value: f32) -> Self {
+        if !value.is_finite() {
+            return Self::Standard;
+        }
+        match value.round().clamp(0.0, 1.0) as i32 {
+            1 => Self::LowLatency,
+            _ => Self::Standard,
+        }
+    }
+}
+
+impl fmt::Display for VoiceConversionLatencyMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Core DSP parameters for voice conversion (ADR 0038, ADR 0085, ADR 0123).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceConversionParams {
@@ -1595,6 +1652,8 @@ pub struct VoiceConversionParams {
     pub mix_pct: f32,
     pub breathiness_pct: f32,
     pub spectral_tilt_db: f32,
+    #[serde(default)]
+    pub latency_mode: VoiceConversionLatencyMode,
 }
 
 impl Default for VoiceConversionParams {
@@ -1606,6 +1665,7 @@ impl Default for VoiceConversionParams {
             mix_pct: 100.0,
             breathiness_pct: 0.0,
             spectral_tilt_db: 0.0,
+            latency_mode: VoiceConversionLatencyMode::Standard,
         }
     }
 }
@@ -1622,6 +1682,7 @@ impl VoiceConversionParams {
             mix_pct: finite_or(self.mix_pct, 100.0).clamp(0.0, 100.0),
             breathiness_pct: finite_or(self.breathiness_pct, 0.0).clamp(0.0, 100.0),
             spectral_tilt_db: finite_or(self.spectral_tilt_db, 0.0).clamp(-6.0, 6.0),
+            latency_mode: self.latency_mode,
         }
     }
 
@@ -1811,6 +1872,7 @@ impl BuiltInVoicePreset {
                 mix_pct: 100.0,
                 breathiness_pct: 10.0,
                 spectral_tilt_db: 1.5,
+                latency_mode: VoiceConversionLatencyMode::Standard,
             },
             Self::IkemenVoice => VoiceConversionParams {
                 pitch_semitones: -2.0,
@@ -1819,6 +1881,7 @@ impl BuiltInVoicePreset {
                 mix_pct: 100.0,
                 breathiness_pct: 0.0,
                 spectral_tilt_db: 0.0,
+                latency_mode: VoiceConversionLatencyMode::Standard,
             },
             Self::IkemenSampled => VoiceConversionParams {
                 pitch_semitones: 0.0,
@@ -1827,6 +1890,7 @@ impl BuiltInVoicePreset {
                 mix_pct: 100.0,
                 breathiness_pct: 0.0,
                 spectral_tilt_db: 0.0,
+                latency_mode: VoiceConversionLatencyMode::Standard,
             },
         }
     }

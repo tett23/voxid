@@ -32,6 +32,9 @@ pub struct AsrcConfig {
     pub target_fill_frames: usize,
     /// High-watermark threshold that triggers excess frame discard (default: `target_fill_frames + 2 * block_frames`).
     pub high_watermark_frames: usize,
+    /// Sawtooth midpoint offset added to `target_fill_frames` in PI fill-error calculation
+    /// when `output_block_frames > input_block_frames` (ADR 0123).
+    pub sawtooth_offset_frames: usize,
     /// EMA smoothing factor for fill-level error (default: `0.05`).
     pub ema_alpha: f64,
     /// Proportional gain for PI controller (default: `1.0e-6`).
@@ -48,19 +51,32 @@ impl AsrcConfig {
     /// Builds a safe default ASRC configuration from `block_frames` and `ring_capacity_frames`.
     #[must_use]
     pub fn for_block_frames(block_frames: usize, ring_capacity_frames: usize) -> Self {
-        let block = block_frames.max(1);
+        Self::for_io_block_frames(block_frames, block_frames, ring_capacity_frames)
+    }
+
+    /// Builds an ASRC configuration with decoupled input/output block sizes (ADR 0123).
+    #[must_use]
+    pub fn for_io_block_frames(
+        input_block_frames: usize,
+        output_block_frames: usize,
+        ring_capacity_frames: usize,
+    ) -> Self {
+        let in_block = input_block_frames.max(1);
+        let out_block = output_block_frames.max(in_block);
         let cap = ring_capacity_frames.max(2);
-        let capped_block = block.min(DEFAULT_MAX_TARGET_FILL_FRAMES);
-        let max_target = cap / 2;
-        let target_fill_frames = capped_block.clamp(1, max_target.max(1));
-        let high_watermark_frames = target_fill_frames
-            .saturating_add(block)
-            .clamp(target_fill_frames, cap);
+        let max_target = (cap / 2).max(1);
+        let target_fill_frames = in_block.min(DEFAULT_MAX_TARGET_FILL_FRAMES).clamp(1, max_target);
+        let min_high_watermark = target_fill_frames
+            .saturating_add(out_block)
+            .saturating_add(in_block.saturating_mul(2));
+        let high_watermark_frames = min_high_watermark.clamp(target_fill_frames, cap);
+        let sawtooth_offset_frames = out_block.saturating_sub(in_block) / 2;
         Self {
             enabled: true,
             target_fill_frames,
             high_watermark_frames,
-            ..Self::for_block_frames_with_multiplier(block, cap, 1)
+            sawtooth_offset_frames,
+            ..Self::for_block_frames_with_multiplier(in_block, cap, 1)
         }
     }
 
@@ -84,6 +100,7 @@ impl AsrcConfig {
             enabled: true,
             target_fill_frames,
             high_watermark_frames,
+            sawtooth_offset_frames: 0,
             ema_alpha: 0.05,
             kp: 1.0e-6,
             ki: 2.0e-8,
@@ -196,7 +213,11 @@ impl CaptureProducer {
         }
 
         let fill_frames = view.available_frames();
-        let error = (fill_frames as f64) - (self.asrc.target_fill_frames as f64);
+        let pi_target_frames = self
+            .asrc
+            .target_fill_frames
+            .saturating_add(self.asrc.sawtooth_offset_frames);
+        let error = (fill_frames as f64) - (pi_target_frames as f64);
         let alpha = self.asrc.ema_alpha.clamp(0.0, 1.0);
         let smoothed = alpha * error + (1.0 - alpha) * self.smoothed_error.get();
         self.smoothed_error.set(smoothed);

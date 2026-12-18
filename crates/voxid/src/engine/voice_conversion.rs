@@ -7,12 +7,16 @@
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
 
-use crate::config::{SpeakerBaseline, VoiceConversionParams, VoiceTuningMode};
+use crate::config::{
+    SpeakerBaseline, VoiceConversionLatencyMode, VoiceConversionParams, VoiceTuningMode,
+};
 use crate::engine::compiled_graph::GraphNodeParamKey;
 use crate::mixer::StereoFrame;
 
 const DEFAULT_FFT_SIZE: usize = 512;
 const HIGH_SR_FFT_SIZE: usize = 1024;
+const LOW_LATENCY_FFT_SIZE: usize = 256;
+const HIGH_SR_LOW_LATENCY_FFT_SIZE: usize = 512;
 const YIN_WINDOW_SIZE: usize = 1024;
 const MIN_F0_HZ: f32 = 47.0;
 const MAX_F0_HZ: f32 = 600.0;
@@ -174,11 +178,31 @@ impl VoiceConversionProcessor {
     /// Allocates all internal DSP buffers for `sample_rate_hz` off the audio thread.
     #[must_use]
     pub fn new(sample_rate_hz: u32) -> Self {
+        Self::new_with_latency_mode(sample_rate_hz, VoiceConversionLatencyMode::Standard)
+    }
+
+    /// Allocates all internal DSP buffers for `sample_rate_hz` and `latency_mode` off the audio thread (ADR 0123).
+    #[must_use]
+    pub fn new_with_latency_mode(
+        sample_rate_hz: u32,
+        latency_mode: VoiceConversionLatencyMode,
+    ) -> Self {
         let sr = sample_rate_hz.max(8_000);
-        let fft_size = if sr > 48_000 {
-            HIGH_SR_FFT_SIZE
-        } else {
-            DEFAULT_FFT_SIZE
+        let fft_size = match latency_mode {
+            VoiceConversionLatencyMode::Standard => {
+                if sr > 48_000 {
+                    HIGH_SR_FFT_SIZE
+                } else {
+                    DEFAULT_FFT_SIZE
+                }
+            }
+            VoiceConversionLatencyMode::LowLatency => {
+                if sr > 48_000 {
+                    HIGH_SR_LOW_LATENCY_FFT_SIZE
+                } else {
+                    LOW_LATENCY_FFT_SIZE
+                }
+            }
         };
         let hop_size = fft_size / 4;
         let half_bins = fft_size / 2 + 1;
@@ -199,7 +223,10 @@ impl VoiceConversionProcessor {
         let yin_bit_rev = build_bit_rev_table(YIN_WINDOW_SIZE);
         let (yin_twiddle_cos, yin_twiddle_sin) = build_twiddle_tables(YIN_WINDOW_SIZE);
 
-        let params = VoiceConversionParams::default();
+        let params = VoiceConversionParams {
+            latency_mode,
+            ..VoiceConversionParams::default()
+        };
         let yin_decim = yin_decimation_factor(sr);
         let lpf_alpha = yin_lpf_alpha(sr);
 
@@ -272,7 +299,6 @@ impl VoiceConversionProcessor {
     /// Builds a processor initialized from TOML node parameters.
     #[must_use]
     pub fn from_params(params: &BTreeMap<String, toml::Value>, sample_rate_hz: u32) -> Self {
-        let mut proc = Self::new(sample_rate_hz);
         let get_f32 = |key: &str| -> Option<f32> {
             params.get(key).and_then(|v| match v {
                 toml::Value::Float(f) if f.is_finite() => Some(*f as f32),
@@ -280,6 +306,16 @@ impl VoiceConversionProcessor {
                 _ => None,
             })
         };
+        let latency_mode = if let Some(toml::Value::String(mode_str)) = params.get("latency_mode")
+            && let Some(m) = VoiceConversionLatencyMode::parse(mode_str)
+        {
+            m
+        } else if let Some(m_val) = get_f32("latency_mode") {
+            VoiceConversionLatencyMode::from_param_f32(m_val)
+        } else {
+            VoiceConversionLatencyMode::Standard
+        };
+        let mut proc = Self::new_with_latency_mode(sample_rate_hz, latency_mode);
         if let Some(toml::Value::String(mode_str)) = params.get("voice_tuning_mode")
             && let Some(m) = VoiceTuningMode::parse(mode_str)
         {
@@ -325,6 +361,24 @@ impl VoiceConversionProcessor {
     #[must_use]
     pub fn latency_ms(&self) -> f32 {
         (self.fft_size as f32 * 1000.0) / self.sample_rate_hz as f32
+    }
+
+    /// Configured STFT FFT window size in samples.
+    #[must_use]
+    pub const fn fft_size(&self) -> usize {
+        self.fft_size
+    }
+
+    /// Configured STFT hop size in samples.
+    #[must_use]
+    pub const fn hop_size(&self) -> usize {
+        self.hop_size
+    }
+
+    /// Configured STFT latency mode (ADR 0123).
+    #[must_use]
+    pub const fn latency_mode(&self) -> VoiceConversionLatencyMode {
+        self.params.latency_mode
     }
 
     /// Current tuning mode.
