@@ -16,8 +16,8 @@ use voxid::config::{
     AudioGraphConfig, BINAURAL_MAX_DISTANCE_M, BINAURAL_MAX_ELEVATION_DEG, BINAURAL_MIN_DISTANCE_M,
     BINAURAL_MIN_ELEVATION_DEG, BUILT_IN_VOICE_PRESETS, BinauralDirectionPreset, BinauralMode,
     BuiltInVoicePreset, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
-    NodeGroupConfig, NodePosition, VoiceTuningMode, binaural_preset_target_azimuth,
-    effective_binaural_azimuth_deg, wrap_azimuth_deg,
+    NodeGroupConfig, NodePosition, VoiceConversionLatencyMode, VoiceTuningMode,
+    binaural_preset_target_azimuth, effective_binaural_azimuth_deg, wrap_azimuth_deg,
 };
 use voxid::engine::EngineError;
 use voxid::ui_state::{
@@ -465,7 +465,11 @@ fn find_drop_target_group_id_at(
             let Some((gx, gy, gw, gh)) = compute_group_bounds(group, &graph.nodes) else {
                 continue;
             };
-            if !point_in_rect(px_w, py_w, (gx - tol, gy - tol, gw + 2.0 * tol, gh + 2.0 * tol)) {
+            if !point_in_rect(
+                px_w,
+                py_w,
+                (gx - tol, gy - tol, gw + 2.0 * tol, gh + 2.0 * tol),
+            ) {
                 continue;
             }
             let g_cx = gx + gw * 0.5;
@@ -911,10 +915,7 @@ fn segment_intersects_rect(a: (f32, f32), b: (f32, f32), rect: (f32, f32, f32, f
     let mut tmin = 0.0_f32;
     let mut tmax = 1.0_f32;
 
-    for (p0, p1, min_b, max_b) in [
-        (a.0, b.0, rx, rx + rw),
-        (a.1, b.1, ry, ry + rh),
-    ] {
+    for (p0, p1, min_b, max_b) in [(a.0, b.0, rx, rx + rw), (a.1, b.1, ry, ry + rh)] {
         let d = p1 - p0;
         if d.abs() <= f32::EPSILON {
             if p0 < min_b || p0 > max_b {
@@ -992,7 +993,12 @@ pub fn edge_routed_segments(
         .filter(|obs| !excluded_ids.contains(&obs.id.as_str()))
         .map(|obs| {
             let (ox, oy, ow, oh) = obs.rect;
-            let padded = (ox - margin, oy - margin, ow + 2.0 * margin, oh + 2.0 * margin);
+            let padded = (
+                ox - margin,
+                oy - margin,
+                ow + 2.0 * margin,
+                oh + 2.0 * margin,
+            );
             (obs.rect, padded)
         })
         .collect();
@@ -1037,11 +1043,7 @@ pub fn edge_routed_segments(
         let dist_above = (sy - above_y).abs() + (ey - above_y).abs();
         let dist_below = (sy - below_y).abs() + (ey - below_y).abs();
         let clearance_y = if (dist_above - dist_below).abs() <= f32::EPSILON {
-            if above_y >= 4.0 {
-                above_y
-            } else {
-                below_y
-            }
+            if above_y >= 4.0 { above_y } else { below_y }
         } else if dist_above < dist_below {
             above_y
         } else {
@@ -1054,18 +1056,56 @@ pub fn edge_routed_segments(
         if sx < enter_x && exit_x < ex {
             let p_enter = (enter_x, clearance_y);
             let p_exit = (exit_x, clearance_y);
-            segments.push(horizontal_tangent_quad((sx, sy), p_enter, true, true, min_offset));
-            segments.push(horizontal_tangent_quad(p_enter, p_exit, true, true, min_offset));
-            segments.push(horizontal_tangent_quad(p_exit, (ex, ey), true, true, min_offset));
+            segments.push(horizontal_tangent_quad(
+                (sx, sy),
+                p_enter,
+                true,
+                true,
+                min_offset,
+            ));
+            segments.push(horizontal_tangent_quad(
+                p_enter, p_exit, true, true, min_offset,
+            ));
+            segments.push(horizontal_tangent_quad(
+                p_exit,
+                (ex, ey),
+                true,
+                true,
+                min_offset,
+            ));
         } else {
             let mid_x = 0.5 * (sx + ex);
             let p_mid = (mid_x, clearance_y);
             if sx <= ex {
-                segments.push(horizontal_tangent_quad((sx, sy), p_mid, true, true, min_offset));
-                segments.push(horizontal_tangent_quad(p_mid, (ex, ey), true, true, min_offset));
+                segments.push(horizontal_tangent_quad(
+                    (sx, sy),
+                    p_mid,
+                    true,
+                    true,
+                    min_offset,
+                ));
+                segments.push(horizontal_tangent_quad(
+                    p_mid,
+                    (ex, ey),
+                    true,
+                    true,
+                    min_offset,
+                ));
             } else {
-                segments.push(horizontal_tangent_quad((sx, sy), p_mid, true, false, min_offset));
-                segments.push(horizontal_tangent_quad(p_mid, (ex, ey), false, true, min_offset));
+                segments.push(horizontal_tangent_quad(
+                    (sx, sy),
+                    p_mid,
+                    true,
+                    false,
+                    min_offset,
+                ));
+                segments.push(horizontal_tangent_quad(
+                    p_mid,
+                    (ex, ey),
+                    false,
+                    true,
+                    min_offset,
+                ));
             }
         }
 
@@ -1122,7 +1162,8 @@ pub fn hit_test_edge_with_obstacles(
             .get(&key)
             .map(|ids| ids.iter().map(String::as_str).collect())
             .unwrap_or_default();
-        let segments = edge_routed_segments((fx, fy), fw, (tx, ty), zoom, obstacles, &excluded_refs);
+        let segments =
+            edge_routed_segments((fx, fy), fw, (tx, ty), zoom, obstacles, &excluded_refs);
         if segments.is_empty() {
             continue;
         }
@@ -1468,14 +1509,15 @@ pub fn apply_auto_align_layout(graph: &mut AudioGraphConfig) -> bool {
     let mut ep_col = vec![0usize; endpoints.len()];
     let mut ep_y = vec![AUTO_ALIGN_START_Y; endpoints.len()];
 
-    let restack_column = |col_indices: &[usize], endpoints: &[AlignEndpoint<'_>], ep_y: &mut [f32]| {
-        let mut y = AUTO_ALIGN_START_Y;
-        for &ep_idx in col_indices {
-            ep_y[ep_idx] = y;
-            let y_raw = y + endpoints[ep_idx].height + AUTO_ALIGN_MIN_VERTICAL_GAP_PX;
-            y = ceil_to_grid(y_raw, NODE_GRID_SNAP_PX);
-        }
-    };
+    let restack_column =
+        |col_indices: &[usize], endpoints: &[AlignEndpoint<'_>], ep_y: &mut [f32]| {
+            let mut y = AUTO_ALIGN_START_Y;
+            for &ep_idx in col_indices {
+                ep_y[ep_idx] = y;
+                let y_raw = y + endpoints[ep_idx].height + AUTO_ALIGN_MIN_VERTICAL_GAP_PX;
+                y = ceil_to_grid(y_raw, NODE_GRID_SNAP_PX);
+            }
+        };
 
     for (col, mut ep_indices) in columns {
         ep_indices.sort_by(|&a, &b| {
@@ -1575,12 +1617,10 @@ pub fn apply_auto_align_layout(graph: &mut AudioGraphConfig) -> bool {
         let mut any_reordered = false;
         for _pass in 0..2 {
             for col_indices in col_ep_indices.iter_mut().skip(1) {
-                any_reordered |=
-                    barycenter_sort_col(col_indices, &incoming, &endpoints, &mut ep_y);
+                any_reordered |= barycenter_sort_col(col_indices, &incoming, &endpoints, &mut ep_y);
             }
             for col_indices in col_ep_indices.iter_mut().take(max_col).rev() {
-                any_reordered |=
-                    barycenter_sort_col(col_indices, &outgoing, &endpoints, &mut ep_y);
+                any_reordered |= barycenter_sort_col(col_indices, &outgoing, &endpoints, &mut ep_y);
             }
         }
         if any_reordered {
@@ -1686,9 +1726,14 @@ pub fn apply_auto_align_layout(graph: &mut AudioGraphConfig) -> bool {
         layout_group_members(group, &mut graph.nodes);
     }
 
-    let nodes_changed = graph.nodes.iter().zip(&prev_node_positions).any(|(n, prev)| {
-        (n.position.x - prev.x).abs() > f32::EPSILON || (n.position.y - prev.y).abs() > f32::EPSILON
-    });
+    let nodes_changed = graph
+        .nodes
+        .iter()
+        .zip(&prev_node_positions)
+        .any(|(n, prev)| {
+            (n.position.x - prev.x).abs() > f32::EPSILON
+                || (n.position.y - prev.y).abs() > f32::EPSILON
+        });
     let groups_changed = graph
         .node_groups
         .iter()
@@ -2201,7 +2246,12 @@ impl VoxidApp {
                         && ev_pos.1 >= oy
                         && ev_pos.1 <= oy + ch
                     {
-                        Some(screen_to_world_point(ev_pos, (ox, oy), self.graph_pan, zoom))
+                        Some(screen_to_world_point(
+                            ev_pos,
+                            (ox, oy),
+                            self.graph_pan,
+                            zoom,
+                        ))
                     } else {
                         None
                     };
@@ -3573,7 +3623,10 @@ impl VoxidApp {
                     .p(px(endpoint_layout.ports_row_pad))
                     .gap(px(endpoint_layout.ports_row_gap));
 
-                let mut in_col = div().flex().flex_col().gap(px(endpoint_layout.ports_row_gap));
+                let mut in_col = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(endpoint_layout.ports_row_gap));
                 for &port_name in in_ports {
                     let target_ref = GraphPortRef {
                         node_id: node.id.clone(),
@@ -4563,6 +4616,50 @@ impl VoxidApp {
             );
         box_el = box_el.child(mode_row);
 
+        let current_latency = node_voice_latency_mode(node);
+        let latency_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Latency"))
+            .child(
+                div().flex().gap_1().children(
+                    [
+                        (
+                            VoiceConversionLatencyMode::Standard,
+                            "Std 512",
+                            "vc-latency-standard",
+                        ),
+                        (
+                            VoiceConversionLatencyMode::LowLatency,
+                            "Low 256",
+                            "vc-latency-low-latency",
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label, btn_id)| {
+                        let nid = node.id.clone();
+                        let active = current_latency == mode;
+                        let full_id = format!("{id_prefix}{btn_id}");
+                        let dbg_id = full_id.clone();
+                        pill_button(full_id, label, active)
+                            .debug_selector(move || dbg_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let _ = b.set_graph_node_param(
+                                        &nid,
+                                        "latency_mode",
+                                        toml::Value::String(mode.as_str().to_string()),
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            );
+        box_el = box_el.child(latency_row);
+
         let specs = [
             ("Pitch", "pitch_semitones", 0.0, 0.5, "st", 1, true),
             ("Formant", "formant_shift_st", 0.0, 0.5, "st", 1, true),
@@ -4678,6 +4775,50 @@ impl VoxidApp {
                 ),
             );
         box_el = box_el.child(mode_row);
+
+        let current_latency = node_voice_latency_mode(node);
+        let latency_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Latency"))
+            .child(
+                div().flex().gap_1().children(
+                    [
+                        (
+                            VoiceConversionLatencyMode::Standard,
+                            "Std 512",
+                            "vc-latency-standard",
+                        ),
+                        (
+                            VoiceConversionLatencyMode::LowLatency,
+                            "Low 256",
+                            "vc-latency-low-latency",
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label, btn_id)| {
+                        let nid = node.id.clone();
+                        let active = current_latency == mode;
+                        let full_id = format!("{id_prefix}{btn_id}");
+                        let dbg_id = full_id.clone();
+                        pill_button(full_id, label, active)
+                            .debug_selector(move || dbg_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let _ = b.set_graph_node_param(
+                                        &nid,
+                                        "latency_mode",
+                                        toml::Value::String(mode.as_str().to_string()),
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            );
+        box_el = box_el.child(latency_row);
 
         // 2. Mic-relative direction label + Set Mic Front button
         let set_front_nid = node.id.clone();
@@ -5298,6 +5439,17 @@ fn node_voice_mode(node: &GraphNodeConfig) -> VoiceTuningMode {
         Some(toml::Value::Float(f)) => VoiceTuningMode::from_param_f32(*f as f32),
         Some(toml::Value::Integer(i)) => VoiceTuningMode::from_param_f32(*i as f32),
         _ => VoiceTuningMode::Manual,
+    }
+}
+
+fn node_voice_latency_mode(node: &GraphNodeConfig) -> VoiceConversionLatencyMode {
+    match node.params.get("latency_mode") {
+        Some(toml::Value::String(s)) => {
+            VoiceConversionLatencyMode::parse(s).unwrap_or(VoiceConversionLatencyMode::Standard)
+        }
+        Some(toml::Value::Float(f)) => VoiceConversionLatencyMode::from_param_f32(*f as f32),
+        Some(toml::Value::Integer(i)) => VoiceConversionLatencyMode::from_param_f32(*i as f32),
+        _ => VoiceConversionLatencyMode::Standard,
     }
 }
 
@@ -6022,7 +6174,12 @@ mod tests {
         assert!(apply_auto_align_layout(&mut graph));
 
         let in_pos = graph.nodes.iter().find(|n| n.id == "in").unwrap().position;
-        let comp_pos = graph.nodes.iter().find(|n| n.id == "comp").unwrap().position;
+        let comp_pos = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == "comp")
+            .unwrap()
+            .position;
         let out_pos = graph.nodes.iter().find(|n| n.id == "out").unwrap().position;
         let grp = &graph.node_groups[0];
         let (_, grp_y, grp_w, grp_h) = compute_group_bounds(grp, &graph.nodes).unwrap();
@@ -6180,7 +6337,10 @@ mod tests {
                     && pt.0 < obs_rect_above.0 + obs_rect_above.2
                     && pt.1 > obs_rect_above.1
                     && pt.1 < obs_rect_above.1 + obs_rect_above.3;
-                assert!(!inside, "sample point {pt:?} inside obstacle {obs_rect_above:?}");
+                assert!(
+                    !inside,
+                    "sample point {pt:?} inside obstacle {obs_rect_above:?}"
+                );
             }
         }
 
@@ -6255,10 +6415,7 @@ mod tests {
         assert!((hit_mid.1 - detour_mid.1).abs() < 1e-3);
 
         // Center of the avoided obstacle should miss
-        let obs_center = (
-            obs_rect.0 + obs_rect.2 * 0.5,
-            obs_rect.1 + obs_rect.3 * 0.5,
-        );
+        let obs_center = (obs_rect.0 + obs_rect.2 * 0.5, obs_rect.1 + obs_rect.3 * 0.5);
         let miss = hit_test_edge_with_obstacles(
             obs_center,
             std::slice::from_ref(&edge),
@@ -7979,7 +8136,10 @@ mod tests {
             let origin = (140.0, 44.0);
             let pan = (-35.0, 18.0);
             let world = (420.0, 310.0);
-            let screen = ((world.0 + pan.0) * zoom + origin.0, (world.1 + pan.1) * zoom + origin.1);
+            let screen = (
+                (world.0 + pan.0) * zoom + origin.0,
+                (world.1 + pan.1) * zoom + origin.1,
+            );
             let recovered = screen_to_world_point(screen, origin, pan, zoom);
             assert!(
                 (recovered.0 - world.0).abs() < 1e-4 && (recovered.1 - world.1).abs() < 1e-4,
@@ -8177,7 +8337,12 @@ mod tests {
             position: NodePosition { x: 200.0, y: 100.0 },
         };
         let graph = AudioGraphConfig {
-            nodes: vec![test_node_with_kind("n-free", GraphNodeKind::GainPan, 20.0, 20.0)],
+            nodes: vec![test_node_with_kind(
+                "n-free",
+                GraphNodeKind::GainPan,
+                20.0,
+                20.0,
+            )],
             edges: Vec::new(),
             node_groups: vec![grp_1, grp_2],
         };
@@ -8241,18 +8406,14 @@ mod tests {
         assert!((layout_half.port_chip_icon_size - ICON_SIZE_XS_PX * 0.5).abs() < 1e-6);
         assert!((layout_half.group_port_offset_x - 2.0).abs() < 1e-6);
 
-        let toggle_half = crate::app::scaled_button_metrics(
-            crate::app::InteractiveButtonKind::SmallToggle,
-            0.5,
-        );
+        let toggle_half =
+            crate::app::scaled_button_metrics(crate::app::InteractiveButtonKind::SmallToggle, 0.5);
         assert!((toggle_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
         assert!((toggle_half.min_height_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
         assert!((toggle_half.font_size_px - 7.0).abs() < 1e-6);
 
-        let pill_half = crate::app::scaled_button_metrics(
-            crate::app::InteractiveButtonKind::PillButton,
-            0.5,
-        );
+        let pill_half =
+            crate::app::scaled_button_metrics(crate::app::InteractiveButtonKind::PillButton, 0.5);
         assert!((pill_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
         assert!(pill_half.min_height_px >= WCAG_TARGET_MIN_PX * 0.5);
 
@@ -8392,7 +8553,9 @@ mod tests {
                 ));
             })
             .unwrap();
-        let tight_bounds = window.read_with(&vcx, |this, _| this.canvas_bounds.get()).unwrap();
+        let tight_bounds = window
+            .read_with(&vcx, |this, _| this.canvas_bounds.get())
+            .unwrap();
         let click_pos = adr0119_group_frame_safe_pos(&mut vcx);
         vcx.simulate_mouse_move(click_pos, None, gpui::Modifiers::default());
         vcx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
@@ -8430,9 +8593,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn adr0119_i2_group_context_menu_actions_update_state_and_close(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::TestAppContext) {
         let dir = adr0119_temp_dir("i2-actions");
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
@@ -8631,7 +8792,12 @@ mod tests {
         }
     }
 
-    fn adr0130_edge(from_node: &str, from_port: &str, to_node: &str, to_port: &str) -> GraphEdgeConfig {
+    fn adr0130_edge(
+        from_node: &str,
+        from_port: &str,
+        to_node: &str,
+        to_port: &str,
+    ) -> GraphEdgeConfig {
         GraphEdgeConfig {
             from: adr0130_port(from_node, from_port),
             to: adr0130_port(to_node, to_port),
@@ -8670,14 +8836,18 @@ mod tests {
         let group = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
         assert_eq!(group.node_ids, vec!["n-member", "n-free"]);
         assert_eq!(graph.edges.len(), 2);
-        assert!(graph
-            .edges
-            .iter()
-            .any(|e| e.from.node_id == "a" && e.to.node_id == "grp-1" && e.to.port == "in"));
-        assert!(graph
-            .edges
-            .iter()
-            .any(|e| e.from.node_id == "b" && e.to.node_id == "grp-1" && e.to.port == "in"));
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|e| e.from.node_id == "a" && e.to.node_id == "grp-1" && e.to.port == "in")
+        );
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|e| e.from.node_id == "b" && e.to.node_id == "grp-1" && e.to.port == "in")
+        );
     }
 
     #[test]
@@ -8700,14 +8870,18 @@ mod tests {
         };
         insert_node_into_group(&mut matching_graph, "grp-1", "n-free").unwrap();
         assert_eq!(matching_graph.edges.len(), 2);
-        assert!(matching_graph
-            .edges
-            .iter()
-            .any(|e| e.from.node_id == "a" && e.to.node_id == "grp-1" && e.to.port == "in"));
-        assert!(matching_graph
-            .edges
-            .iter()
-            .any(|e| e.from.node_id == "b" && e.to.node_id == "grp-1" && e.to.port == "in"));
+        assert!(
+            matching_graph
+                .edges
+                .iter()
+                .any(|e| e.from.node_id == "a" && e.to.node_id == "grp-1" && e.to.port == "in")
+        );
+        assert!(
+            matching_graph
+                .edges
+                .iter()
+                .any(|e| e.from.node_id == "b" && e.to.node_id == "grp-1" && e.to.port == "in")
+        );
 
         // Subset fan-in source {a} -> conflict error
         let mut subset_graph = AudioGraphConfig {
@@ -8797,14 +8971,16 @@ mod tests {
         let group = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
         assert_eq!(group.node_ids, vec!["n-member", "n-free"]);
         assert_eq!(graph.edges.len(), 2);
-        assert!(graph
-            .edges
-            .iter()
-            .any(|e| e.from.node_id == "grp-1" && e.from.port == "out" && e.to.node_id == "out1"));
-        assert!(graph
-            .edges
-            .iter()
-            .any(|e| e.from.node_id == "grp-1" && e.from.port == "out" && e.to.node_id == "out2"));
+        assert!(
+            graph.edges.iter().any(|e| e.from.node_id == "grp-1"
+                && e.from.port == "out"
+                && e.to.node_id == "out1")
+        );
+        assert!(
+            graph.edges.iter().any(|e| e.from.node_id == "grp-1"
+                && e.from.port == "out"
+                && e.to.node_id == "out2")
+        );
     }
 
     fn adr0136_setup_node_editor(
@@ -8844,10 +9020,7 @@ mod tests {
         (dir, cfg_path, window, vcx)
     }
 
-    fn adr0136_double_click_pos(
-        vcx: &mut gpui::VisualTestContext,
-        pos: gpui::Point<gpui::Pixels>,
-    ) {
+    fn adr0136_double_click_pos(vcx: &mut gpui::VisualTestContext, pos: gpui::Point<gpui::Pixels>) {
         vcx.simulate_mouse_move(pos, None, gpui::Modifiers::default());
         vcx.simulate_event(gpui::MouseDownEvent {
             button: MouseButton::Left,
@@ -8878,9 +9051,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn adr0136_i1_a1_double_click_group_frame_starts_inline_rename(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn adr0136_i1_a1_double_click_group_frame_starts_inline_rename(cx: &mut gpui::TestAppContext) {
         let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-dbl");
 
         // Double-click group-title-grp-1 first

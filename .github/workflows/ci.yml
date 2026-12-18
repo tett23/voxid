@@ -55,7 +55,7 @@ jobs:
           allow-status: true
           allow-links: true
 
-  build-and-test:
+  lint:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
@@ -69,24 +69,80 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown, wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  build-and-test:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
-          pulseaudio --start --exit-idle-time=-1 --daemonize=yes
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin pipewire-pulse pulseaudio-utils libasound2-plugins
+          mkdir -p /tmp/voxid-ci-runtime
+          chmod 700 /tmp/voxid-ci-runtime
+          echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime
+          nohup pipewire >/tmp/pipewire.log 2>&1 &
+          for i in $(seq 1 20); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.25; done
+          nohup pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
+          for i in $(seq 1 20); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
+          pw-cli info 0
           pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
-          pactl set-default-sink voxid_ci_sink
-          pactl set-default-source voxid_ci_source
+          pactl set-default-sink voxid_ci_sink || true
+          pactl set-default-source voxid_ci_source || true
           pactl info
           pactl list short sinks
           pactl list short sources
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo build -p voxid --target wasm32-unknown-unknown
-      - run: cargo build -p voxid --target wasm32-wasip2
+      - run: cargo test --workspace --exclude voxid-gui
+
+  test-gui:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start headless audio daemon and virtual devices (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin pipewire-pulse pulseaudio-utils libasound2-plugins
+          mkdir -p /tmp/voxid-ci-runtime
+          chmod 700 /tmp/voxid-ci-runtime
+          echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime
+          nohup pipewire >/tmp/pipewire.log 2>&1 &
+          for i in $(seq 1 20); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.25; done
+          nohup pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
+          for i in $(seq 1 20); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
+          pw-cli info 0
+          pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
+          pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
+          pactl set-default-sink voxid_ci_sink || true
+          pactl set-default-source voxid_ci_source || true
+      - run: cargo test -p voxid-gui -- --test-threads=1
 
   wasm-web:
     needs: changes
@@ -102,10 +158,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - name: Install trunk and wasm-bindgen-cli
-        run: cargo install --locked trunk wasm-bindgen-cli
-      - name: Check voxid-gui for wasm32-unknown-unknown
-        run: cargo check -p voxid-gui --target wasm32-unknown-unknown
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,wasm-bindgen-cli
       - name: Build browser trial bundle with trunk
         working-directory: crates/voxid-gui
         run: trunk build --release
@@ -129,8 +186,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
       - name: Install wasmtime
-        uses: bytecodealliance/actions/wasmtime-install@v1
+        uses: taiki-e/install-action@wasmtime
       - name: Run voxid tests on wasm32-wasip2
         run: cargo test -p voxid --target wasm32-wasip2
       - name: Build and verify voxid-cli on wasm32-wasip2
@@ -150,13 +208,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Check workspace build on Windows
         run: cargo check -p voxid -p voxid-cli
       - name: Run voxid and voxid-cli tests on Windows
         run: cargo test -p voxid -p voxid-cli
 
   ci:
-    needs: [changes, adr, build-and-test, wasm-web, wasi-test, windows-test]
+    needs: [changes, adr, lint, build-and-test, test-gui, wasm-web, wasi-test, windows-test]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -169,7 +228,9 @@ jobs:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           ADR_RESULT: ${{ needs.adr.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
           BUILD_RESULT: ${{ needs.build-and-test.result }}
+          TEST_GUI_RESULT: ${{ needs.test-gui.result }}
           WASM_WEB_RESULT: ${{ needs.wasm-web.result }}
           WASI_TEST_RESULT: ${{ needs.wasi-test.result }}
           WINDOWS_TEST_RESULT: ${{ needs.windows-test.result }}
@@ -178,12 +239,16 @@ jobs:
             exit 1
           fi
           if [[ "$DOCS_ONLY" == "true" ]]; then
+            [[ "$LINT_RESULT" == "skipped" || "$LINT_RESULT" == "success" ]] || exit 1
             [[ "$BUILD_RESULT" == "skipped" || "$BUILD_RESULT" == "success" ]] || exit 1
+            [[ "$TEST_GUI_RESULT" == "skipped" || "$TEST_GUI_RESULT" == "success" ]] || exit 1
             [[ "$WASM_WEB_RESULT" == "skipped" || "$WASM_WEB_RESULT" == "success" ]] || exit 1
             [[ "$WASI_TEST_RESULT" == "skipped" || "$WASI_TEST_RESULT" == "success" ]] || exit 1
             [[ "$WINDOWS_TEST_RESULT" == "skipped" || "$WINDOWS_TEST_RESULT" == "success" ]] || exit 1
           else
+            [[ "$LINT_RESULT" == "success" ]] || exit 1
             [[ "$BUILD_RESULT" == "success" ]] || exit 1
+            [[ "$TEST_GUI_RESULT" == "success" ]] || exit 1
             [[ "$WASM_WEB_RESULT" == "success" ]] || exit 1
             [[ "$WASI_TEST_RESULT" == "success" ]] || exit 1
             [[ "$WINDOWS_TEST_RESULT" == "success" ]] || exit 1

@@ -38,7 +38,9 @@ fn sample_config_with_missing_monitor() -> VoxidConfig {
 fn adr_0124_a2_i4_i5_poll_ipc_starts_nonblocking_recovery_and_preserves_waveform_continuity(
     cx: &mut gpui::TestAppContext,
 ) {
-    let _guard = GENERATION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = GENERATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("recovery");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
@@ -96,19 +98,25 @@ fn adr_0124_a2_i4_i5_poll_ipc_starts_nonblocking_recovery_and_preserves_waveform
 
     // Even when the configured monitor device does not exist, TimerFallback must be active
     // and continue feeding waveform buckets.
-    std::thread::sleep(Duration::from_millis(60));
-    app.update(cx, |this, _cx| {
-        let bridge = this.bridge_mut().unwrap();
-        assert_eq!(bridge.io_clock_mode(), Some(IoClockMode::TimerFallback));
-        let mut drained = 0usize;
-        bridge.drain_waveform_buckets(|_| {
-            drained += 1;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut drained = 0usize;
+    while Instant::now() < deadline {
+        app.update(cx, |this, _cx| {
+            let bridge = this.bridge_mut().unwrap();
+            assert_eq!(bridge.io_clock_mode(), Some(IoClockMode::TimerFallback));
+            bridge.drain_waveform_buckets(|_| {
+                drained += 1;
+            });
         });
-        assert!(
-            drained > 0,
-            "TimerFallback must keep producing waveform buckets after recovery"
-        );
-    });
+        if drained > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        drained > 0,
+        "TimerFallback must keep producing waveform buckets after recovery"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -117,7 +125,9 @@ fn adr_0124_a2_i4_i5_poll_ipc_starts_nonblocking_recovery_and_preserves_waveform
 fn adr_0124_a2_i2_i3_i5_poll_ipc_respects_clock_mode_on_stall_without_blocking(
     cx: &mut gpui::TestAppContext,
 ) {
-    let _guard = GENERATION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = GENERATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("stall");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");

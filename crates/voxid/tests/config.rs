@@ -8,6 +8,7 @@ use voxid::config::{
     AudioSettings, ChannelGroup, GroupKind, InputDevice, MixerSend, OutputDevice, SCHEMA_VERSION,
     SendTap, ValidationError, VoxidConfig,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use voxid::edit::{self, DeviceKind};
 
 fn empty_config() -> VoxidConfig {

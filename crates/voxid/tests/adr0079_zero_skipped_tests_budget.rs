@@ -1,7 +1,9 @@
 //! Tests for ADR 0079: zero skipped tests budget
 //! (docs/adr/0079-zero-skipped-tests-budget.md).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 const BUDGETS_MD: &str = include_str!("../../../docs/budgets.md");
@@ -40,6 +42,7 @@ fn split_markdown_row(row: &str) -> Option<Vec<String>> {
 }
 
 /// Collect all `.rs` files recursively under `dir`.
+#[cfg(not(target_arch = "wasm32"))]
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("failed to read directory {}: {e}", dir.display()));
@@ -58,6 +61,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Return true if a line contains a Rust doc-test code fence with an `ignore` attribute.
+#[cfg(not(target_arch = "wasm32"))]
 fn has_doc_test_ignore_fence(line: &str) -> bool {
     let trimmed = line.trim_start();
     let doc_body = if let Some(rest) = trimmed.strip_prefix("///") {
@@ -175,6 +179,7 @@ fn adr0079_i1_a2_budgets_md_has_zero_skipped_tests_row() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0079_i2_workspace_contains_no_ignored_tests() {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))

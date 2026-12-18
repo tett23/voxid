@@ -114,7 +114,11 @@ fn capture_block_frames(block_frames: usize) -> usize {
     block_frames.clamp(1, DEFAULT_CAPTURE_BLOCK_FRAMES)
 }
 
-fn build_asrc_slot_configs(config: &VoxidConfig, block_frames: usize) -> Vec<CaptureSlotConfig> {
+fn build_asrc_slot_configs(
+    config: &VoxidConfig,
+    block_frames: usize,
+    enable_fades: bool,
+) -> Vec<CaptureSlotConfig> {
     let input_block_frames = capture_block_frames(block_frames);
     let actual_in_block = input_block_frames.max(DEFAULT_MAX_CAPTURE_BURST);
     let ring_capacity = (block_frames * 16).max(actual_in_block * 8).max(4096);
@@ -132,6 +136,9 @@ fn build_asrc_slot_configs(config: &VoxidConfig, block_frames: usize) -> Vec<Cap
                     ring_capacity,
                 ),
             )
+            .with_enabled(inp.enabled)
+            .with_startup_fade(enable_fades)
+            .with_prime_wait(enable_fades)
         })
         .collect()
 }
@@ -209,7 +216,7 @@ where
     let mut has_same_device_input = false;
     if let Some(ref master_uid) = resolved_master_uid {
         for (idx, inp) in config.inputs.iter().enumerate().take(MAX_IO_SLOTS) {
-            if inp.source_kind != InputSourceKind::PhysicalDevice {
+            if !inp.enabled || inp.source_kind != InputSourceKind::PhysicalDevice {
                 continue;
             }
             let in_uid_opt = inp
@@ -359,13 +366,12 @@ fn open_default_virtual_shm(config: &VoxidConfig) -> Option<Arc<crate::backend::
         return None;
     }
     #[cfg(target_os = "macos")]
-    let opened = crate::backend::ShmArena::open_existing_file(
-        crate::backend::SHM_FILE_FALLBACK_PATH,
-    )
-    .or_else(|_| crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME));
+    let opened =
+        crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
+            .or_else(|_| crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME));
     #[cfg(not(target_os = "macos"))]
-    let opened = crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME)
-        .or_else(|_| {
+    let opened =
+        crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME).or_else(|_| {
             crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
         });
 
@@ -411,13 +417,14 @@ impl DirectCallbackProcessor {
         clock_mode: IoClockMode,
     ) -> Self {
         let plan = select_clock_plan_with_resolver(config, |_| None);
-        Self::from_plan(
+        Self::from_plan_with_fade(
             graph,
             config,
             block_frames,
             clock_mode,
             &plan,
             Arc::new(AtomicU64::new(0)),
+            false,
         )
     }
 
@@ -431,8 +438,28 @@ impl DirectCallbackProcessor {
         plan: &IoClockPlan,
         callbacks_processed: Arc<AtomicU64>,
     ) -> Self {
+        Self::from_plan_with_fade(
+            graph,
+            config,
+            block_frames,
+            clock_mode,
+            plan,
+            callbacks_processed,
+            true,
+        )
+    }
+
+    fn from_plan_with_fade(
+        graph: AudioGraph,
+        config: &VoxidConfig,
+        block_frames: usize,
+        clock_mode: IoClockMode,
+        plan: &IoClockPlan,
+        callbacks_processed: Arc<AtomicU64>,
+        apply_startup_fade: bool,
+    ) -> Self {
         let n = block_frames.max(64);
-        let slot_configs = build_asrc_slot_configs(config, n);
+        let slot_configs = build_asrc_slot_configs(config, n, apply_startup_fade);
         let pool = CaptureBridgePool::new(&slot_configs, n);
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
         let mut extra_output_rings = Vec::with_capacity(out_count);
@@ -448,11 +475,16 @@ impl DirectCallbackProcessor {
             }
         }
 
-        let mut startup_fade = SmoothedParam::new(0.0);
-        startup_fade.set_target(
-            1.0,
-            startup_fade_samples_for_rate(crate::backend::SAMPLE_RATE_HZ),
-        );
+        let startup_fade = if apply_startup_fade {
+            let mut fade = SmoothedParam::new(0.0);
+            fade.set_target(
+                1.0,
+                startup_fade_samples_for_rate(crate::backend::SAMPLE_RATE_HZ),
+            );
+            fade
+        } else {
+            SmoothedParam::new(1.0)
+        };
 
         Self {
             graph,
@@ -595,7 +627,8 @@ impl DirectCallbackProcessor {
             frames,
         );
 
-        if !self.startup_fade.is_settled() || !self.stop_fade.is_settled() || self.stop_fade_started {
+        if !self.startup_fade.is_settled() || !self.stop_fade.is_settled() || self.stop_fade_started
+        {
             for f in 0..frames {
                 let start_gain = if self.startup_fade.is_settled() {
                     1.0
@@ -901,18 +934,22 @@ impl AudioIoDriver for MemoryIoDriver {
 #[cfg(not(target_arch = "wasm32"))]
 enum IoDriverBackend {
     Idle,
-    TimerThread(std::thread::JoinHandle<AudioGraph>),
+    TimerThread {
+        handle: std::thread::JoinHandle<AudioGraph>,
+        #[cfg(target_os = "macos")]
+        keep_inputs: Vec<Option<crate::io_macos::MacOsCaptureStream>>,
+    },
     #[cfg(target_os = "macos")]
     MacOsDirect {
         stream: crate::io_macos::MacOsDirectOutputDriver,
-        _keep_inputs: Vec<crate::io_macos::MacOsCaptureStream>,
-        _keep_extra_outputs: Vec<crate::io_macos::MacOsOutputStream>,
+        keep_inputs: Vec<Option<crate::io_macos::MacOsCaptureStream>>,
+        keep_extra_outputs: Vec<Option<crate::io_macos::MacOsOutputStream>>,
     },
     #[cfg(target_os = "macos")]
     MacOsFullDuplex {
         stream: crate::io_macos::MacOsFullDuplexStream,
-        _keep_inputs: Vec<crate::io_macos::MacOsCaptureStream>,
-        _keep_extra_outputs: Vec<crate::io_macos::MacOsOutputStream>,
+        keep_inputs: Vec<Option<crate::io_macos::MacOsCaptureStream>>,
+        keep_extra_outputs: Vec<Option<crate::io_macos::MacOsOutputStream>>,
     },
 }
 
@@ -965,7 +1002,7 @@ pub fn open_macos_capture_stream_for_test(
     let mut cfg = VoxidConfig::default();
     cfg.inputs.push(inp.clone());
     let n = requested_frames as usize;
-    let slot_configs = build_asrc_slot_configs(&cfg, n);
+    let slot_configs = build_asrc_slot_configs(&cfg, n, false);
     let pool = CaptureBridgePool::new(&slot_configs, n);
     let producer = pool.producer(0).ok_or_else(|| {
         EngineError::InvalidConfig("missing capture producer for slot 0".to_string())
@@ -985,6 +1022,16 @@ pub struct PlatformAudioIoDriver {
     latency_metrics: DeviceLatencyMetrics,
     backend: IoDriverBackend,
     warnings: Vec<String>,
+    #[cfg(target_os = "macos")]
+    input_configs: Vec<crate::config::InputDevice>,
+    #[cfg(target_os = "macos")]
+    direct_input_slots: [bool; MAX_IO_SLOTS],
+    #[cfg(target_os = "macos")]
+    input_producers: Vec<Option<CaptureProducer>>,
+    #[cfg(target_os = "macos")]
+    output_configs: Vec<crate::config::OutputDevice>,
+    #[cfg(target_os = "macos")]
+    extra_output_rings: Vec<Option<Arc<OwnedSharedRing>>>,
     #[cfg(unix)]
     virtual_shm_arena: Option<Arc<crate::backend::ShmArena>>,
 }
@@ -1010,6 +1057,16 @@ impl PlatformAudioIoDriver {
             },
             backend: IoDriverBackend::Idle,
             warnings: Vec::new(),
+            #[cfg(target_os = "macos")]
+            input_configs: Vec::new(),
+            #[cfg(target_os = "macos")]
+            direct_input_slots: [false; MAX_IO_SLOTS],
+            #[cfg(target_os = "macos")]
+            input_producers: Vec::new(),
+            #[cfg(target_os = "macos")]
+            output_configs: Vec::new(),
+            #[cfg(target_os = "macos")]
+            extra_output_rings: Vec::new(),
             #[cfg(unix)]
             virtual_shm_arena: None,
         }
@@ -1047,7 +1104,151 @@ impl PlatformAudioIoDriver {
     /// Returns `true` when the driver is currently running with a `std::thread::sleep` timer loop.
     #[must_use]
     pub const fn uses_timer_thread(&self) -> bool {
-        matches!(self.backend, IoDriverBackend::TimerThread(_))
+        matches!(self.backend, IoDriverBackend::TimerThread { .. })
+    }
+
+    /// Returns whether an OS capture stream is currently open for input slot `input_idx`.
+    #[must_use]
+    pub fn is_input_stream_open(&self, input_idx: usize) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let slots = match &self.backend {
+                IoDriverBackend::Idle => return false,
+                IoDriverBackend::TimerThread { keep_inputs, .. }
+                | IoDriverBackend::MacOsDirect { keep_inputs, .. }
+                | IoDriverBackend::MacOsFullDuplex { keep_inputs, .. } => keep_inputs,
+            };
+            slots.get(input_idx).is_some_and(Option::is_some)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = input_idx;
+            false
+        }
+    }
+
+    /// Dynamically opens or closes the OS capture stream for `input_idx` on `SetInputEnabled` (ADR 0140).
+    pub fn set_input_enabled(
+        &mut self,
+        input_idx: usize,
+        enabled: bool,
+    ) -> Result<(), EngineError> {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(inp) = self.input_configs.get_mut(input_idx) {
+                inp.enabled = enabled;
+            } else {
+                return Ok(());
+            }
+            let inp = self.input_configs[input_idx].clone();
+            let is_direct = self
+                .direct_input_slots
+                .get(input_idx)
+                .copied()
+                .unwrap_or(false);
+            let producer_opt = self.input_producers.get(input_idx).and_then(Clone::clone);
+            let capture_frames = capture_block_frames(self.block_frames) as u32;
+
+            let slots = match &mut self.backend {
+                IoDriverBackend::Idle => return Ok(()),
+                IoDriverBackend::TimerThread { keep_inputs, .. }
+                | IoDriverBackend::MacOsDirect { keep_inputs, .. }
+                | IoDriverBackend::MacOsFullDuplex { keep_inputs, .. } => keep_inputs,
+            };
+            if input_idx >= slots.len() {
+                return Ok(());
+            }
+
+            if !enabled {
+                let _ = slots[input_idx].take();
+            } else if matches!(
+                inp.source_kind,
+                InputSourceKind::PhysicalDevice
+                    | InputSourceKind::SystemAudio
+                    | InputSourceKind::Application
+            ) && !is_direct
+                && slots[input_idx].is_none()
+                && let Some(producer) = producer_opt
+            {
+                match open_macos_capture_stream(&inp, producer.clone(), capture_frames) {
+                    Ok(stream) => slots[input_idx] = stream,
+                    Err(err) => {
+                        producer.mark_faulted();
+                        self.faulted_slots = self.faulted_slots.saturating_add(1);
+                        let dev_label = inp
+                            .driver_device
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(inp.name.as_str());
+                        self.warnings.push(format!(
+                            "capture stream open failed for input `{}` ({dev_label}): {err}",
+                            inp.id
+                        ));
+                        return Err(err);
+                    }
+                }
+            }
+
+            let extra_in_latency = slots
+                .iter()
+                .flatten()
+                .map(crate::io_macos::MacOsCaptureStream::device_latency_frames)
+                .max()
+                .unwrap_or(0);
+            if !matches!(self.backend, IoDriverBackend::MacOsFullDuplex { .. }) {
+                self.latency_metrics.input_device_latency_frames = extra_in_latency;
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (input_idx, enabled);
+            Ok(())
+        }
+    }
+
+    /// Dynamically opens or closes the extra OS output stream for `bus_idx` (ADR 0140).
+    pub fn set_output_enabled(&mut self, bus_idx: usize, enabled: bool) -> Result<(), EngineError> {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(out) = self.output_configs.get_mut(bus_idx) {
+                out.enabled = enabled;
+            } else {
+                return Ok(());
+            }
+            let out = self.output_configs[bus_idx].clone();
+            let ring_opt = self.extra_output_rings.get(bus_idx).and_then(Clone::clone);
+            let n = self.block_frames as u32;
+            let outputs = match &mut self.backend {
+                IoDriverBackend::MacOsDirect {
+                    keep_extra_outputs, ..
+                }
+                | IoDriverBackend::MacOsFullDuplex {
+                    keep_extra_outputs, ..
+                } => keep_extra_outputs,
+                IoDriverBackend::Idle | IoDriverBackend::TimerThread { .. } => return Ok(()),
+            };
+            if bus_idx >= outputs.len() {
+                return Ok(());
+            }
+            if !enabled {
+                let _ = outputs[bus_idx].take();
+            } else if outputs[bus_idx].is_none()
+                && let Some(ring) = ring_opt
+            {
+                let uid_opt = out.driver_device.as_deref().filter(|s| !s.is_empty());
+                if let Ok(stream) = crate::io_macos::MacOsOutputStream::open(uid_opt, ring, Some(n))
+                {
+                    outputs[bus_idx] = Some(stream);
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (bus_idx, enabled);
+            Ok(())
+        }
     }
 
     fn spawn_timer_loop(
@@ -1055,7 +1256,7 @@ impl PlatformAudioIoDriver {
         graph: AudioGraph,
         pool_opt: Option<CaptureBridgePool>,
         out_count: usize,
-        #[cfg(target_os = "macos")] keep_inputs: Vec<crate::io_macos::MacOsCaptureStream>,
+        #[cfg(target_os = "macos")] keep_inputs: Vec<Option<crate::io_macos::MacOsCaptureStream>>,
     ) -> Result<(), EngineError> {
         self.spawn_timer_loop_recoverable(
             graph,
@@ -1077,7 +1278,6 @@ impl PlatformAudioIoDriver {
         n: usize,
         stop: Arc<std::sync::atomic::AtomicBool>,
         callbacks: Arc<AtomicU64>,
-        #[cfg(target_os = "macos")] keep_inputs: Vec<crate::io_macos::MacOsCaptureStream>,
         #[cfg(unix)] mut virtual_shm: Option<VirtualShmIo>,
     ) -> AudioGraph {
         let period = std::time::Duration::from_nanos(
@@ -1089,9 +1289,6 @@ impl PlatformAudioIoDriver {
             rt_priority: 70,
         };
         let mut _rt_guard = None;
-
-        #[cfg(target_os = "macos")]
-        let _keep_inputs = keep_inputs;
 
         let mut monitor = vec![[0.0_f32, 0.0_f32]; n];
         let mut out_bufs = vec![vec![[0.0_f32, 0.0_f32]; n]; out_count];
@@ -1183,19 +1380,28 @@ impl PlatformAudioIoDriver {
         }
 
         #[cfg(target_os = "macos")]
-        let plan = select_clock_plan_with_resolver(config, crate::io_macos::default_device_uid);
+        let mut plan = select_clock_plan_with_resolver(config, crate::io_macos::default_device_uid);
         #[cfg(not(target_os = "macos"))]
         let plan = select_clock_plan_with_resolver(config, |_| None);
 
+        #[cfg(target_os = "macos")]
+        if plan.mode == IoClockMode::FullDuplexCallback
+            && crate::io_macos::full_duplex_device_sample_rate_hz(plan.master_output_uid.as_deref())
+                .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
+        {
+            plan.mode = IoClockMode::OutputCallbackDirect;
+            plan.direct_input_slots = [false; MAX_IO_SLOTS];
+        }
+
         self.clock_mode = plan.mode;
         self.faulted_slots = 0;
-        let n = self.block_frames;
 
         match plan.mode {
             IoClockMode::TimerFallback => self.start_timer_fallback_inner(graph, config),
             IoClockMode::OutputCallbackDirect | IoClockMode::FullDuplexCallback => {
                 #[cfg(target_os = "macos")]
                 {
+                    let n = self.block_frames;
                     let mut processor = DirectCallbackProcessor::from_plan(
                         graph,
                         config,
@@ -1207,8 +1413,24 @@ impl PlatformAudioIoDriver {
                     if let Some(ref arena) = self.virtual_shm_arena {
                         processor.set_virtual_shm_arena(Arc::clone(arena), config);
                     }
-                    let mut keep_inputs = Vec::new();
+                    self.input_configs = config.inputs.clone();
+                    self.direct_input_slots = plan.direct_input_slots;
+                    self.input_producers = (0..config.inputs.len())
+                        .map(|idx| processor.input_producer(idx))
+                        .collect();
+                    self.output_configs =
+                        config.outputs.iter().take(MAX_IO_SLOTS).cloned().collect();
+                    self.extra_output_rings = (0..self.output_configs.len())
+                        .map(|idx| processor.extra_output_ring(idx))
+                        .collect();
+
+                    let mut keep_inputs: Vec<Option<crate::io_macos::MacOsCaptureStream>> =
+                        Vec::with_capacity(config.inputs.len());
                     for (idx, inp) in config.inputs.iter().enumerate() {
+                        if !inp.enabled {
+                            keep_inputs.push(None);
+                            continue;
+                        }
                         if matches!(
                             inp.source_kind,
                             InputSourceKind::PhysicalDevice
@@ -1219,9 +1441,9 @@ impl PlatformAudioIoDriver {
                         {
                             let capture_frames = capture_block_frames(n) as u32;
                             match open_macos_capture_stream(inp, producer, capture_frames) {
-                                Ok(Some(stream)) => keep_inputs.push(stream),
-                                Ok(None) => {}
+                                Ok(stream) => keep_inputs.push(stream),
                                 Err(err) => {
+                                    keep_inputs.push(None);
                                     if let Some(p) = processor.input_producer(idx) {
                                         p.mark_faulted();
                                     }
@@ -1237,10 +1459,17 @@ impl PlatformAudioIoDriver {
                                     ));
                                 }
                             }
+                        } else {
+                            keep_inputs.push(None);
                         }
                     }
-                    let mut keep_extra_outputs = Vec::new();
+                    let mut keep_extra_outputs: Vec<Option<crate::io_macos::MacOsOutputStream>> =
+                        Vec::with_capacity(self.output_configs.len());
                     for (idx, out) in config.outputs.iter().enumerate().take(MAX_IO_SLOTS) {
+                        if !out.enabled {
+                            keep_extra_outputs.push(None);
+                            continue;
+                        }
                         if let Some(ring) = processor.extra_output_ring(idx) {
                             let uid_opt = out.driver_device.as_deref().filter(|s| !s.is_empty());
                             if let Ok(stream) = crate::io_macos::MacOsOutputStream::open(
@@ -1248,14 +1477,19 @@ impl PlatformAudioIoDriver {
                                 ring,
                                 Some(n as u32),
                             ) {
-                                keep_extra_outputs.push(stream);
+                                keep_extra_outputs.push(Some(stream));
+                            } else {
+                                keep_extra_outputs.push(None);
                             }
+                        } else {
+                            keep_extra_outputs.push(None);
                         }
                     }
                     let graph_latency_frames = processor.graph_latency_frames();
                     let asrc_buffer_frames = processor.asrc_buffer_frames();
                     let extra_in_latency_frames = keep_inputs
                         .iter()
+                        .flatten()
                         .map(crate::io_macos::MacOsCaptureStream::device_latency_frames)
                         .max()
                         .unwrap_or(0);
@@ -1277,8 +1511,8 @@ impl PlatformAudioIoDriver {
                         self.latency_metrics = lm;
                         self.backend = IoDriverBackend::MacOsFullDuplex {
                             stream,
-                            _keep_inputs: keep_inputs,
-                            _keep_extra_outputs: keep_extra_outputs,
+                            keep_inputs,
+                            keep_extra_outputs,
                         };
                     } else {
                         let stream =
@@ -1297,8 +1531,8 @@ impl PlatformAudioIoDriver {
                         self.latency_metrics = lm;
                         self.backend = IoDriverBackend::MacOsDirect {
                             stream,
-                            _keep_inputs: keep_inputs,
-                            _keep_extra_outputs: keep_extra_outputs,
+                            keep_inputs,
+                            keep_extra_outputs,
                         };
                     }
                     Ok(())
@@ -1334,14 +1568,29 @@ impl PlatformAudioIoDriver {
         config: &VoxidConfig,
     ) -> Result<(), (AudioGraph, EngineError)> {
         let n = self.block_frames;
-        let slot_configs = build_asrc_slot_configs(config, n);
+        let slot_configs = build_asrc_slot_configs(config, n, true);
         let pool = CaptureBridgePool::new(&slot_configs, n);
         let graph_latency_frames = graph.latency_frames();
         let asrc_buffer_frames = pool.asrc_buffer_frames(&[]);
         #[cfg(target_os = "macos")]
-        let mut input_streams = Vec::new();
+        {
+            self.input_configs = config.inputs.clone();
+            self.direct_input_slots = [false; MAX_IO_SLOTS];
+            self.input_producers = (0..config.inputs.len())
+                .map(|idx| pool.producer(idx))
+                .collect();
+            self.output_configs.clear();
+            self.extra_output_rings.clear();
+        }
+        #[cfg(target_os = "macos")]
+        let mut input_streams: Vec<Option<crate::io_macos::MacOsCaptureStream>> =
+            Vec::with_capacity(config.inputs.len());
         #[cfg(target_os = "macos")]
         for (idx, inp) in config.inputs.iter().enumerate() {
+            if !inp.enabled {
+                input_streams.push(None);
+                continue;
+            }
             if matches!(
                 inp.source_kind,
                 InputSourceKind::PhysicalDevice
@@ -1351,9 +1600,9 @@ impl PlatformAudioIoDriver {
             {
                 let capture_frames = capture_block_frames(n) as u32;
                 match open_macos_capture_stream(inp, producer, capture_frames) {
-                    Ok(Some(stream)) => input_streams.push(stream),
-                    Ok(None) => {}
+                    Ok(stream) => input_streams.push(stream),
                     Err(err) => {
+                        input_streams.push(None);
                         if let Some(p) = pool.producer(idx) {
                             p.mark_faulted();
                         }
@@ -1369,11 +1618,14 @@ impl PlatformAudioIoDriver {
                         ));
                     }
                 }
+            } else {
+                input_streams.push(None);
             }
         }
         #[cfg(target_os = "macos")]
         let input_device_latency_frames = input_streams
             .iter()
+            .flatten()
             .map(crate::io_macos::MacOsCaptureStream::device_latency_frames)
             .max()
             .unwrap_or(0);
@@ -1410,7 +1662,7 @@ impl PlatformAudioIoDriver {
         graph: AudioGraph,
         pool: Option<CaptureBridgePool>,
         out_count: usize,
-        #[cfg(target_os = "macos")] input_streams: Vec<crate::io_macos::MacOsCaptureStream>,
+        #[cfg(target_os = "macos")] input_streams: Vec<Option<crate::io_macos::MacOsCaptureStream>>,
         #[cfg(unix)] virtual_shm: Option<VirtualShmIo>,
     ) -> Result<(), (AudioGraph, EngineError)> {
         let slot = Arc::new(std::sync::Mutex::new(Some(graph)));
@@ -1435,15 +1687,17 @@ impl PlatformAudioIoDriver {
                     block_frames,
                     stop_flag,
                     callbacks_processed,
-                    #[cfg(target_os = "macos")]
-                    input_streams,
                     #[cfg(unix)]
                     virtual_shm,
                 )
             });
         match handle {
             Ok(h) => {
-                self.backend = IoDriverBackend::TimerThread(h);
+                self.backend = IoDriverBackend::TimerThread {
+                    handle: h,
+                    #[cfg(target_os = "macos")]
+                    keep_inputs: input_streams,
+                };
                 Ok(())
             }
             Err(e) => {
@@ -1493,7 +1747,7 @@ impl AudioIoDriver for PlatformAudioIoDriver {
         let backend = std::mem::replace(&mut self.backend, IoDriverBackend::Idle);
         match backend {
             IoDriverBackend::Idle => Ok(None),
-            IoDriverBackend::TimerThread(handle) => {
+            IoDriverBackend::TimerThread { handle, .. } => {
                 self.stop_flag.store(true, Ordering::Release);
                 match handle.join() {
                     Ok(graph) => Ok(Some(graph)),
@@ -1508,9 +1762,16 @@ impl AudioIoDriver for PlatformAudioIoDriver {
     }
 
     fn stats(&self) -> IoDriverStats {
+        #[cfg(target_os = "macos")]
+        let input_xruns = match &self.backend {
+            IoDriverBackend::MacOsFullDuplex { stream, .. } => stream.render_error_count(),
+            _ => 0,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let input_xruns = 0;
         IoDriverStats {
             callbacks_processed: self.callbacks_processed.load(Ordering::Relaxed),
-            input_xruns: 0,
+            input_xruns,
             output_xruns: 0,
             faulted_slots: self.faulted_slots,
             clock_mode: self.clock_mode,
@@ -1542,11 +1803,7 @@ pub struct IoStallMonitor {
 impl IoStallMonitor {
     /// Creates a new monitor anchored at `now`.
     #[must_use]
-    pub const fn new(
-        initial_generation: u64,
-        initial_callbacks: u64,
-        now: Instant,
-    ) -> Self {
+    pub const fn new(initial_generation: u64, initial_callbacks: u64, now: Instant) -> Self {
         Self {
             last_generation: initial_generation,
             last_callbacks_processed: initial_callbacks,

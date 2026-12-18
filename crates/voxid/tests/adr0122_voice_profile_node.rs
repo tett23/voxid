@@ -67,7 +67,14 @@ fn base_voice_profile_graph(params: BTreeMap<String, toml::Value>) -> VoxidConfi
                 0.0,
                 BTreeMap::new(),
             ),
-            node_cfg("n-vp", GraphNodeKind::VoiceProfile, None, 160.0, 0.0, params),
+            node_cfg(
+                "n-vp",
+                GraphNodeKind::VoiceProfile,
+                None,
+                160.0,
+                0.0,
+                params,
+            ),
             node_cfg(
                 "n-out",
                 GraphNodeKind::Output,
@@ -88,7 +95,10 @@ fn base_voice_profile_graph(params: BTreeMap<String, toml::Value>) -> VoxidConfi
 
 #[test]
 fn adr0122_i1_i2_voice_profile_kind_ports_and_toml_roundtrip() {
-    assert_eq!(GraphNodeKind::VoiceProfile.ports(), (&["in"][..], &["out"][..]));
+    assert_eq!(
+        GraphNodeKind::VoiceProfile.ports(),
+        (&["in"][..], &["out"][..])
+    );
     assert_eq!(GraphNodeKind::VoiceProfile.display_name(), "Voice Profile");
     assert!(GraphNodeKind::intermediate_kinds().contains(&GraphNodeKind::VoiceProfile));
 
@@ -110,7 +120,8 @@ fn adr0122_i1_i2_voice_profile_kind_ports_and_toml_roundtrip() {
         position: NodePosition { x: 140.0, y: 0.0 },
         node_ids: vec!["n-vp".to_string()],
     }];
-    cfg.validate().expect("grouped VoiceProfile node should validate");
+    cfg.validate()
+        .expect("grouped VoiceProfile node should validate");
 
     let serialized = toml::to_string_pretty(&cfg).expect("serialize config");
     assert!(
@@ -118,7 +129,9 @@ fn adr0122_i1_i2_voice_profile_kind_ports_and_toml_roundtrip() {
         "expected snake_case kind = \"voice_profile\" in:\n{serialized}"
     );
     let roundtrip: VoxidConfig = toml::from_str(&serialized).expect("deserialize roundtrip");
-    roundtrip.validate().expect("roundtrip config should validate");
+    roundtrip
+        .validate()
+        .expect("roundtrip config should validate");
     assert_eq!(roundtrip, cfg);
 
     // I2: legacy config without any VoiceProfile node still deserializes and validates.
@@ -181,7 +194,9 @@ fn adr0122_i3_rejects_invalid_profile_id() {
         params.insert("profile_id".to_string(), invalid_val.clone());
         let err = base_voice_profile_graph(params)
             .validate()
-            .expect_err(&format!("expected invalid profile_id {invalid_val:?} to fail"));
+            .expect_err(&format!(
+                "expected invalid profile_id {invalid_val:?} to fail"
+            ));
         assert!(
             matches!(
                 err,
@@ -339,7 +354,11 @@ fn adr0122_i6_compiled_graph_latency_and_live_param() {
     compiled.process_block(&inputs, &mut outputs, 128);
     set_thread_counting(false);
 
-    assert_eq!(thread_alloc_count(), 0, "unexpected heap alloc in audio path");
+    assert_eq!(
+        thread_alloc_count(),
+        0,
+        "unexpected heap alloc in audio path"
+    );
     assert_eq!(
         thread_dealloc_count(),
         0,

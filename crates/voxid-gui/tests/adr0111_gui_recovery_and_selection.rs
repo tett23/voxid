@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
 use gpui::{VisualTestContext, px, size};
@@ -11,6 +12,7 @@ use voxid::config::{InputDevice, InputSourceKind, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::{ChannelId, SelectionTarget};
 use voxid_gui::app::VoxidApp;
+#[cfg(target_os = "macos")]
 use voxid_gui::bridge::GuiEngineBridge;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -23,6 +25,7 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+#[cfg(target_os = "macos")]
 fn missing_output_config(uid: &str) -> VoxidConfig {
     let mut cfg = VoxidConfig::default();
     cfg.audio.buffer_frames = 256;
@@ -60,9 +63,15 @@ fn adr0111_i1_bridge_driver_start_failure_recovers_graph_and_records_warning() {
         !startup_warnings.is_empty(),
         "startup must surface driver start failure warning"
     );
-    std::thread::sleep(Duration::from_millis(30));
+    let deadline = Instant::now() + Duration::from_millis(500);
     let mut bucket_count = 0usize;
-    bridge.drain_waveform_buckets(|_| bucket_count += 1);
+    while Instant::now() < deadline {
+        bridge.drain_waveform_buckets(|_| bucket_count += 1);
+        if bucket_count > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         bucket_count > 0,
         "waveform buckets must continue supplying in TimerFallback (got {bucket_count})"

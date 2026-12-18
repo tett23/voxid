@@ -58,6 +58,7 @@ const ALLOWED_STRUCTURAL_CALLERS: &[&str] = &[
     "assign_device_group",
     "reorder_channel",
     "reorder_input_channel",
+    "set_system_audio_mute_direct",
     "switch_snapshot",
     "set_graph",
     "ensure_graph",

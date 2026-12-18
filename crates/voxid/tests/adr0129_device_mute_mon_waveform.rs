@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::sync::atomic::AtomicU64;
 
+#[cfg(unix)]
 use voxid::backend::{
     AudioBackend, AudioFormat, DeviceDirection, DeviceId, MacOsShmAudioBackend,
     SHM_ARENA_INPUT_SLOTS, ShmArena, VirtualDeviceSpec,
@@ -12,6 +15,7 @@ use voxid::config::{
     SendTap as ConfigSendTap, VoxidConfig,
 };
 use voxid::engine::{AudioGraph, EngineCommand, EngineCommandQueue};
+#[cfg(unix)]
 use voxid::io::{DirectCallbackProcessor, IoClockMode, select_clock_plan_with_resolver};
 use voxid::mixer::{BusId, InputId, SoloMode};
 use voxid::ui_state::WaveformRing;
@@ -171,6 +175,7 @@ fn adr0129_a1_bus_mute_unmute_restores_master_gain_linear() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn adr0129_a2_disabled_channels_preallocate_slots_and_resume_waveform() {
     let mut cfg = VoxidConfig::default();
@@ -183,12 +188,8 @@ fn adr0129_a2_disabled_channels_preallocate_slots_and_resume_waveform() {
         false,
     ));
     // Virtual input initially disabled
-    cfg.inputs.push(input_dev(
-        "virt-in",
-        InputSourceKind::Virtual,
-        None,
-        false,
-    ));
+    cfg.inputs
+        .push(input_dev("virt-in", InputSourceKind::Virtual, None, false));
     // Physical master output initially disabled
     cfg.outputs.push(output_dev(
         "phys-out-main",
@@ -214,9 +215,9 @@ fn adr0129_a2_disabled_channels_preallocate_slots_and_resume_waveform() {
     cfg.sends.push(send_post("virt-in", "virt-out"));
 
     let plan = select_clock_plan_with_resolver(&cfg, |_| Some("dev-main".to_string()));
-    assert_eq!(plan.mode, IoClockMode::FullDuplexCallback);
+    assert_eq!(plan.mode, IoClockMode::OutputCallbackDirect);
     assert_eq!(plan.master_output_bus, Some(0));
-    assert!(plan.direct_input_slots[0]);
+    assert!(!plan.direct_input_slots[0]);
 
     let (mut cmd_tx, cmd_rx) = EngineCommandQueue::new(32);
     let (wf_tx, mut wf_rx) = WaveformRing::new(64);
@@ -416,12 +417,7 @@ fn adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor() {
         })
         .unwrap();
     for _ in 0..8 {
-        graph.process_block(
-            &[&in0_buf, &in1_buf],
-            &mut [&mut out_buf],
-            &mut mon_buf,
-            n,
-        );
+        graph.process_block(&[&in0_buf, &in1_buf], &mut [&mut out_buf], &mut mon_buf, n);
     }
     let pfl_peak = mon_buf
         .iter()
@@ -440,12 +436,7 @@ fn adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor() {
         })
         .unwrap();
     for _ in 0..8 {
-        graph.process_block(
-            &[&in0_buf, &in1_buf],
-            &mut [&mut out_buf],
-            &mut mon_buf,
-            n,
-        );
+        graph.process_block(&[&in0_buf, &in1_buf], &mut [&mut out_buf], &mut mon_buf, n);
     }
     let afl_peak = mon_buf
         .iter()
@@ -465,12 +456,7 @@ fn adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor() {
         })
         .unwrap();
     for _ in 0..8 {
-        graph.process_block(
-            &[&in0_buf, &in1_buf],
-            &mut [&mut out_buf],
-            &mut mon_buf,
-            n,
-        );
+        graph.process_block(&[&in0_buf, &in1_buf], &mut [&mut out_buf], &mut mon_buf, n);
     }
     let bus_mon_peak = mon_buf
         .iter()

@@ -77,6 +77,7 @@ fn adr0054_i2_builtin_span_table_covers_gui_and_dsp_spans() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0054_i1_i2_concurrent_audio_and_gui_spans_zero_alloc_and_lock_free() {
     // Verify no-op path allocates zero times when profiling is disabled.

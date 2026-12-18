@@ -1,4 +1,5 @@
 //! Tests for ADR 0090: OFF (`enabled = false`) devices mute only and are not removed from Recording Target.
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::BTreeMap;
 #[cfg(feature = "fs")]

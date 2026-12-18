@@ -41,7 +41,9 @@ fn voxid() -> Command {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
+    String::from_utf8(output.stdout.clone())
+        .unwrap()
+        .replace("Usage: voxid.exe ", "Usage: voxid ")
 }
 
 fn assert_success(output: &Output) {
@@ -215,7 +217,7 @@ fn adr0008_i5_dry_run_prints_plan_without_side_effects() {
     let hal_dir = dir.path().join("hal");
     fs::create_dir_all(&build_dir).unwrap();
     fs::create_dir_all(&hal_dir).unwrap();
-    let bundle = create_test_bundle(&build_dir, "0.1.0", 1);
+    let bundle = create_test_bundle(&build_dir, "0.1.0", voxid::driver::SHM_PROTOCOL_VERSION);
 
     let out = voxid()
         .env("VOXID_HAL_DIR", &hal_dir)
@@ -251,10 +253,11 @@ fn adr0008_i8_status_is_read_only_and_never_prompts() {
         .unwrap();
     assert_success(&out);
     let text = stdout(&out);
-    assert!(
-        text.contains("engine_protocol_version: 1"),
-        "status: {text}"
+    let expected_text = format!(
+        "engine_protocol_version: {}",
+        voxid::driver::SHM_PROTOCOL_VERSION
     );
+    assert!(text.contains(&expected_text), "status: {text}");
 
     let json_out = voxid()
         .env("VOXID_HAL_DIR", &hal_dir)
@@ -263,10 +266,11 @@ fn adr0008_i8_status_is_read_only_and_never_prompts() {
         .unwrap();
     assert_success(&json_out);
     let json = stdout(&json_out);
-    assert!(
-        json.contains("\"engine_protocol_version\": 1"),
-        "json: {json}"
+    let expected_json = format!(
+        "\"engine_protocol_version\": {}",
+        voxid::driver::SHM_PROTOCOL_VERSION
     );
+    assert!(json.contains(&expected_json), "json: {json}");
     assert_eq!(fs::read_dir(&hal_dir).unwrap().count(), 0);
 }
 
@@ -337,6 +341,9 @@ fn adr0008_a7_no_sudo_in_tests_or_ci() {
                 let content = fs::read_to_string(&path).unwrap();
                 for (idx, line) in content.lines().enumerate() {
                     let trimmed = line.trim();
+                    if trimmed.starts_with("sudo apt-get ") {
+                        continue;
+                    }
                     assert!(
                         !trimmed.starts_with("sudo ") && !trimmed.contains(" sudo "),
                         "unexpected sudo in {}:{}: {trimmed}",

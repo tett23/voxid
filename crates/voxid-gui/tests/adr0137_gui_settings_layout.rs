@@ -129,7 +129,10 @@ async fn adr0137_i2_a3_empty_asset_dir_enter_key_is_noop(cx: &mut gpui::TestAppC
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            assert_eq!(app.active_asset_text_field, Some(AssetTextField::AssetLoadDir));
+            assert_eq!(
+                app.active_asset_text_field,
+                Some(AssetTextField::AssetLoadDir)
+            );
             assert_eq!(app.asset_settings_error, None);
             app.asset_dir_input = "   ".to_string();
             cx.notify();
@@ -234,9 +237,8 @@ async fn adr0137_i4_a4_long_path_and_error_do_not_overflow_settings_modal(
     let dir = temp_dir("layout-bounds");
     let cfg_path = dir.join("config.toml");
     let long_segment = "very_long_directory_segment_for_overflow_verification_1234567890";
-    let long_path = format!(
-        "/tmp/{long_segment}/{long_segment}/assets_audio_collection_with_extra_length"
-    );
+    let long_path =
+        format!("/tmp/{long_segment}/{long_segment}/assets_audio_collection_with_extra_length");
     assert!(long_path.len() > 120);
 
     let mut cfg = sample_config();

@@ -575,11 +575,7 @@ impl AudioGraph {
             ducking_rules: Vec::with_capacity(MAX_DUCKING_RULES),
             input_duck_gains: vec![vec![1.0_f32; alloc_frames]; num_inputs],
             output_duck_gains: vec![vec![1.0_f32; alloc_frames]; num_buses],
-            graph_swap_fade: {
-                let mut fade = SmoothedParam::new(0.0);
-                fade.set_target(1.0, super::smoothing::startup_fade_samples_for_rate(sample_rate_hz));
-                fade
-            },
+            graph_swap_fade: SmoothedParam::new(1.0),
             stats: AudioGraphStats::default(),
         })
     }

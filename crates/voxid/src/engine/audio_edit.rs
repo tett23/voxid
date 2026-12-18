@@ -563,12 +563,12 @@ pub fn encode_export_audio(
     format: AudioExportFormat,
 ) -> Result<Vec<u8>, AudioExportError> {
     match format {
-        AudioExportFormat::WavF32 => encode_wav_f32_stereo(frames, sample_rate_hz).map_err(|e| {
-            match e {
+        AudioExportFormat::WavF32 => {
+            encode_wav_f32_stereo(frames, sample_rate_hz).map_err(|e| match e {
                 AudioEditError::DataTooLarge(bytes) => AudioExportError::BufferTooLarge { bytes },
                 other => AudioExportError::EncodingFailed(other.to_string()),
-            }
-        }),
+            })
+        }
         AudioExportFormat::Flac => encode_flac_i24_stereo(frames, sample_rate_hz),
         AudioExportFormat::OggVorbis | AudioExportFormat::Mp3 | AudioExportFormat::M4a => {
             Err(AudioExportError::UnsupportedExportFormat {

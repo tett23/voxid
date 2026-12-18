@@ -11,10 +11,10 @@ use voxid::config::{
     InputSoloMode, InputSourceKind, NodePosition, OutputDevice, OutputTargetKind,
     VoiceConversionLatencyMode, VoiceConversionParams, VoxidConfig,
 };
-use voxid::engine::{
-    AudioGraph, EngineCommandQueue, GraphNodeParamKey, VoiceConversionProcessor,
-};
-use voxid::io::{AudioIoDriver, DeviceLatencyMetrics, PlatformAudioIoDriver};
+use voxid::engine::{AudioGraph, EngineCommandQueue, GraphNodeParamKey, VoiceConversionProcessor};
+use voxid::io::DeviceLatencyMetrics;
+#[cfg(not(target_arch = "wasm32"))]
+use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 use voxid::profiler::alloc::{
     CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
     thread_dealloc_count,
@@ -116,6 +116,7 @@ fn adr0123_i1_i2_asrc_config_target_fill_and_high_watermark() {
     assert_eq!(io_tight.high_watermark_frames, 512);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0123_i3_capture_block_decoupled_to_128_at_buf_512() {
     let cfg = make_non_direct_config(512);
@@ -134,11 +135,8 @@ fn run_buf512_asrc_simulation(consumer_first: bool) -> u64 {
     let input_block_frames = 128usize;
     let output_block_frames = 512usize;
     let ring_capacity = output_block_frames * 16;
-    let asrc = AsrcConfig::for_io_block_frames(
-        input_block_frames,
-        output_block_frames,
-        ring_capacity,
-    );
+    let asrc =
+        AsrcConfig::for_io_block_frames(input_block_frames, output_block_frames, ring_capacity);
     assert_eq!(asrc.target_fill_frames, 128);
     assert!(asrc.high_watermark_frames >= 896);
 
@@ -212,7 +210,10 @@ fn adr0123_a1_buf_512_asrc_simulation_zero_xruns() {
 fn adr0123_i4_a2_voice_conversion_low_latency_fft_256() {
     // Backward compatibility: TOML without latency_mode deserializes to Standard.
     let parsed_default: VoiceConversionParams = toml::from_str("").expect("toml default");
-    assert_eq!(parsed_default.latency_mode, VoiceConversionLatencyMode::Standard);
+    assert_eq!(
+        parsed_default.latency_mode,
+        VoiceConversionLatencyMode::Standard
+    );
 
     let mut params_map = BTreeMap::new();
     params_map.insert(

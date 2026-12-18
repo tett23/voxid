@@ -1,5 +1,6 @@
 //! Integration tests for ADR 0128: multi-directory asset config validation,
 //! editing, persistence, and catalog scanning (`I2`–`I6`).
+#![cfg(feature = "fs")]
 
 use std::fs;
 use std::path::PathBuf;
@@ -32,8 +33,14 @@ fn adr0128_i2_i3_i4_i5_config_validate_edit_and_roundtrip() {
     cfg = add_asset_dir(&cfg, AudioAssetCategory::Bgm, r"  \tmp\bgm_extra\  ").unwrap();
     cfg = add_asset_dir(&cfg, AudioAssetCategory::Bgm, "/tmp/bgm_extra").unwrap();
     cfg = add_asset_dir(&cfg, AudioAssetCategory::Sfx, "/tmp/sfx_extra/").unwrap();
-    assert_eq!(cfg.assets.asset_dirs.bgm, vec!["assets/bgm", "/tmp/bgm_extra"]);
-    assert_eq!(cfg.assets.asset_dirs.sfx, vec!["assets/sfx", "/tmp/sfx_extra"]);
+    assert_eq!(
+        cfg.assets.asset_dirs.bgm,
+        vec!["assets/bgm", "/tmp/bgm_extra"]
+    );
+    assert_eq!(
+        cfg.assets.asset_dirs.sfx,
+        vec!["assets/sfx", "/tmp/sfx_extra"]
+    );
 
     save_config(&cfg_path, &cfg).unwrap();
     let loaded = load_config(&cfg_path).unwrap().unwrap();
@@ -47,7 +54,11 @@ fn adr0128_i2_i3_i4_i5_config_validate_edit_and_roundtrip() {
     );
 
     let mut invalid = cfg.clone();
-    invalid.assets.asset_dirs.recorded.push("../escape".to_string());
+    invalid
+        .assets
+        .asset_dirs
+        .recorded
+        .push("../escape".to_string());
     assert!(matches!(
         invalid.validate(),
         Err(ValidationError::InvalidAssetDir {
@@ -85,9 +96,24 @@ fn adr0128_i6_catalog_scans_multiple_dirs_across_categories_without_duplicates()
     );
     let paths: Vec<&str> = catalog.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths.len(), 3);
-    assert!(catalog.entries.iter().any(|e| e.name == "alpha" && e.category == AudioAssetCategory::Bgm));
-    assert!(catalog.entries.iter().any(|e| e.name == "beta" && e.category == AudioAssetCategory::Bgm));
-    assert!(catalog.entries.iter().any(|e| e.name == "click" && e.category == AudioAssetCategory::Sfx));
+    assert!(
+        catalog
+            .entries
+            .iter()
+            .any(|e| e.name == "alpha" && e.category == AudioAssetCategory::Bgm)
+    );
+    assert!(
+        catalog
+            .entries
+            .iter()
+            .any(|e| e.name == "beta" && e.category == AudioAssetCategory::Bgm)
+    );
+    assert!(
+        catalog
+            .entries
+            .iter()
+            .any(|e| e.name == "click" && e.category == AudioAssetCategory::Sfx)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

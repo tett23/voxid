@@ -1,7 +1,9 @@
 //! Audio asset catalog, filtering, empty state, and drop source mapping (ADR 0019).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
 
 use crate::config::{AudioAssetCategory, AudioAssetLibraryConfig, InputSourceKind};
 
@@ -368,7 +370,7 @@ fn scan_wav_dir(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -405,8 +407,11 @@ mod tests {
         library.asset_dirs.sfx.clear();
         library.asset_dirs.recorded.clear();
 
-        let catalog =
-            AudioAssetCatalog::scan_from_config_dir(Some(&root), &library, &AssetScanOptions::default());
+        let catalog = AudioAssetCatalog::scan_from_config_dir(
+            Some(&root),
+            &library,
+            &AssetScanOptions::default(),
+        );
         assert_eq!(catalog.entries.len(), 2);
         let names: Vec<&str> = catalog.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["track1", "track2"]);

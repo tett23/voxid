@@ -617,7 +617,10 @@ pub(crate) fn normalize_layout_scale(scale: f32) -> f32 {
     }
 }
 
-pub(crate) fn scaled_button_metrics(kind: InteractiveButtonKind, scale: f32) -> ScaledButtonMetrics {
+pub(crate) fn scaled_button_metrics(
+    kind: InteractiveButtonKind,
+    scale: f32,
+) -> ScaledButtonMetrics {
     let s = normalize_layout_scale(scale);
     let spec = button_target_spec(kind);
     let (base_px, base_py) = match kind {
@@ -1262,6 +1265,7 @@ pub struct VoxidApp {
     pub os_mute_tap_fallback: OsMuteTapFallbackGuard,
     pub os_output_mute_supported: bool,
     os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
+    cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -1614,6 +1618,7 @@ impl VoxidApp {
             os_mute_tap_fallback: OsMuteTapFallbackGuard::default(),
             os_output_mute_supported,
             os_output_mute_backend,
+            cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         app
@@ -1769,10 +1774,23 @@ impl VoxidApp {
             self.last_recording_elapsed_sec = current_rec;
             dirty = true;
         }
+        let now_ms = self.now_ms();
+        if let Some(pct) = self.cpu_sampler.sample(now_ms) {
+            let prev_text = self
+                .state
+                .cpu_usage_pct
+                .filter(|p| p.is_finite())
+                .map(|p| format!("{p:.1}"));
+            let next_text = pct.is_finite().then(|| format!("{pct:.1}"));
+            self.state.cpu_usage_pct = Some(pct);
+            if prev_text != next_text {
+                dirty = true;
+            }
+        }
         if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
             dirty |= self.tooltip_state.dismiss();
         } else {
-            dirty |= self.tooltip_state.tick(self.now_ms());
+            dirty |= self.tooltip_state.tick(now_ms);
         }
         dirty
     }
@@ -5097,17 +5115,15 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        let next = match voxid::edit::remove_asset_dir(
-            bridge.config(),
-            self.settings_asset_category,
-            dir,
-        ) {
-            Ok(cfg) => cfg,
-            Err(err) => {
-                self.asset_settings_error = Some(err.to_string());
-                return;
-            }
-        };
+        let next =
+            match voxid::edit::remove_asset_dir(bridge.config(), self.settings_asset_category, dir)
+            {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    self.asset_settings_error = Some(err.to_string());
+                    return;
+                }
+            };
         match bridge.save_asset_dirs(next.assets.asset_dirs) {
             Ok(()) => {
                 self.asset_settings_error = None;
@@ -5386,18 +5402,10 @@ impl VoxidApp {
         } else {
             "ACTIVE"
         };
-        let status_label = format!(
-            "{} | {} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{} in_dev:{} asrc:{})",
+        let status_label = crate::cpu_usage::format_audio_status_label(
             status_state_label,
-            status.sample_rate_hz,
-            status.block_size_frames,
-            status.estimated_latency_ms,
-            lm.actual_buffer_frames,
-            lm.device_latency_frames,
-            lm.safety_offset_frames,
-            lm.graph_latency_frames,
-            lm.input_device_latency_frames,
-            lm.asrc_buffer_frames,
+            status,
+            self.state.cpu_usage_pct,
         );
         let high_latency_warning = if lm.is_high_output_device_latency(status.sample_rate_hz) {
             let dev_ms = f64::from(lm.device_latency_frames) * 1000.0
@@ -5428,7 +5436,7 @@ impl VoxidApp {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_1()
             .child(
                 div()
                     .flex_shrink_0()
@@ -5473,12 +5481,12 @@ impl VoxidApp {
             )
             .child(
                 pill_button("os-output-mute-toggle", os_mute_label, os_mute_active)
-                .flex_shrink_0()
-                .debug_selector(|| "os-output-mute-toggle".to_string())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_os_output_mute();
-                    cx.notify();
-                })),
+                    .flex_shrink_0()
+                    .debug_selector(|| "os-output-mute-toggle".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_os_output_mute();
+                        cx.notify();
+                    })),
             )
             .child(
                 pill_button("howling-guard-mode", guard_label, guard_tripped)
@@ -8417,12 +8425,10 @@ impl VoxidApp {
                                                 .debug_selector(|| {
                                                     "insp-sys-mute-direct".to_string()
                                                 })
-                                                .on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.toggle_system_audio_mute_direct(cid);
-                                                        cx.notify();
-                                                    },
-                                                )),
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_system_audio_mute_direct(cid);
+                                                    cx.notify();
+                                                })),
                                             ),
                                     )
                                 }
@@ -13176,8 +13182,7 @@ impl VoxidApp {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .track_focus(&self.asset_text_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.active_asset_text_field.is_some()
-                    && !is_settings_shortcut(&event.keystroke)
+                if this.active_asset_text_field.is_some() && !is_settings_shortcut(&event.keystroke)
                 {
                     this.handle_asset_text_key_down(event, cx);
                     cx.stop_propagation();
@@ -13225,18 +13230,13 @@ impl VoxidApp {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_4()
-                            .child(sidebar)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .overflow_hidden()
-                                    .child(right_pane),
-                            ),
+                        div().flex().items_start().gap_4().child(sidebar).child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .child(right_pane),
+                        ),
                     ),
             )
     }
@@ -13669,7 +13669,8 @@ pub(crate) fn pill_button_scaled(
     scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
     let (border_color, bg_color) = pill_button_colors(active);
-    pill_button_container_scaled(id, border_color, bg_color, TEXT_PRIMARY, scale).child(label.into())
+    pill_button_container_scaled(id, border_color, bg_color, TEXT_PRIMARY, scale)
+        .child(label.into())
 }
 
 pub(crate) fn pill_icon_button(
@@ -13892,7 +13893,9 @@ fn format_import_skip_summary(report: &voxid::fs::AssetImportReport) -> Option<S
             let reason = match &item.reason {
                 voxid::fs::AssetImportSkipReason::NotFound => "not found",
                 voxid::fs::AssetImportSkipReason::IsDirectory => "directory",
-                voxid::fs::AssetImportSkipReason::UnsupportedExtension => "unsupported audio format",
+                voxid::fs::AssetImportSkipReason::UnsupportedExtension => {
+                    "unsupported audio format"
+                }
                 voxid::fs::AssetImportSkipReason::InvalidFileName => "invalid filename",
                 voxid::fs::AssetImportSkipReason::CopyFailed(msg) => msg.as_str(),
             };
@@ -15207,8 +15210,8 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::path::PathBuf::from("/tmp").join(format!("vx119-{label}-{}-{n}", std::process::id()));
+        let dir = std::path::PathBuf::from("/tmp")
+            .join(format!("vx119-{label}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("runtime")).unwrap();
         dir

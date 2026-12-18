@@ -469,7 +469,10 @@ mod macos_tests {
     #[test]
     fn adr0118_i1_factory_rejects_null_cfuuidref() {
         let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), core::ptr::null()) };
-        assert!(inst.is_null(), "factory must return null for null CFUUIDRef");
+        assert!(
+            inst.is_null(),
+            "factory must return null for null CFUUIDRef"
+        );
     }
 
     #[test]

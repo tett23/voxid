@@ -1,4 +1,5 @@
 //! Integration tests for ADR 0026: Audio Recording Pipeline and Output Directory.
+#![cfg(not(target_arch = "wasm32"))]
 
 #[cfg(feature = "fs")]
 use std::fs;

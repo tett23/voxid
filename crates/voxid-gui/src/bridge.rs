@@ -19,13 +19,12 @@ use voxid::catalog::{
 };
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetDirsConfig, AudioAssetLibraryConfig,
-    AudioGraphConfig, BgmDeckConfig,
-    BgmTransitionMode, BinauralMode, BuiltInVoicePreset, DEFAULT_SE_QUEUE_CAPACITY, DuckingTarget,
-    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
-    HowlingProtectionMode, InputChannelMode, InputDevice, InputSoloMode, InputSourceKind,
-    MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget, SeButtonConfig,
-    SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline,
-    UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+    AudioGraphConfig, BgmDeckConfig, BgmTransitionMode, BinauralMode, BuiltInVoicePreset,
+    DEFAULT_SE_QUEUE_CAPACITY, DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind,
+    GraphPortRef, GroupKind, HowlingProtectionMode, InputChannelMode, InputDevice, InputSoloMode,
+    InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget,
+    SeButtonConfig, SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig,
+    SpeakerBaseline, UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -40,6 +39,7 @@ use voxid::driver::{
     SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane, evaluate_preflight,
 };
 use voxid::edit::{self, ChannelReorderTarget, DeviceKind, DuckingRuleUpdate};
+use voxid::engine::audio_edit::AudioExportFormat;
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, MAX_DUCKING_RULES, RuntimeMode,
     SeQueueStatusEntry, compile_ducking_rules,
@@ -49,8 +49,9 @@ use voxid::engine::{
     IpcRequest, IpcResponse, IpcServer, LocalBridgeServer, RuntimeLock, send_ipc_request,
     socket_file_path,
 };
-use voxid::engine::audio_edit::AudioExportFormat;
-use voxid::file_source::{AudioFileDecoder, AudioFormat, DecodedAudioClip, SymphoniaAudioDecoder};
+#[cfg(not(target_family = "wasm"))]
+use voxid::file_source::AudioFileDecoder;
+use voxid::file_source::{AudioFormat, DecodedAudioClip, SymphoniaAudioDecoder};
 #[cfg(not(target_family = "wasm"))]
 use voxid::fs as vfs;
 use voxid::mixer::{BusId as EngineBusId, GroupId as EngineGroupId, InputId, SendTap, SoloMode};
@@ -411,7 +412,15 @@ impl GuiEngineBridge {
         let mut backend_warnings = Vec::new();
         #[cfg(target_os = "macos")]
         {
-            match voxid::backend::MacOsShmAudioBackend::open_default() {
+            let use_isolated_shm = cfg!(test)
+                || runtime_dir.starts_with(std::env::temp_dir())
+                || runtime_dir.starts_with("/tmp");
+            let shm_result = if use_isolated_shm {
+                voxid::backend::MacOsShmAudioBackend::open_file(runtime_dir.join("voxid-shm-v1"))
+            } else {
+                voxid::backend::MacOsShmAudioBackend::open_default()
+            };
+            match shm_result {
                 Ok(backend) => {
                     runtime.attach_virtual_backend(Box::new(backend));
                     backend_warnings.extend(runtime.take_backend_warnings());
@@ -444,8 +453,7 @@ impl GuiEngineBridge {
 
         #[cfg(target_os = "macos")]
         voxid::io_macos::ensure_service_restarted_listener_registered();
-        let initial_callbacks =
-            voxid::io::AudioIoDriver::stats(&io_driver).callbacks_processed;
+        let initial_callbacks = voxid::io::AudioIoDriver::stats(&io_driver).callbacks_processed;
         let initial_generation = current_coreaudio_restart_generation();
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
         let mut bridge = Self {
@@ -2083,6 +2091,10 @@ impl GuiEngineBridge {
             enabled,
         );
         self.mark_dirty();
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if let Some(driver) = &mut self.io_driver {
+            let _ = driver.set_input_enabled(idx, enabled);
+        }
         self.dispatch_command(EngineCommand::SetInputEnabled {
             id: InputId(id.0),
             enabled,
@@ -2893,9 +2905,13 @@ impl GuiEngineBridge {
 
     /// Test helper to backdate the I/O stall monitor progress timestamp (ADR 0124).
     #[doc(hidden)]
-    pub fn backdate_io_stall_for_test(&mut self, elapsed: Duration) {
+    pub fn backdate_io_stall_for_test(&mut self, elapsed: std::time::Duration) {
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
+            if let Some(driver) = self.io_driver.as_ref() {
+                self.io_stall_monitor.last_callbacks_processed =
+                    voxid::io::AudioIoDriver::stats(driver).callbacks_processed;
+            }
             self.io_stall_monitor.last_progress_at = Instant::now() - elapsed;
         }
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
@@ -3076,7 +3092,8 @@ impl GuiEngineBridge {
                 let resolved = if p.is_absolute() {
                     p.to_path_buf()
                 } else if let Some(root) = base_dir.as_deref() {
-                    root.join(p)
+                    let root_path: &std::path::Path = root;
+                    root_path.join(p)
                 } else {
                     p.to_path_buf()
                 };
@@ -4151,10 +4168,14 @@ impl GuiEngineBridge {
         node_index: usize,
         profile: &VoiceProfileConfig,
     ) -> Result<(), EngineError> {
-        let mut params = Vec::with_capacity(9);
+        let mut params = Vec::with_capacity(10);
         params.push((
             voxid::engine::GraphNodeParamKey::VoiceTuningMode,
             profile.mode.to_param_f32(),
+        ));
+        params.push((
+            voxid::engine::GraphNodeParamKey::LatencyMode,
+            profile.params.latency_mode.to_param_f32(),
         ));
         params.push((
             voxid::engine::GraphNodeParamKey::PitchSemitones,
@@ -4483,6 +4504,10 @@ impl GuiEngineBridge {
                     if let Some(idx) = self.config.inputs.iter().position(|d| d.id == dev_id)
                         && let Ok(input_idx) = u32::try_from(idx)
                     {
+                        #[cfg(all(unix, not(target_family = "wasm")))]
+                        if let Some(driver) = &mut self.io_driver {
+                            let _ = driver.set_input_enabled(idx, enabled);
+                        }
                         self.dispatch_command(EngineCommand::SetInputEnabled {
                             id: InputId(input_idx),
                             enabled,
@@ -4493,6 +4518,10 @@ impl GuiEngineBridge {
                     if let Some(idx) = self.config.outputs.iter().position(|d| d.id == dev_id)
                         && let Ok(bus_idx) = u32::try_from(idx)
                     {
+                        #[cfg(all(unix, not(target_family = "wasm")))]
+                        if let Some(driver) = &mut self.io_driver {
+                            let _ = driver.set_output_enabled(idx, enabled);
+                        }
                         let muted = !enabled || self.config.outputs[idx].mute;
                         self.dispatch_command(EngineCommand::SetBusMute {
                             id: EngineBusId(bus_idx),
@@ -4539,6 +4568,11 @@ impl GuiEngineBridge {
                 && let toml::Value::String(ref mode_str) = value
             {
                 VoiceTuningMode::parse(mode_str).map(VoiceTuningMode::to_param_f32)
+            } else if param_key == Some(voxid::engine::GraphNodeParamKey::LatencyMode)
+                && let toml::Value::String(ref mode_str) = value
+            {
+                voxid::config::VoiceConversionLatencyMode::parse(mode_str)
+                    .map(voxid::config::VoiceConversionLatencyMode::to_param_f32)
             } else if param_key == Some(voxid::engine::GraphNodeParamKey::BinauralMode)
                 && let toml::Value::String(ref mode_str) = value
             {
@@ -4632,7 +4666,7 @@ impl GuiEngineBridge {
     fn apply_structural_config_impl(
         &mut self,
         next: VoxidConfig,
-        persist_to_disk: bool,
+        _persist_to_disk: bool,
     ) -> Result<(), EngineError> {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -4644,7 +4678,7 @@ impl GuiEngineBridge {
         }
 
         #[cfg(all(unix, not(target_family = "wasm")))]
-        if persist_to_disk {
+        if _persist_to_disk {
             self.save_config_and_record(&norm)?;
         }
 
@@ -5006,7 +5040,12 @@ impl GuiEngineBridge {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (source_path, audio_bytes, export_format, overwrite_with_backup);
+            let _ = (
+                source_path,
+                audio_bytes,
+                export_format,
+                overwrite_with_backup,
+            );
             Err(EngineError::InvalidConfig(
                 "ローカルファイル保存はブラウザ試用モードでは利用できません".to_string(),
             ))
@@ -5177,10 +5216,8 @@ mod tests {
     #[test]
     fn adr0129_a4_embedded_ipc_mute_and_group_enabled_use_live_commands() {
         let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "voxid-adr0129-bridge-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("voxid-adr0129-bridge-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cfg_path = dir.join("config.toml");
@@ -5282,10 +5319,7 @@ mod tests {
     #[test]
     fn adr0133_a5_update_ducking_rule_live_without_structural_rebuild() {
         let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "voxid-adr0133-a5-{}-{n}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("voxid-adr0133-a5-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cfg_path = dir.join("config.toml");
@@ -5334,10 +5368,7 @@ mod tests {
     #[test]
     fn adr0134_a6_switch_snapshot_noop_and_set_graph_stream_preserving_swap() {
         let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "voxid-adr0134-a6-{}-{n}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("voxid-adr0134-a6-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cfg_path = dir.join("config.toml");
@@ -5356,7 +5387,9 @@ mod tests {
         assert_eq!(bridge.structural_rebuilds, 0);
 
         // Same snapshot -> no-op.
-        bridge.switch_snapshot("snap-1").expect("same snapshot noop");
+        bridge
+            .switch_snapshot("snap-1")
+            .expect("same snapshot noop");
         assert_eq!(
             bridge.structural_rebuilds, 0,
             "switching to active snapshot must be a no-op"
@@ -5417,7 +5450,9 @@ mod tests {
             enabled: true,
         });
 
-        bridge.set_graph(graph).expect("set_graph stream-preserving swap");
+        bridge
+            .set_graph(graph)
+            .expect("set_graph stream-preserving swap");
         assert_eq!(
             bridge.structural_rebuilds, 0,
             "graph-only set_graph must not trigger structural rebuild"

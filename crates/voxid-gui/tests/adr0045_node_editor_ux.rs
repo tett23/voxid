@@ -103,6 +103,7 @@ fn adr0045_i1_undo_redo_caps_at_64_and_clears_redo_on_edit(cx: &mut gpui::TestAp
     window
         .update(&mut vcx, |this, _, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
+            this.last_error = None;
             assert!(!this.undo_graph());
             assert!(this.last_error.is_none());
             cx.notify();

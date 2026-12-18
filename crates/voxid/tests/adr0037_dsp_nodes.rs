@@ -321,16 +321,16 @@ fn adr0037_i2_a2_compressor_limiter_gate_eq_clamping_and_response() {
             "EQ {key:?} -12dB should cut {freq}Hz"
         );
 
-        // Bypass -> clean pass-through
+        // Bypass -> clean pass-through once crossfade ramp settles (ADR 0133)
         eq_graph.set_node_bypass(eq_idx, true);
         let mut byp_out = vec![[0.0_f32, 0.0_f32]; 2048];
         eq_graph.process_block(&[&eq_in], &mut [&mut byp_out], 2048);
-        assert_eq!(byp_out, eq_in);
+        assert_eq!(&byp_out[1024..], &eq_in[1024..]);
 
-        // Disabled -> silence
+        // Disabled -> silence once ramp settles (ADR 0133)
         eq_graph.set_node_enabled(eq_idx, false);
         let mut dis_out = vec![[0.0_f32, 0.0_f32]; 2048];
         eq_graph.process_block(&[&eq_in], &mut [&mut dis_out], 2048);
-        assert!(dis_out.iter().all(|&f| f == [0.0, 0.0]));
+        assert!(dis_out[1024..].iter().all(|&f| f == [0.0, 0.0]));
     }
 }

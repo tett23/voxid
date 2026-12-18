@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use voxid::backend::SAMPLE_RATE_HZ;
+#[cfg(target_os = "macos")]
 use voxid::backend::ring::OwnedSharedRing;
 use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputDevice,
@@ -130,7 +131,8 @@ fn adr0134_a1_direct_callback_startup_fade_all_outputs() {
     let mut out_interleaved = vec![0.0_f32; BLOCK_FRAMES * 2];
     let mut interleaved_samples = Vec::new();
     for _ in 0..10 {
-        let _ = proc_interleaved.process_callback_interleaved(Some(&direct_in), &mut out_interleaved);
+        let _ =
+            proc_interleaved.process_callback_interleaved(Some(&direct_in), &mut out_interleaved);
         interleaved_samples.extend_from_slice(&out_interleaved);
     }
     assert_eq!(interleaved_samples[0], 0.0);
@@ -188,7 +190,8 @@ fn adr0134_a3_capture_producer_initial_frames_fade_in() {
             enabled: false,
             ..voxid::capture::AsrcConfig::for_block_frames(BLOCK_FRAMES, 4096)
         },
-    );
+    )
+    .with_startup_fade(true);
     let mut pool = voxid::capture::CaptureBridgePool::new(&[slot_cfg], BLOCK_FRAMES);
     let producer = pool.producer(0).expect("producer");
     let frames = vec![[0.8_f32, 0.8_f32]; 1024];
@@ -455,7 +458,8 @@ fn adr0134_a7_capture_pool_burst_watermark_and_priming_fade_in() {
         asrc.target_fill_frames
     );
 
-    let slot_cfg = voxid::capture::CaptureSlotConfig::with_asrc("in-1", SAMPLE_RATE_HZ, 4096, asrc);
+    let slot_cfg = voxid::capture::CaptureSlotConfig::with_asrc("in-1", SAMPLE_RATE_HZ, 4096, asrc)
+        .with_prime_wait(true);
     let mut pool = voxid::capture::CaptureBridgePool::new(&[slot_cfg], 64);
     let producer = pool.producer(0).expect("producer");
 
@@ -485,7 +489,11 @@ fn adr0134_a7_capture_pool_burst_watermark_and_priming_fade_in() {
         primed_samples.extend_from_slice(&out);
     }
     assert_eq!(pool.xrun_count(), 0, "512-frame burst must not cause xruns");
-    assert_eq!(primed_samples[0], [0.0, 0.0], "primed first sample must be 0.0");
+    assert_eq!(
+        primed_samples[0],
+        [0.0, 0.0],
+        "primed first sample must be 0.0"
+    );
     assert!(
         primed_samples[480][0] > 0.15,
         "primed output must fade in from 0.0 over 10 ms, got {}",
@@ -504,7 +512,10 @@ fn adr0134_a7_capture_pool_burst_watermark_and_priming_fade_in() {
         let one_block = vec![0.6_f32; 128 * 2];
         assert_eq!(ring.as_view().write_frames(&one_block), 128);
         reader.read_interleaved(&mut dst);
-        assert!(dst.iter().all(|&s| s == 0.0), "output reader must wait for prime");
+        assert!(
+            dst.iter().all(|&s| s == 0.0),
+            "output reader must wait for prime"
+        );
 
         // Supply enough frames to prime, then verify 10 ms fade-in from 0.0.
         for _ in 0..5 {
@@ -515,7 +526,10 @@ fn adr0134_a7_capture_pool_burst_watermark_and_priming_fade_in() {
             reader.read_interleaved(&mut dst);
             out_samples.extend_from_slice(&dst);
         }
-        assert_eq!(out_samples[0], 0.0, "output reader first sample must be 0.0");
+        assert_eq!(
+            out_samples[0], 0.0,
+            "output reader first sample must be 0.0"
+        );
         assert!(
             out_samples[480 * 2] > 0.5,
             "output reader must fade in by 480 samples, got {}",

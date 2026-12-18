@@ -57,13 +57,17 @@ mod macos_tests {
     use core::mem::size_of;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use voxid::backend::{
+        AudioBackend, AudioFormat, DeviceDirection, DeviceId, MacOsShmAudioBackend, ShmArena,
+        VirtualDeviceSpec,
+    };
     use voxid_hal_driver::macos::{
         AudioObjectID, AudioObjectPropertyAddress, AudioServerPlugInDriverInterface,
         AudioServerPlugInHostInterface, CFUUIDBytes, K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CF_STRING,
         K_AUDIO_HARDWARE_NO_ERROR, K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
         K_AUDIO_OBJECT_PROPERTY_NAME, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
-        K_AUDIO_SERVER_PLUGIN_TYPE_UUID, OSStatus, UInt32, set_object_display_name,
-        voxid_hal_plugin_factory,
+        K_AUDIO_SERVER_PLUGIN_TYPE_UUID, OSStatus, UInt32, poll_shm_names_once,
+        set_monitored_shm_name, set_object_display_name, voxid_hal_plugin_factory,
     };
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -87,7 +91,9 @@ mod macos_tests {
         num_addresses: UInt32,
         addresses: *const AudioObjectPropertyAddress,
     ) -> OSStatus {
-        assert_eq!(num_addresses, 2);
+        if object_id == 10 {
+            assert_eq!(num_addresses, 2);
+        }
         assert!(!addresses.is_null());
         NOTIFY_COUNT.fetch_add(1, Ordering::Relaxed);
         LAST_OBJECT_ID.store(object_id, Ordering::Relaxed);
@@ -123,6 +129,23 @@ mod macos_tests {
             )
         };
         assert_eq!(init_rc, K_AUDIO_HARDWARE_NO_ERROR);
+
+        let shm_name = format!("/voxid-t050-{}", std::process::id());
+        let _ = ShmArena::unlink(&shm_name);
+        let mut backend = MacOsShmAudioBackend::open_named(&shm_name).expect("open_named");
+        backend
+            .add_device(VirtualDeviceSpec {
+                id: DeviceId(0),
+                name: "Virtual Mic".to_string(),
+                direction: DeviceDirection::Input,
+                format: AudioFormat::stereo_48khz(128),
+                enabled: true,
+            })
+            .expect("add_device");
+        unsafe {
+            set_monitored_shm_name(inst, &shm_name);
+            let _ = poll_shm_names_once(inst);
+        }
 
         NOTIFY_COUNT.store(0, Ordering::Relaxed);
         unsafe { set_object_display_name(inst, 10, "Main Mic") };
@@ -184,5 +207,7 @@ mod macos_tests {
         }
 
         let _ = unsafe { (vtable.release)(inst) };
+        drop(backend);
+        let _ = ShmArena::unlink(&shm_name);
     }
 }

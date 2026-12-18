@@ -365,6 +365,7 @@ fn adr0059_i2_a2_switch_profile_updates_voice_conversion_without_stop() {
                 GraphNodeParamKey::VoiceTuningMode,
                 VoiceTuningMode::Sampled.to_param_f32(),
             ),
+            (expected_vc_idx, GraphNodeParamKey::LatencyMode, 0.0),
             (expected_vc_idx, GraphNodeParamKey::PitchSemitones, 3.0),
             (expected_vc_idx, GraphNodeParamKey::FormantShiftSt, -2.0),
             (expected_vc_idx, GraphNodeParamKey::StereoWidthPct, 125.0),
