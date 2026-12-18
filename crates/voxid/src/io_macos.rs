@@ -24,8 +24,10 @@ const RTLD_DEFAULT: *mut c_void = (-2_isize) as *mut c_void;
 
 const K_AUDIO_OBJECT_SYSTEM_OBJECT: AudioObjectID = 1;
 const K_AUDIO_HARDWARE_PROPERTY_DEVICES: u32 = u32::from_be_bytes(*b"dev#");
-const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE: u32 = u32::from_be_bytes(*b"dIn ");
-const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE: u32 = u32::from_be_bytes(*b"dOut");
+pub const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE: u32 = u32::from_be_bytes(*b"dIn ");
+pub const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE: u32 = u32::from_be_bytes(*b"dOut");
+pub const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_SYSTEM_OUTPUT_DEVICE: u32 =
+    u32::from_be_bytes(*b"sOut");
 const K_AUDIO_HARDWARE_PROPERTY_TRANSLATE_PID_TO_PROCESS_OBJECT: u32 = u32::from_be_bytes(*b"id2p");
 const K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST: u32 = u32::from_be_bytes(*b"prs#");
 const K_AUDIO_PROCESS_PROPERTY_BUNDLE_ID: u32 = u32::from_be_bytes(*b"pbid");
@@ -292,6 +294,180 @@ fn device_sample_rate(dev: AudioObjectID) -> u32 {
     } else {
         SAMPLE_RATE_HZ
     }
+}
+
+/// Snapshot of OS default input, output, and system output device UIDs across
+/// `coreaudiod` restarts (ADR 0115).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OsAudioDefaultDeviceSnapshot {
+    pub input_uid: Option<String>,
+    pub output_uid: Option<String>,
+    pub system_output_uid: Option<String>,
+}
+
+/// Outcome of restoring OS default audio devices from an [`OsAudioDefaultDeviceSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OsAudioDefaultRestoreOutcome {
+    pub input_restored: bool,
+    pub output_restored: bool,
+    pub system_output_restored: bool,
+}
+
+fn default_device_id_for_selector(selector: u32) -> Option<AudioObjectID> {
+    let addr = AudioObjectPropertyAddress {
+        selector,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut id: AudioObjectID = 0;
+    let mut size = size_of::<AudioObjectID>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+            (&raw mut id).cast::<c_void>(),
+        )
+    };
+    if status == 0 && id != 0 {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+fn set_default_device_id_for_selector(selector: u32, device_id: AudioObjectID) -> bool {
+    if device_id == 0 {
+        return false;
+    }
+    let addr = AudioObjectPropertyAddress {
+        selector,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            0,
+            ptr::null(),
+            size_of::<AudioObjectID>() as u32,
+            (&raw const device_id).cast::<c_void>(),
+        )
+    };
+    status == 0
+}
+
+/// Captures the current OS default input, output, and system output device UIDs (ADR 0115).
+#[must_use]
+pub fn capture_os_audio_defaults() -> OsAudioDefaultDeviceSnapshot {
+    OsAudioDefaultDeviceSnapshot {
+        input_uid: default_device_id_for_selector(K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE)
+            .and_then(device_uid),
+        output_uid: default_device_id_for_selector(K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE)
+            .and_then(device_uid),
+        system_output_uid: default_device_id_for_selector(
+            K_AUDIO_HARDWARE_PROPERTY_DEFAULT_SYSTEM_OUTPUT_DEVICE,
+        )
+        .and_then(device_uid),
+    }
+}
+
+/// Restores OS default input, output, and system output devices using abstracted
+/// `resolve_uid` and `set_default` callbacks (ADR 0115).
+///
+/// If a saved UID cannot be resolved (for example, the device disappeared), that
+/// slot is skipped without returning an error.
+pub fn restore_os_audio_defaults<R, S>(
+    snapshot: &OsAudioDefaultDeviceSnapshot,
+    mut resolve_uid: R,
+    mut set_default: S,
+) -> OsAudioDefaultRestoreOutcome
+where
+    R: FnMut(&str) -> Option<AudioObjectID>,
+    S: FnMut(u32, AudioObjectID) -> bool,
+{
+    let mut outcome = OsAudioDefaultRestoreOutcome::default();
+    let targets = [
+        (
+            snapshot.input_uid.as_deref(),
+            K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE,
+            &mut outcome.input_restored,
+        ),
+        (
+            snapshot.output_uid.as_deref(),
+            K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE,
+            &mut outcome.output_restored,
+        ),
+        (
+            snapshot.system_output_uid.as_deref(),
+            K_AUDIO_HARDWARE_PROPERTY_DEFAULT_SYSTEM_OUTPUT_DEVICE,
+            &mut outcome.system_output_restored,
+        ),
+    ];
+    for (uid_opt, selector, restored_flag) in targets {
+        if let Some(uid) = uid_opt
+            && let Some(id) = resolve_uid(uid)
+        {
+            *restored_flag = set_default(selector, id);
+        }
+    }
+    outcome
+}
+
+/// Polls until all saved UIDs in `snapshot` are resolvable (up to `max_attempts`),
+/// then restores surviving defaults via [`restore_os_audio_defaults`] (ADR 0115).
+pub fn wait_and_restore_os_audio_defaults_with<R, S, W>(
+    snapshot: &OsAudioDefaultDeviceSnapshot,
+    max_attempts: usize,
+    mut resolve_uid: R,
+    set_default: S,
+    mut sleep_step: W,
+) -> OsAudioDefaultRestoreOutcome
+where
+    R: FnMut(&str) -> Option<AudioObjectID>,
+    S: FnMut(u32, AudioObjectID) -> bool,
+    W: FnMut(),
+{
+    let required_uids: Vec<&str> = [
+        snapshot.input_uid.as_deref(),
+        snapshot.output_uid.as_deref(),
+        snapshot.system_output_uid.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    if required_uids.is_empty() {
+        return OsAudioDefaultRestoreOutcome::default();
+    }
+
+    for attempt in 0..max_attempts {
+        if required_uids.iter().all(|uid| resolve_uid(uid).is_some()) {
+            break;
+        }
+        if attempt + 1 < max_attempts {
+            sleep_step();
+        }
+    }
+
+    restore_os_audio_defaults(snapshot, resolve_uid, set_default)
+}
+
+/// Polls CoreAudio up to 5 seconds (50 x 100 ms) for saved devices to reappear
+/// after `coreaudiod` restart, then restores surviving OS default devices (ADR 0115).
+pub fn wait_and_restore_os_audio_defaults(
+    snapshot: &OsAudioDefaultDeviceSnapshot,
+) -> OsAudioDefaultRestoreOutcome {
+    wait_and_restore_os_audio_defaults_with(
+        snapshot,
+        50,
+        |uid| resolve_exact_audio_object_id(Some(uid), false),
+        set_default_device_id_for_selector,
+        || std::thread::sleep(std::time::Duration::from_millis(100)),
+    )
 }
 
 /// Returns the device UID string for the OS default input or output device, if available.

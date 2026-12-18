@@ -895,17 +895,15 @@ pub unsafe fn poll_shm_names_once(this: *mut c_void) -> Vec<AudioObjectID> {
     let outcome = match inst.non_rt.lock() {
         Ok(mut guard) => {
             if guard.shm_arena.is_none() {
-                let open_res = match ShmArena::open_existing(&guard.shm_name) {
-                    Ok(arena) => Ok(arena),
-                    Err(shm_err) => {
-                        if guard.shm_name == SHM_ARENA_NAME {
-                            ShmArena::open_existing_file(SHM_FILE_FALLBACK_PATH).map_err(
-                                |file_err| format!("shm_open={shm_err}; file_fallback={file_err}"),
-                            )
-                        } else {
-                            Err(format!("shm_open={shm_err}"))
-                        }
-                    }
+                let open_res = if guard.shm_name == SHM_ARENA_NAME {
+                    ShmArena::open_existing_file(SHM_FILE_FALLBACK_PATH).or_else(|file_err| {
+                        ShmArena::open_existing(&guard.shm_name).map_err(|shm_err| {
+                            format!("file_fallback={file_err}; shm_open={shm_err}")
+                        })
+                    })
+                } else {
+                    ShmArena::open_existing(&guard.shm_name)
+                        .map_err(|shm_err| format!("shm_open={shm_err}"))
                 };
                 match open_res {
                     Ok(arena) => {

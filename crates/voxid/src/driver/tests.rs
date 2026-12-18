@@ -597,3 +597,112 @@ fn adr0014_a3_no_osascript_or_sudo_in_automated_tests() {
         );
     }
 }
+
+#[cfg(all(target_os = "macos", not(target_family = "wasm")))]
+#[test]
+fn adr0115_i3_restore_os_audio_defaults_restores_surviving_input_output_and_system_output_uids() {
+    use std::collections::HashMap;
+
+    use crate::io_macos::{
+        K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE,
+        K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE,
+        K_AUDIO_HARDWARE_PROPERTY_DEFAULT_SYSTEM_OUTPUT_DEVICE, OsAudioDefaultDeviceSnapshot,
+        OsAudioDefaultRestoreOutcome, wait_and_restore_os_audio_defaults_with,
+    };
+
+    let snapshot = OsAudioDefaultDeviceSnapshot {
+        input_uid: Some("usb-mic-uid-A".to_string()),
+        output_uid: Some("usb-dac-uid-B".to_string()),
+        system_output_uid: Some("usb-sys-uid-C".to_string()),
+    };
+
+    let devices: HashMap<&str, u32> = HashMap::from([
+        ("usb-mic-uid-A", 101),
+        ("usb-dac-uid-B", 202),
+        ("usb-sys-uid-C", 303),
+    ]);
+
+    let sleep_count = std::cell::Cell::new(0usize);
+    let mut applied: Vec<(u32, u32)> = Vec::new();
+
+    let outcome = wait_and_restore_os_audio_defaults_with(
+        &snapshot,
+        50,
+        |uid| {
+            // Simulate coreaudiod taking 2 poll intervals before re-enumerating devices.
+            if sleep_count.get() < 2 {
+                None
+            } else {
+                devices.get(uid).copied()
+            }
+        },
+        |selector, id| {
+            applied.push((selector, id));
+            true
+        },
+        || {
+            sleep_count.set(sleep_count.get() + 1);
+        },
+    );
+
+    assert_eq!(sleep_count.get(), 2);
+    assert_eq!(
+        outcome,
+        OsAudioDefaultRestoreOutcome {
+            input_restored: true,
+            output_restored: true,
+            system_output_restored: true,
+        }
+    );
+    assert_eq!(
+        applied,
+        vec![
+            (K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE, 101),
+            (K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE, 202),
+            (K_AUDIO_HARDWARE_PROPERTY_DEFAULT_SYSTEM_OUTPUT_DEVICE, 303),
+        ]
+    );
+}
+
+#[cfg(all(target_os = "macos", not(target_family = "wasm")))]
+#[test]
+fn adr0115_i4_a4_restore_os_audio_defaults_skips_disappeared_uid_without_error() {
+    use std::collections::HashMap;
+
+    use crate::io_macos::{
+        K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE, OsAudioDefaultDeviceSnapshot,
+        OsAudioDefaultRestoreOutcome, restore_os_audio_defaults,
+    };
+
+    let snapshot = OsAudioDefaultDeviceSnapshot {
+        input_uid: Some("voxid-virtual-mic-A".to_string()),
+        output_uid: Some("usb-dac-uid-B".to_string()),
+        system_output_uid: None,
+    };
+
+    // Input UID "voxid-virtual-mic-A" disappeared; only output UID "usb-dac-uid-B" remains.
+    let devices: HashMap<&str, u32> = HashMap::from([("usb-dac-uid-B", 202)]);
+    let mut applied: Vec<(u32, u32)> = Vec::new();
+
+    let outcome = restore_os_audio_defaults(
+        &snapshot,
+        |uid| devices.get(uid).copied(),
+        |selector, id| {
+            applied.push((selector, id));
+            true
+        },
+    );
+
+    assert_eq!(
+        outcome,
+        OsAudioDefaultRestoreOutcome {
+            input_restored: false,
+            output_restored: true,
+            system_output_restored: false,
+        }
+    );
+    assert_eq!(
+        applied,
+        vec![(K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE, 202)]
+    );
+}

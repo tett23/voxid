@@ -10,7 +10,10 @@ fn adr0113_i5_shm_file_fallback_reads_writes_and_sets_permissions() {
     };
     use voxid::driver::SHM_PROTOCOL_VERSION;
 
-    assert_eq!(SHM_FILE_FALLBACK_PATH, "/tmp/voxid-shm-v1");
+    assert_eq!(
+        SHM_FILE_FALLBACK_PATH,
+        "/Library/Preferences/Audio/Data/voxid-shm-v1"
+    );
 
     let path = std::env::temp_dir().join(format!(
         "voxid-adr0113-shm-fallback-{}.bin",

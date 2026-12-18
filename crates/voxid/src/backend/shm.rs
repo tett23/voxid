@@ -30,8 +30,8 @@ pub const SHM_DEVICE_NAME_MAX_BYTES: usize = 128;
 /// macOS `shm_open` の 31 バイト未満制限を満たす標準共有メモリ名 (ADR 0106)。
 pub const SHM_ARENA_NAME: &str = "/voxid-shm-v1";
 
-/// File-backed shared memory fallback path when POSIX `shm_open` is unavailable (ADR 0113).
-pub const SHM_FILE_FALLBACK_PATH: &str = "/tmp/voxid-shm-v1";
+/// File-backed shared memory path in `coreaudiod`-writable directory (ADR 0113, ADR 0115).
+pub const SHM_FILE_FALLBACK_PATH: &str = "/Library/Preferences/Audio/Data/voxid-shm-v1";
 
 /// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 code point.
 #[must_use]
@@ -342,7 +342,16 @@ impl ShmArena {
                     }
                 }
             }
-            if libc::ftruncate(fd, len as libc::off_t) != 0 {
+            let mut st: libc::stat = core::mem::zeroed();
+            if libc::fstat(fd, &mut st) != 0 {
+                let err = std::io::Error::last_os_error();
+                libc::close(fd);
+                return Err(AudioBackendError::IpcError(format!(
+                    "fstat({label}) failed: {err}"
+                )));
+            }
+            let current_len = usize::try_from(st.st_size).unwrap_or(0);
+            if current_len < len && libc::ftruncate(fd, len as libc::off_t) != 0 {
                 let err = std::io::Error::last_os_error();
                 libc::close(fd);
                 return Err(AudioBackendError::IpcError(format!(
@@ -573,10 +582,20 @@ pub struct MacOsShmAudioBackend {
 
 #[cfg(unix)]
 impl MacOsShmAudioBackend {
-    /// Opens or creates the default cross-user shared memory arena (`SHM_ARENA_NAME`),
-    /// falling back to `SHM_FILE_FALLBACK_PATH` if POSIX `shm_open` fails (ADR 0113).
+    /// Opens or creates the default cross-user shared memory arena.
+    ///
+    /// On macOS, prefers `SHM_FILE_FALLBACK_PATH` (`/Library/Preferences/Audio/Data/voxid-shm-v1`)
+    /// so `_coreaudiod` can access it inside the `coreaudiod` sandbox with `0o666` permissions,
+    /// falling back to `SHM_ARENA_NAME` if unavailable (ADR 0115).
     pub fn open_default() -> Result<Self, AudioBackendError> {
-        Self::open_named(SHM_ARENA_NAME).or_else(|_| Self::open_file(SHM_FILE_FALLBACK_PATH))
+        #[cfg(target_os = "macos")]
+        {
+            Self::open_file(SHM_FILE_FALLBACK_PATH).or_else(|_| Self::open_named(SHM_ARENA_NAME))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::open_named(SHM_ARENA_NAME).or_else(|_| Self::open_file(SHM_FILE_FALLBACK_PATH))
+        }
     }
 
     /// Opens or creates a named shared memory arena and initializes it for the current process.
@@ -741,5 +760,68 @@ impl Drop for MacOsShmAudioBackend {
                 slot.header.active.store(false, Ordering::Release);
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0115_i1_a1_shm_arena_create_or_open_succeeds_on_existing_region_without_einval() {
+        let shm_name = format!("/voxid-t115-i1-{}", std::process::id());
+        assert!(shm_name.len() < 31, "shm name too long: {shm_name}");
+        let _ = ShmArena::unlink(&shm_name);
+
+        let mut first = ShmArena::create_or_open(&shm_name).expect("first create_or_open");
+        first.initialize_arena(3, 12345);
+        assert_eq!(first.header().magic, SHM_ARENA_MAGIC);
+        assert_eq!(first.header().protocol_version, 3);
+        assert_eq!(first.header().engine_pid.load(Ordering::Acquire), 12345);
+
+        // Second call on the same existing POSIX shm region must skip ftruncate (avoiding EINVAL on macOS)
+        // and preserve the existing header.
+        let second = ShmArena::create_or_open(&shm_name).expect("second create_or_open");
+        assert_eq!(second.header().magic, SHM_ARENA_MAGIC);
+        assert_eq!(second.header().protocol_version, 3);
+        assert_eq!(second.header().engine_pid.load(Ordering::Acquire), 12345);
+
+        drop(second);
+        drop(first);
+        let _ = ShmArena::unlink(&shm_name);
+    }
+
+    #[test]
+    fn adr0115_i2_fallback_path_is_inside_coreaudiod_sandbox_writable_dir_with_0666() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert!(
+            SHM_FILE_FALLBACK_PATH.starts_with("/Library/Preferences/Audio/Data/"),
+            "SHM_FILE_FALLBACK_PATH must be inside coreaudiod sandbox writable directory: {SHM_FILE_FALLBACK_PATH}"
+        );
+
+        let path =
+            std::env::temp_dir().join(format!("voxid-adr0115-i2-{}.bin", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        let prev_umask = unsafe { libc::umask(0o022) };
+        let first = ShmArena::create_or_open_file(&path);
+        unsafe {
+            libc::umask(prev_umask);
+        }
+        let mut first = first.expect("first create_or_open_file");
+        first.initialize_arena(3, 54321);
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o666, "file-backed shm must have 0o666 permissions");
+
+        // Second create_or_open_file on existing file must also succeed and preserve header.
+        let second = ShmArena::create_or_open_file(&path).expect("second create_or_open_file");
+        assert_eq!(second.header().magic, SHM_ARENA_MAGIC);
+        assert_eq!(second.header().engine_pid.load(Ordering::Acquire), 54321);
+
+        drop(second);
+        drop(first);
+        let _ = std::fs::remove_file(&path);
     }
 }
