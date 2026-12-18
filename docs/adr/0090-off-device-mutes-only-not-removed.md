@@ -1,6 +1,6 @@
 # ADR 0090: デザイン原則: デバイス OFF（enabled = false）は削除ではなくミュートとして扱い Recording Target から除外しない
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
