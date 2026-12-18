@@ -1,6 +1,6 @@
 # ADR 0112: ASRC 目標滞留量の上限キャップおよび Buf = 512 時 VoiceConversion バースト負荷最適化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
