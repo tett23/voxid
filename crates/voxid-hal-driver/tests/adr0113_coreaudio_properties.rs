@@ -29,6 +29,7 @@ mod macos_tests {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
+        fn CFUUIDCreateFromUUIDBytes(alloc: *const c_void, bytes: CFUUIDBytes) -> *const c_void;
         fn CFRelease(cf: *const c_void);
         fn CFStringGetCString(
             the_string: *const c_void,
@@ -52,8 +53,10 @@ mod macos_tests {
     }
 
     fn create_valid_instance() -> (*mut c_void, &'static AudioServerPlugInDriverInterface) {
-        let uuid = plugin_type_uuid();
-        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), &uuid) };
+        let uuid_ref = unsafe { CFUUIDCreateFromUUIDBytes(core::ptr::null(), plugin_type_uuid()) };
+        assert!(!uuid_ref.is_null());
+        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), uuid_ref) };
+        unsafe { CFRelease(uuid_ref) };
         assert!(!inst.is_null());
         let vtable = unsafe {
             &*(inst
@@ -69,11 +72,13 @@ mod macos_tests {
             unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), core::ptr::null()) }.is_null(),
             "factory must reject null type_uuid"
         );
-        let bad_uuid = CFUUIDBytes::from_bytes([0x11; 16]);
-        assert!(
-            unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), &bad_uuid) }.is_null(),
-            "factory must reject unknown type_uuid"
-        );
+        let bad_uuid_ref = unsafe {
+            CFUUIDCreateFromUUIDBytes(core::ptr::null(), CFUUIDBytes::from_bytes([0x11; 16]))
+        };
+        assert!(!bad_uuid_ref.is_null());
+        let bad_inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), bad_uuid_ref) };
+        unsafe { CFRelease(bad_uuid_ref) };
+        assert!(bad_inst.is_null(), "factory must reject unknown type_uuid");
 
         let (inst, vtable) = create_valid_instance();
 
@@ -458,5 +463,56 @@ mod macos_tests {
         let _ = unsafe { (vtable.release)(inst) };
         drop(backend);
         let _ = ShmArena::unlink(&shm_name);
+    }
+
+    #[test]
+    fn adr0118_i1_factory_rejects_null_cfuuidref() {
+        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), core::ptr::null()) };
+        assert!(inst.is_null(), "factory must return null for null CFUUIDRef");
+    }
+
+    #[test]
+    fn adr0118_i2_factory_rejects_unknown_cfuuidref() {
+        let bad_uuid = unsafe {
+            CFUUIDCreateFromUUIDBytes(core::ptr::null(), CFUUIDBytes::from_bytes([0x11; 16]))
+        };
+        assert!(!bad_uuid.is_null());
+        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), bad_uuid) };
+        unsafe { CFRelease(bad_uuid) };
+        assert!(
+            inst.is_null(),
+            "factory must return null for unknown CFUUIDRef"
+        );
+    }
+
+    #[test]
+    fn adr0118_i3_a1_a2_a3_factory_cfuuidref_roundtrip_and_query_interface() {
+        let uuid_ref = unsafe { CFUUIDCreateFromUUIDBytes(core::ptr::null(), plugin_type_uuid()) };
+        assert!(!uuid_ref.is_null());
+        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), uuid_ref) };
+        unsafe { CFRelease(uuid_ref) };
+        assert!(
+            !inst.is_null(),
+            "factory must return non-null instance for kAudioServerPlugInTypeUUID CFUUIDRef"
+        );
+
+        let vtable = unsafe {
+            &*(inst
+                .cast::<*const AudioServerPlugInDriverInterface>()
+                .read())
+        };
+        let mut iface_out: *mut c_void = core::ptr::null_mut();
+        let rc = unsafe {
+            (vtable.query_interface)(
+                inst,
+                CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_DRIVER_INTERFACE_UUID),
+                &mut iface_out,
+            )
+        };
+        assert_eq!(rc, S_OK);
+        assert_eq!(iface_out, inst);
+
+        let _ = unsafe { (vtable.release)(iface_out) };
+        let _ = unsafe { (vtable.release)(inst) };
     }
 }

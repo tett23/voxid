@@ -68,6 +68,7 @@ mod macos_tests {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
+        fn CFUUIDCreateFromUUIDBytes(alloc: *const c_void, bytes: CFUUIDBytes) -> *const c_void;
         fn CFRelease(cf: *const c_void);
         fn CFStringGetCString(
             the_string: *const c_void,
@@ -98,8 +99,15 @@ mod macos_tests {
         let mut host = AudioServerPlugInHostInterface {
             properties_changed: Some(mock_properties_changed),
         };
-        let plugin_uuid = CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID);
-        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), &plugin_uuid) };
+        let plugin_uuid = unsafe {
+            CFUUIDCreateFromUUIDBytes(
+                core::ptr::null(),
+                CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID),
+            )
+        };
+        assert!(!plugin_uuid.is_null());
+        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), plugin_uuid) };
+        unsafe { CFRelease(plugin_uuid) };
         assert!(!inst.is_null());
         let vtable = unsafe {
             &*(inst
