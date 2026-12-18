@@ -1,6 +1,6 @@
 # ADR 0081: 省略表記および切り詰め表示に対する 450 ms 遅延ホバーツールチップ
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
