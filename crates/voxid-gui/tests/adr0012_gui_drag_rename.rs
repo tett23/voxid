@@ -40,6 +40,7 @@ fn sample_config() -> VoxidConfig {
         enabled: true,
         solo: false,
         monitor: false,
+        collapsed: false,
     });
     cfg.groups.push(ChannelGroup {
         id: "grp-b".to_string(),
@@ -51,6 +52,7 @@ fn sample_config() -> VoxidConfig {
         enabled: true,
         solo: false,
         monitor: false,
+        collapsed: false,
     });
     cfg.normalized()
 }

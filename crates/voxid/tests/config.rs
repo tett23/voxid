@@ -57,6 +57,7 @@ fn group(id: &str, members: &[&str]) -> ChannelGroup {
         mute: false,
         solo: false,
         monitor: false,
+        collapsed: false,
     }
 }
 

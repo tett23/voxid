@@ -1248,7 +1248,7 @@ impl GuiEngineBridge {
                 } else {
                     IoDirection::Input
                 },
-                collapsed: false,
+                collapsed: g.collapsed,
                 enabled: g.enabled,
                 solo: g.solo,
                 monitor: g.monitor,
@@ -3415,7 +3415,7 @@ impl GuiEngineBridge {
         Ok(())
     }
 
-    /// Updates `config.ui_layout` (clamped) and schedules async persistence via `pending_save` (ADR 0060).
+    /// Updates `config.ui_layout` (clamped) and schedules async persistence via `pending_save` (ADR 0060, ADR 0094).
     pub fn set_ui_layout(&mut self, layout: UiLayoutConfig) {
         let clamped = layout.clamped();
         if self.config.ui_layout == clamped {
@@ -3423,6 +3423,22 @@ impl GuiEngineBridge {
         }
         self.config.ui_layout = clamped;
         self.mark_dirty();
+    }
+
+    /// Updates a group's `collapsed` state in memory and schedules debounced save (ADR 0094).
+    pub fn set_group_collapsed(&mut self, id: GroupId, collapsed: bool) -> Result<(), EngineError> {
+        let Some(grp) = self.config.groups.get_mut(id.0 as usize) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "group index {} out of range",
+                id.0
+            )));
+        };
+        if grp.collapsed == collapsed {
+            return Ok(());
+        }
+        grp.collapsed = collapsed;
+        self.mark_dirty();
+        Ok(())
     }
 
     /// Returns whether there are unsaved configuration changes queued in `pending_save`.

@@ -51,6 +51,7 @@ use voxid::web_trial::{
 
 use crate::bridge::GuiEngineBridge;
 pub use crate::foley_editor::{FOLEY_EDIT_UNDO_LIMIT, WaveformEditSnapshot, WaveformEditorSession};
+pub use voxid::ui_state::SidebarTab;
 
 /// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
 pub const GRAPH_UNDO_LIMIT: usize = 64;
@@ -916,14 +917,6 @@ pub fn recording_target_summary(target: &RecordingTarget) -> String {
 pub(crate) const WAVE_PEAK_L: u32 = 0x38bdf8;
 pub(crate) const WAVE_PEAK_R: u32 = 0x34d399;
 
-/// 左サイドバーの表示タブ (ADR 0019)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SidebarTab {
-    #[default]
-    Devices,
-    Assets,
-}
-
 /// アセット一覧からドラッグ＆ドロップで受け渡すアセット情報 (ADR 0019)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraggedAsset {
@@ -1074,8 +1067,8 @@ pub struct VoxidApp {
     consumer: WaveformConsumer,
     pub(crate) bridge: Option<GuiEngineBridge>,
     pub last_error: Option<String>,
-    pub(crate) graph_pan: (f32, f32),
-    pub(crate) graph_zoom: f32,
+    pub graph_pan: (f32, f32),
+    pub graph_zoom: f32,
     pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
     pub(crate) canvas_bounds: Rc<Cell<(f32, f32)>>,
     pub(crate) dragging_node: Option<(String, f32, f32)>,
@@ -1382,6 +1375,20 @@ impl VoxidApp {
             .as_ref()
             .map(|b| b.config().ui_layout.clamped())
             .unwrap_or_default();
+        state.center_pane_mode = ui_layout.center_pane_mode;
+        state.right_pane_collapsed = ui_layout.right_pane_collapsed;
+        state.waveform_scope = ui_layout.waveform_scope;
+        state.timebase = ui_layout.timebase;
+        let se_selected_queue_id = ui_layout
+            .se_selected_queue_id
+            .as_ref()
+            .filter(|id| {
+                !id.trim().is_empty()
+                    && bridge
+                        .as_ref()
+                        .is_some_and(|b| b.config().se_queues.iter().any(|q| q.id == **id))
+            })
+            .cloned();
 
         cx.on_app_quit(|this, _cx| {
             if let Some(bridge) = &mut this.bridge {
@@ -1404,8 +1411,8 @@ impl VoxidApp {
             consumer,
             bridge,
             last_error,
-            graph_pan: (0.0, 0.0),
-            graph_zoom: 1.0,
+            graph_pan: (ui_layout.graph_pan_x, ui_layout.graph_pan_y),
+            graph_zoom: ui_layout.graph_zoom,
             graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             canvas_bounds: Rc::new(Cell::new((0.0, 0.0))),
             dragging_node: None,
@@ -1438,7 +1445,7 @@ impl VoxidApp {
             sync_buffer_switch: false,
             now_ms_override: None,
             file_loop_playing: HashMap::new(),
-            sidebar_tab: SidebarTab::default(),
+            sidebar_tab: ui_layout.sidebar_tab,
             asset_catalog,
             asset_filter: AssetBrowserFilter::default(),
             asset_scan_op_id: None,
@@ -1481,18 +1488,18 @@ impl VoxidApp {
             binaural_elev_bounds: Rc::new(RefCell::new(None)),
             inline_binaural_elev_bounds: Rc::new(RefCell::new(None)),
             binaural_elev_dragging_node: None,
-            show_eq_panel: true,
+            show_eq_panel: ui_layout.show_eq_panel,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
             bgm_playing: false,
             bgm_selected_track_id,
             bgm_transition_mode,
             bgm_fade_seconds,
-            se_selected_queue_id: None,
+            se_selected_queue_id,
             se_search_query: String::new(),
             se_search_focused: false,
             se_page_index: 0,
-            se_panel_collapsed: false,
+            se_panel_collapsed: ui_layout.se_panel_collapsed,
             stage_rename: None,
             graph_undo_stack: VecDeque::new(),
             graph_redo_stack: VecDeque::new(),
@@ -2477,6 +2484,7 @@ impl VoxidApp {
                     self.active_picker = None;
                 } else {
                     self.se_panel_collapsed = false;
+                    self.persist_ui_layout();
                 }
             }
             Err(err) => {
@@ -2839,6 +2847,7 @@ impl VoxidApp {
             Ok(_) => {
                 bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 self.se_panel_collapsed = false;
+                self.persist_ui_layout();
                 self.last_error = None;
             }
             Err(err) => {
@@ -4410,6 +4419,7 @@ impl VoxidApp {
         self.sidebar_tab = SidebarTab::Assets;
         self.asset_filter.category = Some(AudioAssetCategory::Recorded);
         self.asset_filter.query.clear();
+        self.persist_ui_layout();
     }
 
     pub fn toggle_recording(&mut self) {
@@ -4760,6 +4770,7 @@ impl VoxidApp {
                 .debug_selector(|| "toggle-right-pane".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.state.toggle_right_pane();
+                    this.persist_ui_layout();
                     cx.notify();
                 })),
             );
@@ -5076,6 +5087,16 @@ impl VoxidApp {
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.state.toggle_group_collapsed(gid);
+                                    if let Some(collapsed) = this
+                                        .state
+                                        .groups
+                                        .iter()
+                                        .find(|g| g.id == gid)
+                                        .map(|g| g.collapsed)
+                                        && let Some(bridge) = &mut this.bridge
+                                    {
+                                        let _ = bridge.set_group_collapsed(gid, collapsed);
+                                    }
                                     cx.notify();
                                 },
                             )),
@@ -5556,6 +5577,7 @@ impl VoxidApp {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sidebar_tab = SidebarTab::Devices;
+                    this.persist_ui_layout();
                     cx.notify();
                 })),
             )
@@ -5568,6 +5590,7 @@ impl VoxidApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sidebar_tab = SidebarTab::Assets;
                     this.start_asset_scan();
+                    this.persist_ui_layout();
                     cx.notify();
                 })),
             );
@@ -8823,18 +8846,34 @@ impl VoxidApp {
         true
     }
 
+    pub(crate) fn persist_ui_layout(&mut self) {
+        let layout = UiLayoutConfig {
+            split_ratio: self.split_ratio,
+            eq_panel_height_px: self.eq_panel_height_px,
+            deck_height_px: self.deck_height_px,
+            inspector_height_px: self.inspector_height_px,
+            center_pane_mode: self.state.center_pane_mode,
+            right_pane_collapsed: self.state.right_pane_collapsed,
+            sidebar_tab: self.sidebar_tab,
+            show_eq_panel: self.show_eq_panel,
+            se_panel_collapsed: self.se_panel_collapsed,
+            se_selected_queue_id: self.se_selected_queue_id.clone(),
+            waveform_scope: self.state.waveform_scope,
+            timebase: self.state.timebase,
+            graph_zoom: self.graph_zoom,
+            graph_pan_x: self.graph_pan.0,
+            graph_pan_y: self.graph_pan.1,
+        };
+        if let Some(bridge) = &mut self.bridge {
+            bridge.set_ui_layout(layout);
+        }
+    }
+
     fn finish_pane_height_drag(&mut self) -> bool {
         let Some(_) = self.pane_height_drag.take() else {
             return false;
         };
-        if let Some(bridge) = &mut self.bridge {
-            bridge.set_ui_layout(UiLayoutConfig {
-                split_ratio: self.split_ratio,
-                eq_panel_height_px: self.eq_panel_height_px,
-                deck_height_px: self.deck_height_px,
-                inspector_height_px: self.inspector_height_px,
-            });
-        }
+        self.persist_ui_layout();
         true
     }
 
@@ -8908,6 +8947,7 @@ impl VoxidApp {
                         pill_button("wf-scope-show-all", "Show All Channels", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.state.waveform_scope = WaveformScope::All;
+                                this.persist_ui_layout();
                                 cx.notify();
                             }),
                         ),
@@ -8924,6 +8964,7 @@ impl VoxidApp {
                         pill_button("wf-selected-show-all", "Show All Channels", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.state.waveform_scope = WaveformScope::All;
+                                this.persist_ui_layout();
                                 cx.notify();
                             }),
                         ),
@@ -8959,6 +9000,7 @@ impl VoxidApp {
                             .debug_selector(|| "mode-wf".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.center_pane_mode = CenterPaneMode::Waveform2D;
+                                this.persist_ui_layout();
                                 cx.notify();
                             })),
                     )
@@ -8969,6 +9011,7 @@ impl VoxidApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ensure_graph_initialized();
                                 this.state.center_pane_mode = CenterPaneMode::NodeEditor;
+                                this.persist_ui_layout();
                                 cx.notify();
                             })),
                     )
@@ -8979,6 +9022,7 @@ impl VoxidApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ensure_graph_initialized();
                                 this.state.center_pane_mode = CenterPaneMode::Split;
+                                this.persist_ui_layout();
                                 cx.notify();
                             })),
                     )
@@ -8988,6 +9032,7 @@ impl VoxidApp {
                             .debug_selector(|| "toggle-eq-panel".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_eq_panel = !this.show_eq_panel;
+                                this.persist_ui_layout();
                                 cx.notify();
                             })),
                     ),
@@ -9028,6 +9073,7 @@ impl VoxidApp {
                         .debug_selector(|| "waveform-enabled-only".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.toggle_waveform_enabled_only();
+                            this.persist_ui_layout();
                             cx.notify();
                         })),
                     )
@@ -9037,6 +9083,7 @@ impl VoxidApp {
                             .debug_selector(|| "scope-all".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.waveform_scope = WaveformScope::All;
+                                this.persist_ui_layout();
                                 cx.notify();
                             })),
                     )
@@ -9050,6 +9097,7 @@ impl VoxidApp {
                         .debug_selector(|| "scope-selected".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.waveform_scope = WaveformScope::SelectedOnly;
+                            this.persist_ui_layout();
                             cx.notify();
                         })),
                     ),
@@ -9074,6 +9122,7 @@ impl VoxidApp {
                                     .debug_selector(|| "tb-500ms".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.state.timebase = Timebase::Ms500;
+                                        this.persist_ui_layout();
                                         cx.notify();
                                     })),
                             )
@@ -9083,6 +9132,7 @@ impl VoxidApp {
                                     .debug_selector(|| "tb-2s".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.state.timebase = Timebase::Sec2;
+                                        this.persist_ui_layout();
                                         cx.notify();
                                     })),
                             )
@@ -9092,6 +9142,7 @@ impl VoxidApp {
                                     .debug_selector(|| "tb-10s".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.state.timebase = Timebase::Sec10;
+                                        this.persist_ui_layout();
                                         cx.notify();
                                     })),
                             )
@@ -11296,6 +11347,7 @@ impl VoxidApp {
                         .debug_selector(|| "se-panel-collapse".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.se_panel_collapsed = !this.se_panel_collapsed;
+                            this.persist_ui_layout();
                             cx.notify();
                         })),
                     ),
@@ -11421,6 +11473,7 @@ impl VoxidApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.se_selected_queue_id = None;
                         this.se_page_index = 0;
+                        this.persist_ui_layout();
                         cx.notify();
                     })),
                 );
@@ -11434,6 +11487,7 @@ impl VoxidApp {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.se_selected_queue_id = Some(qid_sel.clone());
                             this.se_page_index = 0;
+                            this.persist_ui_layout();
                             cx.notify();
                         })),
                 );
@@ -11572,6 +11626,7 @@ impl VoxidApp {
                                 small_toggle("se-empty-open-assets", "Open Assets", false)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sidebar_tab = SidebarTab::Assets;
+                                        this.persist_ui_layout();
                                         cx.notify();
                                     })),
                             ),
@@ -11598,6 +11653,7 @@ impl VoxidApp {
                                 small_toggle("se-empty-open-assets", "Open Assets", false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.sidebar_tab = SidebarTab::Assets;
+                                        this.persist_ui_layout();
                                         cx.notify();
                                     }),
                                 ),
@@ -11626,6 +11682,7 @@ impl VoxidApp {
                                         this.se_selected_queue_id = None;
                                         this.se_search_query.clear();
                                         this.se_page_index = 0;
+                                        this.persist_ui_layout();
                                         cx.notify();
                                     }),
                                 ),

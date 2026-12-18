@@ -45,6 +45,7 @@ fn sample_config() -> VoxidConfig {
         mute: false,
         solo: false,
         monitor: false,
+        collapsed: false,
     });
     cfg.sends.push(MixerSend {
         input_id: "mic-1".to_string(),
@@ -171,7 +172,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     assert!(!bridge.pending_save());
     assert!(bridge.set_group_solo(GroupId(99), true).is_err());
     assert!(!bridge.pending_save());
-    let current_layout = bridge.config().ui_layout;
+    let current_layout = bridge.config().ui_layout.clone();
     bridge.set_ui_layout(current_layout);
     assert!(!bridge.pending_save());
 

@@ -954,10 +954,13 @@ impl VoxidApp {
                 self.push_graph_undo(prev);
             }
         }
+        let was_panning = self.panning_canvas.take().is_some();
         self.dragging_node = None;
         self.dragging_node_raw = None;
-        self.panning_canvas = None;
         self.active_snap_guides = (None, None);
+        if was_panning {
+            self.persist_ui_layout();
+        }
         cx.notify();
     }
 
@@ -1589,6 +1592,7 @@ impl VoxidApp {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
+                            this.persist_ui_layout();
                             cx.notify();
                         })),
                     )
@@ -1597,6 +1601,7 @@ impl VoxidApp {
                             cx.listener(|this, _, _, cx| {
                                 this.graph_zoom = 1.0;
                                 this.graph_pan = (0.0, 0.0);
+                                this.persist_ui_layout();
                                 cx.notify();
                             }),
                         ),
@@ -1609,6 +1614,7 @@ impl VoxidApp {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
+                            this.persist_ui_layout();
                             cx.notify();
                         })),
                     ),
@@ -1923,6 +1929,7 @@ impl VoxidApp {
                     (cursor_x - ox) / new_zoom - world_x,
                     (cursor_y - oy) / new_zoom - world_y,
                 );
+                this.persist_ui_layout();
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
@@ -2334,6 +2341,7 @@ impl VoxidApp {
                             Some(GraphSelectionTarget::GraphNode(node_id.clone()));
                         if ev.click_count >= 2 {
                             this.state.right_pane_collapsed = false;
+                            this.persist_ui_layout();
                         }
                         cx.notify();
                     }),
@@ -2577,6 +2585,7 @@ impl VoxidApp {
                                     Some(GraphSelectionTarget::GraphNode(id_edit.clone()));
                                 this.state.right_pane_collapsed = false;
                                 this.node_context_menu = None;
+                                this.persist_ui_layout();
                                 cx.notify();
                             })),
                     )

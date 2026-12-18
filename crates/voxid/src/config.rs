@@ -5,6 +5,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ui_state::{CenterPaneMode, SidebarTab, Timebase, WaveformScope};
+
 pub use crate::graph::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
     GraphValidationError, NodeGroupConfig, NodePosition, PortDirection, default_group_position,
@@ -491,6 +493,20 @@ pub const INSPECTOR_HEIGHT_MAX_PX: f32 = 720.0;
 /// Default height of the left sidebar inspector in logical pixels (ADR 0084).
 pub const INSPECTOR_HEIGHT_DEFAULT_PX: f32 = 280.0;
 
+/// Minimum zoom factor for the node editor canvas (ADR 0094).
+pub const GRAPH_ZOOM_MIN: f32 = 0.5;
+/// Maximum zoom factor for the node editor canvas (ADR 0094).
+pub const GRAPH_ZOOM_MAX: f32 = 2.0;
+/// Default zoom factor for the node editor canvas (ADR 0094).
+pub const GRAPH_ZOOM_DEFAULT: f32 = 1.0;
+
+/// Minimum pan offset for the node editor canvas (ADR 0094).
+pub const GRAPH_PAN_MIN: f32 = -100_000.0;
+/// Maximum pan offset for the node editor canvas (ADR 0094).
+pub const GRAPH_PAN_MAX: f32 = 100_000.0;
+/// Default pan offset for the node editor canvas (ADR 0094).
+pub const GRAPH_PAN_DEFAULT: f32 = 0.0;
+
 const fn default_inspector_height_px() -> f32 {
     INSPECTOR_HEIGHT_DEFAULT_PX
 }
@@ -503,15 +519,131 @@ fn clamp_finite(value: f32, min: f32, max: f32, default: f32) -> f32 {
     }
 }
 
-/// Persistent GUI pane split ratios and panel heights in logical pixels (ADR 0060, ADR 0084).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+fn deserialize_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(T::deserialize(value).unwrap_or_default())
+}
+
+fn deserialize_bool_true_on_err<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(bool::deserialize(value).unwrap_or(true))
+}
+
+fn deserialize_f32_or_default<'de, D>(deserializer: D, default: f32) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(match value {
+        toml::Value::Float(v) => v as f32,
+        toml::Value::Integer(v) => v as f32,
+        _ => default,
+    })
+}
+
+fn deserialize_split_ratio_or_default<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_f32_or_default(deserializer, SPLIT_RATIO_DEFAULT)
+}
+
+fn deserialize_eq_panel_height_or_default<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_f32_or_default(deserializer, EQ_PANEL_HEIGHT_DEFAULT_PX)
+}
+
+fn deserialize_deck_height_or_default<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_f32_or_default(deserializer, DECK_HEIGHT_DEFAULT_PX)
+}
+
+fn deserialize_inspector_height_or_default<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_f32_or_default(deserializer, INSPECTOR_HEIGHT_DEFAULT_PX)
+}
+
+fn deserialize_graph_zoom_or_default<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_f32_or_default(deserializer, GRAPH_ZOOM_DEFAULT)
+}
+
+fn deserialize_graph_pan_or_default<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_f32_or_default(deserializer, GRAPH_PAN_DEFAULT)
+}
+
+fn deserialize_optional_non_empty_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(match value {
+        toml::Value::String(s) if !s.trim().is_empty() => Some(s),
+        _ => None,
+    })
+}
+
+/// Persistent GUI pane split ratios, panel heights, and display state (ADR 0060, ADR 0084, ADR 0094).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiLayoutConfig {
+    #[serde(deserialize_with = "deserialize_split_ratio_or_default")]
     pub split_ratio: f32,
+    #[serde(deserialize_with = "deserialize_eq_panel_height_or_default")]
     pub eq_panel_height_px: f32,
+    #[serde(deserialize_with = "deserialize_deck_height_or_default")]
     pub deck_height_px: f32,
-    #[serde(default = "default_inspector_height_px")]
+    #[serde(
+        default = "default_inspector_height_px",
+        deserialize_with = "deserialize_inspector_height_or_default"
+    )]
     pub inspector_height_px: f32,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub center_pane_mode: CenterPaneMode,
+    #[serde(deserialize_with = "deserialize_bool_true_on_err")]
+    pub right_pane_collapsed: bool,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub sidebar_tab: SidebarTab,
+    #[serde(deserialize_with = "deserialize_bool_true_on_err")]
+    pub show_eq_panel: bool,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub se_panel_collapsed: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_non_empty_string"
+    )]
+    pub se_selected_queue_id: Option<String>,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub waveform_scope: WaveformScope,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub timebase: Timebase,
+    #[serde(deserialize_with = "deserialize_graph_zoom_or_default")]
+    pub graph_zoom: f32,
+    #[serde(deserialize_with = "deserialize_graph_pan_or_default")]
+    pub graph_pan_x: f32,
+    #[serde(deserialize_with = "deserialize_graph_pan_or_default")]
+    pub graph_pan_y: f32,
 }
 
 impl Default for UiLayoutConfig {
@@ -521,6 +653,17 @@ impl Default for UiLayoutConfig {
             eq_panel_height_px: EQ_PANEL_HEIGHT_DEFAULT_PX,
             deck_height_px: DECK_HEIGHT_DEFAULT_PX,
             inspector_height_px: INSPECTOR_HEIGHT_DEFAULT_PX,
+            center_pane_mode: CenterPaneMode::default(),
+            right_pane_collapsed: true,
+            sidebar_tab: SidebarTab::default(),
+            show_eq_panel: true,
+            se_panel_collapsed: false,
+            se_selected_queue_id: None,
+            waveform_scope: WaveformScope::default(),
+            timebase: Timebase::default(),
+            graph_zoom: GRAPH_ZOOM_DEFAULT,
+            graph_pan_x: GRAPH_PAN_DEFAULT,
+            graph_pan_y: GRAPH_PAN_DEFAULT,
         }
     }
 }
@@ -565,14 +708,41 @@ impl UiLayoutConfig {
         )
     }
 
+    /// Clamps `graph_zoom` into `[GRAPH_ZOOM_MIN, GRAPH_ZOOM_MAX]`, falling back to `1.0` on non-finite values (ADR 0094).
+    #[must_use]
+    pub fn clamp_graph_zoom(zoom: f32) -> f32 {
+        clamp_finite(zoom, GRAPH_ZOOM_MIN, GRAPH_ZOOM_MAX, GRAPH_ZOOM_DEFAULT)
+    }
+
+    /// Clamps `graph_pan_x` / `graph_pan_y` into `[GRAPH_PAN_MIN, GRAPH_PAN_MAX]`, falling back to `0.0` on non-finite values (ADR 0094).
+    #[must_use]
+    pub fn clamp_graph_pan(pan: f32) -> f32 {
+        clamp_finite(pan, GRAPH_PAN_MIN, GRAPH_PAN_MAX, GRAPH_PAN_DEFAULT)
+    }
+
     /// Returns a copy with all fields clamped to their valid ranges.
     #[must_use]
-    pub fn clamped(self) -> Self {
+    pub fn clamped(&self) -> Self {
         Self {
             split_ratio: Self::clamp_split_ratio(self.split_ratio),
             eq_panel_height_px: Self::clamp_eq_panel_height_px(self.eq_panel_height_px),
             deck_height_px: Self::clamp_deck_height_px(self.deck_height_px),
             inspector_height_px: Self::clamp_inspector_height_px(self.inspector_height_px),
+            center_pane_mode: self.center_pane_mode,
+            right_pane_collapsed: self.right_pane_collapsed,
+            sidebar_tab: self.sidebar_tab,
+            show_eq_panel: self.show_eq_panel,
+            se_panel_collapsed: self.se_panel_collapsed,
+            se_selected_queue_id: self
+                .se_selected_queue_id
+                .as_ref()
+                .filter(|s| !s.trim().is_empty())
+                .cloned(),
+            waveform_scope: self.waveform_scope,
+            timebase: self.timebase,
+            graph_zoom: Self::clamp_graph_zoom(self.graph_zoom),
+            graph_pan_x: Self::clamp_graph_pan(self.graph_pan_x),
+            graph_pan_y: Self::clamp_graph_pan(self.graph_pan_y),
         }
     }
 }
@@ -1109,6 +1279,12 @@ pub struct ChannelGroup {
     pub solo: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub monitor: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "deserialize_or_default"
+    )]
+    pub collapsed: bool,
 }
 
 /// Fader position of a send.
@@ -2009,6 +2185,7 @@ impl ChannelGroup {
             mute: false,
             solo: false,
             monitor: false,
+            collapsed: false,
         }
     }
 }

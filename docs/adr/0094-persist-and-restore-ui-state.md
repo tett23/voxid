@@ -1,6 +1,6 @@
 # ADR 0094: UI レイアウトと表示状態の永続化および復元
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
