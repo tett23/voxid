@@ -847,7 +847,17 @@ pub fn compute_insert_node_on_edge(
     })
 }
 
+const EDGE_AVOID_MARGIN_PX: f32 = 16.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeObstacleRect {
+    pub id: String,
+    pub rect: (f32, f32, f32, f32), // (x, y, width, height) in canvas-local px
+}
+
 type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
+type RectF32 = (f32, f32, f32, f32);
+type EdgeExclusionMap = BTreeMap<(String, String), Vec<String>>;
 
 pub fn edge_bezier_geometry_with_width(
     from: (f32, f32),
@@ -888,6 +898,187 @@ fn eval_cubic_bezier(
     (x, y)
 }
 
+fn segment_intersects_rect(a: (f32, f32), b: (f32, f32), rect: (f32, f32, f32, f32)) -> bool {
+    let (rx, ry, rw, rh) = rect;
+    if rw <= 0.0 || rh <= 0.0 {
+        return false;
+    }
+    let mut tmin = 0.0_f32;
+    let mut tmax = 1.0_f32;
+
+    for (p0, p1, min_b, max_b) in [
+        (a.0, b.0, rx, rx + rw),
+        (a.1, b.1, ry, ry + rh),
+    ] {
+        let d = p1 - p0;
+        if d.abs() <= f32::EPSILON {
+            if p0 < min_b || p0 > max_b {
+                return false;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t1 = (min_b - p0) * inv;
+            let mut t2 = (max_b - p0) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn quad_intersects_rect(quad: BezierQuad, rect: (f32, f32, f32, f32)) -> bool {
+    let mut prev = eval_cubic_bezier(quad.0, quad.1, quad.2, quad.3, 0.0);
+    for step in 1..=24 {
+        let curr = eval_cubic_bezier(quad.0, quad.1, quad.2, quad.3, step as f32 / 24.0);
+        if segment_intersects_rect(prev, curr, rect) {
+            return true;
+        }
+        prev = curr;
+    }
+    false
+}
+
+fn horizontal_tangent_quad(
+    p0: (f32, f32),
+    p3: (f32, f32),
+    exit_right: bool,
+    enter_from_left: bool,
+    min_offset: f32,
+) -> BezierQuad {
+    let half_dx = (p3.0 - p0.0).abs() * 0.5;
+    let offset = if (exit_right && p3.0 >= p0.0) && (enter_from_left && p3.0 >= p0.0) {
+        half_dx
+    } else {
+        half_dx.max(min_offset)
+    };
+    let c1x = if exit_right {
+        p0.0 + offset
+    } else {
+        p0.0 - offset
+    };
+    let c2x = if enter_from_left {
+        p3.0 - offset
+    } else {
+        p3.0 + offset
+    };
+    (p0, (c1x, p0.1), (c2x, p3.1), p3)
+}
+
+/// Computes 1 to 3 cubic-bezier segments for an edge, avoiding non-excluded obstacle
+/// rectangles when the default single curve intersects any padded obstacle (ADR 0127).
+pub fn edge_routed_segments(
+    from: (f32, f32),
+    from_width_screen: f32,
+    to: (f32, f32),
+    zoom: f32,
+    obstacles: &[EdgeObstacleRect],
+    excluded_ids: &[&str],
+) -> Vec<BezierQuad> {
+    let default_quad = edge_bezier_geometry_with_width(from, from_width_screen, to, zoom);
+    let margin = EDGE_AVOID_MARGIN_PX * zoom;
+    let active: Vec<(RectF32, RectF32)> = obstacles
+        .iter()
+        .filter(|obs| !excluded_ids.contains(&obs.id.as_str()))
+        .map(|obs| {
+            let (ox, oy, ow, oh) = obs.rect;
+            let padded = (ox - margin, oy - margin, ow + 2.0 * margin, oh + 2.0 * margin);
+            (obs.rect, padded)
+        })
+        .collect();
+
+    if active.is_empty() {
+        return vec![default_quad];
+    }
+
+    let mut merged = vec![false; active.len()];
+    let mut any_hit = false;
+    for (idx, &(_, padded)) in active.iter().enumerate() {
+        if quad_intersects_rect(default_quad, padded) {
+            merged[idx] = true;
+            any_hit = true;
+        }
+    }
+    if !any_hit {
+        return vec![default_quad];
+    }
+
+    let (sx, sy) = default_quad.0;
+    let (ex, ey) = default_quad.3;
+    let min_offset = 40.0 * zoom;
+    let mut segments = Vec::new();
+
+    for _ in 0..active.len() {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for (idx, &((ox, oy, ow, oh), _)) in active.iter().enumerate() {
+            if merged[idx] {
+                min_x = min_x.min(ox);
+                min_y = min_y.min(oy);
+                max_x = max_x.max(ox + ow);
+                max_y = max_y.max(oy + oh);
+            }
+        }
+
+        let above_y = min_y - margin;
+        let below_y = max_y + margin;
+        let dist_above = (sy - above_y).abs() + (ey - above_y).abs();
+        let dist_below = (sy - below_y).abs() + (ey - below_y).abs();
+        let clearance_y = if (dist_above - dist_below).abs() <= f32::EPSILON {
+            if above_y >= 4.0 {
+                above_y
+            } else {
+                below_y
+            }
+        } else if dist_above < dist_below {
+            above_y
+        } else {
+            below_y
+        };
+
+        let enter_x = min_x - margin;
+        let exit_x = max_x + margin;
+        segments.clear();
+        if sx < enter_x && exit_x < ex {
+            let p_enter = (enter_x, clearance_y);
+            let p_exit = (exit_x, clearance_y);
+            segments.push(horizontal_tangent_quad((sx, sy), p_enter, true, true, min_offset));
+            segments.push(horizontal_tangent_quad(p_enter, p_exit, true, true, min_offset));
+            segments.push(horizontal_tangent_quad(p_exit, (ex, ey), true, true, min_offset));
+        } else {
+            let mid_x = 0.5 * (sx + ex);
+            let p_mid = (mid_x, clearance_y);
+            if sx <= ex {
+                segments.push(horizontal_tangent_quad((sx, sy), p_mid, true, true, min_offset));
+                segments.push(horizontal_tangent_quad(p_mid, (ex, ey), true, true, min_offset));
+            } else {
+                segments.push(horizontal_tangent_quad((sx, sy), p_mid, true, false, min_offset));
+                segments.push(horizontal_tangent_quad(p_mid, (ex, ey), false, true, min_offset));
+            }
+        }
+
+        let mut added = false;
+        for (idx, &(_, padded)) in active.iter().enumerate() {
+            if !merged[idx] && segments.iter().any(|&q| quad_intersects_rect(q, padded)) {
+                merged[idx] = true;
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    segments
+}
+
 /// Finds the closest edge within `EDGE_HIT_THRESHOLD_PX` of `cursor` (in canvas-local px),
 /// returning the matching edge and its cubic-bezier midpoint.
 pub fn hit_test_edge(
@@ -903,10 +1094,12 @@ pub fn hit_test_edge(
     hit_test_edge_with_widths(cursor, edges, &widths, zoom)
 }
 
-pub fn hit_test_edge_with_widths(
+pub fn hit_test_edge_with_obstacles(
     cursor: (f32, f32),
     edges: &[GraphEdgeConfig],
     endpoint_rects: &BTreeMap<String, (f32, f32, f32)>,
+    obstacles: &[EdgeObstacleRect],
+    excluded_by_edge: &BTreeMap<(String, String), Vec<String>>,
     zoom: f32,
 ) -> Option<(GraphEdgeConfig, (f32, f32))> {
     let mut best_dist_sq = EDGE_HIT_THRESHOLD_PX * EDGE_HIT_THRESHOLD_PX;
@@ -919,22 +1112,99 @@ pub fn hit_test_edge_with_widths(
         ) else {
             continue;
         };
-        let (p0, p1, p2, p3) = edge_bezier_geometry_with_width((fx, fy), fw, (tx, ty), zoom);
+        let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
+        let excluded_refs: Vec<&str> = excluded_by_edge
+            .get(&key)
+            .map(|ids| ids.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let segments = edge_routed_segments((fx, fy), fw, (tx, ty), zoom, obstacles, &excluded_refs);
+        if segments.is_empty() {
+            continue;
+        }
         let mut min_d2 = f32::MAX;
-        for step in 0..=24 {
-            let t = step as f32 / 24.0;
-            let pt = eval_cubic_bezier(p0, p1, p2, p3, t);
-            let dx = pt.0 - cursor.0;
-            let dy = pt.1 - cursor.1;
-            min_d2 = min_d2.min(dx * dx + dy * dy);
+        for &(p0, p1, p2, p3) in &segments {
+            for step in 0..=24 {
+                let t = step as f32 / 24.0;
+                let pt = eval_cubic_bezier(p0, p1, p2, p3, t);
+                let dx = pt.0 - cursor.0;
+                let dy = pt.1 - cursor.1;
+                min_d2 = min_d2.min(dx * dx + dy * dy);
+            }
         }
         if min_d2 <= best_dist_sq {
             best_dist_sq = min_d2;
-            let mid = eval_cubic_bezier(p0, p1, p2, p3, 0.5);
+            let mid = match segments.len() {
+                1 => {
+                    let (p0, p1, p2, p3) = segments[0];
+                    eval_cubic_bezier(p0, p1, p2, p3, 0.5)
+                }
+                2 => segments[0].3,
+                _ => {
+                    let (p0, p1, p2, p3) = segments[1];
+                    eval_cubic_bezier(p0, p1, p2, p3, 0.5)
+                }
+            };
             best = Some((edge.clone(), mid));
         }
     }
     best
+}
+
+pub fn hit_test_edge_with_widths(
+    cursor: (f32, f32),
+    edges: &[GraphEdgeConfig],
+    endpoint_rects: &BTreeMap<String, (f32, f32, f32)>,
+    zoom: f32,
+) -> Option<(GraphEdgeConfig, (f32, f32))> {
+    hit_test_edge_with_obstacles(cursor, edges, endpoint_rects, &[], &BTreeMap::new(), zoom)
+}
+
+fn build_edge_obstacles_and_exclusions(
+    graph: &AudioGraphConfig,
+    pan: (f32, f32),
+    zoom: f32,
+) -> (Vec<EdgeObstacleRect>, EdgeExclusionMap) {
+    let mut obstacles = Vec::new();
+    for node in &graph.nodes {
+        if !is_node_in_any_group(&node.id, &graph.node_groups) {
+            obstacles.push(EdgeObstacleRect {
+                id: node.id.clone(),
+                rect: (
+                    (node.position.x + pan.0) * zoom,
+                    (node.position.y + pan.1) * zoom,
+                    NODE_WIDTH * zoom,
+                    node_card_height(node) * zoom,
+                ),
+            });
+        }
+    }
+    let mut group_members: BTreeMap<&str, &[String]> = BTreeMap::new();
+    for group in &graph.node_groups {
+        group_members.insert(group.id.as_str(), group.node_ids.as_slice());
+        if let Some((gx_w, gy_w, gw_w, gh_w)) = compute_group_bounds(group, &graph.nodes) {
+            obstacles.push(EdgeObstacleRect {
+                id: group.id.clone(),
+                rect: (
+                    (gx_w + pan.0) * zoom,
+                    (gy_w + pan.1) * zoom,
+                    gw_w * zoom,
+                    gh_w * zoom,
+                ),
+            });
+        }
+    }
+    let mut excluded_by_edge: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for edge in &graph.edges {
+        let mut ids = vec![edge.from.node_id.clone(), edge.to.node_id.clone()];
+        if let Some(members) = group_members.get(edge.from.node_id.as_str()) {
+            ids.extend(members.iter().cloned());
+        }
+        if let Some(members) = group_members.get(edge.to.node_id.as_str()) {
+            ids.extend(members.iter().cloned());
+        }
+        excluded_by_edge.insert((edge.from.node_id.clone(), edge.to.node_id.clone()), ids);
+    }
+    (obstacles, excluded_by_edge)
 }
 
 /// ノードとグループ共通の非負クランプ、整列スナップ、およびグリッドスナップを計算する。
@@ -1133,7 +1403,9 @@ pub fn apply_auto_align_layout(graph: &mut AudioGraphConfig) -> bool {
         kind: AlignEndpointKind,
     }
 
-    let mut columns: BTreeMap<usize, Vec<AlignEndpoint<'_>>> = BTreeMap::new();
+    let mut endpoints: Vec<AlignEndpoint<'_>> = Vec::new();
+    let mut id_to_ep: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut columns: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (idx, node) in graph.nodes.iter().enumerate() {
         if is_node_in_any_group(&node.id, &graph.node_groups) {
             continue;
@@ -1143,13 +1415,16 @@ pub fn apply_auto_align_layout(graph: &mut AudioGraphConfig) -> bool {
             GraphNodeKind::Output => output_col,
             _ => mid_col.get(node.id.as_str()).copied().unwrap_or(1),
         };
-        columns.entry(col).or_default().push(AlignEndpoint {
+        let ep_idx = endpoints.len();
+        id_to_ep.insert(node.id.as_str(), ep_idx);
+        endpoints.push(AlignEndpoint {
             id: node.id.as_str(),
             current_y: node.position.y,
             width: NODE_WIDTH,
             height: node_card_height(node),
             kind: AlignEndpointKind::Node(idx),
         });
+        columns.entry(col).or_default().push(ep_idx);
     }
     for (idx, group) in graph.node_groups.iter().enumerate() {
         let col = mid_col.get(group.id.as_str()).copied().unwrap_or(1);
@@ -1159,13 +1434,16 @@ pub fn apply_auto_align_layout(graph: &mut AudioGraphConfig) -> bool {
             GROUP_EMPTY_WIDTH,
             GROUP_EMPTY_HEIGHT,
         ));
-        columns.entry(col).or_default().push(AlignEndpoint {
+        let ep_idx = endpoints.len();
+        id_to_ep.insert(group.id.as_str(), ep_idx);
+        endpoints.push(AlignEndpoint {
             id: group.id.as_str(),
             current_y: group.position.y,
             width,
             height,
             kind: AlignEndpointKind::Group(idx),
         });
+        columns.entry(col).or_default().push(ep_idx);
     }
 
     let max_col = columns.keys().copied().max().unwrap_or(0);
@@ -1175,30 +1453,221 @@ pub fn apply_auto_align_layout(graph: &mut AudioGraphConfig) -> bool {
             .get(&c)
             .into_iter()
             .flatten()
-            .map(|ep| ep.width)
+            .map(|&ep_idx| endpoints[ep_idx].width)
             .fold(0.0_f32, f32::max);
         let step = AUTO_ALIGN_COL_PITCH_X.max(max_w + AUTO_ALIGN_MIN_HORIZONTAL_GAP_PX);
         col_x[c + 1] = ceil_to_grid(col_x[c] + step, NODE_GRID_SNAP_PX);
     }
 
+    let mut col_ep_indices: Vec<Vec<usize>> = vec![Vec::new(); max_col + 1];
+    let mut ep_col = vec![0usize; endpoints.len()];
+    let mut ep_y = vec![AUTO_ALIGN_START_Y; endpoints.len()];
+
+    let restack_column = |col_indices: &[usize], endpoints: &[AlignEndpoint<'_>], ep_y: &mut [f32]| {
+        let mut y = AUTO_ALIGN_START_Y;
+        for &ep_idx in col_indices {
+            ep_y[ep_idx] = y;
+            let y_raw = y + endpoints[ep_idx].height + AUTO_ALIGN_MIN_VERTICAL_GAP_PX;
+            y = ceil_to_grid(y_raw, NODE_GRID_SNAP_PX);
+        }
+    };
+
+    for (col, mut ep_indices) in columns {
+        ep_indices.sort_by(|&a, &b| {
+            endpoints[a]
+                .current_y
+                .total_cmp(&endpoints[b].current_y)
+                .then_with(|| endpoints[a].id.cmp(endpoints[b].id))
+        });
+        for &ep_idx in &ep_indices {
+            ep_col[ep_idx] = col;
+        }
+        restack_column(&ep_indices, &endpoints, &mut ep_y);
+        col_ep_indices[col] = ep_indices;
+    }
+
+    let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); endpoints.len()];
+    let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); endpoints.len()];
+    let mut skip_edges: Vec<(usize, usize)> = Vec::new();
+    for edge in &graph.edges {
+        let (Some(&u), Some(&v)) = (
+            id_to_ep.get(edge.from.node_id.as_str()),
+            id_to_ep.get(edge.to.node_id.as_str()),
+        ) else {
+            continue;
+        };
+        if ep_col[u] < ep_col[v] {
+            incoming[v].push(u);
+            outgoing[u].push(v);
+            if ep_col[v] - ep_col[u] > 1 {
+                skip_edges.push((u, v));
+            }
+        }
+    }
+
+    let barycenter_sort_col = |col_indices: &mut Vec<usize>,
+                               neighbors: &[Vec<usize>],
+                               endpoints: &[AlignEndpoint<'_>],
+                               ep_y: &mut [f32]|
+     -> bool {
+        if col_indices.len() <= 1 {
+            return false;
+        }
+        let mut keyed: Vec<(f32, usize, usize)> = col_indices
+            .iter()
+            .enumerate()
+            .map(|(pos, &ep_idx)| {
+                let ns = &neighbors[ep_idx];
+                let key = if ns.is_empty() {
+                    ep_y[ep_idx]
+                } else {
+                    ns.iter().map(|&n| ep_y[n]).sum::<f32>() / ns.len() as f32
+                };
+                (key, pos, ep_idx)
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let new_order: Vec<usize> = keyed.into_iter().map(|(_, _, ep_idx)| ep_idx).collect();
+        if new_order == *col_indices {
+            return false;
+        }
+        *col_indices = new_order;
+        restack_column(col_indices, endpoints, ep_y);
+        true
+    };
+
+    let shift_column_endpoint_down = |col_indices: &[usize],
+                                      target_pos: usize,
+                                      min_y: f32,
+                                      endpoints: &[AlignEndpoint<'_>],
+                                      ep_y: &mut [f32]|
+     -> f32 {
+        let new_y = ceil_to_grid(min_y, NODE_GRID_SNAP_PX);
+        let target_idx = col_indices[target_pos];
+        if new_y <= ep_y[target_idx] {
+            return 0.0;
+        }
+        let mut moved = new_y - ep_y[target_idx];
+        ep_y[target_idx] = new_y;
+        for k in (target_pos + 1)..col_indices.len() {
+            let prev_idx = col_indices[k - 1];
+            let curr_idx = col_indices[k];
+            let min_next = ceil_to_grid(
+                ep_y[prev_idx] + endpoints[prev_idx].height + AUTO_ALIGN_MIN_VERTICAL_GAP_PX,
+                NODE_GRID_SNAP_PX,
+            );
+            if ep_y[curr_idx] < min_next {
+                moved += min_next - ep_y[curr_idx];
+                ep_y[curr_idx] = min_next;
+            }
+        }
+        moved
+    };
+
+    let port_offset = NODE_HEADER_HEIGHT + 12.0;
+    for _iter in 0..4 {
+        let prev_y = ep_y.clone();
+        let mut any_reordered = false;
+        for _pass in 0..2 {
+            for col_indices in col_ep_indices.iter_mut().skip(1) {
+                any_reordered |=
+                    barycenter_sort_col(col_indices, &incoming, &endpoints, &mut ep_y);
+            }
+            for col_indices in col_ep_indices.iter_mut().take(max_col).rev() {
+                any_reordered |=
+                    barycenter_sort_col(col_indices, &outgoing, &endpoints, &mut ep_y);
+            }
+        }
+        if any_reordered {
+            for col_indices in &col_ep_indices {
+                restack_column(col_indices, &endpoints, &mut ep_y);
+            }
+        }
+
+        for &(u, v) in &skip_edges {
+            let from_col = ep_col[u];
+            let to_col = ep_col[v];
+            let port_y_u = ep_y[u] + port_offset;
+            let port_y_v = ep_y[v] + port_offset;
+            let band_min = port_y_u.min(port_y_v) - EDGE_AVOID_MARGIN_PX;
+            let band_max = port_y_u.max(port_y_v) + EDGE_AVOID_MARGIN_PX;
+
+            let mut max_w_bottom: Option<f32> = None;
+            for col_indices in &col_ep_indices[(from_col + 1)..to_col] {
+                for &w in col_indices {
+                    let wy = ep_y[w];
+                    let wh = endpoints[w].height;
+                    if wy < band_max && wy + wh > band_min {
+                        max_w_bottom = Some(max_w_bottom.map_or(wy + wh, |m| m.max(wy + wh)));
+                    }
+                }
+            }
+            let Some(w_bottom) = max_w_bottom else {
+                continue;
+            };
+
+            let mut ep_y_a = ep_y.clone();
+            let mut cost_a = 0.0_f32;
+            for col_indices in &col_ep_indices[(from_col + 1)..to_col] {
+                if let Some(pos) = col_indices.iter().position(|&w| {
+                    let wy = ep_y_a[w];
+                    let wh = endpoints[w].height;
+                    wy < band_max && wy + wh > band_min
+                }) {
+                    cost_a += shift_column_endpoint_down(
+                        col_indices,
+                        pos,
+                        band_max,
+                        &endpoints,
+                        &mut ep_y_a,
+                    );
+                }
+            }
+
+            let mut ep_y_b = ep_y.clone();
+            let min_ep_y = w_bottom + EDGE_AVOID_MARGIN_PX - port_offset;
+            let mut cost_b = 0.0_f32;
+            if let Some(pos_u) = col_ep_indices[from_col].iter().position(|&x| x == u) {
+                cost_b += shift_column_endpoint_down(
+                    &col_ep_indices[from_col],
+                    pos_u,
+                    min_ep_y,
+                    &endpoints,
+                    &mut ep_y_b,
+                );
+            }
+            if let Some(pos_v) = col_ep_indices[to_col].iter().position(|&x| x == v) {
+                cost_b += shift_column_endpoint_down(
+                    &col_ep_indices[to_col],
+                    pos_v,
+                    min_ep_y,
+                    &endpoints,
+                    &mut ep_y_b,
+                );
+            }
+
+            ep_y = if cost_a <= cost_b { ep_y_a } else { ep_y_b };
+        }
+
+        if ep_y
+            .iter()
+            .zip(&prev_y)
+            .all(|(a, b)| (a - b).abs() <= f32::EPSILON)
+        {
+            break;
+        }
+    }
+
     let mut node_updates: Vec<(usize, NodePosition)> = Vec::new();
     let mut group_updates: Vec<(usize, NodePosition)> = Vec::new();
-    for (col, mut endpoints) in columns {
-        endpoints.sort_by(|a, b| {
-            a.current_y
-                .total_cmp(&b.current_y)
-                .then_with(|| a.id.cmp(b.id))
-        });
+    for (col, ep_indices) in col_ep_indices.iter().enumerate() {
         let x = col_x[col];
-        let mut y = AUTO_ALIGN_START_Y;
-        for ep in endpoints {
-            let pos = NodePosition { x, y };
-            match ep.kind {
+        for &ep_idx in ep_indices {
+            let pos = NodePosition { x, y: ep_y[ep_idx] };
+            match endpoints[ep_idx].kind {
                 AlignEndpointKind::Node(idx) => node_updates.push((idx, pos)),
                 AlignEndpointKind::Group(idx) => group_updates.push((idx, pos)),
             }
-            let y_raw = y + ep.height + AUTO_ALIGN_MIN_VERTICAL_GAP_PX;
-            y = ceil_to_grid(y_raw, NODE_GRID_SNAP_PX);
         }
     }
 
@@ -2488,8 +2957,12 @@ impl VoxidApp {
             }
         }
 
+        let (edge_obstacles, edge_exclusions) =
+            build_edge_obstacles_and_exclusions(&graph, pan, zoom);
         let edges_for_canvas = graph.edges.clone();
         let endpoint_rects_for_canvas = endpoint_rects.clone();
+        let obstacles_for_canvas = edge_obstacles.clone();
+        let exclusions_for_canvas = edge_exclusions.clone();
         let selected_for_canvas = selected.clone();
         let canvas_origin_cell = self.graph_canvas_origin.clone();
         let canvas_bounds_cell = self.canvas_bounds.clone();
@@ -2577,12 +3050,22 @@ impl VoxidApp {
                     ) else {
                         continue;
                     };
-                    let (p0, p1, p2, p3) =
-                        edge_bezier_geometry_with_width((fx, fy), fw, (tx, ty), zoom);
-                    let start = point(bounds.origin.x + px(p0.0), bounds.origin.y + px(p0.1));
-                    let ctrl1 = point(bounds.origin.x + px(p1.0), bounds.origin.y + px(p1.1));
-                    let ctrl2 = point(bounds.origin.x + px(p2.0), bounds.origin.y + px(p2.1));
-                    let end = point(bounds.origin.x + px(p3.0), bounds.origin.y + px(p3.1));
+                    let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
+                    let excluded_refs: Vec<&str> = exclusions_for_canvas
+                        .get(&key)
+                        .map(|ids| ids.iter().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    let segments = edge_routed_segments(
+                        (fx, fy),
+                        fw,
+                        (tx, ty),
+                        zoom,
+                        &obstacles_for_canvas,
+                        &excluded_refs,
+                    );
+                    let Some(first_seg) = segments.first() else {
+                        continue;
+                    };
 
                     let is_sel = matches!(
                         &selected_for_canvas,
@@ -2598,8 +3081,16 @@ impl VoxidApp {
                     };
 
                     let mut pb = PathBuilder::stroke(px(if is_sel { 3.0 } else { 2.0 }));
-                    pb.move_to(start);
-                    pb.cubic_bezier_to(end, ctrl1, ctrl2);
+                    pb.move_to(point(
+                        bounds.origin.x + px(first_seg.0.0),
+                        bounds.origin.y + px(first_seg.0.1),
+                    ));
+                    for &(_, p1, p2, p3) in &segments {
+                        let ctrl1 = point(bounds.origin.x + px(p1.0), bounds.origin.y + px(p1.1));
+                        let ctrl2 = point(bounds.origin.x + px(p2.0), bounds.origin.y + px(p2.1));
+                        let end = point(bounds.origin.x + px(p3.0), bounds.origin.y + px(p3.1));
+                        pb.cubic_bezier_to(end, ctrl1, ctrl2);
+                    }
                     if let Ok(path) = pb.build() {
                         window.paint_path(path, rgb(color));
                     }
@@ -2628,8 +3119,12 @@ impl VoxidApp {
 
         let edges_for_left_hit = graph.edges.clone();
         let endpoint_rects_for_left_hit = endpoint_rects.clone();
+        let obstacles_for_left_hit = edge_obstacles.clone();
+        let exclusions_for_left_hit = edge_exclusions.clone();
         let edges_for_right_hit = graph.edges.clone();
         let endpoint_rects_for_right_hit = endpoint_rects;
+        let obstacles_for_right_hit = edge_obstacles;
+        let exclusions_for_right_hit = edge_exclusions;
 
         let mut canvas_area = div()
             .id("node-editor-canvas")
@@ -2664,10 +3159,12 @@ impl VoxidApp {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         let (ox, oy) = this.graph_canvas_origin.get();
-                        if let Some((edge, _)) = hit_test_edge_with_widths(
+                        if let Some((edge, _)) = hit_test_edge_with_obstacles(
                             (px_x - ox, px_y - oy),
                             &edges_for_left_hit,
                             &endpoint_rects_for_left_hit,
+                            &obstacles_for_left_hit,
+                            &exclusions_for_left_hit,
                             this.graph_zoom,
                         ) {
                             this.selected_graph_group = None;
@@ -2702,10 +3199,12 @@ impl VoxidApp {
                     let (ox, oy) = this.graph_canvas_origin.get();
                     let lx = px_x - ox;
                     let ly = px_y - oy;
-                    if let Some((edge, _)) = hit_test_edge_with_widths(
+                    if let Some((edge, _)) = hit_test_edge_with_obstacles(
                         (lx, ly),
                         &edges_for_right_hit,
                         &endpoint_rects_for_right_hit,
+                        &obstacles_for_right_hit,
+                        &exclusions_for_right_hit,
                         this.graph_zoom,
                     ) {
                         this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
@@ -5519,6 +6018,259 @@ mod tests {
 
         let miss = hit_test_edge((mid.0, mid.1 + 60.0), &[edge], &node_positions, 1.0);
         assert!(miss.is_none());
+    }
+
+    #[test]
+    fn adr0127_i1_i2_edge_routed_segments_keeps_single_bezier_without_obstacles() {
+        let from = (32.0, 32.0);
+        let from_w = NODE_WIDTH;
+        let to = (500.0, 32.0);
+        let zoom = 1.0;
+        let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+
+        let empty_res = edge_routed_segments(from, from_w, to, zoom, &[], &[]);
+        assert_eq!(empty_res, vec![default_quad]);
+
+        let far_obstacle = EdgeObstacleRect {
+            id: "far-node".to_string(),
+            rect: (260.0, 260.0, 176.0, 96.0),
+        };
+        let far_res = edge_routed_segments(from, from_w, to, zoom, &[far_obstacle], &[]);
+        assert_eq!(far_res, vec![default_quad]);
+        assert_eq!(far_res[0].0, default_quad.0);
+        assert_eq!(far_res[0].3, default_quad.3);
+    }
+
+    #[test]
+    fn adr0127_i3_edge_routed_segments_excludes_endpoints_and_group_members() {
+        let from = (32.0, 32.0);
+        let from_w = 260.0;
+        let to = (560.0, 32.0);
+        let zoom = 1.0;
+        let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+
+        let obstacles = vec![
+            EdgeObstacleRect {
+                id: "grp-from".to_string(),
+                rect: (32.0, 32.0, 260.0, 180.0),
+            },
+            EdgeObstacleRect {
+                id: "member-1".to_string(),
+                rect: (240.0, 48.0, 176.0, 80.0),
+            },
+            EdgeObstacleRect {
+                id: "node-to".to_string(),
+                rect: (560.0, 32.0, 176.0, 80.0),
+            },
+        ];
+        let res = edge_routed_segments(
+            from,
+            from_w,
+            to,
+            zoom,
+            &obstacles,
+            &["grp-from", "member-1", "node-to"],
+        );
+        assert_eq!(res, vec![default_quad]);
+    }
+
+    #[test]
+    fn adr0127_i4_edge_routed_segments_avoids_intermediate_obstacle_and_breaks_ties() {
+        let from = (32.0, 160.0);
+        let from_w = NODE_WIDTH;
+        let to = (700.0, 160.0);
+        let zoom = 1.0;
+        let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+        let port_y = default_quad.0.1; // 160 + 40 = 200.0
+
+        // Obstacle centered slightly below port_y -> above_y is shorter
+        let obs_rect_above = (300.0, 170.0, 220.0, 120.0); // min_y=170 -> above_y=154 (dist 92), max_y=290 -> below_y=306 (dist 212)
+        let res_above = edge_routed_segments(
+            from,
+            from_w,
+            to,
+            zoom,
+            &[EdgeObstacleRect {
+                id: "grp-1".to_string(),
+                rect: obs_rect_above,
+            }],
+            &[],
+        );
+        assert!((2..=3).contains(&res_above.len()));
+        assert_eq!(res_above[0].0, default_quad.0);
+        assert_eq!(res_above.last().unwrap().3, default_quad.3);
+        for w in res_above.windows(2) {
+            assert_eq!(w[0].3, w[1].0);
+        }
+        let expected_above_y = obs_rect_above.1 - EDGE_AVOID_MARGIN_PX;
+        assert!((res_above[0].3.1 - expected_above_y).abs() < 1e-3);
+        for &(p0, p1, p2, p3) in &res_above {
+            for step in 0..=24 {
+                let pt = eval_cubic_bezier(p0, p1, p2, p3, step as f32 / 24.0);
+                let inside = pt.0 > obs_rect_above.0
+                    && pt.0 < obs_rect_above.0 + obs_rect_above.2
+                    && pt.1 > obs_rect_above.1
+                    && pt.1 < obs_rect_above.1 + obs_rect_above.3;
+                assert!(!inside, "sample point {pt:?} inside obstacle {obs_rect_above:?}");
+            }
+        }
+
+        // Tie-break with above_y >= 4.0 -> prefers above_y
+        // port_y = 160 + 30 + 12 = 202.0, obs height = 120.0, centered at 202 -> min_y = 142.0, max_y = 262.0
+        // above_y = 126.0, below_y = 278.0 (both 76px from 202.0)
+        let obs_tie_above = EdgeObstacleRect {
+            id: "tie-above".to_string(),
+            rect: (300.0, port_y - 60.0, 220.0, 120.0),
+        };
+        let res_tie_above = edge_routed_segments(from, from_w, to, zoom, &[obs_tie_above], &[]);
+        assert!((res_tie_above[0].3.1 - (port_y - 60.0 - EDGE_AVOID_MARGIN_PX)).abs() < 1e-3);
+
+        // Tie-break with above_y < 4.0 -> prefers below_y
+        let from_top = (32.0, 20.0);
+        let to_top = (700.0, 20.0);
+        let top_port_y = from_top.1 + NODE_HEADER_HEIGHT + 12.0; // 62.0
+        // obs min_y = 18.0 -> above_y = 2.0 (< 4.0), max_y = 106.0 -> below_y = 122.0 (both 60px from 62.0)
+        let obs_tie_below = EdgeObstacleRect {
+            id: "tie-below".to_string(),
+            rect: (300.0, top_port_y - 44.0, 220.0, 88.0),
+        };
+        let res_tie_below =
+            edge_routed_segments(from_top, from_w, to_top, zoom, &[obs_tie_below], &[]);
+        assert!((res_tie_below[0].3.1 - (top_port_y + 44.0 + EDGE_AVOID_MARGIN_PX)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn adr0127_i5_hit_test_edge_with_obstacles_matches_detour_curve() {
+        let mut rects = BTreeMap::new();
+        rects.insert("in-1".to_string(), (32.0, 160.0, NODE_WIDTH));
+        rects.insert("out-1".to_string(), (700.0, 160.0, NODE_WIDTH));
+        let obs_rect = (300.0, 170.0, 220.0, 120.0);
+        let obstacles = vec![EdgeObstacleRect {
+            id: "grp-1".to_string(),
+            rect: obs_rect,
+        }];
+        let edge = test_edge("in-1", "out", "out-1", "in");
+        let segments = edge_routed_segments(
+            (32.0, 160.0),
+            NODE_WIDTH,
+            (700.0, 160.0),
+            1.0,
+            &obstacles,
+            &["in-1", "out-1"],
+        );
+        assert_eq!(segments.len(), 3);
+        let detour_mid = eval_cubic_bezier(
+            segments[1].0,
+            segments[1].1,
+            segments[1].2,
+            segments[1].3,
+            0.5,
+        );
+
+        let mut excluded = BTreeMap::new();
+        excluded.insert(
+            ("in-1".to_string(), "out-1".to_string()),
+            vec!["in-1".to_string(), "out-1".to_string()],
+        );
+        let hit = hit_test_edge_with_obstacles(
+            detour_mid,
+            std::slice::from_ref(&edge),
+            &rects,
+            &obstacles,
+            &excluded,
+            1.0,
+        );
+        assert!(hit.is_some(), "detour midpoint should hit");
+        let (_, hit_mid) = hit.unwrap();
+        assert!((hit_mid.0 - detour_mid.0).abs() < 1e-3);
+        assert!((hit_mid.1 - detour_mid.1).abs() < 1e-3);
+
+        // Center of the avoided obstacle should miss
+        let obs_center = (
+            obs_rect.0 + obs_rect.2 * 0.5,
+            obs_rect.1 + obs_rect.3 * 0.5,
+        );
+        let miss = hit_test_edge_with_obstacles(
+            obs_center,
+            std::slice::from_ref(&edge),
+            &rects,
+            &obstacles,
+            &excluded,
+            1.0,
+        );
+        assert!(miss.is_none(), "obstacle center should miss");
+    }
+
+    #[test]
+    fn adr0127_i6_i7_auto_align_avoids_skip_layer_piercing_and_is_idempotent() {
+        let mut graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("steinberg", GraphNodeKind::Input, 32.0, 32.0),
+                test_node_with_kind("sys-audio", GraphNodeKind::Input, 32.0, 160.0),
+                test_node_with_kind("g1", GraphNodeKind::GainPan, 272.0, 32.0),
+                test_node_with_kind("g2", GraphNodeKind::Equalizer, 272.0, 160.0),
+                test_node_with_kind("splitter-1", GraphNodeKind::Splitter, 608.0, 32.0),
+            ],
+            edges: vec![
+                test_edge("steinberg", "out", "grp-1", "in"),
+                test_edge("grp-1", "out", "splitter-1", "in"),
+                test_edge("sys-audio", "out", "splitter-1", "in"),
+            ],
+            node_groups: vec![NodeGroupConfig {
+                id: "grp-1".to_string(),
+                name: "Group 1".to_string(),
+                node_ids: vec!["g1".to_string(), "g2".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 272.0, y: 32.0 },
+            }],
+        };
+
+        assert!(apply_auto_align_layout(&mut graph));
+
+        let sys = graph.nodes.iter().find(|n| n.id == "sys-audio").unwrap();
+        let steinberg = graph.nodes.iter().find(|n| n.id == "steinberg").unwrap();
+        let splitter = graph.nodes.iter().find(|n| n.id == "splitter-1").unwrap();
+        let grp = &graph.node_groups[0];
+        let (_, grp_y, _, grp_h) = compute_group_bounds(grp, &graph.nodes).unwrap();
+
+        let port_offset = NODE_HEADER_HEIGHT + 12.0;
+        let band_min = (sys.position.y + port_offset).min(splitter.position.y + port_offset)
+            - EDGE_AVOID_MARGIN_PX;
+        let band_max = (sys.position.y + port_offset).max(splitter.position.y + port_offset)
+            + EDGE_AVOID_MARGIN_PX;
+        let overlaps_group = band_min < grp_y + grp_h && band_max > grp_y;
+        assert!(
+            !overlaps_group,
+            "skip-layer band [{band_min}, {band_max}] overlaps Group 1 [{grp_y}, {}]",
+            grp_y + grp_h
+        );
+        assert!(
+            sys.position.y < steinberg.position.y,
+            "sys-audio ({}) should align above steinberg ({})",
+            sys.position.y,
+            steinberg.position.y
+        );
+
+        // ADR 0120 grid snap and non-overlap
+        for node in &graph.nodes {
+            if !is_node_in_any_group(&node.id, &graph.node_groups) {
+                assert_eq!(node.position.x % NODE_GRID_SNAP_PX, 0.0);
+                assert_eq!(node.position.y % NODE_GRID_SNAP_PX, 0.0);
+            }
+        }
+        assert_eq!(grp.position.x % NODE_GRID_SNAP_PX, 0.0);
+        assert_eq!(grp.position.y % NODE_GRID_SNAP_PX, 0.0);
+        let col0_gap = steinberg.position.y - (sys.position.y + node_card_height(sys));
+        assert!(
+            col0_gap >= AUTO_ALIGN_MIN_VERTICAL_GAP_PX,
+            "col0 gap {col0_gap} < {AUTO_ALIGN_MIN_VERTICAL_GAP_PX}"
+        );
+
+        // Idempotency
+        let snapshot = graph.clone();
+        assert!(!apply_auto_align_layout(&mut graph));
+        assert_eq!(graph, snapshot);
     }
 
     #[test]
