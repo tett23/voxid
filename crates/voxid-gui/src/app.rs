@@ -1104,6 +1104,11 @@ pub struct VoxidApp {
     pub voice_calibration_rx: Option<std::sync::mpsc::Receiver<VoiceCalibrationOutcome>>,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     sync_voice_calibration: bool,
+    pub buffer_switch_op_id: Option<OperationId>,
+    pub buffer_switch_target_frames: Option<u32>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    sync_buffer_switch: bool,
+    now_ms_override: Option<u64>,
     pub file_loop_playing: HashMap<String, bool>,
     pub sidebar_tab: SidebarTab,
     pub asset_catalog: AudioAssetCatalog,
@@ -1427,6 +1432,10 @@ impl VoxidApp {
             #[cfg(not(target_family = "wasm"))]
             voice_calibration_rx: None,
             sync_voice_calibration: false,
+            buffer_switch_op_id: None,
+            buffer_switch_target_frames: None,
+            sync_buffer_switch: false,
+            now_ms_override: None,
             file_loop_playing: HashMap::new(),
             sidebar_tab: SidebarTab::default(),
             asset_catalog,
@@ -1511,7 +1520,14 @@ impl VoxidApp {
         }
     }
 
+    pub fn set_now_ms_override_for_test(&mut self, now_ms: Option<u64>) {
+        self.now_ms_override = now_ms;
+    }
+
     pub(crate) fn now_ms(&self) -> u64 {
+        if let Some(ms) = self.now_ms_override {
+            return ms;
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             self.started_at.elapsed().as_millis() as u64
@@ -1523,7 +1539,8 @@ impl VoxidApp {
     }
 
     pub fn tick_loading(&mut self) -> bool {
-        let mut dirty = self.poll_asset_scan();
+        let mut dirty = self.poll_buffer_switch();
+        dirty |= self.poll_asset_scan();
         dirty |= self.poll_external_asset_import();
         dirty |= self.poll_driver_install();
         dirty |= self.poll_voice_calibration();
@@ -2083,6 +2100,12 @@ impl VoxidApp {
     #[must_use]
     pub fn right_pane_toggle_label(&self) -> &'static str {
         right_pane_toggle_presentation(self.state.right_pane_collapsed).1
+    }
+
+    /// Returns a reference to the engine bridge, if initialized.
+    #[must_use]
+    pub fn bridge(&self) -> Option<&GuiEngineBridge> {
+        self.bridge.as_ref()
     }
 
     /// Returns a mutable reference to the engine bridge, if initialized.
@@ -4128,12 +4151,165 @@ impl VoxidApp {
         }
     }
 
-    fn apply_buffer_frames(&mut self, buffer_frames: u32) {
-        if let Some(bridge) = &mut self.bridge
-            && let Ok(status) = bridge.set_buffer_frames(buffer_frames)
-        {
-            self.state.audio_status = status;
+    /// Returns `true` when an asynchronous buffer size switch is in progress (ADR 0087).
+    #[must_use]
+    pub fn is_buffer_switch_in_progress(&self) -> bool {
+        self.buffer_switch_op_id.is_some()
+            || self
+                .bridge
+                .as_ref()
+                .is_some_and(GuiEngineBridge::has_pending_buffer_switch)
+    }
+
+    /// Switches `audio.buffer_frames` asynchronously via [`GuiEngineBridge::begin_buffer_frames_switch`]
+    /// (or synchronously when `sync_buffer_switch` is enabled) (ADR 0087).
+    pub fn apply_buffer_frames(&mut self, buffer_frames: u32) {
+        if self.is_buffer_switch_in_progress() || self.bridge.is_none() {
+            return;
         }
+        if !voxid::config::AudioSettings::is_valid_buffer_frames(buffer_frames) {
+            self.last_error = Some(format!(
+                "invalid audio.buffer_frames {buffer_frames} (expected power of two in {}..={})",
+                voxid::config::MIN_BUFFER_FRAMES,
+                voxid::config::MAX_BUFFER_FRAMES
+            ));
+            return;
+        }
+        if let Some(bridge) = self.bridge.as_ref() {
+            let mut candidate = bridge.config().clone();
+            candidate.audio.buffer_frames = buffer_frames;
+            if let Err(err) = candidate.validate() {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            if bridge.config().audio.buffer_frames == buffer_frames {
+                return;
+            }
+        }
+
+        if self.sync_buffer_switch {
+            if let Some(bridge) = &mut self.bridge {
+                match bridge.set_buffer_frames(buffer_frames) {
+                    Ok(status) => {
+                        self.state.audio_status = status;
+                        self.last_error = None;
+                    }
+                    Err(err) => {
+                        self.last_error = Some(err.to_string());
+                    }
+                }
+            }
+            return;
+        }
+
+        let now_ms = self.now_ms();
+        let begin_res = self
+            .bridge
+            .as_mut()
+            .expect("bridge checked above")
+            .begin_buffer_frames_switch(buffer_frames);
+        match begin_res {
+            Ok(true) => {
+                let op_id = self.state.loading_tracker.start(
+                    format!("Switching buffer to {buffer_frames}"),
+                    now_ms,
+                    false,
+                );
+                self.buffer_switch_op_id = Some(op_id);
+                self.buffer_switch_target_frames = Some(buffer_frames);
+            }
+            Ok(false) => {
+                if let Some(bridge) = &self.bridge {
+                    self.state.audio_status = bridge.status();
+                }
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Polls an in-flight asynchronous buffer size switch and applies its outcome (ADR 0087).
+    pub(crate) fn poll_buffer_switch(&mut self) -> bool {
+        let Some(bridge) = &mut self.bridge else {
+            if let Some(op_id) = self.buffer_switch_op_id.take() {
+                self.state.loading_tracker.finish(op_id);
+                self.buffer_switch_target_frames = None;
+                return true;
+            }
+            return false;
+        };
+
+        match bridge.poll_buffer_frames_switch() {
+            None => {
+                if let Some(op_id) = self.buffer_switch_op_id.take() {
+                    self.state.loading_tracker.finish(op_id);
+                    self.buffer_switch_target_frames = None;
+                    return true;
+                }
+                false
+            }
+            Some(crate::bridge::BufferSwitchPoll::Pending) => false,
+            Some(crate::bridge::BufferSwitchPoll::Completed(status)) => {
+                if let Some(op_id) = self.buffer_switch_op_id.take() {
+                    self.state.loading_tracker.finish(op_id);
+                }
+                self.buffer_switch_target_frames = None;
+                self.state.audio_status = status;
+                self.last_error = None;
+                true
+            }
+            Some(crate::bridge::BufferSwitchPoll::FailedRecovered { status, error }) => {
+                if let Some(op_id) = self.buffer_switch_op_id.take() {
+                    self.state.loading_tracker.finish(op_id);
+                }
+                self.buffer_switch_target_frames = None;
+                self.state.audio_status = status;
+                self.last_error = Some(error);
+                true
+            }
+            Some(crate::bridge::BufferSwitchPoll::Disconnected(error)) => {
+                if let Some(op_id) = self.buffer_switch_op_id.take() {
+                    self.state.loading_tracker.finish(op_id);
+                }
+                self.buffer_switch_target_frames = None;
+                self.state.audio_status = bridge.status();
+                self.last_error = Some(error);
+                true
+            }
+        }
+    }
+
+    /// Enables or disables synchronous buffer switch fallback for tests (ADR 0087).
+    pub fn set_sync_buffer_switch_for_test(&mut self, enabled: bool) {
+        self.sync_buffer_switch = enabled;
+    }
+
+    /// Injects a test receiver for an in-flight asynchronous buffer size switch (ADR 0087).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn inject_buffer_switch_rx_for_test(
+        &mut self,
+        target_frames: u32,
+        rx: std::sync::mpsc::Receiver<crate::bridge::BufferSwitchOutcome>,
+    ) {
+        let now_ms = self.now_ms();
+        if let Some(op_id) = self.buffer_switch_op_id.take() {
+            self.state.loading_tracker.finish(op_id);
+        }
+        let op_id = self.state.loading_tracker.start(
+            format!("Switching buffer to {target_frames}"),
+            now_ms,
+            false,
+        );
+        self.buffer_switch_op_id = Some(op_id);
+        self.buffer_switch_target_frames = Some(target_frames);
+        #[cfg(unix)]
+        if let Some(bridge) = &mut self.bridge {
+            bridge.inject_buffer_switch_rx_for_test(target_frames, rx);
+        }
+        #[cfg(not(unix))]
+        let _ = rx;
     }
 
     #[must_use]
@@ -4746,7 +4922,17 @@ impl VoxidApp {
                                 ACCENT_AMBER
                             }))
                             .child(status_label),
-                    ),
+                    )
+                    .when_some(self.last_error.clone(), |row, err_msg| {
+                        row.child(
+                            div()
+                                .id("top-bar-error-banner")
+                                .debug_selector(|| "top-bar-error-banner".to_string())
+                                .text_xs()
+                                .text_color(rgb(ACCENT_RED))
+                                .child(err_msg),
+                        )
+                    }),
             )
     }
 
@@ -8752,23 +8938,35 @@ impl VoxidApp {
                                     .text_color(rgb(TEXT_MUTED))
                                     .child("Buf:"),
                             );
+                        let switching = self.is_buffer_switch_in_progress();
                         for preset in voxid::config::BUFFER_FRAME_PRESETS {
                             let active = current_frames == preset;
-                            selector = selector.child(
-                                pill_button(
-                                    format!("buffer-preset-{preset}"),
-                                    format!("{preset}"),
-                                    active,
-                                )
-                                .flex_shrink_0()
-                                .debug_selector(move || format!("buffer-preset-{preset}"))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.apply_buffer_frames(preset);
-                                        cx.notify();
-                                    },
-                                )),
-                            );
+                            if switching {
+                                selector = selector.child(
+                                    pill_button_disabled(
+                                        format!("buffer-preset-{preset}"),
+                                        format!("{preset}"),
+                                    )
+                                    .flex_shrink_0()
+                                    .debug_selector(move || format!("buffer-preset-{preset}")),
+                                );
+                            } else {
+                                selector = selector.child(
+                                    pill_button(
+                                        format!("buffer-preset-{preset}"),
+                                        format!("{preset}"),
+                                        active,
+                                    )
+                                    .flex_shrink_0()
+                                    .debug_selector(move || format!("buffer-preset-{preset}"))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.apply_buffer_frames(preset);
+                                            cx.notify();
+                                        },
+                                    )),
+                                );
+                            }
                         }
                         group.child(selector)
                     }),

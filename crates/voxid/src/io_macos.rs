@@ -1006,23 +1006,42 @@ impl MacOsDirectOutputDriver {
         processor: DirectCallbackProcessor,
         requested_buffer_frames: u32,
     ) -> Result<Self, EngineError> {
-        let dev_id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
-            EngineError::Ipc(format!(
-                "no macOS output device found for {}",
-                uid.unwrap_or("default")
-            ))
-        })?;
+        Self::open_recoverable(uid, processor, requested_buffer_frames).map_err(|(_, err)| err)
+    }
+
+    /// Opens a direct-callback AUHAL output stream, returning `processor` on failure.
+    #[allow(clippy::result_large_err)]
+    pub fn open_recoverable(
+        uid: Option<&str>,
+        processor: DirectCallbackProcessor,
+        requested_buffer_frames: u32,
+    ) -> Result<Self, (DirectCallbackProcessor, EngineError)> {
+        let Some(dev_id) = resolve_exact_audio_object_id(uid, false) else {
+            return Err((
+                processor,
+                EngineError::Ipc(format!(
+                    "no macOS output device found for {}",
+                    uid.unwrap_or("default")
+                )),
+            ));
+        };
         let latency_metrics =
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
-        let unit = new_hal_unit()?;
+        let unit = match new_hal_unit() {
+            Ok(u) => u,
+            Err(err) => return Err((processor, err)),
+        };
         unsafe {
             let s1 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_OUTPUT, 0, true);
             let s2 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_INPUT, 1, false);
             if s1 != 0 || s2 != 0 {
                 AudioComponentInstanceDispose(unit);
-                return Err(EngineError::Ipc(format!(
-                    "CoreAudio AUHAL direct output IO setup failed ({s1}, {s2})"
-                )));
+                return Err((
+                    processor,
+                    EngineError::Ipc(format!(
+                        "CoreAudio AUHAL direct output IO setup failed ({s1}, {s2})"
+                    )),
+                ));
             }
         }
 
@@ -1035,7 +1054,7 @@ impl MacOsDirectOutputDriver {
             set_hal_device_and_render_callback(unit, dev_id, direct_output_render_callback, ref_con)
         } {
             unsafe { AudioComponentInstanceDispose(unit) };
-            return Err(err);
+            return Err((state.processor, err));
         }
 
         Ok(Self {
@@ -1155,15 +1174,31 @@ impl MacOsFullDuplexStream {
         processor: DirectCallbackProcessor,
         requested_buffer_frames: u32,
     ) -> Result<Self, EngineError> {
-        let dev_id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
-            EngineError::Ipc(format!(
-                "no macOS full-duplex device found for {}",
-                uid.unwrap_or("default")
-            ))
-        })?;
+        Self::open_recoverable(uid, processor, requested_buffer_frames).map_err(|(_, err)| err)
+    }
+
+    /// Opens a full-duplex AUHAL stream, returning `processor` on failure.
+    #[allow(clippy::result_large_err)]
+    pub fn open_recoverable(
+        uid: Option<&str>,
+        processor: DirectCallbackProcessor,
+        requested_buffer_frames: u32,
+    ) -> Result<Self, (DirectCallbackProcessor, EngineError)> {
+        let Some(dev_id) = resolve_exact_audio_object_id(uid, false) else {
+            return Err((
+                processor,
+                EngineError::Ipc(format!(
+                    "no macOS full-duplex device found for {}",
+                    uid.unwrap_or("default")
+                )),
+            ));
+        };
         let latency_metrics =
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
-        let unit = new_hal_unit()?;
+        let unit = match new_hal_unit() {
+            Ok(u) => u,
+            Err(err) => return Err((processor, err)),
+        };
         unsafe {
             let s1 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_INPUT, 1, true);
             let s2 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_OUTPUT, 0, true);
@@ -1178,9 +1213,12 @@ impl MacOsFullDuplexStream {
             );
             if s1 != 0 || s2 != 0 || s3 != 0 {
                 AudioComponentInstanceDispose(unit);
-                return Err(EngineError::Ipc(format!(
-                    "CoreAudio AUHAL full-duplex IO setup failed ({s1}, {s2}, {s3})"
-                )));
+                return Err((
+                    processor,
+                    EngineError::Ipc(format!(
+                        "CoreAudio AUHAL full-duplex IO setup failed ({s1}, {s2}, {s3})"
+                    )),
+                ));
             }
         }
 
@@ -1195,7 +1233,7 @@ impl MacOsFullDuplexStream {
             set_hal_device_and_render_callback(unit, dev_id, full_duplex_render_callback, ref_con)
         } {
             unsafe { AudioComponentInstanceDispose(unit) };
-            return Err(err);
+            return Err((state.processor, err));
         }
 
         Ok(Self {

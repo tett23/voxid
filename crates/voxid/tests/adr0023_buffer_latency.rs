@@ -147,3 +147,131 @@ fn adr0023_i5_a2_buffer_size_change_reinitializes_outside_rt_thread() {
     assert!(next_driver.stats().callbacks_processed > 0);
     let _ = next_driver.stop().expect("stop 64");
 }
+
+#[test]
+fn adr0087_i2_a2_audio_graph_preallocates_max_buffer_frames_zero_realloc() {
+    use std::collections::BTreeMap;
+    use voxid::config::{
+        AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
+        InputDevice, MAX_BUFFER_FRAMES, NodePosition, OutputDevice, SeQueueConfig,
+    };
+    use voxid::engine::{AudioGraph, EngineCommandQueue};
+    use voxid::ui_state::WaveformRing;
+
+    let mut cfg = VoxidConfig::default();
+    cfg.audio.buffer_frames = 64;
+    cfg.inputs.push(InputDevice::new("mic", "Mic"));
+    cfg.outputs.push(OutputDevice::new("main", "Main"));
+    cfg.se_queues.push(SeQueueConfig {
+        id: "se0".to_string(),
+        name: "SE 0".to_string(),
+        max_queue_len: 8,
+    });
+    cfg.graph = Some(AudioGraphConfig {
+        nodes: vec![
+            GraphNodeConfig {
+                id: "n-in".to_string(),
+                kind: GraphNodeKind::Input,
+                label: None,
+                device_id: Some("mic".to_string()),
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 40.0, y: 80.0 },
+                params: BTreeMap::new(),
+            },
+            GraphNodeConfig {
+                id: "n-out".to_string(),
+                kind: GraphNodeKind::Output,
+                label: None,
+                device_id: Some("main".to_string()),
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 240.0, y: 80.0 },
+                params: BTreeMap::new(),
+            },
+        ],
+        edges: vec![GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: "n-in".to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: "n-out".to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        }],
+        node_groups: Vec::new(),
+    });
+
+    let (_, cmd_rx) = EngineCommandQueue::new(16);
+    let (wf_tx, _) = WaveformRing::new(16);
+    let mut graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).expect("graph from_config");
+    assert_eq!(graph.max_block_frames(), 64);
+
+    let initial_snapshot = graph.work_buffer_capacities_and_ptrs();
+    assert!(!initial_snapshot.is_empty());
+    for &(cap, _) in &initial_snapshot {
+        assert!(
+            cap >= MAX_BUFFER_FRAMES as usize,
+            "expected preallocated capacity >= {}, got {cap}",
+            MAX_BUFFER_FRAMES
+        );
+    }
+
+    for frames in [64_usize, 128, 512, 4096] {
+        graph.set_max_block_frames(frames);
+        assert_eq!(graph.max_block_frames(), frames);
+        let in_buf = vec![[0.1_f32, -0.1_f32]; frames];
+        let mut out_buf = vec![[0.0_f32, 0.0_f32]; frames];
+        let mut monitor = vec![[0.0_f32, 0.0_f32]; frames];
+        let inputs: [&[[f32; 2]]; 1] = [&in_buf];
+        let mut outputs: [&mut [[f32; 2]]; 1] = [&mut out_buf];
+        graph.process_block(&inputs, &mut outputs, &mut monitor, frames);
+
+        let after_snapshot = graph.work_buffer_capacities_and_ptrs();
+        assert_eq!(
+            after_snapshot, initial_snapshot,
+            "work buffer capacity or pointer changed for frames={frames}"
+        );
+    }
+}
+
+#[test]
+fn adr0087_i3_a3_start_with_config_recoverable_preserves_graph_on_missing_device() {
+    use voxid::config::{InputDevice, OutputDevice};
+
+    let mut cfg = VoxidConfig::default();
+    cfg.audio.buffer_frames = 128;
+    cfg.inputs.push(InputDevice::new("mic", "Mic"));
+    cfg.outputs.push(OutputDevice::new("main", "Main"));
+    cfg.monitor_device = Some("nonexistent-voxid-output-device-uid-0087".to_string());
+
+    let graph = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+        .expect("runtime init")
+        .into_graph();
+
+    let mut driver = PlatformAudioIoDriver::new(128);
+    let err_res = driver.start_with_config_recoverable(graph, &cfg);
+    match err_res {
+        Err((recovered_graph, _err)) => {
+            driver
+                .start_timer_fallback(recovered_graph, &cfg)
+                .map_err(|(_, e)| e)
+                .expect("start_timer_fallback should succeed");
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            assert!(driver.stats().callbacks_processed > 0);
+            let _ = driver.stop().expect("stop timer fallback");
+        }
+        Ok(()) => {
+            // On non-macOS targets where clock plan falls back to TimerFallback automatically,
+            // verify the driver is running and can be stopped cleanly.
+            #[cfg(target_os = "macos")]
+            panic!("expected missing device UID to fail on macOS");
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = driver.stop().expect("stop");
+            }
+        }
+    }
+}

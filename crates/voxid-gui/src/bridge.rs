@@ -121,6 +121,45 @@ pub fn resolve_config_path(cli_arg: Option<&Path>, env_val: Option<&str>) -> Pat
 }
 
 /// Unified control, persistence, and metering bridge for `voxid-gui`.
+/// Outcome of an asynchronous hardware buffer size switch on a background worker thread (ADR 0087).
+#[cfg(all(unix, not(target_family = "wasm")))]
+pub enum BufferSwitchOutcome {
+    /// Restarting with the requested `buffer_frames` succeeded.
+    Switched {
+        buffer_frames: u32,
+        driver: voxid::io::PlatformAudioIoDriver,
+    },
+    /// Starting with the new `buffer_frames` failed; rolled back to `restored_frames` or `TimerFallback`.
+    RolledBack {
+        restored_frames: u32,
+        driver: Option<voxid::io::PlatformAudioIoDriver>,
+        error: String,
+    },
+}
+
+/// Handle for collecting an in-flight asynchronous buffer size switch (ADR 0087).
+#[cfg(all(unix, not(target_family = "wasm")))]
+pub struct PendingBufferSwitch {
+    pub target_frames: u32,
+    pub rx: std::sync::mpsc::Receiver<BufferSwitchOutcome>,
+    pub join_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Non-blocking poll result from [`GuiEngineBridge::poll_buffer_frames_switch`] (ADR 0087).
+pub enum BufferSwitchPoll {
+    /// Background worker is still running.
+    Pending,
+    /// Switch succeeded and `config.toml` was immediately saved.
+    Completed(AudioEngineStatus),
+    /// Switch failed and driver was recovered to previous config or `TimerFallback`.
+    FailedRecovered {
+        status: AudioEngineStatus,
+        error: String,
+    },
+    /// Worker thread disconnected without sending an outcome.
+    Disconnected(String),
+}
+
 pub struct GuiEngineBridge {
     mode: RuntimeMode,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -147,6 +186,8 @@ pub struct GuiEngineBridge {
     monitor_switch_rx: Option<std::sync::mpsc::Receiver<voxid::io::PlatformAudioIoDriver>>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     monitor_switch_pending_restart: bool,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pending_buffer_switch: Option<PendingBufferSwitch>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     attached_wf_tx: Option<WaveformProducer>,
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -206,6 +247,7 @@ impl GuiEngineBridge {
                 io_driver: None,
                 monitor_switch_rx: None,
                 monitor_switch_pending_restart: false,
+                pending_buffer_switch: None,
                 attached_wf_tx: Some(wf_tx),
                 attached_wf_rx: Some(wf_rx),
                 catalog: Box::new(NativeAudioSourceCatalog::new()),
@@ -256,6 +298,7 @@ impl GuiEngineBridge {
             io_driver: Some(io_driver),
             monitor_switch_rx: None,
             monitor_switch_pending_restart: false,
+            pending_buffer_switch: None,
             attached_wf_tx: None,
             attached_wf_rx: None,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
@@ -305,6 +348,8 @@ impl GuiEngineBridge {
             monitor_switch_rx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             monitor_switch_pending_restart: false,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            pending_buffer_switch: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             attached_wf_tx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -582,6 +627,206 @@ impl GuiEngineBridge {
 
         let _ = self.save_config_now();
         Ok(self.status())
+    }
+
+    /// Returns `true` while an asynchronous buffer size switch is in progress (ADR 0087).
+    #[must_use]
+    pub fn has_pending_buffer_switch(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.pending_buffer_switch.is_some()
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            false
+        }
+    }
+
+    /// Starts an asynchronous `PlatformAudioIoDriver` stop/restart on a background worker thread
+    /// and returns `Ok(true)` in `EmbeddedInGui` on native Unix, or completes synchronously and
+    /// returns `Ok(false)` for `AttachedClient` or `wasm32` (ADR 0087).
+    pub fn begin_buffer_frames_switch(&mut self, buffer_frames: u32) -> Result<bool, EngineError> {
+        let mut next_config = self.config.clone();
+        next_config.audio.buffer_frames = buffer_frames;
+        next_config
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        if self.has_pending_buffer_switch() {
+            return Err(EngineError::AlreadyRunning);
+        }
+        if self.config.audio.buffer_frames == buffer_frames {
+            return Ok(false);
+        }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::EmbeddedInGui {
+            let old_driver = self.io_driver.take();
+            let rt_graph = self.runtime.as_mut().and_then(|rt| rt.take_graph());
+            let prev_config = self.config.clone();
+            let prev_frames = prev_config.audio.buffer_frames;
+            let (tx, rx) = std::sync::mpsc::channel::<BufferSwitchOutcome>();
+
+            let handle = std::thread::Builder::new()
+                .name("voxid-buf-switch".to_string())
+                .spawn(move || {
+                    let stopped_graph = match old_driver {
+                        Some(mut driver) => match voxid::io::AudioIoDriver::stop(&mut driver) {
+                            Ok(g) => g,
+                            Err(err) => {
+                                let _ = tx.send(BufferSwitchOutcome::RolledBack {
+                                    restored_frames: prev_frames,
+                                    driver: None,
+                                    error: err.to_string(),
+                                });
+                                return;
+                            }
+                        },
+                        None => None,
+                    };
+
+                    let Some(mut graph) = stopped_graph.or(rt_graph) else {
+                        let new_driver =
+                            voxid::io::PlatformAudioIoDriver::new(buffer_frames as usize);
+                        let _ = tx.send(BufferSwitchOutcome::Switched {
+                            buffer_frames,
+                            driver: new_driver,
+                        });
+                        return;
+                    };
+
+                    graph.set_max_block_frames(buffer_frames as usize);
+                    let mut new_driver =
+                        voxid::io::PlatformAudioIoDriver::new(buffer_frames as usize);
+                    match new_driver.start_with_config_recoverable(graph, &next_config) {
+                        Ok(()) => {
+                            let _ = tx.send(BufferSwitchOutcome::Switched {
+                                buffer_frames,
+                                driver: new_driver,
+                            });
+                        }
+                        Err((mut recovered_graph, err)) => {
+                            recovered_graph.set_max_block_frames(prev_frames as usize);
+                            let mut prev_driver =
+                                voxid::io::PlatformAudioIoDriver::new(prev_frames as usize);
+                            let recovered_driver = match prev_driver
+                                .start_with_config_recoverable(recovered_graph, &prev_config)
+                            {
+                                Ok(()) => Some(prev_driver),
+                                Err((fallback_graph, _)) => {
+                                    let mut fb_driver =
+                                        voxid::io::PlatformAudioIoDriver::new(prev_frames as usize);
+                                    if fb_driver
+                                        .start_timer_fallback(fallback_graph, &prev_config)
+                                        .is_ok()
+                                    {
+                                        Some(fb_driver)
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                            let _ = tx.send(BufferSwitchOutcome::RolledBack {
+                                restored_frames: prev_frames,
+                                driver: recovered_driver,
+                                error: err.to_string(),
+                            });
+                        }
+                    }
+                })
+                .map_err(|e| EngineError::Ipc(format!("spawn buffer switch worker: {e}")))?;
+
+            self.pending_buffer_switch = Some(PendingBufferSwitch {
+                target_frames: buffer_frames,
+                rx,
+                join_handle: Some(handle),
+            });
+            return Ok(true);
+        }
+
+        self.set_buffer_frames(buffer_frames)?;
+        Ok(false)
+    }
+
+    /// Non-blockingly polls an in-flight asynchronous buffer size switch, updating bridge
+    /// state and persisting `config.toml` immediately on success (ADR 0087, ADR 0072).
+    pub fn poll_buffer_frames_switch(&mut self) -> Option<BufferSwitchPoll> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let poll_res = {
+                let pending = self.pending_buffer_switch.as_ref()?;
+                pending.rx.try_recv()
+            };
+            match poll_res {
+                Err(std::sync::mpsc::TryRecvError::Empty) => Some(BufferSwitchPoll::Pending),
+                Ok(outcome) => {
+                    if let Some(mut pending) = self.pending_buffer_switch.take()
+                        && let Some(handle) = pending.join_handle.take()
+                    {
+                        let _ = handle.join();
+                    }
+                    match outcome {
+                        BufferSwitchOutcome::Switched {
+                            buffer_frames,
+                            driver,
+                        } => {
+                            self.io_driver = Some(driver);
+                            self.config.audio.buffer_frames = buffer_frames;
+                            if let Some(rt) = &mut self.runtime {
+                                let _ = rt.update_buffer_frames(buffer_frames);
+                            }
+                            let _ = self.save_config_now();
+                            Some(BufferSwitchPoll::Completed(self.status()))
+                        }
+                        BufferSwitchOutcome::RolledBack {
+                            restored_frames,
+                            driver,
+                            error,
+                        } => {
+                            if let Some(d) = driver {
+                                self.io_driver = Some(d);
+                            }
+                            self.config.audio.buffer_frames = restored_frames;
+                            if let Some(rt) = &mut self.runtime {
+                                let _ = rt.update_buffer_frames(restored_frames);
+                            }
+                            Some(BufferSwitchPoll::FailedRecovered {
+                                status: self.status(),
+                                error,
+                            })
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(mut pending) = self.pending_buffer_switch.take()
+                        && let Some(handle) = pending.join_handle.take()
+                    {
+                        let _ = handle.join();
+                    }
+                    Some(BufferSwitchPoll::Disconnected(
+                        "Buffer size switch worker disconnected unexpectedly.".to_string(),
+                    ))
+                }
+            }
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            None
+        }
+    }
+
+    /// Injects a test receiver for an in-flight asynchronous buffer size switch (ADR 0087).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn inject_buffer_switch_rx_for_test(
+        &mut self,
+        target_frames: u32,
+        rx: std::sync::mpsc::Receiver<BufferSwitchOutcome>,
+    ) {
+        self.pending_buffer_switch = Some(PendingBufferSwitch {
+            target_frames,
+            rx,
+            join_handle: None,
+        });
     }
 
     /// Polls the embedded IPC server and local HTTP/WebSocket bridge when running in `EmbeddedInGui` mode.
@@ -930,6 +1175,27 @@ impl GuiEngineBridge {
         match self.mode {
             RuntimeMode::EmbeddedInGui => {
                 self.wait_for_monitor_device_switch();
+                if let Some(mut pending) = self.pending_buffer_switch.take() {
+                    if let Some(handle) = pending.join_handle.take() {
+                        let _ = handle.join();
+                    }
+                    if let Ok(outcome) = pending.rx.try_recv() {
+                        match outcome {
+                            BufferSwitchOutcome::Switched { mut driver, .. }
+                            | BufferSwitchOutcome::RolledBack {
+                                driver: Some(mut driver),
+                                ..
+                            } => {
+                                if let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(&mut driver)
+                                    && let Some(rt) = &mut self.runtime
+                                {
+                                    rt.restore_graph(graph);
+                                }
+                            }
+                            BufferSwitchOutcome::RolledBack { driver: None, .. } => {}
+                        }
+                    }
+                }
                 if let Some(driver) = &mut self.io_driver
                     && let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(driver)
                     && let Some(rt) = &mut self.runtime
