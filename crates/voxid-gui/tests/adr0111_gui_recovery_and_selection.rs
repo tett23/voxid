@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
 use gpui::{VisualTestContext, px, size};
@@ -11,6 +12,7 @@ use voxid::config::{InputDevice, InputSourceKind, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::{ChannelId, SelectionTarget};
 use voxid_gui::app::VoxidApp;
+#[cfg(target_os = "macos")]
 use voxid_gui::bridge::GuiEngineBridge;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -23,6 +25,7 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+#[cfg(target_os = "macos")]
 fn missing_output_config(uid: &str) -> VoxidConfig {
     let mut cfg = VoxidConfig::default();
     cfg.audio.buffer_frames = 256;

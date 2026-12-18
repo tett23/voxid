@@ -109,6 +109,7 @@ fn adr0107_i2_runtime_syncs_virtual_device_enabled_state_and_warns_on_error() {
     assert!(warnings[0].contains("OS enabled sync failed"));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0107_a3_ci_workflow_validates_linux_and_windows_and_respects_docs_only() {
     let ci_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml");

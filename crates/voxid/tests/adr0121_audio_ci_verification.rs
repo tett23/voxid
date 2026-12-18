@@ -187,6 +187,7 @@ fn adr0121_i3_windows_default_shm_runtime_sync() {
     assert!(!removed_out_active);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0121_i4_a1_a2_a4_ci_workflow_audio_verification_and_zero_skips() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
