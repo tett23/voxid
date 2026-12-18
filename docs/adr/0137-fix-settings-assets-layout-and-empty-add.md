@@ -1,6 +1,6 @@
 # ADR 0137: 設定モーダルの水平オーバーフロー修正と空入力時の Add 操作の抑止
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
