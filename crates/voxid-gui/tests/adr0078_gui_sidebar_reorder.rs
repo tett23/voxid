@@ -244,7 +244,7 @@ fn adr0078_i1_i2_i3_a1_a3_gui_sidebar_drag_to_top_mark_dirty_and_restart(
             this.state.selected_target,
             Some(SelectionTarget::Channel(ChannelId(1)))
         );
-        assert!(this.input_row_bounds.borrow().contains_key(&ChannelId(1)));
+        assert!(this.channel_row_bounds.borrow().contains_key(&ChannelId(1)));
     });
     let top_row_bounds = vcx.debug_bounds("ch-row-1").unwrap();
     let group_bounds = vcx.debug_bounds("group-drop-0").unwrap();

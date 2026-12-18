@@ -56,6 +56,7 @@ const ALLOWED_STRUCTURAL_CALLERS: &[&str] = &[
     "rename_device",
     "rename_group",
     "assign_device_group",
+    "reorder_channel",
     "reorder_input_channel",
     "switch_snapshot",
     "set_graph",
