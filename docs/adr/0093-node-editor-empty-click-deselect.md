@@ -1,6 +1,6 @@
 # ADR 0093: ノードエディタ空白クリックによる選択解除と下部インスペクタ非表示
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

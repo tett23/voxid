@@ -38,6 +38,16 @@ const NODE_HEADER_HEIGHT: f32 = 30.0;
 const PORT_ROW_HEIGHT: f32 = 24.0;
 const NODE_GRID_SNAP_PX: f32 = 16.0;
 const CANVAS_GRID_STEP_PX: f32 = 32.0;
+pub(crate) const CANVAS_CLICK_DRAG_THRESHOLD_PX: f32 = 4.0;
+
+pub(crate) fn is_canvas_empty_click(start: (f32, f32), end: (f32, f32)) -> bool {
+    if !start.0.is_finite() || !start.1.is_finite() || !end.0.is_finite() || !end.1.is_finite() {
+        return false;
+    }
+    let dx = end.0 - start.0;
+    let dy = end.1 - start.1;
+    dx.hypot(dy) <= CANVAS_CLICK_DRAG_THRESHOLD_PX
+}
 
 const GROUP_PAD_X: f32 = 18.0;
 const GROUP_PAD_TOP: f32 = 38.0;
@@ -847,6 +857,15 @@ pub fn place_or_move_channel_node_at(
 }
 
 impl VoxidApp {
+    pub(crate) fn clear_graph_selection(&mut self) {
+        self.state.graph_selection = None;
+        self.selected_graph_nodes.clear();
+        self.selected_graph_group = None;
+        self.pending_wire_from = None;
+        self.node_context_menu = None;
+        self.edge_context_menu = None;
+    }
+
     pub(crate) fn handle_node_canvas_mouse_up(
         &mut self,
         ev: &gpui::MouseUpEvent,
@@ -874,6 +893,9 @@ impl VoxidApp {
                     if nx + nw >= min_x && nx <= max_x && ny + nh >= min_y && ny <= max_y {
                         self.selected_graph_nodes.insert(node.id.clone());
                     }
+                }
+                if !ev.modifiers.shift && self.selected_graph_nodes.is_empty() {
+                    self.clear_graph_selection();
                 }
             }
         }
@@ -952,6 +974,12 @@ impl VoxidApp {
                 }
             } else if moved {
                 self.push_graph_undo(prev);
+            }
+        }
+        if let Some(start) = self.pan_start_pos.take() {
+            let end: (f32, f32) = (ev.position.x.into(), ev.position.y.into());
+            if is_canvas_empty_click(start, end) {
+                self.clear_graph_selection();
             }
         }
         self.dragging_node = None;
@@ -1840,20 +1868,13 @@ impl VoxidApp {
                             cx.notify();
                             return;
                         }
-                        if matches!(
-                            this.state.graph_selection,
-                            Some(GraphSelectionTarget::GraphEdge { .. })
-                        ) {
-                            this.state.graph_selection = None;
-                        }
                         if ev.modifiers.shift {
                             let lx = px_x - ox;
                             let ly = px_y - oy;
                             this.marquee_select = Some(((lx, ly), (lx, ly)));
                         } else {
-                            this.selected_graph_nodes.clear();
-                            this.selected_graph_group = None;
                             this.panning_canvas = Some((px_x, px_y));
+                            this.pan_start_pos = Some((px_x, px_y));
                         }
                         cx.notify();
                     }
@@ -4600,5 +4621,235 @@ mod tests {
             assert!(DSP_SLIDER_TRACK_HEIGHT_PX <= DSP_SLIDER_HEIGHT_PX);
             assert!(DSP_SLIDER_THUMB_HEIGHT_PX <= DSP_SLIDER_HEIGHT_PX);
         }
+    }
+
+    fn adr0093_test_app_config() -> voxid::config::VoxidConfig {
+        let mut cfg = voxid::config::VoxidConfig::default();
+        cfg.inputs
+            .push(voxid::config::InputDevice::new("in-1", "Mic 1"));
+        cfg.outputs
+            .push(voxid::config::OutputDevice::new("out-1", "Stream"));
+        cfg.graph = Some(AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("n-in", GraphNodeKind::Input, 40.0, 40.0),
+                test_node_with_kind("n-gain", GraphNodeKind::GainPan, 260.0, 40.0),
+                test_node_with_kind("n-out", GraphNodeKind::Output, 480.0, 40.0),
+            ],
+            edges: vec![test_edge("n-in", "out", "n-gain", "in")],
+            node_groups: Vec::new(),
+        });
+        cfg.normalized()
+    }
+
+    fn adr0093_temp_dir(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("voxid-adr0093-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn adr0093_i1_canvas_empty_click_threshold_boundaries() {
+        assert!(is_canvas_empty_click((100.0, 200.0), (100.0, 200.0)));
+        assert!(is_canvas_empty_click((100.0, 200.0), (104.0, 200.0)));
+        assert!(!is_canvas_empty_click((100.0, 200.0), (104.1, 200.0)));
+        assert!(!is_canvas_empty_click((100.0, 200.0), (103.0, 204.0)));
+        assert!(!is_canvas_empty_click((f32::NAN, 200.0), (100.0, 200.0)));
+        assert!(!is_canvas_empty_click((100.0, 200.0), (100.0, f32::NAN)));
+    }
+
+    #[gpui::test]
+    fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppContext) {
+        let dir = adr0093_temp_dir("i2-clear");
+        let cfg_path = dir.join("config.toml");
+        voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, _| {
+                this.state.graph_selection =
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+                this.selected_graph_nodes.insert("n-gain".to_string());
+                this.selected_graph_group = Some("grp-1".to_string());
+                this.pending_wire_from = Some(GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                });
+                this.node_context_menu = Some(("n-gain".to_string(), 10.0, 20.0));
+                this.edge_context_menu = Some((
+                    GraphPortRef {
+                        node_id: "n-in".to_string(),
+                        port: "out".to_string(),
+                    },
+                    GraphPortRef {
+                        node_id: "n-gain".to_string(),
+                        port: "in".to_string(),
+                    },
+                    30.0,
+                    40.0,
+                ));
+
+                this.clear_graph_selection();
+
+                assert!(this.state.graph_selection.is_none());
+                assert!(this.selected_graph_nodes.is_empty());
+                assert!(this.selected_graph_group.is_none());
+                assert!(this.pending_wire_from.is_none());
+                assert!(this.node_context_menu.is_none());
+                assert!(this.edge_context_menu.is_none());
+
+                this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                    from: GraphPortRef {
+                        node_id: "n-in".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "n-gain".to_string(),
+                        port: "in".to_string(),
+                    },
+                });
+                this.clear_graph_selection();
+                assert!(this.state.graph_selection.is_none());
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0093_temp_dir("i3-click-pan");
+        let cfg_path = dir.join("config.toml");
+        voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.state.graph_selection =
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+                this.selected_graph_nodes.insert("n-gain".to_string());
+                this.pending_wire_from = Some(GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                });
+                this.panning_canvas = Some((120.0, 120.0));
+                this.pan_start_pos = Some((100.0, 100.0));
+
+                let drag_ev = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(120.0), px(120.0)),
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                };
+                this.handle_node_canvas_mouse_up(&drag_ev, cx);
+
+                assert_eq!(
+                    this.state.graph_selection,
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+                );
+                assert!(this.selected_graph_nodes.contains("n-gain"));
+                assert!(this.pending_wire_from.is_some());
+                assert!(this.pan_start_pos.is_none());
+
+                this.panning_canvas = Some((100.0, 100.0));
+                this.pan_start_pos = Some((100.0, 100.0));
+                let click_ev = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(103.0), px(102.0)),
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                };
+                this.handle_node_canvas_mouse_up(&click_ev, cx);
+
+                assert!(this.state.graph_selection.is_none());
+                assert!(this.selected_graph_nodes.is_empty());
+                assert!(this.pending_wire_from.is_none());
+                assert!(this.pan_start_pos.is_none());
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::TestAppContext) {
+        let dir = adr0093_temp_dir("i4-marquee");
+        let cfg_path = dir.join("config.toml");
+        voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                // Case 1: Empty marquee hit without Shift -> clears everything.
+                this.state.graph_selection =
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+                this.selected_graph_nodes.insert("n-gain".to_string());
+                this.pending_wire_from = Some(GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                });
+                this.marquee_select = Some(((900.0, 900.0), (950.0, 950.0)));
+                let ev_no_shift = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(950.0), px(950.0)),
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                };
+                this.handle_node_canvas_mouse_up(&ev_no_shift, cx);
+                assert!(this.state.graph_selection.is_none());
+                assert!(this.selected_graph_nodes.is_empty());
+                assert!(this.pending_wire_from.is_none());
+
+                // Case 2: Empty marquee hit WITH Shift -> preserves existing selection.
+                this.state.graph_selection =
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+                this.selected_graph_nodes.insert("n-gain".to_string());
+                this.pending_wire_from = Some(GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                });
+                this.marquee_select = Some(((900.0, 900.0), (950.0, 950.0)));
+                let ev_shift = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(950.0), px(950.0)),
+                    modifiers: gpui::Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                    click_count: 1,
+                };
+                this.handle_node_canvas_mouse_up(&ev_shift, cx);
+                assert_eq!(
+                    this.state.graph_selection,
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+                );
+                assert!(this.selected_graph_nodes.contains("n-gain"));
+                assert!(this.pending_wire_from.is_some());
+
+                // Case 3: Marquee hits node "n-in" -> preserves selection.
+                this.marquee_select = Some(((20.0, 20.0), (220.0, 220.0)));
+                this.handle_node_canvas_mouse_up(&ev_no_shift, cx);
+                assert!(this.selected_graph_nodes.contains("n-in"));
+                assert!(this.state.graph_selection.is_some());
+                assert!(this.pending_wire_from.is_some());
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
