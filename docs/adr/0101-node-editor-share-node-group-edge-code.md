@@ -1,6 +1,6 @@
 # ADR 0101: ノードエディタの素のノード、グループ、およびエッジの共通化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

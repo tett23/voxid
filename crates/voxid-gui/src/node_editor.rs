@@ -525,6 +525,57 @@ pub fn build_graph_with_inserted_node(
     Ok(next)
 }
 
+/// ドラッグ移動やスナップの対象となるキャンバス上の端点種別。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EndpointDragTarget {
+    Node(String),
+    Group(String),
+}
+
+/// 共通ポートチップの入出力方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PortChipDirection {
+    Input,
+    Output,
+}
+
+/// ノード ID またはグループ ID からワールド座標の矩形 `(x, y, width, height)` を返す。
+pub fn endpoint_bounds_world(
+    graph: &AudioGraphConfig,
+    endpoint_id: &str,
+) -> Option<(f32, f32, f32, f32)> {
+    if let Some(node) = graph.nodes.iter().find(|n| n.id == endpoint_id) {
+        let in_group = is_node_in_any_group(&node.id, &graph.node_groups);
+        return Some((
+            node.position.x,
+            node.position.y,
+            NODE_WIDTH,
+            node_card_height_for_group_state(node, in_group),
+        ));
+    }
+    graph
+        .node_groups
+        .iter()
+        .find(|g| g.id == endpoint_id)
+        .and_then(|group| compute_group_bounds(group, &graph.nodes))
+}
+
+fn endpoint_position(
+    graph: &AudioGraphConfig,
+    target: &EndpointDragTarget,
+) -> Option<NodePosition> {
+    match target {
+        EndpointDragTarget::Node(id) => {
+            graph.nodes.iter().find(|n| &n.id == id).map(|n| n.position)
+        }
+        EndpointDragTarget::Group(id) => graph
+            .node_groups
+            .iter()
+            .find(|g| &g.id == id)
+            .map(|g| g.position),
+    }
+}
+
 /// Computes the before/after `AudioGraphConfig` snapshots for inserting a node
 /// of `kind` onto the edge `from -> to` at the grid-snapped midpoint.
 pub fn compute_insert_node_on_edge(
@@ -534,24 +585,16 @@ pub fn compute_insert_node_on_edge(
     kind: GraphNodeKind,
     seq: u32,
 ) -> Result<EdgeInsertPlan, String> {
-    let from_pos = graph
-        .nodes
-        .iter()
-        .find(|n| n.id == from.node_id)
-        .map(|n| n.position)
-        .ok_or_else(|| format!("source node `{}` not found", from.node_id))?;
-    let to_pos = graph
-        .nodes
-        .iter()
-        .find(|n| n.id == to.node_id)
-        .map(|n| n.position)
-        .ok_or_else(|| format!("target node `{}` not found", to.node_id))?;
+    let (fx, fy, _, _) = endpoint_bounds_world(graph, &from.node_id)
+        .ok_or_else(|| format!("source endpoint `{}` not found", from.node_id))?;
+    let (tx, ty, _, _) = endpoint_bounds_world(graph, &to.node_id)
+        .ok_or_else(|| format!("target endpoint `{}` not found", to.node_id))?;
 
     let raw = NodePosition {
-        x: (from_pos.x + to_pos.x) * 0.5,
-        y: (from_pos.y + to_pos.y) * 0.5,
+        x: (fx + tx) * 0.5,
+        y: (fy + ty) * 0.5,
     };
-    let (snapped, _, _) = snap_node_position(raw, None, &graph.nodes);
+    let (snapped, _, _) = snap_endpoint_position(raw, None, graph);
     let new_node = make_intermediate_node(kind, seq, snapped);
     let new_node_id = new_node.id.clone();
     let next_graph = build_graph_with_inserted_node(graph, from, to, new_node)?;
@@ -565,7 +608,7 @@ pub fn compute_insert_node_on_edge(
 
 type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
 
-fn edge_bezier_geometry_with_width(
+pub fn edge_bezier_geometry_with_width(
     from: (f32, f32),
     from_width_screen: f32,
     to: (f32, f32),
@@ -619,7 +662,7 @@ pub fn hit_test_edge(
     hit_test_edge_with_widths(cursor, edges, &widths, zoom)
 }
 
-fn hit_test_edge_with_widths(
+pub fn hit_test_edge_with_widths(
     cursor: (f32, f32),
     edges: &[GraphEdgeConfig],
     endpoint_rects: &BTreeMap<String, (f32, f32, f32)>,
@@ -653,61 +696,19 @@ fn hit_test_edge_with_widths(
     best
 }
 
-/// Snaps a node canvas position to nearby node X/Y alignments first,
-/// falling back to the 16px background grid, and returns active guide coordinates.
-pub fn snap_node_position(
+/// ノードとグループ共通の非負クランプ、整列スナップ、およびグリッドスナップを計算する。
+pub fn snap_endpoint_position(
     raw: NodePosition,
-    moving_node_id: Option<&str>,
-    nodes: &[GraphNodeConfig],
-) -> (NodePosition, Option<f32>, Option<f32>) {
-    let mut snap_x = (raw.x / NODE_GRID_SNAP_PX).round() * NODE_GRID_SNAP_PX;
-    let mut snap_y = (raw.y / NODE_GRID_SNAP_PX).round() * NODE_GRID_SNAP_PX;
-    let mut guide_x = None;
-    let mut guide_y = None;
-    let mut best_dx = NODE_ALIGN_THRESHOLD_PX;
-    let mut best_dy = NODE_ALIGN_THRESHOLD_PX;
-
-    for other in nodes {
-        if moving_node_id.is_some_and(|id| id == other.id) {
-            continue;
-        }
-        let dx = (raw.x - other.position.x).abs();
-        if dx <= best_dx {
-            best_dx = dx;
-            snap_x = other.position.x;
-            guide_x = Some(other.position.x);
-        }
-        let dy = (raw.y - other.position.y).abs();
-        if dy <= best_dy {
-            best_dy = dy;
-            snap_y = other.position.y;
-            guide_y = Some(other.position.y);
-        }
-    }
-
-    (
-        NodePosition {
-            x: snap_x,
-            y: snap_y,
-        },
-        guide_x,
-        guide_y,
-    )
-}
-
-/// グループ枠のワールド座標を非負クランプ、グリッドスナップ、および整列スナップする純粋関数。
-pub fn snap_group_position(
-    raw: (f32, f32),
-    moving_group_id: Option<&str>,
+    moving_endpoint_id: Option<&str>,
     graph: &AudioGraphConfig,
-) -> ((f32, f32), Option<f32>, Option<f32>) {
-    let clamped_x = if raw.0.is_finite() {
-        raw.0.max(0.0)
+) -> (NodePosition, Option<f32>, Option<f32>) {
+    let clamped_x = if raw.x.is_finite() {
+        raw.x.max(0.0)
     } else {
         0.0
     };
-    let clamped_y = if raw.1.is_finite() {
-        raw.1.max(0.0)
+    let clamped_y = if raw.y.is_finite() {
+        raw.y.max(0.0)
     } else {
         0.0
     };
@@ -718,13 +719,15 @@ pub fn snap_group_position(
     let mut best_dx = NODE_ALIGN_THRESHOLD_PX;
     let mut best_dy = NODE_ALIGN_THRESHOLD_PX;
 
-    let moving_members: BTreeSet<&str> = moving_group_id
+    let moving_members: BTreeSet<&str> = moving_endpoint_id
         .and_then(|gid| graph.node_groups.iter().find(|g| g.id == gid))
         .map(|g| g.node_ids.iter().map(String::as_str).collect())
         .unwrap_or_default();
 
     for other in &graph.nodes {
-        if moving_members.contains(other.id.as_str()) {
+        if moving_endpoint_id.is_some_and(|id| id == other.id)
+            || moving_members.contains(other.id.as_str())
+        {
             continue;
         }
         let dx = (clamped_x - other.position.x).abs();
@@ -742,7 +745,7 @@ pub fn snap_group_position(
     }
 
     for other_group in &graph.node_groups {
-        if moving_group_id.is_some_and(|id| id == other_group.id) {
+        if moving_endpoint_id.is_some_and(|id| id == other_group.id) {
             continue;
         }
         let dx = (clamped_x - other_group.position.x).abs();
@@ -759,7 +762,14 @@ pub fn snap_group_position(
         }
     }
 
-    ((snap_x.max(0.0), snap_y.max(0.0)), guide_x, guide_y)
+    (
+        NodePosition {
+            x: snap_x.max(0.0),
+            y: snap_y.max(0.0),
+        },
+        guide_x,
+        guide_y,
+    )
 }
 
 /// Returns `true` if `node_id` belongs to any group in `node_groups`.
@@ -942,6 +952,173 @@ pub fn place_or_move_channel_node_at(
 }
 
 impl VoxidApp {
+    fn render_graph_port_chip(
+        direction: PortChipDirection,
+        port_ref: GraphPortRef,
+        label: &str,
+        debug_id: String,
+        is_highlighted: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let bg_color = match (direction, is_highlighted) {
+            (PortChipDirection::Input, true) => ACCENT_GREEN,
+            (PortChipDirection::Output, true) => ACCENT_AMBER,
+            (_, false) => BG_TRACK,
+        };
+        let dbg = debug_id.clone();
+        let chip = div()
+            .id(debug_id)
+            .debug_selector(move || dbg.clone())
+            .min_h(px(WCAG_TARGET_MIN_PX))
+            .px_1()
+            .py(px(2.0))
+            .rounded_sm()
+            .bg(rgb(bg_color))
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_sm()
+            .text_color(rgb(TEXT_PRIMARY))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            });
+        match direction {
+            PortChipDirection::Input => chip
+                .child(render_svg_icon(
+                    IconKind::PortPin,
+                    ICON_SIZE_XS_PX,
+                    TEXT_PRIMARY,
+                ))
+                .child(label.to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.complete_wire_to(port_ref.clone());
+                    cx.notify();
+                })),
+            PortChipDirection::Output => chip
+                .child(label.to_string())
+                .child(render_svg_icon(
+                    IconKind::PortPin,
+                    ICON_SIZE_XS_PX,
+                    TEXT_PRIMARY,
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pending_wire_from = Some(port_ref.clone());
+                    cx.notify();
+                })),
+        }
+    }
+
+    fn render_endpoint_header(
+        &self,
+        target: EndpointDragTarget,
+        title: String,
+        enabled: bool,
+        bypass: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let is_group = matches!(target, EndpointDragTarget::Group(_));
+        let (id, title_id, en_id, byp_id) = match target {
+            EndpointDragTarget::Node(id) => (
+                id.clone(),
+                format!("card-title-{id}"),
+                format!("card-en-{id}"),
+                format!("card-byp-{id}"),
+            ),
+            EndpointDragTarget::Group(id) => (
+                id.clone(),
+                format!("group-title-{id}"),
+                format!("group-en-{id}"),
+                format!("group-byp-{id}"),
+            ),
+        };
+        let en_label = if enabled { "ON" } else { "OFF" };
+        let id_en = id.clone();
+        let id_byp = id.clone();
+        let en_dbg = en_id.clone();
+        let byp_dbg = byp_id.clone();
+
+        let en_btn = small_toggle(en_id.clone(), en_label, enabled)
+            .debug_selector(move || en_dbg.clone())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_group {
+                    this.set_node_group_enabled_with_undo(&id_en, !enabled);
+                } else {
+                    this.set_graph_node_enabled_with_undo(&id_en, !enabled);
+                }
+                cx.notify();
+            }));
+
+        let byp_btn = small_toggle(byp_id.clone(), "BYP", bypass)
+            .debug_selector(move || byp_dbg.clone())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_group {
+                    this.set_node_group_bypass_with_undo(&id_byp, !bypass);
+                } else {
+                    this.set_graph_node_bypass_with_undo(&id_byp, !bypass);
+                }
+                cx.notify();
+            }));
+
+        let mut controls = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(with_abbreviated_tooltip(en_btn, en_id, en_label, cx))
+            .child(with_abbreviated_tooltip(byp_btn, byp_id, "BYP", cx));
+
+        if is_group {
+            let id_ungroup = id.clone();
+            let ungroup_dbg = format!("group-ungroup-{id}");
+            controls = controls.child(
+                pill_button(format!("group-ungroup-{id}"), "Ungroup", false)
+                    .debug_selector(move || ungroup_dbg.clone())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ungroup_node_group_with_undo(&id_ungroup);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let mut header = div().px_2().py_1();
+        if !is_group {
+            header = header.border_b_1().border_color(rgb(BORDER_SUBTLE));
+        }
+        header
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(with_truncated_tooltip(
+                div()
+                    .id(SharedString::from(title_id.clone()))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_sm()
+                    .text_color(rgb(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
+                    .child(div().truncate().child(title.clone())),
+                title_id,
+                title,
+                14.0,
+                Rc::clone(&self.tooltip_text_bounds_map),
+                cx,
+            ))
+            .child(controls)
+    }
+
+    pub fn is_dragging_endpoint(&self) -> bool {
+        self.dragging_endpoint.is_some()
+    }
+
     pub(crate) fn clear_graph_selection(&mut self) {
         self.state.graph_selection = None;
         self.selected_graph_nodes.clear();
@@ -969,23 +1146,42 @@ impl VoxidApp {
             if let Some(graph) = self.current_graph_snapshot() {
                 if !ev.modifiers.shift {
                     self.selected_graph_nodes.clear();
+                    self.selected_graph_group = None;
                 }
                 for node in &graph.nodes {
-                    let nx = (node.position.x + pan.0) * zoom;
-                    let ny = (node.position.y + pan.1) * zoom;
-                    let nw = NODE_WIDTH * zoom;
-                    let nh = estimate_node_height(node.kind) * zoom;
-                    if nx + nw >= min_x && nx <= max_x && ny + nh >= min_y && ny <= max_y {
-                        self.selected_graph_nodes.insert(node.id.clone());
+                    if let Some((nx_w, ny_w, nw_w, nh_w)) = endpoint_bounds_world(&graph, &node.id)
+                    {
+                        let nx = (nx_w + pan.0) * zoom;
+                        let ny = (ny_w + pan.1) * zoom;
+                        let nw = nw_w * zoom;
+                        let nh = nh_w * zoom;
+                        if nx + nw >= min_x && nx <= max_x && ny + nh >= min_y && ny <= max_y {
+                            self.selected_graph_nodes.insert(node.id.clone());
+                        }
                     }
                 }
-                if !ev.modifiers.shift && self.selected_graph_nodes.is_empty() {
+                for group in &graph.node_groups {
+                    if let Some((gx_w, gy_w, gw_w, gh_w)) = endpoint_bounds_world(&graph, &group.id)
+                    {
+                        let gx = (gx_w + pan.0) * zoom;
+                        let gy = (gy_w + pan.1) * zoom;
+                        let gw = gw_w * zoom;
+                        let gh = gh_w * zoom;
+                        if gx + gw >= min_x && gx <= max_x && gy + gh >= min_y && gy <= max_y {
+                            self.selected_graph_group = Some(group.id.clone());
+                        }
+                    }
+                }
+                if !ev.modifiers.shift
+                    && self.selected_graph_nodes.is_empty()
+                    && self.selected_graph_group.is_none()
+                {
                     self.clear_graph_selection();
                 }
             }
         }
-        let dragged_id = self.dragging_node.as_ref().map(|(id, _, _)| id.clone());
-        let dragged_group_id = self.dragging_group.take().map(|(id, _, _)| id);
+        let dragged_endpoint = self.dragging_endpoint.take().map(|(target, _, _)| target);
+        self.dragging_endpoint_raw = None;
         if let Some(prev) = self.drag_start_graph_snapshot.take()
             && let Some(curr) = self.current_graph_snapshot()
         {
@@ -998,98 +1194,104 @@ impl VoxidApp {
                             || (cn.position.y - pn.position.y).abs() > f32::EPSILON
                     })
             });
-            if let Some(ref gid) = dragged_group_id {
-                let group_moved = prev
-                    .node_groups
-                    .iter()
-                    .find(|pg| &pg.id == gid)
-                    .zip(curr.node_groups.iter().find(|cg| &cg.id == gid))
-                    .is_some_and(|(pg, cg)| {
-                        (cg.position.x - pg.position.x).abs() > f32::EPSILON
-                            || (cg.position.y - pg.position.y).abs() > f32::EPSILON
-                    });
-                if group_moved {
-                    if let Some(bridge) = &mut self.bridge {
-                        match bridge.persist_graph_positions() {
-                            Ok(()) => {
-                                self.push_graph_undo(prev);
-                                self.last_error = None;
+            match dragged_endpoint {
+                Some(EndpointDragTarget::Group(ref gid)) => {
+                    let group_moved = prev
+                        .node_groups
+                        .iter()
+                        .find(|pg| &pg.id == gid)
+                        .zip(curr.node_groups.iter().find(|cg| &cg.id == gid))
+                        .is_some_and(|(pg, cg)| {
+                            (cg.position.x - pg.position.x).abs() > f32::EPSILON
+                                || (cg.position.y - pg.position.y).abs() > f32::EPSILON
+                        });
+                    if group_moved {
+                        if let Some(bridge) = &mut self.bridge {
+                            match bridge.persist_graph_positions() {
+                                Ok(()) => {
+                                    self.push_graph_undo(prev);
+                                    self.last_error = None;
+                                }
+                                Err(err) => self.last_error = Some(err.to_string()),
                             }
-                            Err(err) => self.last_error = Some(err.to_string()),
+                        } else {
+                            self.push_graph_undo(prev);
                         }
-                    } else {
-                        self.push_graph_undo(prev);
                     }
                 }
-            } else if let Some(ref nid) = dragged_id {
-                let existing_group_id = curr
-                    .node_groups
-                    .iter()
-                    .find(|g| g.node_ids.contains(nid))
-                    .map(|g| g.id.clone());
-                if let Some(gid) = existing_group_id {
-                    let mut next = curr.clone();
-                    if let Err(err) = reorder_group_members_by_y(&mut next, &gid) {
-                        self.last_error = Some(err);
-                    } else if let Some(bridge) = &mut self.bridge {
-                        match bridge.set_graph(next) {
-                            Ok(()) => {
-                                self.push_graph_undo(prev);
-                                self.last_error = None;
-                            }
-                            Err(err) => self.last_error = Some(err.to_string()),
-                        }
-                    }
-                } else if let Some(node) = curr.nodes.iter().find(|n| &n.id == nid) {
-                    let cx_world = node.position.x + NODE_WIDTH * 0.5;
-                    let cy_world = node.position.y + estimate_node_height(node.kind) * 0.5;
-                    let target_gid = curr.node_groups.iter().find_map(|g| {
-                        let (gx, gy, gw, gh) = compute_group_bounds(g, &curr.nodes)?;
-                        (cx_world >= gx
-                            && cx_world <= gx + gw
-                            && cy_world >= gy
-                            && cy_world <= gy + gh)
-                            .then(|| g.id.clone())
-                    });
-                    if let Some(gid) = target_gid {
+                Some(EndpointDragTarget::Node(ref nid)) => {
+                    let existing_group_id = curr
+                        .node_groups
+                        .iter()
+                        .find(|g| g.node_ids.contains(nid))
+                        .map(|g| g.id.clone());
+                    if let Some(gid) = existing_group_id {
                         let mut next = curr.clone();
-                        match insert_node_into_group(&mut next, &gid, nid) {
-                            Ok(()) => {
-                                let should_clear_pending =
-                                    self.pending_wire_from.as_ref().is_some_and(|p| {
-                                        is_node_in_any_group(&p.node_id, &next.node_groups)
-                                    });
-                                if let Some(bridge) = &mut self.bridge {
-                                    match bridge.set_graph(next) {
-                                        Ok(()) => {
-                                            if should_clear_pending {
-                                                self.pending_wire_from = None;
+                        if let Err(err) = reorder_group_members_by_y(&mut next, &gid) {
+                            self.last_error = Some(err);
+                        } else if let Some(bridge) = &mut self.bridge {
+                            match bridge.set_graph(next) {
+                                Ok(()) => {
+                                    self.push_graph_undo(prev);
+                                    self.last_error = None;
+                                }
+                                Err(err) => self.last_error = Some(err.to_string()),
+                            }
+                        }
+                    } else if let Some(node) = curr.nodes.iter().find(|n| &n.id == nid) {
+                        let cx_world = node.position.x + NODE_WIDTH * 0.5;
+                        let cy_world = node.position.y + estimate_node_height(node.kind) * 0.5;
+                        let target_gid = curr.node_groups.iter().find_map(|g| {
+                            let (gx, gy, gw, gh) = compute_group_bounds(g, &curr.nodes)?;
+                            (cx_world >= gx
+                                && cx_world <= gx + gw
+                                && cy_world >= gy
+                                && cy_world <= gy + gh)
+                                .then(|| g.id.clone())
+                        });
+                        if let Some(gid) = target_gid {
+                            let mut next = curr.clone();
+                            match insert_node_into_group(&mut next, &gid, nid) {
+                                Ok(()) => {
+                                    let should_clear_pending =
+                                        self.pending_wire_from.as_ref().is_some_and(|p| {
+                                            is_node_in_any_group(&p.node_id, &next.node_groups)
+                                        });
+                                    if let Some(bridge) = &mut self.bridge {
+                                        match bridge.set_graph(next) {
+                                            Ok(()) => {
+                                                if should_clear_pending {
+                                                    self.pending_wire_from = None;
+                                                }
+                                                self.push_graph_undo(prev);
+                                                self.last_error = None;
                                             }
-                                            self.push_graph_undo(prev);
-                                            self.last_error = None;
-                                        }
-                                        Err(err) => {
-                                            let _ = bridge.set_graph(prev);
-                                            self.last_error = Some(err.to_string());
+                                            Err(err) => {
+                                                let _ = bridge.set_graph(prev);
+                                                self.last_error = Some(err.to_string());
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            Err(err) => {
-                                if let Some(bridge) = &mut self.bridge {
-                                    let _ = bridge.set_graph(prev);
+                                Err(err) => {
+                                    if let Some(bridge) = &mut self.bridge {
+                                        let _ = bridge.set_graph(prev);
+                                    }
+                                    self.last_error = Some(err);
                                 }
-                                self.last_error = Some(err);
                             }
+                        } else if moved {
+                            self.push_graph_undo(prev);
                         }
                     } else if moved {
                         self.push_graph_undo(prev);
                     }
-                } else if moved {
-                    self.push_graph_undo(prev);
                 }
-            } else if moved {
-                self.push_graph_undo(prev);
+                None => {
+                    if moved {
+                        self.push_graph_undo(prev);
+                    }
+                }
             }
         }
         if let Some(start) = self.pan_start_pos.take() {
@@ -1099,10 +1301,8 @@ impl VoxidApp {
             }
         }
         let was_panning = self.panning_canvas.take().is_some();
-        self.dragging_node = None;
-        self.dragging_node_raw = None;
-        self.dragging_group = None;
-        self.dragging_group_raw = None;
+        self.dragging_endpoint = None;
+        self.dragging_endpoint_raw = None;
         self.active_snap_guides = (None, None);
         if was_panning {
             self.persist_ui_layout();
@@ -1553,7 +1753,7 @@ impl VoxidApp {
             .config()
             .graph
             .as_ref()
-            .map(|g| snap_node_position(position, None, &g.nodes).0)
+            .map(|g| snap_endpoint_position(position, None, g).0)
             .unwrap_or(position);
         match place_or_move_channel_node_at(bridge, &device_id, is_input, snapped) {
             Ok(node_id) => {
@@ -1587,7 +1787,7 @@ impl VoxidApp {
             .config()
             .graph
             .as_ref()
-            .map(|g| snap_node_position(position, None, &g.nodes).0)
+            .map(|g| snap_endpoint_position(position, None, g).0)
             .unwrap_or(position);
         match bridge.add_file_audio_input_from_asset(&entry, None, None) {
             Ok(input_id) => {
@@ -1902,19 +2102,12 @@ impl VoxidApp {
                     ) else {
                         continue;
                     };
-                    let start = point(
-                        bounds.origin.x + px(fx + fw),
-                        bounds.origin.y + px(fy + (NODE_HEADER_HEIGHT + 12.0) * zoom),
-                    );
-                    let end = point(
-                        bounds.origin.x + px(tx),
-                        bounds.origin.y + px(ty + (NODE_HEADER_HEIGHT + 12.0) * zoom),
-                    );
-                    let sx: f32 = start.x.into();
-                    let ex: f32 = end.x.into();
-                    let dx = ((ex - sx).abs() * 0.5).max(40.0 * zoom);
-                    let ctrl1 = point(px(sx + dx), start.y);
-                    let ctrl2 = point(px(ex - dx), end.y);
+                    let (p0, p1, p2, p3) =
+                        edge_bezier_geometry_with_width((fx, fy), fw, (tx, ty), zoom);
+                    let start = point(bounds.origin.x + px(p0.0), bounds.origin.y + px(p0.1));
+                    let ctrl1 = point(bounds.origin.x + px(p1.0), bounds.origin.y + px(p1.1));
+                    let ctrl2 = point(bounds.origin.x + px(p2.0), bounds.origin.y + px(p2.1));
+                    let end = point(bounds.origin.x + px(p3.0), bounds.origin.y + px(p3.1));
 
                     let is_sel = matches!(
                         &selected_for_canvas,
@@ -1990,7 +2183,7 @@ impl VoxidApp {
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     this.node_context_menu = None;
                     this.edge_context_menu = None;
-                    if this.dragging_node.is_none() {
+                    if this.dragging_endpoint.is_none() {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         let (ox, oy) = this.graph_canvas_origin.get();
@@ -2093,59 +2286,39 @@ impl VoxidApp {
                 }
                 let cur_x: f32 = ev.position.x.into();
                 let cur_y: f32 = ev.position.y.into();
-                if let Some((node_id, last_x, last_y)) = this.dragging_node.clone() {
+                if let Some((target, last_x, last_y)) = this.dragging_endpoint.clone() {
                     let dx = (cur_x - last_x) / this.graph_zoom;
                     let dy = (cur_y - last_y) / this.graph_zoom;
                     if let Some(bridge) = &mut this.bridge
-                        && let Some(graph) = bridge.config().graph.as_ref()
+                        && let Some(graph) = bridge.config().graph.as_ref().cloned()
                     {
-                        let base = this.dragging_node_raw.unwrap_or_else(|| {
-                            graph
-                                .nodes
-                                .iter()
-                                .find(|n| n.id == node_id)
-                                .map(|n| n.position)
+                        let base = this.dragging_endpoint_raw.unwrap_or_else(|| {
+                            endpoint_position(&graph, &target)
                                 .unwrap_or(NodePosition { x: 0.0, y: 0.0 })
                         });
                         let raw = NodePosition {
                             x: base.x + dx,
                             y: base.y + dy,
                         };
-                        this.dragging_node_raw = Some(raw);
+                        this.dragging_endpoint_raw = Some(raw);
+                        let endpoint_id = match &target {
+                            EndpointDragTarget::Node(id) | EndpointDragTarget::Group(id) => {
+                                id.as_str()
+                            }
+                        };
                         let (snapped, gx, gy) =
-                            snap_node_position(raw, Some(&node_id), &graph.nodes);
+                            snap_endpoint_position(raw, Some(endpoint_id), &graph);
                         this.active_snap_guides = (gx, gy);
-                        let _ = bridge.move_graph_node(&node_id, snapped);
+                        match &target {
+                            EndpointDragTarget::Node(node_id) => {
+                                let _ = bridge.move_graph_node(node_id, snapped);
+                            }
+                            EndpointDragTarget::Group(group_id) => {
+                                let _ = bridge.move_node_group(group_id, snapped);
+                            }
+                        }
                     }
-                    this.dragging_node = Some((node_id, cur_x, cur_y));
-                    cx.notify();
-                } else if let Some((group_id, last_x, last_y)) = this.dragging_group.clone() {
-                    let dx = (cur_x - last_x) / this.graph_zoom;
-                    let dy = (cur_y - last_y) / this.graph_zoom;
-                    if let Some(bridge) = &mut this.bridge
-                        && let Some(graph) = bridge.config().graph.as_ref().cloned()
-                    {
-                        let base = this.dragging_group_raw.unwrap_or_else(|| {
-                            graph
-                                .node_groups
-                                .iter()
-                                .find(|g| g.id == group_id)
-                                .map(|g| (g.position.x, g.position.y))
-                                .unwrap_or((0.0, 0.0))
-                        });
-                        let raw = (base.0 + dx, base.1 + dy);
-                        this.dragging_group_raw = Some(raw);
-                        let (snapped, gx, gy) = snap_group_position(raw, Some(&group_id), &graph);
-                        this.active_snap_guides = (gx, gy);
-                        let _ = bridge.move_node_group(
-                            &group_id,
-                            NodePosition {
-                                x: snapped.0,
-                                y: snapped.1,
-                            },
-                        );
-                    }
-                    this.dragging_group = Some((group_id, cur_x, cur_y));
+                    this.dragging_endpoint = Some((target, cur_x, cur_y));
                     cx.notify();
                 } else if let Some((start, _)) = this.marquee_select {
                     let (ox, oy) = this.graph_canvas_origin.get();
@@ -2199,21 +2372,17 @@ impl VoxidApp {
                 ACCENT_BLUE
             };
             let gid_sel = group.id.clone();
-            let gid_en = group.id.clone();
-            let gid_byp = group.id.clone();
-            let gid_ungroup = group.id.clone();
-            let gid_port_in = group.id.clone();
-            let gid_port_out = group.id.clone();
             let g_enabled = group.enabled;
             let g_bypass = group.bypass;
+            let group_in_ref = GraphPortRef {
+                node_id: group.id.clone(),
+                port: "in".to_string(),
+            };
             let group_out_ref = GraphPortRef {
                 node_id: group.id.clone(),
                 port: "out".to_string(),
             };
             let is_group_out_pending = pending_from.as_ref() == Some(&group_out_ref);
-            let en_dbg = format!("group-en-{}", group.id);
-            let byp_dbg = format!("group-byp-{}", group.id);
-            let ungroup_dbg = format!("group-ungroup-{}", group.id);
             let port_in_dbg = format!("port-group-in-{}", group.id);
             let port_out_dbg = format!("port-group-out-{}", group.id);
             let frame_dbg = format!("node-group-frame-{}", group.id);
@@ -2243,172 +2412,51 @@ impl VoxidApp {
                             let px_x: f32 = ev.position.x.into();
                             let px_y: f32 = ev.position.y.into();
                             this.drag_start_graph_snapshot = this.current_graph_snapshot();
-                            this.dragging_group = Some((gid_sel.clone(), px_x, px_y));
-                            this.dragging_group_raw = this
+                            let target = EndpointDragTarget::Group(gid_sel.clone());
+                            this.dragging_endpoint_raw = this
                                 .bridge
                                 .as_ref()
                                 .and_then(|b| b.config().graph.as_ref())
-                                .and_then(|g| g.node_groups.iter().find(|grp| grp.id == gid_sel))
-                                .map(|grp| (grp.position.x, grp.position.y));
+                                .and_then(|g| endpoint_position(g, &target));
+                            this.dragging_endpoint = Some((target, px_x, px_y));
                             this.selected_graph_group = Some(gid_sel.clone());
                             this.selected_graph_nodes.clear();
                             this.state.graph_selection = None;
                             cx.notify();
                         }),
                     )
+                    .child(self.render_endpoint_header(
+                        EndpointDragTarget::Group(group.id.clone()),
+                        group.name.clone(),
+                        g_enabled,
+                        g_bypass,
+                        cx,
+                    ))
                     .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(rgb(if g_enabled {
-                                        TEXT_PRIMARY
-                                    } else {
-                                        TEXT_MUTED
-                                    }))
-                                    .child(group.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap_1()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .child(
-                                        small_toggle(
-                                            format!("group-en-{}", group.id),
-                                            if g_enabled { "ON" } else { "OFF" },
-                                            g_enabled,
-                                        )
-                                        .debug_selector(move || en_dbg.clone())
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_node_group_enabled_with_undo(
-                                                    &gid_en, !g_enabled,
-                                                );
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        small_toggle(
-                                            format!("group-byp-{}", group.id),
-                                            "BYP",
-                                            g_bypass,
-                                        )
-                                        .debug_selector(move || byp_dbg.clone())
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_node_group_bypass_with_undo(
-                                                    &gid_byp, !g_bypass,
-                                                );
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        pill_button(
-                                            format!("group-ungroup-{}", group.id),
-                                            "Ungroup",
-                                            false,
-                                        )
-                                        .debug_selector(move || ungroup_dbg.clone())
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.ungroup_node_group_with_undo(&gid_ungroup);
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    ),
-                            ),
+                        Self::render_graph_port_chip(
+                            PortChipDirection::Input,
+                            group_in_ref,
+                            "in",
+                            port_in_dbg,
+                            pending_from.is_some(),
+                            cx,
+                        )
+                        .absolute()
+                        .left(px(4.0))
+                        .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom)),
                     )
                     .child(
-                        div()
-                            .id(port_in_dbg.clone())
-                            .debug_selector(move || port_in_dbg.clone())
-                            .absolute()
-                            .left(px(4.0))
-                            .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom))
-                            .min_h(px(WCAG_TARGET_MIN_PX))
-                            .px_1()
-                            .py(px(2.0))
-                            .rounded_sm()
-                            .bg(rgb(if pending_from.is_some() {
-                                ACCENT_BLUE
-                            } else {
-                                BG_TRACK
-                            }))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .child(render_svg_icon(
-                                IconKind::PortPin,
-                                ICON_SIZE_XS_PX,
-                                TEXT_PRIMARY,
-                            ))
-                            .child("in")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.complete_wire_to(GraphPortRef {
-                                    node_id: gid_port_in.clone(),
-                                    port: "in".to_string(),
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(port_out_dbg.clone())
-                            .debug_selector(move || port_out_dbg.clone())
-                            .absolute()
-                            .right(px(4.0))
-                            .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom))
-                            .min_h(px(WCAG_TARGET_MIN_PX))
-                            .px_1()
-                            .py(px(2.0))
-                            .rounded_sm()
-                            .bg(rgb(if is_group_out_pending {
-                                ACCENT_AMBER
-                            } else {
-                                BG_TRACK
-                            }))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .child("out")
-                            .child(render_svg_icon(
-                                IconKind::PortPin,
-                                ICON_SIZE_XS_PX,
-                                TEXT_PRIMARY,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pending_wire_from = Some(GraphPortRef {
-                                    node_id: gid_port_out.clone(),
-                                    port: "out".to_string(),
-                                });
-                                cx.notify();
-                            })),
+                        Self::render_graph_port_chip(
+                            PortChipDirection::Output,
+                            group_out_ref,
+                            "out",
+                            port_out_dbg,
+                            is_group_out_pending,
+                            cx,
+                        )
+                        .absolute()
+                        .right(px(4.0))
+                        .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom)),
                     ),
             );
         }
@@ -2441,33 +2489,15 @@ impl VoxidApp {
                         port: port_name.to_string(),
                     };
                     let port_id = format!("port-in-{}-{port_name}", node.id);
-                    let port_debug_id = port_id.clone();
                     let can_connect = pending_from.is_some();
-                    in_col = in_col.child(
-                        div()
-                            .id(port_id)
-                            .debug_selector(move || port_debug_id.clone())
-                            .min_h(px(WCAG_TARGET_MIN_PX))
-                            .px_1()
-                            .py(px(2.0))
-                            .rounded_sm()
-                            .bg(rgb(if can_connect { ACCENT_GREEN } else { BG_TRACK }))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(render_svg_icon(
-                                IconKind::PortPin,
-                                ICON_SIZE_XS_PX,
-                                TEXT_PRIMARY,
-                            ))
-                            .child(port_name)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.complete_wire_to(target_ref.clone());
-                                cx.notify();
-                            })),
-                    );
+                    in_col = in_col.child(Self::render_graph_port_chip(
+                        PortChipDirection::Input,
+                        target_ref,
+                        port_name,
+                        port_id,
+                        can_connect,
+                        cx,
+                    ));
                 }
 
                 let mut out_col = div().flex().flex_col().items_end().gap_1();
@@ -2477,33 +2507,15 @@ impl VoxidApp {
                         port: port_name.to_string(),
                     };
                     let port_id = format!("port-out-{}-{port_name}", node.id);
-                    let port_debug_id = port_id.clone();
                     let is_pending = pending_from.as_ref() == Some(&src_ref);
-                    out_col = out_col.child(
-                        div()
-                            .id(port_id)
-                            .debug_selector(move || port_debug_id.clone())
-                            .min_h(px(WCAG_TARGET_MIN_PX))
-                            .px_1()
-                            .py(px(2.0))
-                            .rounded_sm()
-                            .bg(rgb(if is_pending { ACCENT_AMBER } else { BG_TRACK }))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(port_name)
-                            .child(render_svg_icon(
-                                IconKind::PortPin,
-                                ICON_SIZE_XS_PX,
-                                TEXT_PRIMARY,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pending_wire_from = Some(src_ref.clone());
-                                cx.notify();
-                            })),
-                    );
+                    out_col = out_col.child(Self::render_graph_port_chip(
+                        PortChipDirection::Output,
+                        src_ref,
+                        port_name,
+                        port_id,
+                        is_pending,
+                        cx,
+                    ));
                 }
 
                 ports_row = ports_row.child(in_col).child(out_col);
@@ -2540,13 +2552,13 @@ impl VoxidApp {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         this.drag_start_graph_snapshot = this.current_graph_snapshot();
-                        this.dragging_node = Some((node_id_drag.clone(), px_x, px_y));
-                        this.dragging_node_raw = this
+                        let target = EndpointDragTarget::Node(node_id_drag.clone());
+                        this.dragging_endpoint_raw = this
                             .bridge
                             .as_ref()
                             .and_then(|b| b.config().graph.as_ref())
-                            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id_drag))
-                            .map(|n| n.position);
+                            .and_then(|g| endpoint_position(g, &target));
+                        this.dragging_endpoint = Some((target, px_x, px_y));
                         if ev.modifiers.shift {
                             if !this.selected_graph_nodes.remove(&node_id) {
                                 this.selected_graph_nodes.insert(node_id.clone());
@@ -2587,77 +2599,13 @@ impl VoxidApp {
                         cx.notify();
                     }),
                 )
-                .child({
-                    let nid_en = node.id.clone();
-                    let nid_byp = node.id.clone();
-                    let enabled = node.enabled;
-                    let bypass = node.bypass;
-                    let card_title_id = format!("card-title-{}", node.id);
-                    let card_en_id = format!("card-en-{}", node.id);
-                    let card_en_label = if enabled { "ON" } else { "OFF" };
-                    let card_byp_id = format!("card-byp-{}", node.id);
-                    div()
-                        .px_2()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(with_truncated_tooltip(
-                            div()
-                                .id(SharedString::from(card_title_id.clone()))
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_sm()
-                                .text_color(rgb(if node.enabled {
-                                    TEXT_PRIMARY
-                                } else {
-                                    TEXT_MUTED
-                                }))
-                                .child(div().truncate().child(title.clone())),
-                            card_title_id,
-                            title,
-                            14.0,
-                            Rc::clone(&self.tooltip_text_bounds_map),
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(with_abbreviated_tooltip(
-                                    small_toggle(card_en_id.clone(), card_en_label, enabled)
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_graph_node_enabled_with_undo(
-                                                &nid_en, !enabled,
-                                            );
-                                            cx.notify();
-                                        })),
-                                    card_en_id,
-                                    card_en_label,
-                                    cx,
-                                ))
-                                .child(with_abbreviated_tooltip(
-                                    small_toggle(card_byp_id.clone(), "BYP", bypass)
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_graph_node_bypass_with_undo(&nid_byp, !bypass);
-                                            cx.notify();
-                                        })),
-                                    card_byp_id,
-                                    "BYP",
-                                    cx,
-                                )),
-                        )
-                })
+                .child(self.render_endpoint_header(
+                    EndpointDragTarget::Node(node.id.clone()),
+                    title,
+                    node.enabled,
+                    node.bypass,
+                    cx,
+                ))
                 .when_some(param_badge, |d, badge| {
                     let badge_id = badge_debug_id.clone();
                     d.child(
@@ -4478,11 +4426,15 @@ mod tests {
 
     #[test]
     fn snap_node_position_aligns_to_existing_nodes_and_grid() {
-        let nodes = vec![test_node("a", 105.0, 203.0), test_node("b", 300.0, 400.0)];
+        let graph = AudioGraphConfig {
+            nodes: vec![test_node("a", 105.0, 203.0), test_node("b", 300.0, 400.0)],
+            edges: Vec::new(),
+            node_groups: Vec::new(),
+        };
 
         // Near node "a" X and Y -> snaps to (105.0, 203.0) with guides
         let (snapped, gx, gy) =
-            snap_node_position(NodePosition { x: 112.0, y: 196.0 }, Some("b"), &nodes);
+            snap_endpoint_position(NodePosition { x: 112.0, y: 196.0 }, Some("b"), &graph);
         assert_eq!(snapped.x, 105.0);
         assert_eq!(snapped.y, 203.0);
         assert_eq!(gx, Some(105.0));
@@ -4490,7 +4442,7 @@ mod tests {
 
         // Far from other nodes -> snaps to 16px grid without guides
         let (grid_snapped, gx2, gy2) =
-            snap_node_position(NodePosition { x: 53.0, y: 74.0 }, Some("b"), &nodes);
+            snap_endpoint_position(NodePosition { x: 53.0, y: 74.0 }, Some("b"), &graph);
         assert_eq!(grid_snapped.x, 48.0);
         assert_eq!(grid_snapped.y, 80.0);
         assert_eq!(gx2, None);
@@ -4632,10 +4584,10 @@ mod tests {
             node.position = aligned[&node.id];
         }
         for node in &graph.nodes {
-            let (snapped, _, _) = snap_node_position(node.position, Some(&node.id), &graph.nodes);
+            let (snapped, _, _) = snap_endpoint_position(node.position, Some(&node.id), &graph);
             assert_eq!(
                 snapped, node.position,
-                "snap_node_position changed aligned coordinate for {}",
+                "snap_endpoint_position changed aligned coordinate for {}",
                 node.id
             );
         }
@@ -5194,22 +5146,26 @@ mod tests {
         let graph = cfg.graph.as_ref().unwrap();
 
         // 1. Negative coordinates clamp to >= 0.0
-        let (clamped, _, _) = snap_group_position((-50.0, -30.0), Some("grp-1"), graph);
-        assert_eq!(clamped, (0.0, 0.0));
+        let (clamped, _, _) =
+            snap_endpoint_position(NodePosition { x: -50.0, y: -30.0 }, Some("grp-1"), graph);
+        assert_eq!(clamped, NodePosition { x: 0.0, y: 0.0 });
 
         // 2. Grid snap (16px) when far from alignment guides
-        let (grid_snapped, gx, gy) = snap_group_position((323.0, 181.0), Some("grp-1"), graph);
-        assert_eq!(grid_snapped, (320.0, 176.0));
+        let (grid_snapped, gx, gy) =
+            snap_endpoint_position(NodePosition { x: 323.0, y: 181.0 }, Some("grp-1"), graph);
+        assert_eq!(grid_snapped, NodePosition { x: 320.0, y: 176.0 });
         assert!(gx.is_none() && gy.is_none());
 
         // 3. Alignment snap to another node (within 10px) and another group
-        let (aligned_node, gx_n, gy_n) = snap_group_position((405.0, 204.0), Some("grp-1"), graph);
-        assert_eq!(aligned_node, (400.0, 200.0));
+        let (aligned_node, gx_n, gy_n) =
+            snap_endpoint_position(NodePosition { x: 405.0, y: 204.0 }, Some("grp-1"), graph);
+        assert_eq!(aligned_node, NodePosition { x: 400.0, y: 200.0 });
         assert_eq!(gx_n, Some(400.0));
         assert_eq!(gy_n, Some(200.0));
 
-        let (aligned_grp, gx_g, gy_g) = snap_group_position((635.0, 295.0), Some("grp-1"), graph);
-        assert_eq!(aligned_grp, (640.0, 300.0));
+        let (aligned_grp, gx_g, gy_g) =
+            snap_endpoint_position(NodePosition { x: 635.0, y: 295.0 }, Some("grp-1"), graph);
+        assert_eq!(aligned_grp, NodePosition { x: 640.0, y: 300.0 });
         assert_eq!(gx_g, Some(640.0));
         assert_eq!(gy_g, Some(300.0));
 
