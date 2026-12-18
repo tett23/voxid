@@ -1,6 +1,6 @@
 # ADR 0154: OS Mute の Mute OS Direct 優先およびフォールバックにおける SystemAudio 有効化必須化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
