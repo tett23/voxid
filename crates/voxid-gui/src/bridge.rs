@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 #[cfg(all(unix, not(target_family = "wasm")))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_family = "wasm"))]
+use notify::Watcher as _;
+
 use voxid::asset_catalog::{
     AssetScanOptions, AudioAssetCatalog, AudioAssetEntry, normalize_asset_path,
     resolve_drop_source_kind,
@@ -160,6 +163,80 @@ pub enum BufferSwitchPoll {
     Disconnected(String),
 }
 
+/// 外部ファイル変更検知後のデバウンス時間（エディタの原子的保存や連続書き込みの安定待ち）。
+pub const CONFIG_WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// OS ネイティブウォッチャ（notify::RecommendedWatcher）からメインスレッドへ送るイベント。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigWatchEvent {
+    /// `config_path` に関わる作成、変更、またはリネームを検知した。
+    PathModified,
+}
+
+/// 外部設定反映の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigReloadOutcome {
+    /// 自己書き出しまたは論理差分なしのため無視した。
+    Ignored,
+    /// 有効な変更を反映した。
+    Applied { ui_layout_changed: bool },
+    /// パースまたは検証に失敗したため既存状態を維持した。
+    Rejected(String),
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn start_config_watcher(
+    config_path: &Path,
+) -> (
+    Option<notify::RecommendedWatcher>,
+    Option<std::sync::mpsc::Receiver<ConfigWatchEvent>>,
+) {
+    let watch_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let Some(target_file_name) = config_path.file_name().map(|n| n.to_os_string()) else {
+        return (None, None);
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<ConfigWatchEvent>();
+    let Ok(mut watcher) = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(event) = res else {
+            return;
+        };
+        let is_relevant_kind = matches!(
+            event.kind,
+            notify::EventKind::Create(_) | notify::EventKind::Modify(_) | notify::EventKind::Any
+        );
+        if is_relevant_kind
+            && event
+                .paths
+                .iter()
+                .any(|p| p.file_name().map(|f| f.to_os_string()) == Some(target_file_name.clone()))
+        {
+            let _ = tx.send(ConfigWatchEvent::PathModified);
+        }
+    }) else {
+        return (None, None);
+    };
+    if watcher
+        .watch(watch_dir, notify::RecursiveMode::NonRecursive)
+        .is_err()
+    {
+        return (None, None);
+    }
+    (Some(watcher), Some(rx))
+}
+
+fn config_requires_audio_reload(current: &VoxidConfig, next: &VoxidConfig) -> bool {
+    let mut current_audio = current.clone();
+    current_audio.ui_layout = next.ui_layout.clone();
+    current_audio.window_bounds = next.window_bounds.clone();
+    current_audio.recording = next.recording.clone();
+    current_audio.assets = next.assets.clone();
+    current_audio.input_order = next.input_order.clone();
+    current_audio != *next
+}
+
 pub struct GuiEngineBridge {
     mode: RuntimeMode,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -170,6 +247,14 @@ pub struct GuiEngineBridge {
     #[cfg(all(unix, not(target_family = "wasm")))]
     last_dirty_at: Option<Instant>,
     config_save_count: u64,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    last_written_toml: Option<String>,
+    #[cfg(not(target_family = "wasm"))]
+    config_watcher: Option<notify::RecommendedWatcher>,
+    #[cfg(not(target_family = "wasm"))]
+    config_watch_rx: Option<std::sync::mpsc::Receiver<ConfigWatchEvent>>,
+    #[cfg(not(target_family = "wasm"))]
+    pending_config_reload_at: Option<std::time::Instant>,
     shut_down: bool,
     #[cfg(all(unix, not(target_family = "wasm")))]
     socket_path: PathBuf,
@@ -231,6 +316,7 @@ impl GuiEngineBridge {
                 config = remote_cfg.normalized();
             }
             let (wf_tx, wf_rx) = WaveformRing::new(4096);
+            let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
             return Ok(Self {
                 mode: RuntimeMode::AttachedClient,
                 config_path,
@@ -238,6 +324,10 @@ impl GuiEngineBridge {
                 pending_save: false,
                 last_dirty_at: None,
                 config_save_count: 0,
+                last_written_toml: None,
+                config_watcher,
+                config_watch_rx,
+                pending_config_reload_at: None,
                 shut_down: false,
                 socket_path,
                 _lock: None,
@@ -282,6 +372,7 @@ impl GuiEngineBridge {
             None
         };
 
+        let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
         Ok(Self {
             mode: RuntimeMode::EmbeddedInGui,
             config_path,
@@ -289,6 +380,10 @@ impl GuiEngineBridge {
             pending_save: false,
             last_dirty_at: None,
             config_save_count: 0,
+            last_written_toml: None,
+            config_watcher,
+            config_watch_rx,
+            pending_config_reload_at: None,
             shut_down: false,
             socket_path,
             _lock: Some(lock),
@@ -332,6 +427,13 @@ impl GuiEngineBridge {
             #[cfg(all(unix, not(target_family = "wasm")))]
             last_dirty_at: None,
             config_save_count: 0,
+            last_written_toml: None,
+            #[cfg(not(target_family = "wasm"))]
+            config_watcher: None,
+            #[cfg(not(target_family = "wasm"))]
+            config_watch_rx: None,
+            #[cfg(not(target_family = "wasm"))]
+            pending_config_reload_at: None,
             shut_down: false,
             #[cfg(all(unix, not(target_family = "wasm")))]
             socket_path: PathBuf::new(),
@@ -1108,6 +1210,107 @@ impl GuiEngineBridge {
         self.handle_embedded_ipc(req)
     }
 
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn save_config_and_record(&mut self, cfg: &VoxidConfig) -> Result<(), EngineError> {
+        vfs::save_config(&self.config_path, cfg)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        if let Ok(toml_str) = cfg.to_toml_string() {
+            self.last_written_toml = Some(toml_str);
+        }
+        self.config_save_count = self.config_save_count.saturating_add(1);
+        Ok(())
+    }
+
+    /// Injects a test `ConfigWatchEvent` receiver to simulate OS file notifications without waiting.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn inject_config_watch_rx_for_test(
+        &mut self,
+        rx: std::sync::mpsc::Receiver<ConfigWatchEvent>,
+    ) {
+        self.config_watch_rx = Some(rx);
+    }
+
+    /// Polls the non-blocking `config.toml` watcher channel and applies updates after
+    /// `CONFIG_WATCH_DEBOUNCE` (150 ms) has elapsed since the last event.
+    pub fn poll_config_watch(&mut self) -> Option<ConfigReloadOutcome> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let mut received_any = false;
+            if let Some(rx) = &self.config_watch_rx {
+                while rx.try_recv().is_ok() {
+                    received_any = true;
+                }
+            }
+            if received_any {
+                self.pending_config_reload_at = Some(std::time::Instant::now());
+                return None;
+            }
+            let triggered_at = self.pending_config_reload_at?;
+            if triggered_at.elapsed() < CONFIG_WATCH_DEBOUNCE {
+                return None;
+            }
+            self.pending_config_reload_at = None;
+            let raw_text = match std::fs::read_to_string(&self.config_path) {
+                Ok(text) => text,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    return None;
+                }
+                Err(err) => {
+                    return Some(ConfigReloadOutcome::Rejected(format!(
+                        "failed to read config.toml: {err}"
+                    )));
+                }
+            };
+            Some(self.apply_external_config_str(&raw_text))
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            None
+        }
+    }
+
+    /// Parses, validates, and applies an externally modified `config.toml` string
+    /// without writing back to disk.
+    pub fn apply_external_config_str(&mut self, raw_text: &str) -> ConfigReloadOutcome {
+        if self.last_written_toml.as_deref() == Some(raw_text) {
+            return ConfigReloadOutcome::Ignored;
+        }
+        let next = match VoxidConfig::from_toml_str(raw_text) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return ConfigReloadOutcome::Rejected(format!(
+                    "failed to parse config.toml: {err}"
+                ));
+            }
+        };
+        if let Err(err) = next.validate() {
+            return ConfigReloadOutcome::Rejected(format!("invalid config.toml: {err}"));
+        }
+        let norm = next.normalized();
+        if norm == self.config.normalized() {
+            return ConfigReloadOutcome::Ignored;
+        }
+
+        let ui_layout_changed =
+            self.config.ui_layout != norm.ui_layout || self.config.se_queues != norm.se_queues;
+        if config_requires_audio_reload(&self.config, &norm) {
+            if let Err(err) = self.apply_structural_config_impl(norm, false) {
+                return ConfigReloadOutcome::Rejected(format!(
+                    "failed to apply config.toml: {err}"
+                ));
+            }
+        } else {
+            self.config = norm;
+            self.pending_save = false;
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            {
+                self.last_dirty_at = None;
+            }
+        }
+
+        ConfigReloadOutcome::Applied { ui_layout_changed }
+    }
+
     /// Flushes pending debounced `config.toml` saves if `SAVE_DEBOUNCE` (5 s) has elapsed.
     pub fn flush_debounced_save(&mut self) -> Result<(), EngineError> {
         #[cfg(all(unix, not(target_family = "wasm")))]
@@ -1116,11 +1319,10 @@ impl GuiEngineBridge {
                 && let Some(dirty_at) = self.last_dirty_at
                 && dirty_at.elapsed() >= SAVE_DEBOUNCE
             {
-                vfs::save_config(&self.config_path, &self.config)
-                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                let cfg = self.config.clone();
+                self.save_config_and_record(&cfg)?;
                 self.pending_save = false;
                 self.last_dirty_at = None;
-                self.config_save_count = self.config_save_count.saturating_add(1);
             }
         }
         Ok(())
@@ -1131,11 +1333,10 @@ impl GuiEngineBridge {
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
             if self.pending_save {
-                vfs::save_config(&self.config_path, &self.config)
-                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                let cfg = self.config.clone();
+                self.save_config_and_record(&cfg)?;
                 self.pending_save = false;
                 self.last_dirty_at = None;
-                self.config_save_count = self.config_save_count.saturating_add(1);
             }
         }
         Ok(())
@@ -1170,6 +1371,12 @@ impl GuiEngineBridge {
     pub fn shutdown(&mut self) -> Result<(), EngineError> {
         if self.shut_down {
             return Ok(());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.config_watcher.take();
+            self.config_watch_rx.take();
+            self.pending_config_reload_at = None;
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         match self.mode {
@@ -3567,15 +3774,21 @@ impl GuiEngineBridge {
     }
 
     fn apply_structural_config(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
+        self.apply_structural_config_impl(next, true)
+    }
+
+    fn apply_structural_config_impl(
+        &mut self,
+        next: VoxidConfig,
+        persist_to_disk: bool,
+    ) -> Result<(), EngineError> {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = next.normalized();
 
         #[cfg(all(unix, not(target_family = "wasm")))]
-        {
-            vfs::save_config(&self.config_path, &norm)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-            self.config_save_count = self.config_save_count.saturating_add(1);
+        if persist_to_disk {
+            self.save_config_and_record(&norm)?;
         }
 
         #[cfg(all(unix, not(target_family = "wasm")))]
@@ -3627,9 +3840,7 @@ impl GuiEngineBridge {
         let norm = next.normalized();
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
-            vfs::save_config(&self.config_path, &norm)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-            self.config_save_count = self.config_save_count.saturating_add(1);
+            self.save_config_and_record(&norm)?;
         }
         self.config = norm;
         self.pending_save = false;
@@ -3773,9 +3984,7 @@ impl GuiEngineBridge {
 
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
-            vfs::save_config(&self.config_path, &next)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-            self.config_save_count = self.config_save_count.saturating_add(1);
+            self.save_config_and_record(&next)?;
             if let Some(rt) = self.runtime.as_mut() {
                 rt.set_recording_output_dir(output_dir)?;
                 rt.reload_config(next.clone())?;

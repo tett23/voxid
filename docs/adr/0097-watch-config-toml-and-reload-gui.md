@@ -1,6 +1,6 @@
 # ADR 0097: OS ネイティブ監視による `config.toml` の外部変更検知と GUI への非ブロッキング反映
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
