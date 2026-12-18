@@ -576,6 +576,64 @@ pub fn plan_waveform_toolbar_layout(available_width_px: f32) -> WaveformToolbarL
         clipped_button_count: 0,
     }
 }
+
+/// Minimum center-pane width (px) to fit the waveform toolbar including buffer presets on one row (ADR 0082).
+pub const WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX: f32 = 760.0;
+
+/// Computes the waveform toolbar layout plan with optional buffer preset controls (ADR 0082).
+#[must_use]
+pub fn plan_waveform_toolbar_layout_with_buffer(
+    available_width_px: f32,
+    show_buffer_presets: bool,
+) -> WaveformToolbarLayoutPlan {
+    let spec = button_target_spec(InteractiveButtonKind::PillButton);
+    let min_single_row_width = if show_buffer_presets {
+        WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX
+    } else {
+        WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX
+    };
+    let wraps_onto_multiple_rows =
+        !available_width_px.is_finite() || available_width_px < min_single_row_width;
+    WaveformToolbarLayoutPlan {
+        wraps: true,
+        wraps_onto_multiple_rows,
+        button_min_width_px: spec.min_width_px,
+        button_min_height_px: spec.min_height_px,
+        buttons_flex_shrink_zero: true,
+        clipped_button_count: 0,
+    }
+}
+
+/// Pure layout plan for the top bar (ADR 0082).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopBarLayoutPlan {
+    pub wraps: bool,
+    pub controls_justify_start: bool,
+    pub status_row_justify_start: bool,
+    pub toggle_right_pane_in_left_controls: bool,
+    pub buffer_presets_in_top_bar: bool,
+    pub button_min_width_px: f32,
+    pub button_min_height_px: f32,
+    pub buttons_flex_shrink_zero: bool,
+    pub clipped_button_count: usize,
+}
+
+/// Computes the top bar layout plan for a given window width (ADR 0082).
+#[must_use]
+pub fn plan_top_bar_layout(_available_width_px: f32) -> TopBarLayoutPlan {
+    let spec = button_target_spec(InteractiveButtonKind::PillButton);
+    TopBarLayoutPlan {
+        wraps: true,
+        controls_justify_start: true,
+        status_row_justify_start: true,
+        toggle_right_pane_in_left_controls: true,
+        buffer_presets_in_top_bar: false,
+        button_min_width_px: spec.min_width_px,
+        button_min_height_px: spec.min_height_px,
+        buttons_flex_shrink_zero: true,
+        clipped_button_count: 0,
+    }
+}
 pub(crate) const ACCENT_BLUE: u32 = 0x3b82f6;
 pub(crate) const ACCENT_GREEN: u32 = 0x22c55e;
 pub(crate) const ACCENT_AMBER: u32 = 0xf59e0b;
@@ -3948,10 +4006,12 @@ impl VoxidApp {
 
         let mut left_controls = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -3959,15 +4019,16 @@ impl VoxidApp {
                     .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child("voxid")),
             )
             .child(
-                pill_button("snapshot-cycle", snapshot_label, false).on_click(cx.listener(
-                    |this, _, _, cx| {
+                pill_button("snapshot-cycle", snapshot_label, false)
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.cycle_snapshot();
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(
                 pill_button("profile-cycle", profile_label, false)
+                    .flex_shrink_0()
                     .debug_selector(|| "profile-cycle".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.cycle_profile();
@@ -3984,22 +4045,24 @@ impl VoxidApp {
                     },
                     bypass_active,
                 )
+                .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.apply_master_bypass();
                     cx.notify();
                 })),
             )
             .child(
-                pill_button("howling-guard-mode", guard_label, guard_tripped).on_click(
-                    cx.listener(|this, _, _, cx| {
+                pill_button("howling-guard-mode", guard_label, guard_tripped)
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.apply_howling_protection_mode();
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .when_some(guard_badge, |row, badge| {
                 row.child(
                     div()
+                        .flex_shrink_0()
                         .px_2()
                         .py_1()
                         .rounded_sm()
@@ -4011,12 +4074,12 @@ impl VoxidApp {
                         .child(badge),
                 )
                 .child(
-                    pill_button("howling-guard-reset", "Reset", true).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    pill_button("howling-guard-reset", "Reset", true)
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.apply_reset_howling_guard();
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
             })
             .child(
@@ -4026,9 +4089,24 @@ impl VoxidApp {
                     "Settings",
                     self.show_settings_panel,
                 )
+                .flex_shrink_0()
                 .debug_selector(|| "settings-toggle".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_settings_panel();
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button_with_icon(
+                    "toggle-right-pane",
+                    render_svg_icon(right_icon, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    right_label,
+                    false,
+                )
+                .flex_shrink_0()
+                .debug_selector(|| "toggle-right-pane".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.toggle_right_pane();
                     cx.notify();
                 })),
             );
@@ -4037,6 +4115,7 @@ impl VoxidApp {
             left_controls = left_controls
                 .child(
                     div()
+                        .flex_shrink_0()
                         .px_2()
                         .py_1()
                         .rounded_sm()
@@ -4049,13 +4128,15 @@ impl VoxidApp {
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED))
                         .child(banner_notice),
                 )
                 .child(
-                    pill_button("demo-source-toggle", source_label, false).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    pill_button("demo-source-toggle", source_label, false)
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|this, _, _, cx| {
                             let next = match this.trial_banner.active_source {
                                 DemoAudioSource::Microphone => DemoAudioSource::BundledSample {
                                     preset_id: DEFAULT_BUNDLED_PRESET_ID.to_string(),
@@ -4066,8 +4147,7 @@ impl VoxidApp {
                             };
                             this.trial_banner.set_active_source(next);
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
                 .child(
                     pill_button(
@@ -4079,6 +4159,7 @@ impl VoxidApp {
                         },
                         audio_ctx_running,
                     )
+                    .flex_shrink_0()
                     .on_click(cx.listener(|this, _, _, cx| {
                         let next = !this.trial_banner.audio_context_running;
                         this.trial_banner.set_audio_context_running(next);
@@ -4096,6 +4177,7 @@ impl VoxidApp {
         let recording_transport = div()
             .id("recording-transport")
             .debug_selector(|| "recording-transport".to_string())
+            .flex_shrink_0()
             .px_2()
             .py(px(3.0))
             .rounded_md()
@@ -4109,6 +4191,9 @@ impl VoxidApp {
                 div()
                     .id("recording-toggle")
                     .debug_selector(|| "recording-toggle".to_string())
+                    .flex_shrink_0()
+                    .min_w(px(WCAG_TARGET_MIN_PX))
+                    .min_h(px(PRIMARY_ACTION_MIN_HEIGHT_PX))
                     .px_3()
                     .py(px(5.0))
                     .rounded_md()
@@ -4185,56 +4270,48 @@ impl VoxidApp {
             );
 
         div()
+            .id("top-bar")
+            .debug_selector(|| "top-bar".to_string())
             .min_h(px(44.0))
             .w_full()
             .px_3()
             .py_1()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
+            .flex_col()
+            .gap_1()
             .bg(rgb(BG_PANEL))
             .border_b_1()
             .border_color(rgb(BORDER_SUBTLE))
-            .child(left_controls)
-            .child(recording_transport)
             .child(
                 div()
+                    .id("top-bar-controls")
+                    .debug_selector(|| "top-bar-controls".to_string())
+                    .w_full()
                     .flex()
                     .flex_wrap()
                     .items_center()
+                    .justify_start()
+                    .gap_2()
+                    .child(left_controls)
+                    .child(recording_transport),
+            )
+            .child(
+                div()
+                    .id("top-bar-status-row")
+                    .debug_selector(|| "top-bar-status-row".to_string())
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_start()
                     .gap_2()
                     .when_some(self.render_loading_indicator(cx), |row, indicator| {
                         row.child(indicator)
                     })
-                    .when(!is_browser_demo, |row| {
-                        let current_frames = status.block_size_frames;
-                        let mut selector = div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Buf:"));
-                        for preset in voxid::config::BUFFER_FRAME_PRESETS {
-                            let active = current_frames == preset;
-                            selector = selector.child(
-                                pill_button(
-                                    format!("buffer-preset-{preset}"),
-                                    format!("{preset}"),
-                                    active,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.apply_buffer_frames(preset);
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                        row.child(selector)
-                    })
                     .child(
                         div()
+                            .id("audio-status-label")
+                            .debug_selector(|| "audio-status-label".to_string())
                             .text_xs()
                             .text_color(rgb(if status.running {
                                 ACCENT_GREEN
@@ -4242,19 +4319,6 @@ impl VoxidApp {
                                 ACCENT_AMBER
                             }))
                             .child(status_label),
-                    )
-                    .child(
-                        pill_button_with_icon(
-                            "toggle-right-pane",
-                            render_svg_icon(right_icon, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-                            right_label,
-                            false,
-                        )
-                        .debug_selector(|| "toggle-right-pane".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.toggle_right_pane();
-                            cx.notify();
-                        })),
                     ),
             )
     }
@@ -6147,46 +6211,44 @@ impl VoxidApp {
                         .items_center()
                         .gap_1()
                         .when_some(source_info, |row, (str_id, kind, _)| match kind {
-                                InputSourceKind::LoopAudio => {
-                                    let playing = self
-                                        .file_loop_playing
-                                        .get(&str_id)
-                                        .copied()
-                                        .unwrap_or(false);
-                                    row.child(
-                                        small_toggle(
-                                            format!("ch-play-{}", cid.0),
-                                            if playing { "Stop" } else { "Play" },
-                                            playing,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_loop_channel(cid);
-                                                cx.notify();
-                                            }),
-                                        ),
+                            InputSourceKind::LoopAudio => {
+                                let playing = self
+                                    .file_loop_playing
+                                    .get(&str_id)
+                                    .copied()
+                                    .unwrap_or(false);
+                                row.child(
+                                    small_toggle(
+                                        format!("ch-play-{}", cid.0),
+                                        if playing { "Stop" } else { "Play" },
+                                        playing,
                                     )
-                                }
-                                InputSourceKind::OneShotAudio => row.child(
-                                    small_toggle(format!("ch-trig-{}", cid.0), "Trigger", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.trigger_one_shot_channel(cid);
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.toggle_loop_channel(cid);
                                             cx.notify();
-                                        })),
-                                ),
-                                InputSourceKind::SeQueue => {
-                                    let status = self
-                                        .se_queue_statuses()
-                                        .into_iter()
-                                        .find(|q| q.queue_id == str_id);
-                                    let badge = status.as_ref().map_or_else(
-                                        || "[0+0]".to_string(),
-                                        |q| format!("[{}+{}]", q.active, q.queued),
-                                    );
-                                    let qid = str_id.clone();
-                                    row.child(
-                                        div().text_xs().text_color(rgb(TEXT_MUTED)).child(badge),
-                                    )
+                                        },
+                                    )),
+                                )
+                            }
+                            InputSourceKind::OneShotAudio => row.child(
+                                small_toggle(format!("ch-trig-{}", cid.0), "Trigger", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.trigger_one_shot_channel(cid);
+                                        cx.notify();
+                                    })),
+                            ),
+                            InputSourceKind::SeQueue => {
+                                let status = self
+                                    .se_queue_statuses()
+                                    .into_iter()
+                                    .find(|q| q.queue_id == str_id);
+                                let badge = status.as_ref().map_or_else(
+                                    || "[0+0]".to_string(),
+                                    |q| format!("[{}+{}]", q.active, q.queued),
+                                );
+                                let qid = str_id.clone();
+                                row.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(badge))
                                     .child(
                                         small_toggle(
                                             format!("ch-se-clr-{}", cid.0),
@@ -6200,41 +6262,43 @@ impl VoxidApp {
                                             }),
                                         ),
                                     )
-                                }
-                                _ => row,
-                            })
-                            .child(match ch.direction {
-                                IoDirection::Input => {
-                                    small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let cur =
-                                                this.state.channel(cid).is_some_and(|c| c.solo);
-                                            this.apply_channel_solo(cid, !cur);
-                                            cx.notify();
-                                        }))
-                                }
-                                IoDirection::Output => {
-                                    small_toggle(format!("ch-mon-{}", cid.0), "MON", is_mon)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let cur = this
-                                                .output_monitor_enabled
-                                                .get(&cid)
-                                                .copied()
-                                                .unwrap_or(false);
-                                            this.apply_output_monitor(cid, !cur);
-                                            cx.notify();
-                                        }))
-                                }
-                            })
-                            .child({
-                                let duck_rules = self.channel_ducking_rules(cid);
-                                let duck_active = duck_rules.iter().any(|r| r.enabled);
-                                small_toggle(format!("ch-duck-{}", cid.0), "D", duck_active)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_channel_ducking_strip(cid);
+                            }
+                            _ => row,
+                        })
+                        .child(match ch.direction {
+                            IoDirection::Input => {
+                                small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        let cur = this.state.channel(cid).is_some_and(|c| c.solo);
+                                        this.apply_channel_solo(cid, !cur);
                                         cx.notify();
-                                    }))
-                            })
+                                    }),
+                                )
+                            }
+                            IoDirection::Output => {
+                                small_toggle(format!("ch-mon-{}", cid.0), "MON", is_mon).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        let cur = this
+                                            .output_monitor_enabled
+                                            .get(&cid)
+                                            .copied()
+                                            .unwrap_or(false);
+                                        this.apply_output_monitor(cid, !cur);
+                                        cx.notify();
+                                    }),
+                                )
+                            }
+                        })
+                        .child({
+                            let duck_rules = self.channel_ducking_rules(cid);
+                            let duck_active = duck_rules.iter().any(|r| r.enabled);
+                            small_toggle(format!("ch-duck-{}", cid.0), "D", duck_active).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.toggle_channel_ducking_strip(cid);
+                                    cx.notify();
+                                }),
+                            )
+                        })
                         .child(
                             small_icon_toggle(
                                 format!("ch-del-{}", cid.0),
@@ -7963,11 +8027,14 @@ impl VoxidApp {
                     ),
             );
 
+        let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
+        let current_frames = self.state.audio_status.block_size_frames;
         let waveform_toolbar = div()
             .id("waveform-toolbar")
             .debug_selector(|| "waveform-toolbar".to_string())
             .w_full()
             .min_h(px(40.0))
+            .flex_shrink_0()
             .px_3()
             .py_1()
             .border_b_1()
@@ -7980,6 +8047,7 @@ impl VoxidApp {
             .gap_2()
             .child(
                 div()
+                    .max_w_full()
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -8022,50 +8090,97 @@ impl VoxidApp {
             )
             .child(
                 div()
+                    .max_w_full()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .child(
-                        pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-500ms".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Ms500;
-                                cx.notify();
-                            })),
+                        div()
+                            .max_w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
+                                    .flex_shrink_0()
+                                    .debug_selector(|| "tb-500ms".to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.timebase = Timebase::Ms500;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
+                                    .flex_shrink_0()
+                                    .debug_selector(|| "tb-2s".to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.timebase = Timebase::Sec2;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
+                                    .flex_shrink_0()
+                                    .debug_selector(|| "tb-10s".to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.timebase = Timebase::Sec10;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(
+                                    "freeze-toggle",
+                                    if frozen { "FROZEN" } else { "Freeze" },
+                                    frozen,
+                                )
+                                .flex_shrink_0()
+                                .debug_selector(|| "freeze-toggle".to_string())
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.state.toggle_freeze();
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                     )
-                    .child(
-                        pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-2s".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Sec2;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-10s".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Sec10;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button(
-                            "freeze-toggle",
-                            if frozen { "FROZEN" } else { "Freeze" },
-                            frozen,
-                        )
-                        .flex_shrink_0()
-                        .debug_selector(|| "freeze-toggle".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.toggle_freeze();
-                            cx.notify();
-                        })),
-                    ),
+                    .when(!is_browser_demo, |group| {
+                        let mut selector = div()
+                            .id("waveform-buffer-presets")
+                            .debug_selector(|| "waveform-buffer-presets".to_string())
+                            .max_w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Buf:"),
+                            );
+                        for preset in voxid::config::BUFFER_FRAME_PRESETS {
+                            let active = current_frames == preset;
+                            selector = selector.child(
+                                pill_button(
+                                    format!("buffer-preset-{preset}"),
+                                    format!("{preset}"),
+                                    active,
+                                )
+                                .flex_shrink_0()
+                                .debug_selector(move || format!("buffer-preset-{preset}"))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.apply_buffer_frames(preset);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                        group.child(selector)
+                    }),
             );
 
         let body = match mode {
@@ -12267,6 +12382,69 @@ mod tests {
             assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
             assert!(plan.buttons_flex_shrink_zero);
             assert_eq!(plan.clipped_button_count, 0);
+        }
+    }
+
+    #[test]
+    fn adr0082_i3_a3_waveform_toolbar_with_buffer_and_top_bar_layout() {
+        use super::{
+            WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX,
+            WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX, plan_top_bar_layout,
+            plan_waveform_toolbar_layout_with_buffer,
+        };
+
+        for width in [360.0_f32, 540.0, 759.0, f32::NAN] {
+            let plan = plan_waveform_toolbar_layout_with_buffer(width, true);
+            assert!(plan.wraps);
+            assert!(
+                plan.wraps_onto_multiple_rows,
+                "with buffer presets, width {width} should wrap onto multiple rows"
+            );
+            assert!(plan.button_min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+            assert!(plan.buttons_flex_shrink_zero);
+            assert_eq!(plan.clipped_button_count, 0);
+        }
+
+        for width in [
+            WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX,
+            760.0_f32,
+            1280.0,
+        ] {
+            let plan = plan_waveform_toolbar_layout_with_buffer(width, true);
+            assert!(plan.wraps);
+            assert!(
+                !plan.wraps_onto_multiple_rows,
+                "with buffer presets, width {width} should fit on a single row"
+            );
+            assert!(plan.button_min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+            assert!(plan.buttons_flex_shrink_zero);
+            assert_eq!(plan.clipped_button_count, 0);
+        }
+
+        for width in [360.0_f32, 539.0, f32::NAN] {
+            let plan = plan_waveform_toolbar_layout_with_buffer(width, false);
+            assert!(plan.wraps_onto_multiple_rows);
+            assert_eq!(plan.clipped_button_count, 0);
+        }
+        for width in [WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, 1280.0] {
+            let plan = plan_waveform_toolbar_layout_with_buffer(width, false);
+            assert!(!plan.wraps_onto_multiple_rows);
+            assert_eq!(plan.clipped_button_count, 0);
+        }
+
+        for width in [360.0_f32, 680.0, 1360.0, f32::NAN] {
+            let top = plan_top_bar_layout(width);
+            assert!(top.wraps);
+            assert!(top.controls_justify_start);
+            assert!(top.status_row_justify_start);
+            assert!(top.toggle_right_pane_in_left_controls);
+            assert!(!top.buffer_presets_in_top_bar);
+            assert!(top.button_min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(top.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+            assert!(top.buttons_flex_shrink_zero);
+            assert_eq!(top.clipped_button_count, 0);
         }
     }
 }
