@@ -27,6 +27,11 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+fn debug_bounds_dyn(vcx: &mut VisualTestContext, selector: String) -> Option<gpui::Bounds<Pixels>> {
+    let leaked: &'static str = Box::leak(selector.into_boxed_str());
+    vcx.debug_bounds(leaked)
+}
+
 fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
     let pos = vcx
         .debug_bounds(selector)
@@ -189,9 +194,10 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
     vcx.run_until_parked();
     let app = window.root(cx).unwrap();
 
-    let scroll_bounds = vcx
-        .debug_bounds("waveform-scroll")
-        .expect("waveform-scroll bounds must exist");
+    let first_cid = app.read_with(cx, |this, _| this.state.visible_waveform_channels()[0].id.0);
+    let non_canvas_pos = debug_bounds_dyn(&mut vcx, format!("meter-readout-{first_cid}"))
+        .expect("meter-readout bounds must exist")
+        .center();
     let (zoom_before, offset_before, max_offset) = app.read_with(cx, |this, _| {
         assert!(
             this.bridge().is_some(),
@@ -209,20 +215,15 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
         "waveform-scroll must overflow vertically (max_offset={max_offset:?})"
     );
 
-    // Unmodified scroll: vertical scroll only, waveform_zoom unchanged (A2).
-    simulate_scroll_y(
-        &mut vcx,
-        scroll_bounds.center(),
-        -120.0,
-        Modifiers::default(),
-    );
+    // Unmodified scroll outside waveform canvas: vertical scroll only, waveform_zoom unchanged (A2, ADR 0149).
+    simulate_scroll_y(&mut vcx, non_canvas_pos, -120.0, Modifiers::default());
     let (zoom_after_unmod, offset_after_unmod) = app.read_with(cx, |this, _| {
         (this.waveform_zoom, this.waveform_scroll_handle.offset())
     });
     assert!((zoom_after_unmod - zoom_before).abs() < 1e-4);
     assert_ne!(
         offset_after_unmod.y, offset_before.y,
-        "unmodified scroll must scroll waveform-scroll vertically (A2)"
+        "unmodified scroll outside canvas must scroll waveform-scroll vertically (A2)"
     );
 
     // Cmd/Ctrl + scroll: updates waveform_zoom and stops propagation to waveform-scroll (A2).
@@ -230,7 +231,7 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
         platform: true,
         ..Default::default()
     };
-    simulate_scroll_y(&mut vcx, scroll_bounds.center(), 24.0, cmd_mod);
+    simulate_scroll_y(&mut vcx, non_canvas_pos, 24.0, cmd_mod);
     let (zoom_after_cmd, offset_after_cmd) = app.read_with(cx, |this, _| {
         (this.waveform_zoom, this.waveform_scroll_handle.offset())
     });
@@ -247,7 +248,7 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
         control: true,
         ..Default::default()
     };
-    simulate_scroll_y(&mut vcx, scroll_bounds.center(), -24.0, ctrl_mod);
+    simulate_scroll_y(&mut vcx, non_canvas_pos, -24.0, ctrl_mod);
     let (zoom_after_ctrl, offset_after_ctrl) = app.read_with(cx, |this, _| {
         (this.waveform_zoom, this.waveform_scroll_handle.offset())
     });
@@ -259,6 +260,259 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
         offset_after_ctrl, offset_after_cmd,
         "Ctrl + scroll must not change vertical scroll offset (A2)"
     );
+
+    app.update(cx, |this, _| {
+        if let Some(bridge) = this.bridge_mut() {
+            let _ = bridge.shutdown();
+        }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+async fn adr0149_i1_a1_waveform_canvas_scroll_zooms_without_modifier(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = temp_dir("c1");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    save_config(&cfg_path, &sample_config_with_channels(12)).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let app = window.root(cx).unwrap();
+
+    let first_cid = app.read_with(cx, |this, _| this.state.visible_waveform_channels()[0].id.0);
+
+    for mode in [CenterPaneMode::Waveform2D, CenterPaneMode::Split] {
+        app.update(cx, |this, cx| {
+            this.state.center_pane_mode = mode;
+            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        let canvas_bounds = debug_bounds_dyn(&mut vcx, format!("waveform-canvas-{first_cid}"))
+            .unwrap_or_else(|| panic!("waveform-canvas-{first_cid} bounds must exist in {mode:?}"));
+        let (zoom_before, offset_before, max_offset) = app.read_with(cx, |this, _| {
+            (
+                this.waveform_zoom,
+                this.waveform_scroll_handle.offset(),
+                this.waveform_scroll_handle.max_offset(),
+            )
+        });
+        assert!(
+            max_offset.y > px(0.0),
+            "waveform scroll must overflow vertically in {mode:?}"
+        );
+
+        // Unmodified positive scroll on waveform canvas zooms in without vertical scroll (I1, A1).
+        simulate_scroll_y(&mut vcx, canvas_bounds.center(), 24.0, Modifiers::default());
+        let (zoom_after_in, offset_after_in) = app.read_with(cx, |this, _| {
+            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        });
+        assert!(
+            zoom_after_in > zoom_before,
+            "unmodified positive scroll on canvas must zoom in in {mode:?} (I1, A1)"
+        );
+        assert_eq!(
+            offset_after_in, offset_before,
+            "unmodified scroll on canvas must stop propagation to vertical scroll in {mode:?} (I1, A1)"
+        );
+
+        // Unmodified negative scroll on waveform canvas zooms out without vertical scroll (I1, A1).
+        simulate_scroll_y(
+            &mut vcx,
+            canvas_bounds.center(),
+            -24.0,
+            Modifiers::default(),
+        );
+        let (zoom_after_out, offset_after_out) = app.read_with(cx, |this, _| {
+            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        });
+        assert!(
+            zoom_after_out < zoom_after_in,
+            "unmodified negative scroll on canvas must zoom out in {mode:?} (I1, A1)"
+        );
+        assert_eq!(
+            offset_after_out, offset_after_in,
+            "unmodified negative scroll on canvas must not scroll vertically in {mode:?} (I1, A1)"
+        );
+
+        // At max zoom (4.0), positive scroll still stops propagation (I1).
+        app.update(cx, |this, cx| {
+            this.waveform_zoom = voxid::config::WAVEFORM_ZOOM_MAX;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        simulate_scroll_y(&mut vcx, canvas_bounds.center(), 24.0, Modifiers::default());
+        let (zoom_at_max, offset_at_max) = app.read_with(cx, |this, _| {
+            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        });
+        assert!(
+            (zoom_at_max - voxid::config::WAVEFORM_ZOOM_MAX).abs() < 1e-4,
+            "zoom must remain clamped at max in {mode:?} (I1)"
+        );
+        assert_eq!(
+            offset_at_max, offset_after_out,
+            "scroll at max zoom on canvas must still stop propagation in {mode:?} (I1)"
+        );
+    }
+
+    app.update(cx, |this, _| {
+        if let Some(bridge) = this.bridge_mut() {
+            let _ = bridge.shutdown();
+        }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_zoom(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = temp_dir("nc");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    save_config(&cfg_path, &sample_config_with_channels(12)).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let app = window.root(cx).unwrap();
+
+    let first_cid = app.read_with(cx, |this, _| this.state.visible_waveform_channels()[0].id.0);
+
+    for mode in [CenterPaneMode::Waveform2D, CenterPaneMode::Split] {
+        app.update(cx, |this, cx| {
+            this.state.center_pane_mode = mode;
+            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+            this.waveform_scroll_handle
+                .set_offset(point(px(0.0), px(0.0)));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        let header_pos = debug_bounds_dyn(&mut vcx, format!("meter-readout-{first_cid}"))
+            .unwrap_or_else(|| panic!("meter-readout-{first_cid} bounds must exist in {mode:?}"))
+            .center();
+        let (zoom_before, offset_before) = app.read_with(cx, |this, _| {
+            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        });
+
+        // Unmodified scroll outside canvas: vertical scroll only (I2, A2).
+        simulate_scroll_y(&mut vcx, header_pos, -120.0, Modifiers::default());
+        let (zoom_after_unmod, offset_after_unmod) = app.read_with(cx, |this, _| {
+            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        });
+        assert!(
+            (zoom_after_unmod - zoom_before).abs() < 1e-4,
+            "unmodified scroll outside canvas must not change waveform_zoom in {mode:?} (I2, A2)"
+        );
+        assert_ne!(
+            offset_after_unmod.y, offset_before.y,
+            "unmodified scroll outside canvas must scroll vertically in {mode:?} (I2, A2)"
+        );
+
+        // Cmd + scroll outside canvas: zooms without vertical scroll (I2, A2).
+        let cmd_mod = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        simulate_scroll_y(&mut vcx, header_pos, 24.0, cmd_mod);
+        let (zoom_after_cmd, offset_after_cmd) = app.read_with(cx, |this, _| {
+            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        });
+        assert!(
+            zoom_after_cmd > zoom_after_unmod,
+            "Cmd + scroll outside canvas must zoom in in {mode:?} (I2, A2)"
+        );
+        assert_eq!(
+            offset_after_cmd, offset_after_unmod,
+            "Cmd + scroll outside canvas must not scroll vertically in {mode:?} (I2, A2)"
+        );
+    }
+
+    app.update(cx, |this, _| {
+        if let Some(bridge) = this.bridge_mut() {
+            let _ = bridge.shutdown();
+        }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::TestAppContext) {
+    // Structural check (A3): zoom buttons must have .cursor_pointer() and stop_propagation().
+    let app_rs = include_str!("../src/app.rs");
+    let zoom_out_idx = app_rs
+        .find(r#"pill_button("waveform-zoom-out""#)
+        .expect("waveform-zoom-out must exist");
+    let zoom_end_idx = app_rs[zoom_out_idx..]
+        .find("waveform-buffer-presets")
+        .expect("waveform-buffer-presets must follow zoom controls");
+    let zoom_section = &app_rs[zoom_out_idx..zoom_out_idx + zoom_end_idx];
+    assert_eq!(
+        zoom_section.matches(".cursor_pointer()").count(),
+        3,
+        "all 3 waveform zoom buttons must set .cursor_pointer() (A3)"
+    );
+    assert_eq!(
+        zoom_section.matches("cx.stop_propagation()").count(),
+        3,
+        "all 3 waveform zoom buttons must call cx.stop_propagation() in on_click (A3)"
+    );
+
+    let dir = temp_dir("tb");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    save_config(&cfg_path, &sample_config_with_channels(2)).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let app = window.root(cx).unwrap();
+
+    for mode in [CenterPaneMode::Waveform2D, CenterPaneMode::Split] {
+        app.update(cx, |this, cx| {
+            this.state.center_pane_mode = mode;
+            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        click_selector(&mut vcx, "waveform-zoom-in");
+        app.read_with(cx, |this, _| {
+            assert!(
+                (this.waveform_zoom - 1.25).abs() < 1e-4,
+                "waveform-zoom-in click must zoom to 1.25 in {mode:?} (A3)"
+            );
+        });
+
+        click_selector(&mut vcx, "waveform-zoom-out");
+        click_selector(&mut vcx, "waveform-zoom-out");
+        app.read_with(cx, |this, _| {
+            assert!(
+                (this.waveform_zoom - 0.75).abs() < 1e-4,
+                "waveform-zoom-out clicks must zoom to 0.75 in {mode:?} (A3)"
+            );
+        });
+
+        click_selector(&mut vcx, "waveform-zoom-reset");
+        app.read_with(cx, |this, _| {
+            assert!(
+                (this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4,
+                "waveform-zoom-reset click must reset to 1.0 in {mode:?} (A3)"
+            );
+        });
+    }
 
     app.update(cx, |this, _| {
         if let Some(bridge) = this.bridge_mut() {

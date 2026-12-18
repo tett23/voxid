@@ -10062,12 +10062,14 @@ impl VoxidApp {
                             .child(
                                 pill_button("waveform-zoom-out", "-", false)
                                     .flex_shrink_0()
+                                    .cursor_pointer()
                                     .debug_selector(|| "waveform-zoom-out".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.waveform_zoom =
                                             step_waveform_zoom(this.waveform_zoom, -0.25);
                                         this.persist_ui_layout();
                                         cx.notify();
+                                        cx.stop_propagation();
                                     })),
                             )
                             .child(
@@ -10083,22 +10085,26 @@ impl VoxidApp {
                             .child(
                                 pill_button("waveform-zoom-in", "+", false)
                                     .flex_shrink_0()
+                                    .cursor_pointer()
                                     .debug_selector(|| "waveform-zoom-in".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.waveform_zoom =
                                             step_waveform_zoom(this.waveform_zoom, 0.25);
                                         this.persist_ui_layout();
                                         cx.notify();
+                                        cx.stop_propagation();
                                     })),
                             )
                             .child(
                                 pill_button("waveform-zoom-reset", "100%", false)
                                     .flex_shrink_0()
+                                    .cursor_pointer()
                                     .debug_selector(|| "waveform-zoom-reset".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
                                         this.persist_ui_layout();
                                         cx.notify();
+                                        cx.stop_propagation();
                                     })),
                             ),
                     )
@@ -10349,24 +10355,39 @@ impl VoxidApp {
                     .items_stretch()
                     .gap_2()
                     .child(
-                        div().flex_1().h_full().child(
-                            canvas(
-                                move |_bounds, _window, _cx| buckets,
-                                move |bounds: Bounds<Pixels>,
-                                      buckets: Vec<WaveformBucket>,
-                                      window: &mut Window,
-                                      _cx: &mut App| {
-                                    paint_waveform_canvas(
-                                        bounds,
-                                        &buckets,
-                                        timebase,
-                                        waveform_zoom,
-                                        window,
-                                    );
-                                },
-                            )
-                            .size_full(),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .debug_selector(move || format!("waveform-canvas-{}", cid.0))
+                            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                                let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+                                if let Some(new_zoom) =
+                                    scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
+                                {
+                                    this.waveform_zoom = new_zoom;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                }
+                                cx.stop_propagation();
+                            }))
+                            .child(
+                                canvas(
+                                    move |_bounds, _window, _cx| buckets,
+                                    move |bounds: Bounds<Pixels>,
+                                          buckets: Vec<WaveformBucket>,
+                                          window: &mut Window,
+                                          _cx: &mut App| {
+                                        paint_waveform_canvas(
+                                            bounds,
+                                            &buckets,
+                                            timebase,
+                                            waveform_zoom,
+                                            window,
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            ),
                     )
                     .child(render_vertical_stereo_meters(meter_levels)),
             )
