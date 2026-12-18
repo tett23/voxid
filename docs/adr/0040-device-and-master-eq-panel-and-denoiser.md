@@ -1,6 +1,6 @@
 # ADR 0040: デバイス別・マスターパラメトリック EQ パネルとノイズ抑制・パイプライン管理
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"下部 EQ パネルの Device EQ タブ切替","by":["docs/adr/0073-remove-device-eq-panel-tab.md"]}]
 
 ## 文脈
 

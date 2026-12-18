@@ -13,7 +13,7 @@ use voxid::config::{
 use voxid::fs::save_config;
 use voxid::ui_state::{ChannelId, SelectionTarget};
 use voxid_gui::app::{
-    EqTargetTab, VoxidApp, eq_band_handle_norm_pos, eq_band_uses_q_vertical_axis,
+    VoxidApp, eq_band_handle_norm_pos, eq_band_uses_q_vertical_axis,
     eq_curve_drag_params_from_norm, parse_eq_freq_input,
 };
 
@@ -155,34 +155,24 @@ fn adr0057_i2_a3_gui_direct_type_slope_preset_and_ui_structure(cx: &mut gpui::Te
     let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
         this.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
-        this.set_eq_target_tab(EqTargetTab::SelectedDevice);
 
         // Select HPF, 48 dB/oct, 200 Hz preset.
         this.set_active_eq_band_type(0, EqFilterType::HighPass);
         this.set_active_eq_band_slope(0, 48);
         this.set_active_eq_band_freq(0, 200.0);
 
-        let b0 = this.config_snapshot().inputs[0].eq.bands[0];
+        let b0 = this.config_snapshot().master_eq.bands[0];
         assert_eq!(b0.filter_type, EqFilterType::HighPass);
         assert_eq!(b0.slope_db_oct, 48);
         assert_eq!(b0.freq_hz, 200.0);
 
         // Switching away to Peaking preserves slope_db_oct, and invalid slope normalizes.
         this.set_active_eq_band_type(0, EqFilterType::Peaking);
-        assert_eq!(
-            this.config_snapshot().inputs[0].eq.bands[0].slope_db_oct,
-            48
-        );
+        assert_eq!(this.config_snapshot().master_eq.bands[0].slope_db_oct, 48);
         this.set_active_eq_band_type(0, EqFilterType::HighPass);
         this.set_active_eq_band_slope(0, 96);
-        assert_eq!(
-            this.config_snapshot().inputs[0].eq.bands[0].slope_db_oct,
-            48
-        );
+        assert_eq!(this.config_snapshot().master_eq.bands[0].slope_db_oct, 48);
         this.set_active_eq_band_slope(0, 24);
-        assert_eq!(
-            this.config_snapshot().inputs[0].eq.bands[0].slope_db_oct,
-            24
-        );
+        assert_eq!(this.config_snapshot().master_eq.bands[0].slope_db_oct, 24);
     });
 }

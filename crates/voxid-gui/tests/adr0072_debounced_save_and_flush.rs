@@ -525,7 +525,7 @@ fn adr0072_i1_i2_a2_continuous_drag_trailing_debounce_and_no_mid_drag_io(
 
         let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
         assert!((saved.inputs[0].gain_db - (-0.5)).abs() < 1e-4);
-        assert!((saved.inputs[0].eq.bands[0].gain_db - (19.0 * 0.25)).abs() < 1e-4);
+        assert!((saved.master_eq.bands[0].gain_db - (19.0 * 0.25)).abs() < 1e-4);
         let g = saved.graph.as_ref().unwrap();
         assert!((g.nodes[0].position.x - (100.0 + 19.0 * 4.0)).abs() < 1e-3);
         let gain_val = g.nodes[0].params["gain_db"].as_float().unwrap();
