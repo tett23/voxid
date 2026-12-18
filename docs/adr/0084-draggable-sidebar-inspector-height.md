@@ -1,6 +1,6 @@
 # ADR 0084: 左サイドバー下部インスペクタの高さドラッグ調整と永続化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
