@@ -264,6 +264,7 @@ fn adr0094_i5_a4_roundtrip_persists_and_restores_all_ui_state(cx: &mut gpui::Tes
             graph_zoom: this.graph_zoom,
             graph_pan_x: this.graph_pan.0,
             graph_pan_y: this.graph_pan.1,
+            waveform_zoom: this.waveform_zoom,
         };
         let bridge = this.bridge_mut().expect("bridge must exist");
         bridge.set_ui_layout(layout);
@@ -355,4 +356,68 @@ graph_pan_y = true
     assert_eq!(parsed.ui_layout.graph_zoom, GRAPH_ZOOM_DEFAULT);
     assert_eq!(parsed.ui_layout.graph_pan_x, 0.0);
     assert_eq!(parsed.ui_layout.graph_pan_y, 0.0);
+}
+
+#[gpui::test]
+fn adr0144_a3_ui_layout_persists_and_recovers_waveform_zoom(cx: &mut gpui::TestAppContext) {
+    use voxid::config::{WAVEFORM_ZOOM_DEFAULT, WAVEFORM_ZOOM_MAX, WAVEFORM_ZOOM_MIN};
+
+    let low = UiLayoutConfig {
+        waveform_zoom: 0.05,
+        ..UiLayoutConfig::default()
+    }
+    .clamped();
+    assert_eq!(low.waveform_zoom, WAVEFORM_ZOOM_MIN);
+
+    let high = UiLayoutConfig {
+        waveform_zoom: 8.0,
+        ..UiLayoutConfig::default()
+    }
+    .clamped();
+    assert_eq!(high.waveform_zoom, WAVEFORM_ZOOM_MAX);
+
+    let non_finite = UiLayoutConfig {
+        waveform_zoom: f32::NAN,
+        ..UiLayoutConfig::default()
+    }
+    .clamped();
+    assert_eq!(non_finite.waveform_zoom, WAVEFORM_ZOOM_DEFAULT);
+
+    let invalid_toml = r#"
+schema_version = 1
+
+[audio]
+sample_rate = 48000
+buffer_frames = 256
+
+[ui_layout]
+waveform_zoom = "not-a-float"
+"#;
+    let parsed =
+        VoxidConfig::from_toml_str(invalid_toml).expect("invalid waveform_zoom must recover");
+    assert_eq!(parsed.ui_layout.waveform_zoom, WAVEFORM_ZOOM_DEFAULT);
+
+    let dir = temp_dir("wfz");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    save_config(&cfg_path, &sample_config_with_group_and_queue()).unwrap();
+
+    let app1 = cx
+        .new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone()));
+    app1.update(cx, |this, _cx| {
+        this.waveform_zoom = 2.25;
+        let bridge = this.bridge_mut().expect("bridge must exist");
+        let mut layout = bridge.config().ui_layout.clone();
+        layout.waveform_zoom = 2.25;
+        bridge.set_ui_layout(layout);
+        bridge.shutdown().unwrap();
+    });
+
+    let app2 = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    app2.update(cx, |this, _cx| {
+        assert!((this.waveform_zoom - 2.25).abs() < 1e-4);
+        if let Some(bridge) = this.bridge_mut() {
+            let _ = bridge.shutdown();
+        }
+    });
 }

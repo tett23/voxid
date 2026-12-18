@@ -2999,6 +2999,7 @@ impl VoxidApp {
                             render_svg_icon(IconKind::ZoomOut, ICON_SIZE_MD_PX, TEXT_PRIMARY),
                             false,
                         )
+                        .debug_selector(|| "zoom-out".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
                             this.persist_ui_layout();
@@ -3006,14 +3007,14 @@ impl VoxidApp {
                         })),
                     )
                     .child(
-                        pill_button("zoom-reset", format!("{:.0}%", zoom * 100.0), false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.graph_zoom = 1.0;
-                                this.graph_pan = (0.0, 0.0);
-                                this.persist_ui_layout();
-                                cx.notify();
-                            }),
-                        ),
+                        div()
+                            .id("zoom-level-label")
+                            .debug_selector(|| "zoom-level-label".to_string())
+                            .flex_shrink_0()
+                            .px_1()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("{:.0}%", zoom * 100.0)),
                     )
                     .child(
                         pill_icon_button(
@@ -3021,11 +3022,22 @@ impl VoxidApp {
                             render_svg_icon(IconKind::ZoomIn, ICON_SIZE_MD_PX, TEXT_PRIMARY),
                             false,
                         )
+                        .debug_selector(|| "zoom-in".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
                             this.persist_ui_layout();
                             cx.notify();
                         })),
+                    )
+                    .child(
+                        pill_button("zoom-reset", "100%", false)
+                            .debug_selector(|| "zoom-reset".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.graph_zoom = 1.0;
+                                this.graph_pan = (0.0, 0.0);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
                     ),
             );
 
