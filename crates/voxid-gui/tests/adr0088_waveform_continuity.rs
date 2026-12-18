@@ -208,6 +208,7 @@ fn find_sync_blocking_violations(file_name: &str, src: &str) -> Vec<String> {
         // 3. Synchronous AudioIoDriver::stop / driver.stop( outside structural/shutdown/worker
         if (trimmed.contains("AudioIoDriver::stop(") || trimmed.contains("driver.stop("))
             && fn_name != "apply_structural_config"
+            && fn_name != "apply_structural_config_impl"
             && fn_name != "shutdown"
             // Temporary exclusion for `set_buffer_frames` until ADR 0087 merges.
             && fn_name != "set_buffer_frames"

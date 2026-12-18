@@ -49,7 +49,7 @@ use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
 };
 
-use crate::bridge::GuiEngineBridge;
+use crate::bridge::{ConfigReloadOutcome, GuiEngineBridge};
 pub use crate::foley_editor::{FOLEY_EDIT_UNDO_LIMIT, WaveformEditSnapshot, WaveformEditorSession};
 pub use voxid::ui_state::SidebarTab;
 
@@ -1376,20 +1376,10 @@ impl VoxidApp {
             .as_ref()
             .map(|b| b.config().ui_layout.clamped())
             .unwrap_or_default();
-        state.center_pane_mode = ui_layout.center_pane_mode;
-        state.right_pane_collapsed = ui_layout.right_pane_collapsed;
-        state.waveform_scope = ui_layout.waveform_scope;
-        state.timebase = ui_layout.timebase;
-        let se_selected_queue_id = ui_layout
-            .se_selected_queue_id
+        let se_queues_for_layout = bridge
             .as_ref()
-            .filter(|id| {
-                !id.trim().is_empty()
-                    && bridge
-                        .as_ref()
-                        .is_some_and(|b| b.config().se_queues.iter().any(|q| q.id == **id))
-            })
-            .cloned();
+            .map(|b| b.config().se_queues.clone())
+            .unwrap_or_default();
 
         cx.on_app_quit(|this, _cx| {
             if let Some(bridge) = &mut this.bridge {
@@ -1399,7 +1389,7 @@ impl VoxidApp {
         })
         .detach();
 
-        Self {
+        let mut app = Self {
             state,
             trial_banner,
             monitor_devices,
@@ -1497,7 +1487,7 @@ impl VoxidApp {
             bgm_selected_track_id,
             bgm_transition_mode,
             bgm_fade_seconds,
-            se_selected_queue_id,
+            se_selected_queue_id: None,
             se_search_query: String::new(),
             se_search_focused: false,
             se_page_index: 0,
@@ -1528,7 +1518,90 @@ impl VoxidApp {
             started_at: std::time::Instant::now(),
             #[cfg(target_family = "wasm")]
             loading_tick_ms: 0,
+        };
+        app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
+        app
+    }
+
+    /// Applies [`UiLayoutConfig`] values to `VoxidApp` and `VoxidShellState`
+    /// during startup initialization and external `config.toml` reload (ADR 0094, ADR 0097).
+    pub(crate) fn apply_ui_layout_config(
+        &mut self,
+        layout: &UiLayoutConfig,
+        se_queues: &[voxid::config::SeQueueConfig],
+    ) {
+        let clamped = layout.clamped();
+        self.state.center_pane_mode = clamped.center_pane_mode;
+        self.state.right_pane_collapsed = clamped.right_pane_collapsed;
+        self.state.waveform_scope = clamped.waveform_scope;
+        self.state.timebase = clamped.timebase;
+        self.sidebar_tab = clamped.sidebar_tab;
+        self.show_eq_panel = clamped.show_eq_panel;
+        self.se_panel_collapsed = clamped.se_panel_collapsed;
+        self.se_selected_queue_id = clamped
+            .se_selected_queue_id
+            .as_ref()
+            .filter(|id| !id.trim().is_empty() && se_queues.iter().any(|q| q.id == **id))
+            .cloned();
+        self.split_ratio = clamped.split_ratio;
+        self.eq_panel_height_px = clamped.eq_panel_height_px;
+        self.deck_height_px = clamped.deck_height_px;
+        self.inspector_height_px = clamped.inspector_height_px;
+        self.graph_zoom = clamped.graph_zoom;
+        self.graph_pan = (clamped.graph_pan_x, clamped.graph_pan_y);
+    }
+
+    /// Polls `GuiEngineBridge::poll_config_watch()` and applies any external reload outcome.
+    pub(crate) fn poll_config_watch(&mut self) -> bool {
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        let Some(outcome) = bridge.poll_config_watch() else {
+            return false;
+        };
+        self.apply_config_reload_outcome(outcome)
+    }
+
+    pub(crate) fn apply_config_reload_outcome(&mut self, outcome: ConfigReloadOutcome) -> bool {
+        match outcome {
+            ConfigReloadOutcome::Ignored => false,
+            ConfigReloadOutcome::Applied { ui_layout_changed } => {
+                if let Some(bridge) = &self.bridge {
+                    bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+                    if ui_layout_changed {
+                        let layout = bridge.config().ui_layout.clamped();
+                        let se_queues = bridge.config().se_queues.clone();
+                        self.apply_ui_layout_config(&layout, &se_queues);
+                    }
+                }
+                self.last_error = None;
+                true
+            }
+            ConfigReloadOutcome::Rejected(err) => {
+                self.last_error = Some(err);
+                true
+            }
         }
+    }
+
+    /// Returns a shared reference to the engine bridge for integration tests.
+    pub fn bridge_for_test(&self) -> Option<&GuiEngineBridge> {
+        self.bridge.as_ref()
+    }
+
+    /// Returns a mutable reference to the engine bridge for integration tests.
+    pub fn bridge_mut_for_test(&mut self) -> Option<&mut GuiEngineBridge> {
+        self.bridge.as_mut()
+    }
+
+    /// Applies an external `config.toml` string directly through the bridge and updates UI state.
+    pub fn apply_external_config_str_for_test(&mut self, raw_text: &str) -> ConfigReloadOutcome {
+        let Some(bridge) = &mut self.bridge else {
+            return ConfigReloadOutcome::Ignored;
+        };
+        let outcome = bridge.apply_external_config_str(raw_text);
+        let _ = self.apply_config_reload_outcome(outcome.clone());
+        outcome
     }
 
     pub fn set_now_ms_override_for_test(&mut self, now_ms: Option<u64>) {
@@ -1551,6 +1624,7 @@ impl VoxidApp {
 
     pub fn tick_loading(&mut self) -> bool {
         let mut dirty = self.poll_buffer_switch();
+        dirty |= self.poll_config_watch();
         dirty |= self.poll_asset_scan();
         dirty |= self.poll_external_asset_import();
         dirty |= self.poll_driver_install();
