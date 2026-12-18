@@ -8,12 +8,13 @@ use std::fmt;
 
 use crate::asset_catalog::normalize_asset_path;
 use crate::config::{
-    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, BuiltInVoicePreset, ChannelGroup,
-    DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
-    InputChannelMode, InputDevice, InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend,
-    MixerSnapshot, NodePosition, OutputDevice, SeButtonConfig, SeQueueConfig, SendTap,
-    SidechainDuckingConfig, SpeakerBaseline, ValidationError, VoiceProfileConfig, VoiceTuningMode,
-    VoxidConfig, is_valid_profile_id,
+    AudioAssetCategory, AudioAssetDirsConfig, AudioFileSourceConfig, AudioGraphConfig,
+    BuiltInVoicePreset, ChannelGroup, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
+    GraphNodeKind, GraphPortRef, GroupKind, InputChannelMode, InputDevice, InputSoloMode,
+    InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition, OutputDevice,
+    SeButtonConfig, SeQueueConfig, SendTap, SidechainDuckingConfig, SpeakerBaseline,
+    ValidationError, VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
+    normalize_and_validate_asset_dir,
 };
 
 /// Input or output.
@@ -1400,6 +1401,65 @@ pub fn register_manual_asset(
     validated(next)
 }
 
+fn asset_dirs_for_category_mut(
+    asset_dirs: &mut AudioAssetDirsConfig,
+    category: AudioAssetCategory,
+) -> &mut Vec<String> {
+    match category {
+        AudioAssetCategory::Bgm => &mut asset_dirs.bgm,
+        AudioAssetCategory::Sfx => &mut asset_dirs.sfx,
+        AudioAssetCategory::Recorded => &mut asset_dirs.recorded,
+    }
+}
+
+/// Normalizes, validates, and appends `raw_dir` to `category`'s asset directory list
+/// without duplicating already-present normalized paths (ADR 0128).
+pub fn add_asset_dir(
+    config: &VoxidConfig,
+    category: AudioAssetCategory,
+    raw_dir: &str,
+) -> Result<VoxidConfig, EditError> {
+    let norm = normalize_and_validate_asset_dir(raw_dir).map_err(|reason| {
+        EditError::Invalid(ValidationError::InvalidAssetDir {
+            category,
+            reason: reason.to_string(),
+        })
+    })?;
+    let mut next = config.clone();
+    let dirs = asset_dirs_for_category_mut(&mut next.assets.asset_dirs, category);
+    let already_present = dirs.iter().any(|existing| {
+        normalize_and_validate_asset_dir(existing).map_or_else(|_| existing == &norm, |n| n == norm)
+    });
+    if !already_present {
+        dirs.push(norm);
+    }
+    validated(next)
+}
+
+/// Removes `dir` from `category`'s asset directory list while preserving the order of
+/// remaining entries and leaving other categories untouched (ADR 0128).
+pub fn remove_asset_dir(
+    config: &VoxidConfig,
+    category: AudioAssetCategory,
+    dir: &str,
+) -> Result<VoxidConfig, EditError> {
+    let target_norm = normalize_and_validate_asset_dir(dir).ok();
+    let mut next = config.clone();
+    let dirs = asset_dirs_for_category_mut(&mut next.assets.asset_dirs, category);
+    dirs.retain(|existing| {
+        if existing == dir {
+            return false;
+        }
+        if let Some(ref norm) = target_norm
+            && let Ok(existing_norm) = normalize_and_validate_asset_dir(existing)
+        {
+            return &existing_norm != norm;
+        }
+        true
+    });
+    validated(next)
+}
+
 /// Removes a manual audio asset entry matching `path` from `VoxidConfig::assets` (ADR 0019).
 pub fn unregister_manual_asset(config: &VoxidConfig, path: &str) -> Result<VoxidConfig, EditError> {
     if path.trim().is_empty() {
@@ -1810,5 +1870,58 @@ mod tests {
         let g = on_in.graph.as_ref().unwrap();
         assert!(g.nodes.iter().find(|n| n.id == "n-in-a").unwrap().enabled);
         assert!(g.nodes.iter().find(|n| n.id == "n-in-b").unwrap().enabled);
+    }
+
+    #[test]
+    fn adr0128_i2_add_asset_dir_normalizes_and_rejects_invalid_paths() {
+        let cfg = VoxidConfig::default();
+
+        for bad in ["", "   ", "\t\n", "../escape", "foo/../bar", "a\0b"] {
+            let err = add_asset_dir(&cfg, AudioAssetCategory::Bgm, bad).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    EditError::Invalid(ValidationError::InvalidAssetDir {
+                        category: AudioAssetCategory::Bgm,
+                        ..
+                    })
+                ),
+                "expected InvalidAssetDir for `{bad}`, got {err:?}"
+            );
+        }
+
+        let added = add_asset_dir(&cfg, AudioAssetCategory::Bgm, r"  \tmp\bgm\  ").unwrap();
+        assert_eq!(added.assets.asset_dirs.bgm, vec!["assets/bgm", "/tmp/bgm"]);
+
+        let root_added = add_asset_dir(&cfg, AudioAssetCategory::Sfx, " / ").unwrap();
+        assert_eq!(root_added.assets.asset_dirs.sfx, vec!["assets/sfx", "/"]);
+    }
+
+    #[test]
+    fn adr0128_i3_add_asset_dir_deduplicates_normalized_paths() {
+        let cfg = VoxidConfig::default();
+        let first = add_asset_dir(&cfg, AudioAssetCategory::Bgm, "/tmp/bgm/").unwrap();
+        let second = add_asset_dir(&first, AudioAssetCategory::Bgm, "/tmp/bgm").unwrap();
+        let third = add_asset_dir(&second, AudioAssetCategory::Bgm, r"\tmp\bgm\").unwrap();
+        assert_eq!(third.assets.asset_dirs.bgm, vec!["assets/bgm", "/tmp/bgm"]);
+    }
+
+    #[test]
+    fn adr0128_i4_remove_asset_dir_preserves_other_categories_and_order() {
+        let mut cfg = VoxidConfig::default();
+        cfg = add_asset_dir(&cfg, AudioAssetCategory::Bgm, "/tmp/bgm-one").unwrap();
+        cfg = add_asset_dir(&cfg, AudioAssetCategory::Bgm, "/tmp/bgm-two").unwrap();
+        cfg = add_asset_dir(&cfg, AudioAssetCategory::Sfx, "/tmp/sfx-one").unwrap();
+
+        let removed = remove_asset_dir(&cfg, AudioAssetCategory::Bgm, "/tmp/bgm-one").unwrap();
+        assert_eq!(
+            removed.assets.asset_dirs.bgm,
+            vec!["assets/bgm", "/tmp/bgm-two"]
+        );
+        assert_eq!(
+            removed.assets.asset_dirs.sfx,
+            vec!["assets/sfx", "/tmp/sfx-one"]
+        );
+        assert_eq!(removed.assets.asset_dirs.recorded, vec!["recordings"]);
     }
 }

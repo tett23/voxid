@@ -367,3 +367,50 @@ fn scan_wav_dir(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "voxid-adr0128-catalog-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn adr0128_i6_scan_multiple_asset_dirs_and_deduplicates() {
+        let root = temp_dir("i6");
+        let bgm_a = root.join("bgm_a");
+        let bgm_b = root.join("bgm_b");
+        std::fs::create_dir_all(&bgm_a).unwrap();
+        std::fs::create_dir_all(&bgm_b).unwrap();
+        std::fs::write(bgm_a.join("track1.wav"), b"RIFF0000WAVE").unwrap();
+        std::fs::write(bgm_b.join("track2.wav"), b"RIFF0000WAVE").unwrap();
+
+        let mut library = AudioAssetLibraryConfig::default();
+        library.asset_dirs.bgm = vec![
+            bgm_a.display().to_string(),
+            bgm_b.display().to_string(),
+            format!("{}/", bgm_a.display()),
+        ];
+        library.asset_dirs.sfx.clear();
+        library.asset_dirs.recorded.clear();
+
+        let catalog =
+            AudioAssetCatalog::scan_from_config_dir(Some(&root), &library, &AssetScanOptions::default());
+        assert_eq!(catalog.entries.len(), 2);
+        let names: Vec<&str> = catalog.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["track1", "track2"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

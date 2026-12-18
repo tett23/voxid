@@ -18,7 +18,8 @@ use voxid::catalog::{
     add_output_from_catalog,
 };
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, BgmDeckConfig,
+    AppAudioSelector, AudioAssetCategory, AudioAssetDirsConfig, AudioAssetLibraryConfig,
+    AudioGraphConfig, BgmDeckConfig,
     BgmTransitionMode, BinauralMode, BuiltInVoicePreset, DEFAULT_SE_QUEUE_CAPACITY, DuckingTarget,
     GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
     HowlingProtectionMode, InputChannelMode, InputDevice, InputSoloMode, InputSourceKind,
@@ -4563,6 +4564,13 @@ impl GuiEngineBridge {
                 "local WAV recording is unavailable in browser trial mode".to_string(),
             ))
         }
+    }
+
+    /// Validates and persists `assets.asset_dirs` to `config.toml` without interrupting audio (ADR 0128).
+    pub fn save_asset_dirs(&mut self, asset_dirs: AudioAssetDirsConfig) -> Result<(), EngineError> {
+        let mut next = self.config.clone();
+        next.assets.asset_dirs = asset_dirs;
+        self.persist_metadata_only(next)
     }
 
     /// Validates and persists `recording.output_dir` and `recording.target` to `config.toml`.
