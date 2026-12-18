@@ -1,6 +1,6 @@
 # ADR 0151: 波形ツールバーとノードエディタのズーム操作 UI の統一
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

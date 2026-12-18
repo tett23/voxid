@@ -1,6 +1,6 @@
 # ADR 0149: 波形キャンバス上のスクロールズームとツールバーボタンのクリック応答改善
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

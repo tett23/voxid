@@ -1,6 +1,6 @@
 # ADR 0150: SystemAudio 入力存在時の OS Mute における Mute OS Direct 優先
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
