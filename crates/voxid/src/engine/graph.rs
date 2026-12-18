@@ -255,6 +255,7 @@ struct GraphGroup {
     enabled: bool,
     muted: bool,
     solo: bool,
+    monitor: bool,
     master_gain_linear: f32,
     gain: SmoothedParam,
 }
@@ -262,6 +263,7 @@ struct GraphGroup {
 #[derive(Debug, Clone)]
 struct GraphBus {
     id: BusId,
+    group_idx: Option<usize>,
     master_gain: SmoothedParam,
     muted: bool,
     monitor: bool,
@@ -431,6 +433,7 @@ impl AudioGraph {
                     enabled: g.enabled,
                     muted: g.muted,
                     solo: g.solo,
+                    monitor: g.monitor,
                     master_gain_linear: linear,
                     gain: SmoothedParam::new(if g.enabled && !g.muted { linear } else { 0.0 }),
                 }
@@ -442,6 +445,9 @@ impl AudioGraph {
             .iter()
             .map(|b| GraphBus {
                 id: b.id,
+                group_idx: b
+                    .group_id
+                    .and_then(|gid| groups.iter().position(|g| g.id == gid)),
                 master_gain: SmoothedParam::new(if b.muted {
                     0.0
                 } else {
@@ -824,15 +830,24 @@ impl AudioGraph {
                     &mut self.waveform_tx,
                 );
             }
+            for group in &mut self.groups {
+                for _ in 0..processed {
+                    let _ = group.gain.next_sample();
+                }
+            }
             for (i, out_buf) in outputs.iter_mut().enumerate().take(self.buses.len()) {
                 let len = processed.min(out_buf.len());
+                let (group_gain, group_monitor) = self.buses[i]
+                    .group_idx
+                    .and_then(|gi| self.groups.get(gi))
+                    .map_or((1.0, false), |gr| (gr.gain.current, gr.monitor));
                 let bus = &mut self.buses[i];
                 for f in 0..len {
-                    let g = bus.master_gain.next_sample();
+                    let g = bus.master_gain.next_sample() * group_gain;
                     let l = san(out_buf[f][0] * g);
                     let r = san(out_buf[f][1] * g);
                     out_buf[f] = [l, r];
-                    if bus.monitor {
+                    if bus.monitor || group_monitor {
                         monitor[f][0] += l;
                         monitor[f][1] += r;
                     }
@@ -1008,7 +1023,12 @@ impl AudioGraph {
 
         // Stage 5 & 6: Bus master gain, output write, monitor mix, and bus metering
         let num_inputs = self.inputs.len();
-        for (bus_idx, bus) in self.buses.iter_mut().enumerate() {
+        for bus_idx in 0..self.buses.len() {
+            let (group_gain, group_monitor) = self.buses[bus_idx]
+                .group_idx
+                .and_then(|gi| self.groups.get(gi))
+                .map_or((1.0, false), |gr| (gr.gain.current, gr.monitor));
+            let bus = &mut self.buses[bus_idx];
             {
                 profile_scope!(SPAN_GRAPH_STAGE5_OUTPUT);
                 for f in 0..n {
@@ -1019,7 +1039,7 @@ impl AudioGraph {
                         .and_then(|v| v.get(f))
                         .copied()
                         .unwrap_or(1.0);
-                    let g = mg * duck_g;
+                    let g = mg * duck_g * group_gain;
                     let l = bus.buffer[f][0] * g;
                     let r = bus.buffer[f][1] * g;
                     bus.buffer[f][0] = if l.is_finite() { l } else { 0.0 };
@@ -1027,7 +1047,7 @@ impl AudioGraph {
                 }
                 bus.eq.process_block(&mut bus.buffer[..n]);
                 bus.master_eq.process_block(&mut bus.buffer[..n]);
-                if !any_solo && bus.monitor {
+                if !any_solo && (bus.monitor || group_monitor) {
                     for f in 0..n {
                         self.monitor_buffer[f][0] += bus.buffer[f][0];
                         self.monitor_buffer[f][1] += bus.buffer[f][1];
@@ -1202,14 +1222,22 @@ impl AudioGraph {
                 EngineCommand::SetGroupEnabled { id, enabled } => {
                     if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
                         group.enabled = enabled;
-                        if !enabled {
-                            group.gain.set_target(0.0, ramp);
-                        }
+                        let target = if group.enabled && !group.muted {
+                            group.master_gain_linear
+                        } else {
+                            0.0
+                        };
+                        group.gain.set_target(target, ramp);
                     }
                 }
                 EngineCommand::SetGroupSolo { id, solo } => {
                     if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
                         group.solo = solo;
+                    }
+                }
+                EngineCommand::SetGroupMonitor { id, monitor } => {
+                    if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+                        group.monitor = monitor;
                     }
                 }
                 EngineCommand::SetMonitorDevice(_) => {}

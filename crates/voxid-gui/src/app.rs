@@ -3120,9 +3120,46 @@ impl VoxidApp {
         self.state.add_group(IoGroup {
             id: gid,
             name,
+            direction: IoDirection::Input,
             collapsed: false,
             enabled: true,
             solo: false,
+            monitor: false,
+            gain_db: 0.0,
+            member_ids: Vec::new(),
+        });
+        self.state.selected_target = Some(SelectionTarget::Group(gid));
+    }
+
+    pub fn add_new_output_group(&mut self) {
+        if let Some(bridge) = &mut self.bridge {
+            let (str_id, name) =
+                bridge.next_unique_group_id_for_kind(voxid::config::GroupKind::Output);
+            if let Err(err) =
+                bridge.add_group_with_kind(&str_id, &name, voxid::config::GroupKind::Output)
+            {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            if let Some(idx) = bridge.config().groups.iter().position(|g| g.id == str_id) {
+                self.state.selected_target = Some(SelectionTarget::Group(GroupId(idx as u32)));
+            }
+            self.last_error = None;
+            return;
+        }
+
+        let gid = GroupId(self.next_group_id);
+        self.next_group_id += 1;
+        let name = format!("Out Group {}", gid.0);
+        self.state.add_group(IoGroup {
+            id: gid,
+            name,
+            direction: IoDirection::Output,
+            collapsed: false,
+            enabled: true,
+            solo: false,
+            monitor: false,
             gain_db: 0.0,
             member_ids: Vec::new(),
         });
@@ -3185,8 +3222,11 @@ impl VoxidApp {
             self.last_error = None;
             return;
         }
-        self.state.assign_channel_group(cid, gid);
-        self.last_error = None;
+        if self.state.assign_channel_group(cid, gid) {
+            self.last_error = None;
+        } else {
+            self.last_error = Some("channel direction does not match target group".to_string());
+        }
     }
 
     pub fn reorder_input_channel(
@@ -4054,21 +4094,32 @@ impl VoxidApp {
         }
     }
 
-    fn apply_group_enabled(&mut self, gid: GroupId, enabled: bool) {
+    pub fn apply_group_enabled(&mut self, gid: GroupId, enabled: bool) {
         self.state.set_group_enabled(gid, enabled);
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.set_group_enabled(gid, enabled);
         }
     }
 
-    fn apply_group_solo(&mut self, gid: GroupId, solo: bool) {
+    pub fn apply_group_solo(&mut self, gid: GroupId, solo: bool) {
         self.state.set_group_solo(gid, solo);
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.set_group_solo(gid, solo);
         }
     }
 
-    fn apply_group_gain_db(&mut self, gid: GroupId, gain_db: f32) {
+    pub fn apply_group_monitor(&mut self, gid: GroupId, monitor: bool) {
+        self.state.set_group_monitor(gid, monitor);
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.set_group_monitor(gid, monitor) {
+                self.last_error = Some(err.to_string());
+            } else {
+                self.last_error = None;
+            }
+        }
+    }
+
+    pub fn apply_group_gain_db(&mut self, gid: GroupId, gain_db: f32) {
         self.state.set_group_gain_db(gid, gain_db);
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.set_group_gain_db(gid, gain_db);
@@ -4635,6 +4686,7 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let gid = group.id;
+        let group_dir = group.direction;
         let is_selected = self.state.selected_target == Some(SelectionTarget::Group(gid));
         let mut group_box = div()
             .id(SharedString::from(format!("group-drop-{}", gid.0)))
@@ -4652,127 +4704,132 @@ impl VoxidApp {
                 if this
                     .state
                     .channel(dragged.channel_id)
-                    .is_some_and(|c| c.direction == IoDirection::Input)
+                    .is_some_and(|c| c.direction == group_dir)
                 {
                     this.assign_channel_group(dragged.channel_id, Some(gid));
-                    cx.notify();
+                } else {
+                    this.last_error =
+                        Some("channel direction does not match target group".to_string());
                 }
-            }))
-            .drag_over::<DraggedAsset>(|style, _, _, _| {
-                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
-            })
-            .on_drop(cx.listener(move |this, dragged: &DraggedAsset, _, cx| {
-                let entry = AudioAssetEntry {
-                    id: dragged.asset_id.clone(),
-                    name: dragged.name.clone(),
-                    path: dragged.path.clone(),
-                    category: dragged.category,
-                    is_manual: false,
-                };
-                this.add_asset_to_input(&entry, Some(gid));
                 cx.notify();
-            }))
-            .child(
-                div()
-                    .id(SharedString::from(format!("group-row-{}", gid.0)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgb(if is_selected { 0x263248 } else { BG_CARD }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_target(SelectionTarget::Group(gid));
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                small_icon_toggle(
-                                    format!("grp-collapse-{}", gid.0),
-                                    render_chevron_icon(
-                                        group.collapsed,
-                                        if !group.collapsed {
-                                            0xffffff
-                                        } else {
-                                            TEXT_MUTED
-                                        },
-                                    ),
-                                    !group.collapsed,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.state.toggle_group_collapsed(gid);
-                                        cx.notify();
+            }));
+        if group_dir == IoDirection::Input {
+            group_box = group_box
+                .drag_over::<DraggedAsset>(|style, _, _, _| {
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedAsset, _, cx| {
+                    let entry = AudioAssetEntry {
+                        id: dragged.asset_id.clone(),
+                        name: dragged.name.clone(),
+                        path: dragged.path.clone(),
+                        category: dragged.category,
+                        is_manual: false,
+                    };
+                    this.add_asset_to_input(&entry, Some(gid));
+                    cx.notify();
+                }));
+        }
+        group_box = group_box.child(
+            div()
+                .id(SharedString::from(format!("group-row-{}", gid.0)))
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(rgb(if is_selected { 0x263248 } else { BG_CARD }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_target(SelectionTarget::Group(gid));
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            small_icon_toggle(
+                                format!("grp-collapse-{}", gid.0),
+                                render_chevron_icon(
+                                    group.collapsed,
+                                    if !group.collapsed {
+                                        0xffffff
+                                    } else {
+                                        TEXT_MUTED
                                     },
-                                )),
+                                ),
+                                !group.collapsed,
                             )
-                            .child(
-                                if let Some(rename) = self
-                                    .inline_rename
-                                    .as_ref()
-                                    .filter(|r| r.target == SelectionTarget::Group(gid))
-                                {
-                                    self.render_inline_rename_row_with_prefix("sb", rename, cx)
-                                        .into_any_element()
-                                } else {
-                                    let grp_name_id = format!("grp-name-{}", gid.0);
-                                    with_truncated_tooltip(
-                                        div()
-                                            .id(SharedString::from(grp_name_id.clone()))
-                                            .debug_selector(move || format!("grp-name-{}", gid.0))
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .on_click(cx.listener(
-                                                move |this, event: &ClickEvent, window, cx| {
-                                                    if event.click_count() >= 2 {
-                                                        this.begin_inline_rename(
-                                                            SelectionTarget::Group(gid),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    } else {
-                                                        this.select_target(SelectionTarget::Group(
-                                                            gid,
-                                                        ));
-                                                    }
-                                                    cx.notify();
-                                                },
-                                            ))
-                                            .child(div().truncate().child(group.name.clone())),
-                                        grp_name_id,
-                                        group.name.clone(),
-                                        12.0,
-                                        Rc::clone(&self.tooltip_text_bounds_map),
-                                        cx,
-                                    )
-                                    .into_any_element()
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.state.toggle_group_collapsed(gid);
+                                    cx.notify();
                                 },
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(with_abbreviated_tooltip(
-                                small_toggle(format!("grp-en-{}", gid.0), "ON", group.enabled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let cur = this.state.group(gid).is_some_and(|g| g.enabled);
-                                        this.apply_group_enabled(gid, !cur);
-                                        cx.notify();
-                                    })),
-                                format!("grp-en-{}", gid.0),
-                                "ON",
-                                cx,
-                            ))
-                            .child(with_abbreviated_tooltip(
+                            )),
+                        )
+                        .child(
+                            if let Some(rename) = self
+                                .inline_rename
+                                .as_ref()
+                                .filter(|r| r.target == SelectionTarget::Group(gid))
+                            {
+                                self.render_inline_rename_row_with_prefix("sb", rename, cx)
+                                    .into_any_element()
+                            } else {
+                                let grp_name_id = format!("grp-name-{}", gid.0);
+                                with_truncated_tooltip(
+                                    div()
+                                        .id(SharedString::from(grp_name_id.clone()))
+                                        .debug_selector(move || format!("grp-name-{}", gid.0))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, window, cx| {
+                                                if event.click_count() >= 2 {
+                                                    this.begin_inline_rename(
+                                                        SelectionTarget::Group(gid),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    this.select_target(SelectionTarget::Group(gid));
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(div().truncate().child(group.name.clone())),
+                                    grp_name_id,
+                                    group.name.clone(),
+                                    12.0,
+                                    Rc::clone(&self.tooltip_text_bounds_map),
+                                    cx,
+                                )
+                                .into_any_element()
+                            },
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(with_abbreviated_tooltip(
+                            small_toggle(format!("grp-en-{}", gid.0), "ON", group.enabled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let cur = this.state.group(gid).is_some_and(|g| g.enabled);
+                                    this.apply_group_enabled(gid, !cur);
+                                    cx.notify();
+                                })),
+                            format!("grp-en-{}", gid.0),
+                            "ON",
+                            cx,
+                        ))
+                        .child(match group_dir {
+                            IoDirection::Input => with_abbreviated_tooltip(
                                 small_toggle(format!("grp-solo-{}", gid.0), "S", group.solo)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let cur = this.state.group(gid).is_some_and(|g| g.solo);
@@ -4782,25 +4839,37 @@ impl VoxidApp {
                                 format!("grp-solo-{}", gid.0),
                                 "S",
                                 cx,
-                            ))
-                            .child(with_abbreviated_tooltip(
-                                small_icon_toggle(
-                                    format!("grp-del-{}", gid.0),
-                                    render_close_icon(TEXT_MUTED),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.request_delete_group_consent(gid);
+                            ),
+                            IoDirection::Output => with_abbreviated_tooltip(
+                                small_toggle(format!("grp-mon-{}", gid.0), "MON", group.monitor)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let cur = this.state.group(gid).is_some_and(|g| g.monitor);
+                                        this.apply_group_monitor(gid, !cur);
                                         cx.notify();
-                                    },
-                                )),
-                                format!("grp-del-{}", gid.0),
-                                "Del",
+                                    })),
+                                format!("grp-mon-{}", gid.0),
+                                "MON",
                                 cx,
+                            ),
+                        })
+                        .child(with_abbreviated_tooltip(
+                            small_icon_toggle(
+                                format!("grp-del-{}", gid.0),
+                                render_close_icon(TEXT_MUTED),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.request_delete_group_consent(gid);
+                                    cx.notify();
+                                },
                             )),
-                    ),
-            );
+                            format!("grp-del-{}", gid.0),
+                            "Del",
+                            cx,
+                        )),
+                ),
+        );
 
         if !group.collapsed {
             for ch in channels
@@ -4899,8 +4968,12 @@ impl VoxidApp {
                                     ShellInputPlacement::Top,
                                     Some(None),
                                 );
-                                cx.notify();
+                            } else {
+                                this.last_error = Some(
+                                    "cannot drop output channel into input drop zone".to_string(),
+                                );
                             }
+                            cx.notify();
                         })),
                 );
 
@@ -4908,22 +4981,26 @@ impl VoxidApp {
                 // ungrouped inputs appearing before the last grouped input are placed inline above
                 // the groups; each group box is rendered once when its first member appears;
                 // remaining/empty groups are rendered before `unassigned-drop-zone`.
+                let input_groups: Vec<&IoGroup> = groups
+                    .iter()
+                    .filter(|g| g.direction == IoDirection::Input)
+                    .collect();
                 let input_channels: Vec<&ChannelMixerState> = channels
                     .iter()
                     .filter(|c| c.direction == IoDirection::Input)
                     .collect();
                 let last_grouped_pos = input_channels.iter().rposition(|c| {
                     c.group_id
-                        .is_some_and(|gid| groups.iter().any(|g| g.id == gid))
+                        .is_some_and(|gid| input_groups.iter().any(|g| g.id == gid))
                 });
                 let mut rendered_groups: std::collections::HashSet<GroupId> =
-                    std::collections::HashSet::with_capacity(groups.len());
+                    std::collections::HashSet::with_capacity(input_groups.len());
                 let mut bottom_ungrouped: Vec<&ChannelMixerState> = Vec::new();
 
                 for (pos, ch) in input_channels.iter().enumerate() {
                     if let Some(gid) = ch.group_id {
                         if !rendered_groups.contains(&gid)
-                            && let Some(group) = groups.iter().find(|g| g.id == gid)
+                            && let Some(group) = input_groups.iter().find(|g| g.id == gid)
                         {
                             rendered_groups.insert(gid);
                             list = list.child(self.render_sidebar_group_box(
@@ -4942,7 +5019,7 @@ impl VoxidApp {
                     }
                 }
 
-                for group in &groups {
+                for group in &input_groups {
                     if !rendered_groups.contains(&group.id) {
                         rendered_groups.insert(group.id);
                         list = list.child(self.render_sidebar_group_box(
@@ -4979,8 +5056,11 @@ impl VoxidApp {
                                 ShellInputPlacement::Bottom,
                                 Some(None),
                             );
-                            cx.notify();
+                        } else {
+                            this.last_error =
+                                Some("cannot drop output channel into input drop zone".to_string());
                         }
+                        cx.notify();
                     }))
                     .drag_over::<DraggedAsset>(|style, _, _, _| {
                         style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
@@ -4996,7 +5076,7 @@ impl VoxidApp {
                         this.add_asset_to_input(&entry, None);
                         cx.notify();
                     }));
-                if bottom_ungrouped.is_empty() && !groups.is_empty() {
+                if bottom_ungrouped.is_empty() && !input_groups.is_empty() {
                     unassigned_zone = unassigned_zone.child(
                         div()
                             .px_2()
@@ -5050,10 +5130,37 @@ impl VoxidApp {
 
         list = list.child(
             div()
+                .id("virtual-outputs-header")
+                .debug_selector(|| "virtual-outputs-header".to_string())
                 .mt_2()
                 .pt_2()
                 .border_t_1()
                 .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Virtual Outputs"),
+                )
+                .child(
+                    pill_button_with_icon(
+                        "add-out-grp",
+                        render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                        "Out Group",
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.add_new_output_group();
+                        cx.notify();
+                    })),
+                ),
+        );
+
+        list = list.child(
+            div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -5066,12 +5173,65 @@ impl VoxidApp {
                 .child(monitor_control),
         );
 
-        for ch in channels
+        let output_groups: Vec<&IoGroup> = groups
             .iter()
-            .filter(|c| c.direction == IoDirection::Output && filtered_ids.contains(&c.id))
-        {
-            list = list.child(self.render_channel_row(ch, false, cx));
+            .filter(|g| g.direction == IoDirection::Output)
+            .collect();
+        for group in &output_groups {
+            list = list.child(self.render_sidebar_group_box(group, &channels, &filtered_ids, cx));
         }
+
+        let unassigned_outputs: Vec<&ChannelMixerState> = channels
+            .iter()
+            .filter(|c| {
+                c.direction == IoDirection::Output
+                    && c.group_id.is_none()
+                    && filtered_ids.contains(&c.id)
+            })
+            .collect();
+        let mut output_unassigned_zone = div()
+            .id("output-unassigned-drop-zone")
+            .debug_selector(|| "output-unassigned-drop-zone".to_string())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h(px(26.0))
+            .p_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BG_PANEL))
+            .drag_over::<DraggedChannel>(|style, _, _, _| {
+                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedChannel, _, cx| {
+                if this
+                    .state
+                    .channel(dragged.channel_id)
+                    .is_some_and(|c| c.direction == IoDirection::Output)
+                {
+                    this.assign_channel_group(dragged.channel_id, None);
+                } else {
+                    this.last_error =
+                        Some("cannot drop input channel into output unassigned zone".to_string());
+                }
+                cx.notify();
+            }));
+        if unassigned_outputs.is_empty() && !output_groups.is_empty() {
+            output_unassigned_zone = output_unassigned_zone.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Drop output here to unassign"),
+            );
+        } else {
+            for ch in unassigned_outputs {
+                output_unassigned_zone =
+                    output_unassigned_zone.child(self.render_channel_row(ch, false, cx));
+            }
+        }
+        list = list.child(output_unassigned_zone);
 
         let tab_bar = div()
             .flex()
@@ -8171,6 +8331,33 @@ impl VoxidApp {
                     };
                     content = content
                         .child(header)
+                        .when(grp.direction == IoDirection::Output, |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(small_toggle("insp-grp-en", "ON", grp.enabled).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            let cur =
+                                                this.state.group(gid).is_some_and(|g| g.enabled);
+                                            this.apply_group_enabled(gid, !cur);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(
+                                        small_toggle("insp-grp-mon", "Monitor", grp.monitor)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let cur = this
+                                                    .state
+                                                    .group(gid)
+                                                    .is_some_and(|g| g.monitor);
+                                                this.apply_group_monitor(gid, !cur);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .text_xs()

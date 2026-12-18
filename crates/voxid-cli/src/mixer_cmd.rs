@@ -36,6 +36,7 @@ impl From<SoloArg> for InputSoloMode {
 pub enum GroupKindArg {
     Dca,
     Link,
+    Output,
 }
 
 impl From<GroupKindArg> for GroupKind {
@@ -43,6 +44,7 @@ impl From<GroupKindArg> for GroupKind {
         match arg {
             GroupKindArg::Dca => GroupKind::Dca,
             GroupKindArg::Link => GroupKind::Link,
+            GroupKindArg::Output => GroupKind::Output,
         }
     }
 }
@@ -305,6 +307,7 @@ pub fn run_group(path: &Path, command: GroupCommand) -> CliResult<()> {
                 let kind = match g.kind {
                     GroupKind::Dca => "dca",
                     GroupKind::Link => "link",
+                    GroupKind::Output => "output",
                 };
                 let state = if g.enabled { "enabled" } else { "disabled" };
                 let members = if g.member_ids.is_empty() {

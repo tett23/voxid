@@ -56,6 +56,7 @@ fn group(id: &str, members: &[&str]) -> ChannelGroup {
         gain_db: 0.0,
         mute: false,
         solo: false,
+        monitor: false,
     }
 }
 
@@ -219,7 +220,10 @@ fn adr0001_i5_rejects_dangling_group_member_references() {
     base.outputs.push(OutputDevice::new("obs", "OBS"));
 
     let mut ok = base.clone();
-    ok.groups.push(group("g", &["mic", "obs"]));
+    ok.groups.push(group("g", &["mic"]));
+    let mut out_grp = group("g-out", &["obs"]);
+    out_grp.kind = GroupKind::Output;
+    ok.groups.push(out_grp);
     assert_eq!(ok.validate(), Ok(()));
 
     let mut empty_members = base.clone();

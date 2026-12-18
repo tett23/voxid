@@ -83,6 +83,10 @@ pub struct InputChannelConfig {
     pub sends: BTreeMap<BusId, BusSendConfig>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// An OBS-style collapsible DCA group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DcaGroupConfig {
@@ -93,6 +97,8 @@ pub struct DcaGroupConfig {
     pub muted: bool,
     pub solo: bool,
     pub master_gain_db: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub monitor: bool,
 }
 
 /// Settings of an output bus.
@@ -104,6 +110,8 @@ pub struct OutputBusConfig {
     pub muted: bool,
     /// Whether the bus is heard on the monitor output while no solo is active.
     pub monitor: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<GroupId>,
 }
 
 /// The whole mixer state, stored and restored as plain text.
@@ -135,6 +143,10 @@ pub enum MixerError {
         input_id: InputId,
         bus_id: BusId,
     },
+    UnknownBusGroupReference {
+        bus_id: BusId,
+        group_id: GroupId,
+    },
     InvalidSampleRate(u32),
     InvalidDelayMs(String),
     SerializationError(String),
@@ -153,6 +165,9 @@ impl fmt::Display for MixerError {
             ),
             MixerError::UnknownBusReference { input_id, bus_id } => {
                 write!(f, "input {} sends to unknown bus {}", input_id.0, bus_id.0)
+            }
+            MixerError::UnknownBusGroupReference { bus_id, group_id } => {
+                write!(f, "bus {} refers to unknown group {}", bus_id.0, group_id.0)
             }
             MixerError::InvalidSampleRate(rate) => write!(f, "invalid sample rate {rate}"),
             MixerError::InvalidDelayMs(detail) => write!(f, "invalid delay: {detail}"),
@@ -211,6 +226,7 @@ impl DcaGroupConfig {
             muted: false,
             solo: false,
             master_gain_db: 0.0,
+            monitor: false,
         }
     }
 }
@@ -224,6 +240,7 @@ impl OutputBusConfig {
             master_gain_db: 0.0,
             muted: false,
             monitor: false,
+            group_id: None,
         }
     }
 }

@@ -1090,6 +1090,14 @@ fn is_false(value: &bool) -> bool {
 pub enum GroupKind {
     Dca,
     Link,
+    Output,
+}
+
+impl GroupKind {
+    #[must_use]
+    pub const fn is_output(self) -> bool {
+        matches!(self, GroupKind::Output)
+    }
 }
 
 /// A group that bundles several channels.
@@ -1106,6 +1114,8 @@ pub struct ChannelGroup {
     pub mute: bool,
     #[serde(default)]
     pub solo: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub monitor: bool,
 }
 
 /// Fader position of a send.
@@ -1665,6 +1675,10 @@ pub enum ValidationError {
         group_id: String,
         member_id: String,
     },
+    GroupMemberDirectionMismatch {
+        group_id: String,
+        member_id: String,
+    },
     InvalidPan {
         id: String,
     },
@@ -1767,6 +1781,13 @@ impl fmt::Display for ValidationError {
             } => write!(
                 f,
                 "group `{group_id}` refers to unknown device `{member_id}`"
+            ),
+            ValidationError::GroupMemberDirectionMismatch {
+                group_id,
+                member_id,
+            } => write!(
+                f,
+                "group `{group_id}` cannot contain `{member_id}` due to direction mismatch"
             ),
             ValidationError::InvalidPan { id } => {
                 write!(f, "input `{id}` pan must be finite and within -1.0..=1.0")
@@ -1934,6 +1955,7 @@ impl ChannelGroup {
             gain_db: 0.0,
             mute: false,
             solo: false,
+            monitor: false,
         }
     }
 }
@@ -2576,15 +2598,22 @@ fn check_mixer_state(
     })?;
 
     groups.iter().try_for_each(|group| {
-        group
-            .member_ids
-            .iter()
-            .find(|m| !input_ids.contains(m.as_str()) && !output_ids.contains(m.as_str()))
-            .map_or(Ok(()), |member| {
-                Err(ValidationError::DanglingGroupMember {
+        for member in &group.member_ids {
+            let in_inputs = input_ids.contains(member.as_str());
+            let in_outputs = output_ids.contains(member.as_str());
+            if !in_inputs && !in_outputs {
+                return Err(ValidationError::DanglingGroupMember {
                     group_id: group.id.clone(),
                     member_id: member.clone(),
-                })
-            })
+                });
+            }
+            if (group.kind.is_output() && !in_outputs) || (!group.kind.is_output() && !in_inputs) {
+                return Err(ValidationError::GroupMemberDirectionMismatch {
+                    group_id: group.id.clone(),
+                    member_id: member.clone(),
+                });
+            }
+        }
+        Ok(())
     })
 }
