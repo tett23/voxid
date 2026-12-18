@@ -3998,19 +3998,8 @@ impl VoxidApp {
         let Some(prev) = self.current_graph_snapshot() else {
             return false;
         };
-        let positions = crate::node_editor::compute_auto_align_positions(&prev);
         let mut next = prev.clone();
-        let mut changed = false;
-        for node in &mut next.nodes {
-            if let Some(&pos) = positions.get(&node.id)
-                && ((node.position.x - pos.x).abs() > f32::EPSILON
-                    || (node.position.y - pos.y).abs() > f32::EPSILON)
-            {
-                node.position = pos;
-                changed = true;
-            }
-        }
-        if !changed {
+        if !crate::node_editor::apply_auto_align_layout(&mut next) {
             return false;
         }
         let Some(bridge) = &mut self.bridge else {
