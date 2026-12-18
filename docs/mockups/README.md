@@ -48,3 +48,8 @@ UI 上のアイコン（閉じる、矢印、折りたたみ、録音ドット�
 2D 波形および将来の 3D スペクトラムウォーターフォールは、UI 操作、パラメータ変更、プロファイル切替、ダッキング切替、キャリブレーション、ドライバ導入、バッファサイズ変更、および設定保存によって更新と描画を止めない（[ADR 0088](../adr/0088-design-principle-uninterrupted-waveform-continuity.md)）。影響を受けてはならない系統は、メインスレッドの 33 ms 描画ループ（`tick_ui`）とオーディオスレッドからの波形データ供給である。
 
 そのため、メインスレッド上の重い同期計算、同期 `Command::output()`、同期的な `AudioIoDriver` の停止と再起動、および非構造操作への `apply_structural_config` 適用を禁止する。代わりに、OS ダイアログや重い解析やデバイス再構成は `std::thread::spawn` と `mpsc` および `tick_loading()` で非同期に実行し、通常の操作はロックフリーの `EngineCommand` と `mark_dirty()` によるデバウンス保存でライブ反映する。
+
+### デバイス OFF（enabled = false）は削除ではなくミュート
+
+入出力デバイスおよびグラフノードの `OFF`（`enabled = false`）はデバイスの削除や切断ではなく一時的なミュート（無音化）として扱う（[ADR 0090](../adr/0090-off-device-mutes-only-not-removed.md)）。
+`OFF` にしたデバイスも左サイドバー、ミキサー、ノードエディタ、および配線済みである限り `Settings - Audio Recording` の `Recording Target` 候補から除外せず、通常表示ラベルのまま保持して選択・保存・録音でき、実際に削除または配線切断されたデバイスだけを除外および `Monitor Output` へフォールバックする。

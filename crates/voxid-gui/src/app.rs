@@ -3943,7 +3943,7 @@ impl VoxidApp {
         }
     }
 
-    fn apply_channel_enabled(&mut self, cid: ChannelId, enabled: bool) {
+    pub fn apply_channel_enabled(&mut self, cid: ChannelId, enabled: bool) {
         self.state.set_channel_enabled(cid, enabled);
         if let Some(bridge) = &mut self.bridge {
             if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {

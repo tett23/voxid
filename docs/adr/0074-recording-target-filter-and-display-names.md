@@ -1,6 +1,6 @@
 # ADR 0074: Settings - Audio Recording の録音ターゲット候補フィルタリングと表示名表示
 
-Status: accepted
+Status: superseded [{"part":"OFF デバイス（enabled == false および node.enabled == false）の Recording Target 除外、フォールバック、および録音拒否","by":["docs/adr/0090-off-device-mutes-only-not-removed.md"]}]
 
 ## 文脈
 
