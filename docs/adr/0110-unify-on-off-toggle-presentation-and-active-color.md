@@ -1,6 +1,6 @@
 # ADR 0110: 入出力とノードエディタの ON/OFF トグル表示とアクティブ色の統一
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
