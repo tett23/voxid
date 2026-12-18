@@ -366,14 +366,17 @@ impl TrackWaveformHistory {
     }
 }
 
-/// Target placement when reordering an input channel in [`VoxidShellState`] (ADR 0078).
+/// Target placement when reordering a channel in [`VoxidShellState`] (ADR 0078, ADR 0099).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShellInputPlacement {
+pub enum ReorderPlacement {
     Top,
     Bottom,
     Before(ChannelId),
     After(ChannelId),
 }
+
+/// Backward-compatible alias for [`ReorderPlacement`] (ADR 0078, ADR 0099).
+pub type ShellInputPlacement = ReorderPlacement;
 
 #[derive(Debug, Clone)]
 pub struct VoxidShellState {
@@ -559,6 +562,84 @@ impl VoxidShellState {
         true
     }
 
+    /// Reorders a channel (Input or Output) in `self.channels` without altering
+    /// `ChannelId` or `histories`, and optionally updates its group membership (ADR 0078, ADR 0099).
+    pub fn reorder_channel(
+        &mut self,
+        cid: ChannelId,
+        placement: ReorderPlacement,
+        target_group: Option<Option<GroupId>>,
+    ) -> bool {
+        let Some(src_ch) = self.channel(cid) else {
+            return false;
+        };
+        let target_dir = src_ch.direction;
+        if let Some(Some(gid)) = target_group
+            && self
+                .group(gid)
+                .is_none_or(|group| group.direction != target_dir)
+        {
+            return false;
+        }
+
+        let mut same_dir: Vec<ChannelMixerState> = self
+            .channels
+            .iter()
+            .filter(|c| c.direction == target_dir)
+            .cloned()
+            .collect();
+
+        let prev_ids: Vec<ChannelId> = same_dir.iter().map(|c| c.id).collect();
+        let is_self_anchor = matches!(
+            placement,
+            ReorderPlacement::Before(anchor) | ReorderPlacement::After(anchor) if anchor == cid
+        );
+        if !is_self_anchor {
+            if let ReorderPlacement::Before(anchor) | ReorderPlacement::After(anchor) = placement
+                && !same_dir.iter().any(|c| c.id == anchor)
+            {
+                return false;
+            }
+            if let Some(pos) = same_dir.iter().position(|c| c.id == cid) {
+                let moved = same_dir.remove(pos);
+                match placement {
+                    ReorderPlacement::Top => same_dir.insert(0, moved),
+                    ReorderPlacement::Bottom => same_dir.push(moved),
+                    ReorderPlacement::Before(anchor) => {
+                        let dst = same_dir.iter().position(|c| c.id == anchor).unwrap_or(0);
+                        same_dir.insert(dst, moved);
+                    }
+                    ReorderPlacement::After(anchor) => {
+                        let dst = same_dir
+                            .iter()
+                            .position(|c| c.id == anchor)
+                            .map_or(same_dir.len(), |i| i + 1);
+                        same_dir.insert(dst, moved);
+                    }
+                }
+            }
+        }
+
+        let order_changed = same_dir.iter().map(|c| c.id).ne(prev_ids);
+        let prev_group = self.channel(cid).and_then(|c| c.group_id);
+        let group_changed = target_group.is_some_and(|g| g != prev_group);
+
+        let mut same_iter = same_dir.into_iter();
+        for ch in &mut self.channels {
+            if ch.direction == target_dir
+                && let Some(next_ch) = same_iter.next()
+            {
+                *ch = next_ch;
+            }
+        }
+
+        if let Some(group_opt) = target_group {
+            self.assign_channel_group(cid, group_opt);
+        }
+
+        order_changed || group_changed
+    }
+
     /// Reorders an input channel in `self.channels` without altering `ChannelId` or `histories`,
     /// and optionally updates its group membership (ADR 0078).
     pub fn reorder_input_channel(
@@ -567,76 +648,13 @@ impl VoxidShellState {
         placement: ShellInputPlacement,
         target_group: Option<Option<GroupId>>,
     ) -> bool {
-        let Some(src_ch) = self.channel(cid) else {
-            return false;
-        };
-        if src_ch.direction != IoDirection::Input {
-            return false;
-        }
-        if let Some(Some(gid)) = target_group
-            && self.group(gid).is_none()
+        if self
+            .channel(cid)
+            .is_none_or(|c| c.direction != IoDirection::Input)
         {
             return false;
         }
-
-        let mut inputs: Vec<ChannelMixerState> = self
-            .channels
-            .iter()
-            .filter(|c| c.direction == IoDirection::Input)
-            .cloned()
-            .collect();
-        let non_inputs: Vec<ChannelMixerState> = self
-            .channels
-            .iter()
-            .filter(|c| c.direction != IoDirection::Input)
-            .cloned()
-            .collect();
-
-        let prev_input_ids: Vec<ChannelId> = inputs.iter().map(|c| c.id).collect();
-        let is_self_anchor = matches!(
-            placement,
-            ShellInputPlacement::Before(anchor) | ShellInputPlacement::After(anchor)
-                if anchor == cid
-        );
-        if !is_self_anchor {
-            if let ShellInputPlacement::Before(anchor) | ShellInputPlacement::After(anchor) =
-                placement
-                && !inputs.iter().any(|c| c.id == anchor)
-            {
-                return false;
-            }
-            if let Some(pos) = inputs.iter().position(|c| c.id == cid) {
-                let moved = inputs.remove(pos);
-                match placement {
-                    ShellInputPlacement::Top => inputs.insert(0, moved),
-                    ShellInputPlacement::Bottom => inputs.push(moved),
-                    ShellInputPlacement::Before(anchor) => {
-                        let dst = inputs.iter().position(|c| c.id == anchor).unwrap_or(0);
-                        inputs.insert(dst, moved);
-                    }
-                    ShellInputPlacement::After(anchor) => {
-                        let dst = inputs
-                            .iter()
-                            .position(|c| c.id == anchor)
-                            .map_or(inputs.len(), |i| i + 1);
-                        inputs.insert(dst, moved);
-                    }
-                }
-            }
-        }
-
-        let order_changed = inputs.iter().map(|c| c.id).ne(prev_input_ids);
-        let prev_group = self.channel(cid).and_then(|c| c.group_id);
-        let group_changed = target_group.is_some_and(|g| g != prev_group);
-
-        self.channels = inputs;
-        self.channels.extend(non_inputs);
-
-        if let Some(group_opt) = target_group {
-            self.assign_channel_group(cid, group_opt);
-        }
-
-        order_changed || group_changed
+        self.reorder_channel(cid, placement, target_group)
     }
 
     pub fn set_channel_gain_db(&mut self, id: ChannelId, gain_db: f32) {

@@ -38,7 +38,7 @@ use voxid::driver::{
     MicrophonePermissionProvider, Platform, PreflightReport, SystemAudioPermission,
     SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane, evaluate_preflight,
 };
-use voxid::edit::{self, DeviceKind, DuckingRuleUpdate, InputReorderTarget};
+use voxid::edit::{self, ChannelReorderTarget, DeviceKind, DuckingRuleUpdate};
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, MAX_DUCKING_RULES, RuntimeMode,
     SeQueueStatusEntry,
@@ -56,18 +56,21 @@ use voxid::fs as vfs;
 use voxid::mixer::{BusId as EngineBusId, GroupId as EngineGroupId, InputId, SendTap, SoloMode};
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, ChannelId, ChannelMixerState, GroupId, IoDirection, IoGroup,
-    PrePostMode, ShellInputPlacement, SnapshotId, VoxidShellState, WaveformBucket, clamp_delay_ms,
-    clamp_gain_db, clamp_pan,
+    PrePostMode, ReorderPlacement, ShellInputPlacement, SnapshotId, VoxidShellState,
+    WaveformBucket, clamp_delay_ms, clamp_gain_db, clamp_pan,
 };
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::ui_state::{WaveformConsumer, WaveformProducer, WaveformRing};
 
-/// Outcome of [`GuiEngineBridge::reorder_input_channel`] (ADR 0078).
+/// Outcome of [`GuiEngineBridge::reorder_channel`] (ADR 0078, ADR 0099).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReorderInputOutcome {
+pub struct ReorderChannelOutcome {
     pub changed: bool,
     pub group_changed: bool,
 }
+
+/// Backward-compatible alias for [`ReorderChannelOutcome`] (ADR 0078, ADR 0099).
+pub type ReorderInputOutcome = ReorderChannelOutcome;
 
 /// Offset added to output bus indices to form distinct [`ChannelId`]s matching `AudioGraph`.
 pub const OUTPUT_CHANNEL_ID_OFFSET: u32 = 10_000;
@@ -234,6 +237,7 @@ fn config_requires_audio_reload(current: &VoxidConfig, next: &VoxidConfig) -> bo
     current_audio.recording = next.recording.clone();
     current_audio.assets = next.assets.clone();
     current_audio.input_order = next.input_order.clone();
+    current_audio.output_order = next.output_order.clone();
     current_audio != *next
 }
 
@@ -1526,7 +1530,18 @@ impl GuiEngineBridge {
             });
         }
 
-        for (idx, out) in self.config.outputs.iter().enumerate() {
+        let output_by_id: HashMap<&str, (usize, &voxid::config::OutputDevice)> = self
+            .config
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(idx, out)| (out.id.as_str(), (idx, out)))
+            .collect();
+
+        for id in self.config.effective_output_order() {
+            let Some(&(idx, out)) = output_by_id.get(id.as_str()) else {
+                continue;
+            };
             let cid = ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32);
             output_monitor_enabled.insert(cid, out.monitor);
             let gid = self
@@ -3090,6 +3105,91 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    /// Reorders an input or output channel's UI display order and optionally updates its
+    /// group membership without altering canonical `ChannelId` / `InputId` / `BusId` mappings
+    /// (ADR 0078, ADR 0099).
+    pub fn reorder_channel(
+        &mut self,
+        cid: ChannelId,
+        placement: ReorderPlacement,
+        target_group: Option<Option<GroupId>>,
+    ) -> Result<ReorderChannelOutcome, EngineError> {
+        let is_output = cid.0 >= OUTPUT_CHANNEL_ID_OFFSET;
+        let direction = if is_output {
+            DeviceKind::Output
+        } else {
+            DeviceKind::Input
+        };
+        let source_id = self
+            .channel_config_id(cid)
+            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown channel `{}`", cid.0)))?;
+        let resolve_anchor = |anchor_cid: ChannelId| -> Result<String, EngineError> {
+            if (anchor_cid.0 >= OUTPUT_CHANNEL_ID_OFFSET) != is_output {
+                return Err(EngineError::InvalidConfig(format!(
+                    "cannot anchor reorder on channel `{}` from opposite direction",
+                    anchor_cid.0
+                )));
+            }
+            self.channel_config_id(anchor_cid).ok_or_else(|| {
+                EngineError::InvalidConfig(format!("unknown channel `{}`", anchor_cid.0))
+            })
+        };
+        let target = match placement {
+            ReorderPlacement::Top => ChannelReorderTarget::Top,
+            ReorderPlacement::Bottom => ChannelReorderTarget::Bottom,
+            ReorderPlacement::Before(anchor_cid) => {
+                ChannelReorderTarget::Before(resolve_anchor(anchor_cid)?)
+            }
+            ReorderPlacement::After(anchor_cid) => {
+                ChannelReorderTarget::After(resolve_anchor(anchor_cid)?)
+            }
+        };
+        let target_group_id: Option<Option<String>> = match target_group {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(gid)) => Some(Some(self.group_config_id(gid).ok_or_else(|| {
+                EngineError::InvalidConfig(format!("unknown group `{}`", gid.0))
+            })?)),
+        };
+
+        let next = edit::reorder_channel_and_group(
+            &self.config,
+            direction,
+            &source_id,
+            &target,
+            target_group_id.as_ref().map(|o| o.as_deref()),
+        )
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        let order_changed = match direction {
+            DeviceKind::Input => {
+                self.config.effective_input_order() != next.effective_input_order()
+            }
+            DeviceKind::Output => {
+                self.config.effective_output_order() != next.effective_output_order()
+            }
+        };
+        let group_changed = self.config.groups != next.groups;
+        if !order_changed && !group_changed {
+            return Ok(ReorderChannelOutcome {
+                changed: false,
+                group_changed: false,
+            });
+        }
+
+        if group_changed {
+            self.apply_structural_config(next)?;
+        } else {
+            self.config = next.normalized();
+            self.mark_dirty();
+        }
+
+        Ok(ReorderChannelOutcome {
+            changed: true,
+            group_changed,
+        })
+    }
+
     /// Reorders an input channel's UI display order and optionally updates its group
     /// membership without altering canonical `ChannelId` / `InputId` mappings (ADR 0078).
     pub fn reorder_input_channel(
@@ -3104,73 +3204,7 @@ impl GuiEngineBridge {
                 cid.0
             )));
         }
-        let source_id = self
-            .channel_config_id(cid)
-            .ok_or_else(|| EngineError::InvalidConfig(format!("unknown channel `{}`", cid.0)))?;
-        let target = match placement {
-            ShellInputPlacement::Top => InputReorderTarget::Top,
-            ShellInputPlacement::Bottom => InputReorderTarget::Bottom,
-            ShellInputPlacement::Before(anchor_cid) => {
-                if anchor_cid.0 >= OUTPUT_CHANNEL_ID_OFFSET {
-                    return Err(EngineError::InvalidConfig(format!(
-                        "cannot anchor reorder on output channel `{}`",
-                        anchor_cid.0
-                    )));
-                }
-                let anchor_id = self.channel_config_id(anchor_cid).ok_or_else(|| {
-                    EngineError::InvalidConfig(format!("unknown channel `{}`", anchor_cid.0))
-                })?;
-                InputReorderTarget::Before(anchor_id)
-            }
-            ShellInputPlacement::After(anchor_cid) => {
-                if anchor_cid.0 >= OUTPUT_CHANNEL_ID_OFFSET {
-                    return Err(EngineError::InvalidConfig(format!(
-                        "cannot anchor reorder on output channel `{}`",
-                        anchor_cid.0
-                    )));
-                }
-                let anchor_id = self.channel_config_id(anchor_cid).ok_or_else(|| {
-                    EngineError::InvalidConfig(format!("unknown channel `{}`", anchor_cid.0))
-                })?;
-                InputReorderTarget::After(anchor_id)
-            }
-        };
-        let target_group_id: Option<Option<String>> = match target_group {
-            None => None,
-            Some(None) => Some(None),
-            Some(Some(gid)) => Some(Some(self.group_config_id(gid).ok_or_else(|| {
-                EngineError::InvalidConfig(format!("unknown group `{}`", gid.0))
-            })?)),
-        };
-
-        let next = edit::reorder_input_and_group(
-            &self.config,
-            &source_id,
-            &target,
-            target_group_id.as_ref().map(|o| o.as_deref()),
-        )
-        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-
-        let order_changed = self.config.effective_input_order() != next.effective_input_order();
-        let group_changed = self.config.groups != next.groups;
-        if !order_changed && !group_changed {
-            return Ok(ReorderInputOutcome {
-                changed: false,
-                group_changed: false,
-            });
-        }
-
-        if group_changed {
-            self.apply_structural_config(next)?;
-        } else {
-            self.config = next.normalized();
-            self.mark_dirty();
-        }
-
-        Ok(ReorderInputOutcome {
-            changed: true,
-            group_changed,
-        })
+        self.reorder_channel(cid, placement, target_group)
     }
 
     pub fn switch_snapshot(&mut self, snapshot_id: &str) -> Result<(), EngineError> {

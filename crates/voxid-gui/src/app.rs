@@ -40,10 +40,10 @@ use voxid::engine::compiled_graph::eq_magnitude_db;
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
     ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
-    MAX_GAIN_DB, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, SelectionTarget,
-    ShellInputPlacement, SidebarEmptyState, SnapshotId, Timebase, TrackWaveformHistory,
-    UiBlockingReason, VoxidShellState, WaveformBucket, WaveformConsumer, WaveformEmptyState,
-    WaveformProducer, WaveformRing, WaveformScope, picker_category_state,
+    MAX_GAIN_DB, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, ReorderPlacement,
+    SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId, Timebase,
+    TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket, WaveformConsumer,
+    WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -1183,7 +1183,7 @@ pub struct VoxidApp {
     center_pane_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     window_root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     sidebar_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    pub input_row_bounds: Rc<RefCell<HashMap<ChannelId, Bounds<Pixels>>>>,
+    pub channel_row_bounds: Rc<RefCell<HashMap<ChannelId, Bounds<Pixels>>>>,
     pub tooltip_state: crate::tooltip::TooltipState,
     pub(crate) tooltip_text_bounds_map: Rc<RefCell<HashMap<String, f32>>>,
     #[cfg(not(target_family = "wasm"))]
@@ -1511,7 +1511,7 @@ impl VoxidApp {
             center_pane_bounds: Rc::new(RefCell::new(None)),
             window_root_bounds: Rc::new(RefCell::new(None)),
             sidebar_body_bounds: Rc::new(RefCell::new(None)),
-            input_row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            channel_row_bounds: Rc::new(RefCell::new(HashMap::new())),
             tooltip_state: crate::tooltip::TooltipState::default(),
             tooltip_text_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             #[cfg(not(target_family = "wasm"))]
@@ -3392,6 +3392,43 @@ impl VoxidApp {
         }
     }
 
+    pub fn reorder_channel(
+        &mut self,
+        cid: ChannelId,
+        placement: ReorderPlacement,
+        target_group: Option<Option<GroupId>>,
+    ) {
+        let Some(src_dir) = self.state.channel(cid).map(|c| c.direction) else {
+            return;
+        };
+        if let Some(Some(gid)) = target_group
+            && self.state.group(gid).is_none_or(|g| g.direction != src_dir)
+        {
+            self.last_error = Some("channel direction does not match target group".to_string());
+            return;
+        }
+        if let ReorderPlacement::Before(anchor) | ReorderPlacement::After(anchor) = placement
+            && self
+                .state
+                .channel(anchor)
+                .is_none_or(|c| c.direction != src_dir)
+        {
+            self.last_error = Some("cannot reorder channel across opposite directions".to_string());
+            return;
+        }
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.reorder_channel(cid, placement, target_group) {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            self.last_error = None;
+            return;
+        }
+        self.state.reorder_channel(cid, placement, target_group);
+        self.last_error = None;
+    }
+
     pub fn reorder_input_channel(
         &mut self,
         cid: ChannelId,
@@ -3405,18 +3442,7 @@ impl VoxidApp {
         {
             return;
         }
-        if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.reorder_input_channel(cid, placement, target_group) {
-                self.last_error = Some(err.to_string());
-                return;
-            }
-            bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
-            self.last_error = None;
-            return;
-        }
-        self.state
-            .reorder_input_channel(cid, placement, target_group);
-        self.last_error = None;
+        self.reorder_channel(cid, placement, target_group);
     }
 
     pub fn begin_inline_rename(
@@ -5290,6 +5316,167 @@ impl VoxidApp {
         group_box.into_any_element()
     }
 
+    fn render_sidebar_channel_section(
+        &self,
+        direction: IoDirection,
+        groups: &[IoGroup],
+        channels: &[ChannelMixerState],
+        filtered_ids: &[ChannelId],
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let (top_zone_id, unassigned_zone_id, mismatch_err, unassigned_placeholder) =
+            match direction {
+                IoDirection::Input => (
+                    "input-top-drop-zone",
+                    "unassigned-drop-zone",
+                    "cannot drop output channel into input drop zone",
+                    "Drop input here to unassign",
+                ),
+                IoDirection::Output => (
+                    "output-top-drop-zone",
+                    "output-unassigned-drop-zone",
+                    "cannot drop input channel into output drop zone",
+                    "Drop output here to unassign",
+                ),
+            };
+
+        let mut elements: Vec<gpui::AnyElement> = Vec::new();
+
+        // Dedicated top drop zone for moving any channel in this direction to display index 0 (and unassigning).
+        elements.push(
+            div()
+                .id(top_zone_id)
+                .debug_selector(move || top_zone_id.to_string())
+                .h(px(20.0))
+                .min_h(px(20.0))
+                .px_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(BG_PANEL))
+                .flex()
+                .items_center()
+                .drag_over::<DraggedChannel>(|style, _, _, _| {
+                    style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedChannel, _, cx| {
+                    if this
+                        .state
+                        .channel(dragged.channel_id)
+                        .is_some_and(|c| c.direction == direction)
+                    {
+                        this.reorder_channel(dragged.channel_id, ReorderPlacement::Top, Some(None));
+                    } else {
+                        this.last_error = Some(mismatch_err.to_string());
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+
+        // Render channels in `channels` (`effective_input_order` / `effective_output_order`) order:
+        // ungrouped channels appearing before the last grouped channel are placed inline above
+        // the groups; each group box is rendered once when its first member appears;
+        // remaining/empty groups are rendered before the unassigned drop zone.
+        let dir_groups: Vec<&IoGroup> =
+            groups.iter().filter(|g| g.direction == direction).collect();
+        let dir_channels: Vec<&ChannelMixerState> = channels
+            .iter()
+            .filter(|c| c.direction == direction)
+            .collect();
+        let last_grouped_pos = dir_channels.iter().rposition(|c| {
+            c.group_id
+                .is_some_and(|gid| dir_groups.iter().any(|g| g.id == gid))
+        });
+        let mut rendered_groups: std::collections::HashSet<GroupId> =
+            std::collections::HashSet::with_capacity(dir_groups.len());
+        let mut bottom_ungrouped: Vec<&ChannelMixerState> = Vec::new();
+
+        for (pos, ch) in dir_channels.iter().enumerate() {
+            if let Some(gid) = ch.group_id {
+                if !rendered_groups.contains(&gid)
+                    && let Some(group) = dir_groups.iter().find(|g| g.id == gid)
+                {
+                    rendered_groups.insert(gid);
+                    elements.push(self.render_sidebar_group_box(group, channels, filtered_ids, cx));
+                }
+            } else if filtered_ids.contains(&ch.id) {
+                if last_grouped_pos.is_some_and(|last| pos < last) {
+                    elements.push(self.render_channel_row(ch, false, cx).into_any_element());
+                } else {
+                    bottom_ungrouped.push(ch);
+                }
+            }
+        }
+
+        for group in &dir_groups {
+            if !rendered_groups.contains(&group.id) {
+                rendered_groups.insert(group.id);
+                elements.push(self.render_sidebar_group_box(group, channels, filtered_ids, cx));
+            }
+        }
+
+        // Bottom ungrouped drop zone (unassigns from group and moves to bottom).
+        let mut unassigned_zone = div()
+            .id(unassigned_zone_id)
+            .debug_selector(move || unassigned_zone_id.to_string())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h(px(26.0))
+            .p_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BG_PANEL))
+            .drag_over::<DraggedChannel>(|style, _, _, _| {
+                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedChannel, _, cx| {
+                if this
+                    .state
+                    .channel(dragged.channel_id)
+                    .is_some_and(|c| c.direction == direction)
+                {
+                    this.reorder_channel(dragged.channel_id, ReorderPlacement::Bottom, Some(None));
+                } else {
+                    this.last_error = Some(mismatch_err.to_string());
+                }
+                cx.notify();
+            }));
+        if direction == IoDirection::Input {
+            unassigned_zone = unassigned_zone
+                .drag_over::<DraggedAsset>(|style, _, _, _| {
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                })
+                .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
+                    let entry = AudioAssetEntry {
+                        id: dragged.asset_id.clone(),
+                        name: dragged.name.clone(),
+                        path: dragged.path.clone(),
+                        category: dragged.category,
+                        is_manual: false,
+                    };
+                    this.add_asset_to_input(&entry, None);
+                    cx.notify();
+                }));
+        }
+        if bottom_ungrouped.is_empty() && !dir_groups.is_empty() {
+            unassigned_zone = unassigned_zone.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(unassigned_placeholder),
+            );
+        } else {
+            for ch in bottom_ungrouped {
+                unassigned_zone = unassigned_zone.child(self.render_channel_row(ch, false, cx));
+            }
+        }
+        elements.push(unassigned_zone.into_any_element());
+        elements
+    }
+
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled_only = self.state.sidebar_filter.enabled_only;
         let query = self.state.sidebar_filter.query.clone();
@@ -5307,6 +5494,7 @@ impl VoxidApp {
             .cloned()
             .unwrap_or_else(|| "None".to_string());
 
+        self.channel_row_bounds.borrow_mut().clear();
         let mut list = div().flex().flex_col().gap_1().p_2();
         if !self.preflight_report.warnings.is_empty() || self.preflight_status_message.is_some() {
             list = list.child(self.render_preflight_banner(cx));
@@ -5347,159 +5535,13 @@ impl VoxidApp {
                 ));
             }
             SidebarEmptyState::None => {
-                self.input_row_bounds.borrow_mut().clear();
-
-                // Dedicated top drop zone for moving any input to display index 0 (and unassigning).
-                list = list.child(
-                    div()
-                        .id("input-top-drop-zone")
-                        .debug_selector(|| "input-top-drop-zone".to_string())
-                        .h(px(20.0))
-                        .min_h(px(20.0))
-                        .px_2()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(rgb(BG_PANEL))
-                        .flex()
-                        .items_center()
-                        .drag_over::<DraggedChannel>(|style, _, _, _| {
-                            style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
-                        })
-                        .on_drop(cx.listener(|this, dragged: &DraggedChannel, _, cx| {
-                            if this
-                                .state
-                                .channel(dragged.channel_id)
-                                .is_some_and(|c| c.direction == IoDirection::Input)
-                            {
-                                this.reorder_input_channel(
-                                    dragged.channel_id,
-                                    ShellInputPlacement::Top,
-                                    Some(None),
-                                );
-                            } else {
-                                this.last_error = Some(
-                                    "cannot drop output channel into input drop zone".to_string(),
-                                );
-                            }
-                            cx.notify();
-                        })),
-                );
-
-                // Render inputs in `channels` (`effective_input_order`) order:
-                // ungrouped inputs appearing before the last grouped input are placed inline above
-                // the groups; each group box is rendered once when its first member appears;
-                // remaining/empty groups are rendered before `unassigned-drop-zone`.
-                let input_groups: Vec<&IoGroup> = groups
-                    .iter()
-                    .filter(|g| g.direction == IoDirection::Input)
-                    .collect();
-                let input_channels: Vec<&ChannelMixerState> = channels
-                    .iter()
-                    .filter(|c| c.direction == IoDirection::Input)
-                    .collect();
-                let last_grouped_pos = input_channels.iter().rposition(|c| {
-                    c.group_id
-                        .is_some_and(|gid| input_groups.iter().any(|g| g.id == gid))
-                });
-                let mut rendered_groups: std::collections::HashSet<GroupId> =
-                    std::collections::HashSet::with_capacity(input_groups.len());
-                let mut bottom_ungrouped: Vec<&ChannelMixerState> = Vec::new();
-
-                for (pos, ch) in input_channels.iter().enumerate() {
-                    if let Some(gid) = ch.group_id {
-                        if !rendered_groups.contains(&gid)
-                            && let Some(group) = input_groups.iter().find(|g| g.id == gid)
-                        {
-                            rendered_groups.insert(gid);
-                            list = list.child(self.render_sidebar_group_box(
-                                group,
-                                &channels,
-                                &filtered_ids,
-                                cx,
-                            ));
-                        }
-                    } else if filtered_ids.contains(&ch.id) {
-                        if last_grouped_pos.is_some_and(|last| pos < last) {
-                            list = list.child(self.render_channel_row(ch, false, cx));
-                        } else {
-                            bottom_ungrouped.push(ch);
-                        }
-                    }
-                }
-
-                for group in &input_groups {
-                    if !rendered_groups.contains(&group.id) {
-                        rendered_groups.insert(group.id);
-                        list = list.child(self.render_sidebar_group_box(
-                            group,
-                            &channels,
-                            &filtered_ids,
-                            cx,
-                        ));
-                    }
-                }
-
-                // Bottom ungrouped drop zone (unassigns from group and moves to bottom).
-                let mut unassigned_zone = div()
-                    .id("unassigned-drop-zone")
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .min_h(px(26.0))
-                    .p_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(BG_PANEL))
-                    .drag_over::<DraggedChannel>(|style, _, _, _| {
-                        style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
-                    })
-                    .on_drop(cx.listener(|this, dragged: &DraggedChannel, _, cx| {
-                        if this
-                            .state
-                            .channel(dragged.channel_id)
-                            .is_some_and(|c| c.direction == IoDirection::Input)
-                        {
-                            this.reorder_input_channel(
-                                dragged.channel_id,
-                                ShellInputPlacement::Bottom,
-                                Some(None),
-                            );
-                        } else {
-                            this.last_error =
-                                Some("cannot drop output channel into input drop zone".to_string());
-                        }
-                        cx.notify();
-                    }))
-                    .drag_over::<DraggedAsset>(|style, _, _, _| {
-                        style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
-                    })
-                    .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
-                        let entry = AudioAssetEntry {
-                            id: dragged.asset_id.clone(),
-                            name: dragged.name.clone(),
-                            path: dragged.path.clone(),
-                            category: dragged.category,
-                            is_manual: false,
-                        };
-                        this.add_asset_to_input(&entry, None);
-                        cx.notify();
-                    }));
-                if bottom_ungrouped.is_empty() && !input_groups.is_empty() {
-                    unassigned_zone = unassigned_zone.child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("Drop input here to unassign"),
-                    );
-                } else {
-                    for ch in bottom_ungrouped {
-                        unassigned_zone =
-                            unassigned_zone.child(self.render_channel_row(ch, false, cx));
-                    }
-                }
-                list = list.child(unassigned_zone);
+                list = list.children(self.render_sidebar_channel_section(
+                    IoDirection::Input,
+                    &groups,
+                    &channels,
+                    &filtered_ids,
+                    cx,
+                ));
             }
         }
 
@@ -5581,65 +5623,13 @@ impl VoxidApp {
                 .child(monitor_control),
         );
 
-        let output_groups: Vec<&IoGroup> = groups
-            .iter()
-            .filter(|g| g.direction == IoDirection::Output)
-            .collect();
-        for group in &output_groups {
-            list = list.child(self.render_sidebar_group_box(group, &channels, &filtered_ids, cx));
-        }
-
-        let unassigned_outputs: Vec<&ChannelMixerState> = channels
-            .iter()
-            .filter(|c| {
-                c.direction == IoDirection::Output
-                    && c.group_id.is_none()
-                    && filtered_ids.contains(&c.id)
-            })
-            .collect();
-        let mut output_unassigned_zone = div()
-            .id("output-unassigned-drop-zone")
-            .debug_selector(|| "output-unassigned-drop-zone".to_string())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .min_h(px(26.0))
-            .p_1()
-            .rounded_sm()
-            .border_1()
-            .border_color(rgb(BG_PANEL))
-            .drag_over::<DraggedChannel>(|style, _, _, _| {
-                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
-            })
-            .on_drop(cx.listener(|this, dragged: &DraggedChannel, _, cx| {
-                if this
-                    .state
-                    .channel(dragged.channel_id)
-                    .is_some_and(|c| c.direction == IoDirection::Output)
-                {
-                    this.assign_channel_group(dragged.channel_id, None);
-                } else {
-                    this.last_error =
-                        Some("cannot drop input channel into output unassigned zone".to_string());
-                }
-                cx.notify();
-            }));
-        if unassigned_outputs.is_empty() && !output_groups.is_empty() {
-            output_unassigned_zone = output_unassigned_zone.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Drop output here to unassign"),
-            );
-        } else {
-            for ch in unassigned_outputs {
-                output_unassigned_zone =
-                    output_unassigned_zone.child(self.render_channel_row(ch, false, cx));
-            }
-        }
-        list = list.child(output_unassigned_zone);
+        list = list.children(self.render_sidebar_channel_section(
+            IoDirection::Output,
+            &groups,
+            &channels,
+            &filtered_ids,
+            cx,
+        ));
 
         let tab_bar = div()
             .flex()
@@ -7009,46 +6999,48 @@ impl VoxidApp {
                 })
             });
 
-        if ch.direction == IoDirection::Input {
-            let bounds_map = Rc::clone(&self.input_row_bounds);
-            row = row
-                .child(
-                    div().absolute().inset_0().child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), _, _| {
-                                bounds_map.borrow_mut().insert(cid, bounds);
-                            },
-                        )
-                        .size_full(),
-                    ),
-                )
-                .drag_over::<DraggedChannel>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
-                })
-                .on_drop(
-                    cx.listener(move |this, dragged: &DraggedChannel, window, cx| {
-                        cx.stop_propagation();
-                        if dragged.channel_id == cid {
-                            return;
-                        }
-                        if this
-                            .state
-                            .channel(dragged.channel_id)
-                            .is_none_or(|c| c.direction != IoDirection::Input)
-                        {
-                            return;
-                        }
-                        let placement = if let Some(bounds) =
-                            this.input_row_bounds.borrow().get(&cid).copied()
-                        {
+        let row_dir = ch.direction;
+        let bounds_map = Rc::clone(&self.channel_row_bounds);
+        row = row
+            .child(
+                div().absolute().inset_0().child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), _, _| {
+                            bounds_map.borrow_mut().insert(cid, bounds);
+                        },
+                    )
+                    .size_full(),
+                ),
+            )
+            .drag_over::<DraggedChannel>(|style, _, _, _| {
+                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+            })
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedChannel, window, cx| {
+                    cx.stop_propagation();
+                    if dragged.channel_id == cid {
+                        return;
+                    }
+                    if this
+                        .state
+                        .channel(dragged.channel_id)
+                        .is_none_or(|c| c.direction != row_dir)
+                    {
+                        this.last_error =
+                            Some("cannot drop channel across opposite directions".to_string());
+                        cx.notify();
+                        return;
+                    }
+                    let placement =
+                        if let Some(bounds) = this.channel_row_bounds.borrow().get(&cid).copied() {
                             let mouse_y: f32 = window.mouse_position().y.into();
                             let origin_y: f32 = bounds.origin.y.into();
                             let height: f32 = bounds.size.height.into();
                             if mouse_y < origin_y + height * 0.5 {
-                                ShellInputPlacement::Before(cid)
+                                ReorderPlacement::Before(cid)
                             } else {
-                                ShellInputPlacement::After(cid)
+                                ReorderPlacement::After(cid)
                             }
                         } else {
                             let src_idx = this
@@ -7058,17 +7050,16 @@ impl VoxidApp {
                                 .position(|c| c.id == dragged.channel_id);
                             let dst_idx = this.state.channels.iter().position(|c| c.id == cid);
                             if src_idx.is_some_and(|s| dst_idx.is_some_and(|d| s > d)) {
-                                ShellInputPlacement::Before(cid)
+                                ReorderPlacement::Before(cid)
                             } else {
-                                ShellInputPlacement::After(cid)
+                                ReorderPlacement::After(cid)
                             }
                         };
-                        let target_group = this.state.channel(cid).map(|c| c.group_id);
-                        this.reorder_input_channel(dragged.channel_id, placement, target_group);
-                        cx.notify();
-                    }),
-                );
-        }
+                    let target_group = this.state.channel(cid).map(|c| c.group_id);
+                    this.reorder_channel(dragged.channel_id, placement, target_group);
+                    cx.notify();
+                }),
+            );
 
         row.child(
             div()

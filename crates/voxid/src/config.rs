@@ -32,6 +32,8 @@ pub struct VoxidConfig {
     pub input_order: Vec<String>,
     #[serde(default)]
     pub outputs: Vec<OutputDevice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_order: Vec<String>,
     #[serde(default)]
     pub groups: Vec<ChannelGroup>,
     #[serde(default)]
@@ -2229,6 +2231,7 @@ impl Default for VoxidConfig {
             inputs: Vec::new(),
             input_order: Vec::new(),
             outputs: Vec::new(),
+            output_order: Vec::new(),
             groups: Vec::new(),
             sends: Vec::new(),
             graph: None,
@@ -2295,19 +2298,15 @@ impl VoxidConfig {
     /// canonical order (ADR 0078).
     #[must_use]
     pub fn effective_input_order(&self) -> Vec<String> {
-        let mut order = Vec::with_capacity(self.inputs.len());
-        let mut seen = std::collections::HashSet::with_capacity(self.inputs.len());
-        for id in &self.input_order {
-            if self.inputs.iter().any(|d| d.id == *id) && seen.insert(id.as_str()) {
-                order.push(id.clone());
-            }
-        }
-        for inp in &self.inputs {
-            if seen.insert(inp.id.as_str()) {
-                order.push(inp.id.clone());
-            }
-        }
-        order
+        resolve_effective_order(&self.input_order, &self.inputs, |d| d.id.as_str())
+    }
+
+    /// Returns the effective UI display order of output device IDs: valid entries
+    /// from `output_order` first, followed by any remaining `outputs` in their
+    /// canonical order (ADR 0099).
+    #[must_use]
+    pub fn effective_output_order(&self) -> Vec<String> {
+        resolve_effective_order(&self.output_order, &self.outputs, |d| d.id.as_str())
     }
 
     /// Serializes to TOML in canonical order (see [`VoxidConfig::normalized`]).
@@ -2328,17 +2327,13 @@ impl VoxidConfig {
         for d in &mut outputs {
             d.eq = d.eq.normalized();
         }
-        let mut seen_order = std::collections::HashSet::with_capacity(self.input_order.len());
-        let input_order: Vec<String> = self
-            .input_order
-            .iter()
-            .filter(|id| inputs.iter().any(|d| d.id == **id) && seen_order.insert((*id).clone()))
-            .cloned()
-            .collect();
+        let input_order = normalize_device_order(&self.input_order, &inputs, |d| d.id.as_str());
+        let output_order = normalize_device_order(&self.output_order, &outputs, |d| d.id.as_str());
         VoxidConfig {
             inputs,
             input_order,
             outputs,
+            output_order,
             groups: normalize_groups(&self.groups),
             sends: normalize_sends(&self.sends),
             graph: self.graph.as_ref().map(AudioGraphConfig::normalized),
@@ -2492,6 +2487,40 @@ fn parse<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, TomlError> {
 
 fn serialize<T: Serialize>(value: &T) -> Result<String, TomlError> {
     toml::to_string(value).map_err(|e| TomlError(e.to_string()))
+}
+
+fn resolve_effective_order<T>(
+    explicit_order: &[String],
+    devices: &[T],
+    id_of: impl Fn(&T) -> &str,
+) -> Vec<String> {
+    let mut order = Vec::with_capacity(devices.len());
+    let mut seen = std::collections::HashSet::with_capacity(devices.len());
+    for id in explicit_order {
+        if devices.iter().any(|d| id_of(d) == id) && seen.insert(id.as_str()) {
+            order.push(id.clone());
+        }
+    }
+    for device in devices {
+        let id = id_of(device);
+        if seen.insert(id) {
+            order.push(id.to_string());
+        }
+    }
+    order
+}
+
+fn normalize_device_order<T>(
+    explicit_order: &[String],
+    devices: &[T],
+    id_of: impl Fn(&T) -> &str,
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(explicit_order.len());
+    explicit_order
+        .iter()
+        .filter(|id| devices.iter().any(|d| id_of(d) == **id) && seen.insert((*id).clone()))
+        .cloned()
+        .collect()
 }
 
 fn sorted_by_key<T: Clone, K: Ord>(items: &[T], key: impl Fn(&T) -> K) -> Vec<T> {

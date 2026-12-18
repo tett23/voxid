@@ -39,6 +39,9 @@ pub enum EditError {
     InputOnlyOperation {
         id: String,
     },
+    OutputOnlyOperation {
+        id: String,
+    },
     InvalidPan {
         pan: f32,
     },
@@ -115,6 +118,12 @@ impl fmt::Display for EditError {
                 write!(
                     f,
                     "device `{id}` is an output; this operation is input-only"
+                )
+            }
+            EditError::OutputOnlyOperation { id } => {
+                write!(
+                    f,
+                    "device `{id}` is an input; this operation is output-only"
                 )
             }
             EditError::InvalidPan { pan } => {
@@ -221,6 +230,11 @@ pub fn add_device(
         }
         DeviceKind::Output => {
             next.outputs.push(OutputDevice::new(id, name));
+            if !next.output_order.is_empty()
+                && !next.output_order.iter().any(|existing| existing == id)
+            {
+                next.output_order.push(id.to_string());
+            }
             if let Some(ref mut g) = next.graph {
                 let node_id = format!("out-{id}");
                 if !g.nodes.iter().any(|n| n.id == node_id) {
@@ -351,6 +365,7 @@ pub fn remove_device(
         }
         DeviceKind::Output => {
             next.outputs.retain(|d| d.id != id);
+            next.output_order.retain(|existing| existing != id);
             next.sends.retain(|s| s.output_id != id);
             next.ducking
                 .retain(|r| r.target_id != DuckingTarget::OutputBus(id.to_string()));
@@ -649,51 +664,73 @@ pub fn assign_device_group(
     validated(next)
 }
 
-/// Target placement when reordering an input channel in the sidebar display list (ADR 0078).
+/// Target placement when reordering a channel in the sidebar display list (ADR 0078, ADR 0099).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InputReorderTarget {
-    /// Move to the very top of all inputs (display index 0).
+pub enum ChannelReorderTarget {
+    /// Move to the very top of the direction's list (display index 0).
     Top,
-    /// Move to the end of all inputs.
+    /// Move to the end of the direction's list.
     Bottom,
-    /// Insert immediately before the input with the given `InputDevice::id`.
+    /// Insert immediately before the channel with the given device `id`.
     Before(String),
-    /// Insert immediately after the input with the given `InputDevice::id`.
+    /// Insert immediately after the channel with the given device `id`.
     After(String),
 }
 
-fn ensure_input_device(config: &VoxidConfig, id: &str) -> Result<(), EditError> {
-    if config.inputs.iter().any(|d| d.id == id) {
-        return Ok(());
-    }
-    if config.outputs.iter().any(|d| d.id == id) {
-        return Err(EditError::InputOnlyOperation { id: id.to_string() });
+/// Backward-compatible alias for [`ChannelReorderTarget`] (ADR 0078, ADR 0099).
+pub type InputReorderTarget = ChannelReorderTarget;
+
+fn ensure_channel_device(
+    config: &VoxidConfig,
+    direction: DeviceKind,
+    id: &str,
+) -> Result<(), EditError> {
+    match direction {
+        DeviceKind::Input => {
+            if config.inputs.iter().any(|d| d.id == id) {
+                return Ok(());
+            }
+            if config.outputs.iter().any(|d| d.id == id) {
+                return Err(EditError::InputOnlyOperation { id: id.to_string() });
+            }
+        }
+        DeviceKind::Output => {
+            if config.outputs.iter().any(|d| d.id == id) {
+                return Ok(());
+            }
+            if config.inputs.iter().any(|d| d.id == id) {
+                return Err(EditError::OutputOnlyOperation { id: id.to_string() });
+            }
+        }
     }
     Err(EditError::DeviceNotFound {
-        kind: Some(DeviceKind::Input),
+        kind: Some(direction),
         id: id.to_string(),
     })
 }
 
-/// Reorders an input channel's UI display position (`input_order`) and optionally
-/// updates its group membership atomically (ADR 0078).
-pub fn reorder_input_and_group(
+/// Reorders a channel's UI display position (`input_order` or `output_order`) and
+/// optionally updates its group membership atomically (ADR 0078, ADR 0099).
+pub fn reorder_channel_and_group(
     config: &VoxidConfig,
+    direction: DeviceKind,
     source_id: &str,
-    target: &InputReorderTarget,
+    target: &ChannelReorderTarget,
     target_group_id: Option<Option<&str>>,
 ) -> Result<VoxidConfig, EditError> {
-    ensure_input_device(config, source_id)?;
-    if let InputReorderTarget::Before(anchor_id) | InputReorderTarget::After(anchor_id) = target {
-        ensure_input_device(config, anchor_id)?;
+    ensure_channel_device(config, direction, source_id)?;
+    if let ChannelReorderTarget::Before(anchor_id) | ChannelReorderTarget::After(anchor_id) = target
+    {
+        ensure_channel_device(config, direction, anchor_id)?;
     }
+    let is_output = direction == DeviceKind::Output;
     if let Some(Some(gid)) = target_group_id {
         let Some(target_group) = config.groups.iter().find(|g| g.id == gid) else {
             return Err(EditError::GroupNotFound {
                 id: gid.to_string(),
             });
         };
-        if target_group.kind.is_output() {
+        if target_group.kind.is_output() != is_output {
             return Err(EditError::GroupDirectionMismatch {
                 group_id: gid.to_string(),
                 device_id: source_id.to_string(),
@@ -701,23 +738,32 @@ pub fn reorder_input_and_group(
         }
     }
 
-    let prev_order = config.effective_input_order();
+    let (prev_order, prev_explicit_empty) = match direction {
+        DeviceKind::Input => (
+            config.effective_input_order(),
+            config.input_order.is_empty(),
+        ),
+        DeviceKind::Output => (
+            config.effective_output_order(),
+            config.output_order.is_empty(),
+        ),
+    };
     let mut order = prev_order.clone();
     let is_self_anchor = matches!(
         target,
-        InputReorderTarget::Before(anchor_id) | InputReorderTarget::After(anchor_id)
+        ChannelReorderTarget::Before(anchor_id) | ChannelReorderTarget::After(anchor_id)
             if anchor_id == source_id
     );
     if !is_self_anchor {
         order.retain(|id| id != source_id);
         match target {
-            InputReorderTarget::Top => order.insert(0, source_id.to_string()),
-            InputReorderTarget::Bottom => order.push(source_id.to_string()),
-            InputReorderTarget::Before(anchor_id) => {
+            ChannelReorderTarget::Top => order.insert(0, source_id.to_string()),
+            ChannelReorderTarget::Bottom => order.push(source_id.to_string()),
+            ChannelReorderTarget::Before(anchor_id) => {
                 let pos = order.iter().position(|id| id == anchor_id).unwrap_or(0);
                 order.insert(pos, source_id.to_string());
             }
-            InputReorderTarget::After(anchor_id) => {
+            ChannelReorderTarget::After(anchor_id) => {
                 let pos = order
                     .iter()
                     .position(|id| id == anchor_id)
@@ -728,13 +774,18 @@ pub fn reorder_input_and_group(
     }
 
     let mut next = config.clone();
-    if order != prev_order || !config.input_order.is_empty() {
-        next.input_order = order;
+    if order != prev_order || !prev_explicit_empty {
+        match direction {
+            DeviceKind::Input => next.input_order = order,
+            DeviceKind::Output => next.output_order = order,
+        }
     }
 
     if let Some(group_opt) = target_group_id {
         for group in &mut next.groups {
-            group.member_ids.retain(|m| m != source_id);
+            if group.kind.is_output() == is_output {
+                group.member_ids.retain(|m| m != source_id);
+            }
         }
         if let Some(gid) = group_opt
             && let Some(group) = next.groups.iter_mut().find(|g| g.id == gid)
@@ -744,6 +795,23 @@ pub fn reorder_input_and_group(
     }
 
     validated(next)
+}
+
+/// Reorders an input channel's UI display position (`input_order`) and optionally
+/// updates its group membership atomically (ADR 0078).
+pub fn reorder_input_and_group(
+    config: &VoxidConfig,
+    source_id: &str,
+    target: &InputReorderTarget,
+    target_group_id: Option<Option<&str>>,
+) -> Result<VoxidConfig, EditError> {
+    reorder_channel_and_group(
+        config,
+        DeviceKind::Input,
+        source_id,
+        target,
+        target_group_id,
+    )
 }
 
 /// Enables or disables a channel group.

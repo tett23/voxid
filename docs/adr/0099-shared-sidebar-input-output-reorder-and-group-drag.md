@@ -1,6 +1,6 @@
 # ADR 0099: 左サイドバー Input と Output 共通の並び替えとグループ移動および Out 側ドラッグ＆ドロップ統一
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
