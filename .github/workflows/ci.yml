@@ -73,7 +73,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
-  build-and-test:
+  test-core:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
@@ -98,7 +98,22 @@ jobs:
           pactl info
           pactl list short sinks
           pactl list short sources
-      - run: cargo test --workspace
+      - run: cargo test --workspace --exclude voxid-gui
+
+  test-gui:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p voxid-gui
 
   wasm-web:
     needs: changes
@@ -171,7 +186,7 @@ jobs:
         run: cargo test -p voxid -p voxid-cli
 
   ci:
-    needs: [changes, adr, lint, build-and-test, wasm-web, wasi-test, windows-test]
+    needs: [changes, adr, lint, test-core, test-gui, wasm-web, wasi-test, windows-test]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -185,7 +200,8 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           ADR_RESULT: ${{ needs.adr.result }}
           LINT_RESULT: ${{ needs.lint.result }}
-          BUILD_RESULT: ${{ needs.build-and-test.result }}
+          TEST_CORE_RESULT: ${{ needs.test-core.result }}
+          TEST_GUI_RESULT: ${{ needs.test-gui.result }}
           WASM_WEB_RESULT: ${{ needs.wasm-web.result }}
           WASI_TEST_RESULT: ${{ needs.wasi-test.result }}
           WINDOWS_TEST_RESULT: ${{ needs.windows-test.result }}
@@ -195,13 +211,15 @@ jobs:
           fi
           if [[ "$DOCS_ONLY" == "true" ]]; then
             [[ "$LINT_RESULT" == "skipped" || "$LINT_RESULT" == "success" ]] || exit 1
-            [[ "$BUILD_RESULT" == "skipped" || "$BUILD_RESULT" == "success" ]] || exit 1
+            [[ "$TEST_CORE_RESULT" == "skipped" || "$TEST_CORE_RESULT" == "success" ]] || exit 1
+            [[ "$TEST_GUI_RESULT" == "skipped" || "$TEST_GUI_RESULT" == "success" ]] || exit 1
             [[ "$WASM_WEB_RESULT" == "skipped" || "$WASM_WEB_RESULT" == "success" ]] || exit 1
             [[ "$WASI_TEST_RESULT" == "skipped" || "$WASI_TEST_RESULT" == "success" ]] || exit 1
             [[ "$WINDOWS_TEST_RESULT" == "skipped" || "$WINDOWS_TEST_RESULT" == "success" ]] || exit 1
           else
             [[ "$LINT_RESULT" == "success" ]] || exit 1
-            [[ "$BUILD_RESULT" == "success" ]] || exit 1
+            [[ "$TEST_CORE_RESULT" == "success" ]] || exit 1
+            [[ "$TEST_GUI_RESULT" == "success" ]] || exit 1
             [[ "$WASM_WEB_RESULT" == "success" ]] || exit 1
             [[ "$WASI_TEST_RESULT" == "success" ]] || exit 1
             [[ "$WINDOWS_TEST_RESULT" == "success" ]] || exit 1
