@@ -2103,9 +2103,14 @@ impl VoxidConfig {
             .any(|d| d.id == queue_id && d.enabled && d.source_kind == InputSourceKind::SeQueue)
     }
 
-    /// Parses TOML text without validating it.
+    /// Parses TOML text without validating it, migrating any legacy ADR 0061
+    /// node groups in `[graph]` to ADR 0091 format.
     pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
-        parse(text)
+        let mut config: Self = parse(text)?;
+        if let Some(ref mut graph) = config.graph {
+            graph.migrate_legacy_node_groups();
+        }
+        Ok(config)
     }
 
     /// Returns the effective UI display order of input device IDs: valid entries

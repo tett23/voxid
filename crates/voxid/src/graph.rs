@@ -331,9 +331,85 @@ impl fmt::Display for GraphValidationError {
 impl std::error::Error for GraphValidationError {}
 
 impl AudioGraphConfig {
-    /// Parses a standalone [`AudioGraphConfig`] from TOML.
+    /// Parses a standalone [`AudioGraphConfig`] from TOML, migrating any
+    /// legacy ADR 0061 node groups into ADR 0091 format.
     pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
-        toml::from_str(text).map_err(|e| TomlError(e.to_string()))
+        let mut graph: Self = toml::from_str(text).map_err(|e| TomlError(e.to_string()))?;
+        graph.migrate_legacy_node_groups();
+        Ok(graph)
+    }
+
+    /// Migrates legacy ADR 0061 node groups (Input members and direct member edges)
+    /// into ADR 0091 group I/O ports and serial `node_ids` order.
+    /// Returns `true` if any group or edge was modified.
+    pub fn migrate_legacy_node_groups(&mut self) -> bool {
+        if self.node_groups.is_empty() {
+            return false;
+        }
+
+        let node_kinds: BTreeMap<String, GraphNodeKind> = self
+            .nodes
+            .iter()
+            .map(|node| (node.id.clone(), node.kind))
+            .collect();
+
+        let mut modified = false;
+
+        for group in &mut self.node_groups {
+            let old_members: BTreeSet<&str> = group.node_ids.iter().map(String::as_str).collect();
+            let has_input_member = group
+                .node_ids
+                .iter()
+                .any(|id| node_kinds.get(id.as_str()) == Some(&GraphNodeKind::Input));
+            let has_member_edge = !old_members.is_empty()
+                && self.edges.iter().any(|edge| {
+                    old_members.contains(edge.from.node_id.as_str())
+                        || old_members.contains(edge.to.node_id.as_str())
+                });
+
+            if !has_input_member && !has_member_edge {
+                continue;
+            }
+
+            let mut seen_ids = BTreeSet::new();
+            let ordered_old: Vec<String> = group
+                .node_ids
+                .iter()
+                .filter(|id| seen_ids.insert(id.as_str()))
+                .cloned()
+                .collect();
+
+            let sorted_old = topo_sort_group_members(&ordered_old, &self.edges);
+            let new_node_ids: Vec<String> = sorted_old
+                .iter()
+                .filter(|id| node_kinds.get(id.as_str()) != Some(&GraphNodeKind::Input))
+                .cloned()
+                .collect();
+
+            let old_member_set: BTreeSet<String> = ordered_old.iter().cloned().collect();
+            let remaining_set: BTreeSet<String> = new_node_ids.iter().cloned().collect();
+            let removed_inputs: BTreeSet<String> = ordered_old
+                .iter()
+                .filter(|id| node_kinds.get(id.as_str()) == Some(&GraphNodeKind::Input))
+                .cloned()
+                .collect();
+
+            let new_edges = rewire_edges_for_migrated_group(
+                &group.id,
+                &old_member_set,
+                &remaining_set,
+                &removed_inputs,
+                &self.edges,
+            );
+
+            if group.node_ids != new_node_ids || self.edges != new_edges {
+                modified = true;
+            }
+            group.node_ids = new_node_ids;
+            self.edges = new_edges;
+        }
+
+        modified
     }
 
     /// Serializes [`AudioGraphConfig`] deterministically to TOML.
@@ -580,6 +656,120 @@ impl AudioGraphConfig {
 }
 
 const GROUP_PORTS: (&[&str], &[&str]) = (&["in"], &["out"]);
+
+/// Stable topological sort of `ordered_old` using internal edges within `ordered_old`,
+/// breaking ties by original appearance order.
+fn topo_sort_group_members(ordered_old: &[String], edges: &[GraphEdgeConfig]) -> Vec<String> {
+    let n = ordered_old.len();
+    let idx_of: BTreeMap<&str, usize> = ordered_old
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+
+    let mut in_deg = vec![0usize; n];
+    let mut adj = vec![Vec::new(); n];
+    let mut seen_internal = BTreeSet::new();
+
+    for edge in edges {
+        if let (Some(&u), Some(&v)) = (
+            idx_of.get(edge.from.node_id.as_str()),
+            idx_of.get(edge.to.node_id.as_str()),
+        ) && u != v
+            && seen_internal.insert((u, v))
+        {
+            adj[u].push(v);
+            in_deg[v] += 1;
+        }
+    }
+
+    let mut visited = vec![false; n];
+    let mut result = Vec::with_capacity(n);
+
+    while let Some(u) = (0..n).find(|&i| !visited[i] && in_deg[i] == 0) {
+        visited[u] = true;
+        result.push(ordered_old[u].clone());
+        for &v in &adj[u] {
+            in_deg[v] -= 1;
+        }
+    }
+
+    for (i, id) in ordered_old.iter().enumerate() {
+        if !visited[i] {
+            result.push(id.clone());
+        }
+    }
+
+    result
+}
+
+fn rewire_edges_for_migrated_group(
+    group_id: &str,
+    old_member_set: &BTreeSet<String>,
+    remaining_set: &BTreeSet<String>,
+    removed_inputs: &BTreeSet<String>,
+    edges: &[GraphEdgeConfig],
+) -> Vec<GraphEdgeConfig> {
+    let mut rewritten = Vec::with_capacity(edges.len());
+
+    if remaining_set.is_empty() {
+        for edge in edges {
+            if removed_inputs.contains(&edge.from.node_id)
+                && !old_member_set.contains(&edge.to.node_id)
+            {
+                rewritten.push(GraphEdgeConfig {
+                    from: edge.from.clone(),
+                    to: GraphPortRef {
+                        node_id: group_id.to_string(),
+                        port: "in".to_string(),
+                    },
+                    enabled: edge.enabled,
+                });
+                rewritten.push(GraphEdgeConfig {
+                    from: GraphPortRef {
+                        node_id: group_id.to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: edge.to.clone(),
+                    enabled: edge.enabled,
+                });
+            } else {
+                rewritten.push(edge.clone());
+            }
+        }
+    } else {
+        for edge in edges {
+            let from_in = remaining_set.contains(&edge.from.node_id);
+            let to_in = remaining_set.contains(&edge.to.node_id);
+            match (from_in, to_in) {
+                (true, true) => {}
+                (false, true) => rewritten.push(GraphEdgeConfig {
+                    from: edge.from.clone(),
+                    to: GraphPortRef {
+                        node_id: group_id.to_string(),
+                        port: "in".to_string(),
+                    },
+                    enabled: edge.enabled,
+                }),
+                (true, false) => rewritten.push(GraphEdgeConfig {
+                    from: GraphPortRef {
+                        node_id: group_id.to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: edge.to.clone(),
+                    enabled: edge.enabled,
+                }),
+                (false, false) => rewritten.push(edge.clone()),
+            }
+        }
+    }
+
+    let mut seen_pairs = BTreeSet::new();
+    rewritten
+        .into_iter()
+        .filter(|edge| seen_pairs.insert((edge.from.clone(), edge.to.clone())))
+        .collect()
+}
 
 fn endpoint_ports(
     node_map: &BTreeMap<&str, &GraphNodeConfig>,
