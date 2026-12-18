@@ -1086,6 +1086,8 @@ pub struct VoxidApp {
     pub picker_search_query: String,
     pub picker_focus: gpui::FocusHandle,
     pub root_focus: gpui::FocusHandle,
+    pub sidebar_scroll_handle: gpui::ScrollHandle,
+    pub picker_scroll_handle: gpui::ScrollHandle,
     pub catalog_snapshot: CatalogSnapshot,
     pub preflight_report: PreflightReport,
     pub preflight_status_message: Option<String>,
@@ -1421,6 +1423,8 @@ impl VoxidApp {
             picker_search_query: String::new(),
             picker_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
+            sidebar_scroll_handle: gpui::ScrollHandle::new(),
+            picker_scroll_handle: gpui::ScrollHandle::new(),
             catalog_snapshot,
             preflight_report,
             preflight_status_message: None,
@@ -2371,13 +2375,15 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn open_picker(&mut self, kind: PickerKind) {
+    pub fn open_picker(&mut self, kind: PickerKind) {
         if let Some(bridge) = &mut self.bridge
             && let Ok(snap) = bridge.refresh_catalog()
         {
             self.catalog_snapshot = snap;
         }
         self.picker_search_query.clear();
+        self.picker_scroll_handle
+            .set_offset(point(px(0.0), px(0.0)));
         self.active_picker = Some(kind);
     }
 
@@ -5782,6 +5788,7 @@ impl VoxidApp {
                         div()
                             .id("sidebar-scroll")
                             .debug_selector(|| "sidebar-scroll".to_string())
+                            .track_scroll(&self.sidebar_scroll_handle)
                             .flex_1()
                             .min_h(px(0.0))
                             .overflow_y_scroll()
@@ -5808,6 +5815,7 @@ impl VoxidApp {
             .border_color(rgb(BG_PANEL))
             .track_focus(&self.asset_text_focus)
             .on_scroll(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
                 if this.dismiss_tooltip() {
                     cx.notify();
                 }
@@ -6436,6 +6444,7 @@ impl VoxidApp {
 
         let search_bar = div()
             .id("picker-search-bar")
+            .debug_selector(|| "picker-search-bar".to_string())
             .px_2()
             .py_1()
             .rounded_sm()
@@ -6485,6 +6494,8 @@ impl VoxidApp {
 
         let mut list_body = div()
             .id("picker-scroll-list")
+            .debug_selector(|| "picker-scroll-list".to_string())
+            .track_scroll(&self.picker_scroll_handle)
             .max_h(px(260.0))
             .overflow_y_scroll()
             .flex()
@@ -6896,6 +6907,7 @@ impl VoxidApp {
             .gap_1()
             .track_focus(&self.picker_focus)
             .on_scroll(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
                 if this.dismiss_tooltip() {
                     cx.notify();
                 }
@@ -10553,6 +10565,7 @@ impl Render for VoxidApp {
                 }),
             )
             .on_scroll(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
                 if this.dismiss_tooltip() {
                     cx.notify();
                 }

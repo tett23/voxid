@@ -1,6 +1,6 @@
 # ADR 0103: Input/Output ピッカーのスクロール分離
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
