@@ -3,10 +3,11 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
-#[cfg(unix)]
-use super::AudioBackendError;
 use super::ring::{SHARED_RING_MAGIC, SHARED_RING_VERSION, SharedRingHeader};
-use super::{CHANNELS, DeviceDirection, DeviceId, SAMPLE_RATE_HZ};
+use super::{
+    AudioBackend, AudioBackendError, AudioFormat, BackendCapabilities, CHANNELS, DeviceDirection,
+    DeviceId, DeviceLifecycleState, SAMPLE_RATE_HZ, VirtualDeviceSpec,
+};
 
 /// Magic tag (`"VOXA"`) stored in [`ShmArenaHeader::magic`].
 pub const SHM_ARENA_MAGIC: u32 = 0x564F_5841;
@@ -25,6 +26,9 @@ pub const SHM_SLOT_FRAMES: usize = 8192;
 
 /// Maximum UTF-8 byte length for a virtual device display name in shared memory (ADR 0050).
 pub const SHM_DEVICE_NAME_MAX_BYTES: usize = 128;
+
+/// macOS `shm_open` の 31 バイト未満制限を満たす標準共有メモリ名 (ADR 0106)。
+pub const SHM_ARENA_NAME: &str = "/voxid-shm-v1";
 
 /// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 code point.
 #[must_use]
@@ -52,10 +56,13 @@ pub const fn shm_slot_index(direction: DeviceDirection, id: DeviceId) -> Option<
     }
 }
 
-/// Non-realtime shared memory metadata slot for virtual device display names (ADR 0050).
+/// Non-realtime shared memory metadata slot for virtual device display names and state (ADR 0050 / ADR 0106).
 #[repr(C)]
 pub struct ShmDeviceNameSlot {
     pub generation: AtomicU64,
+    pub present: AtomicBool,
+    pub enabled: AtomicBool,
+    pub _pad: [u8; 2],
     pub name_len: AtomicU32,
     pub name_utf8: [u8; SHM_DEVICE_NAME_MAX_BYTES],
 }
@@ -64,12 +71,16 @@ impl ShmDeviceNameSlot {
     /// Initializes the name slot in-place without allocating.
     pub fn init(&mut self) {
         self.generation.store(0, Ordering::Release);
+        self.present.store(false, Ordering::Release);
+        self.enabled.store(false, Ordering::Release);
+        self._pad = [0; 2];
         self.name_len.store(0, Ordering::Release);
         self.name_utf8 = [0; SHM_DEVICE_NAME_MAX_BYTES];
     }
 
-    /// Writes `name` (UTF-8 truncated to `SHM_DEVICE_NAME_MAX_BYTES`) from a non-realtime thread.
-    pub fn write_name(&mut self, name: &str) {
+    /// Writes `present`, `enabled`, and `name` (UTF-8 truncated to `SHM_DEVICE_NAME_MAX_BYTES`)
+    /// from a non-realtime thread using odd/even generation fencing.
+    pub fn write_device_meta(&mut self, present: bool, enabled: bool, name: &str) {
         let truncated = truncate_utf8_bytes(name, SHM_DEVICE_NAME_MAX_BYTES);
         let bytes = truncated.as_bytes();
         let prev = self.generation.load(Ordering::Relaxed);
@@ -77,6 +88,8 @@ impl ShmDeviceNameSlot {
         self.generation.store(writing_gen, Ordering::Release);
         fence(Ordering::Release);
 
+        self.present.store(present, Ordering::Release);
+        self.enabled.store(enabled, Ordering::Release);
         self.name_len.store(bytes.len() as u32, Ordering::Release);
         self.name_utf8[..bytes.len()].copy_from_slice(bytes);
         if bytes.len() < SHM_DEVICE_NAME_MAX_BYTES {
@@ -88,13 +101,20 @@ impl ShmDeviceNameSlot {
             .store(writing_gen.wrapping_add(1), Ordering::Release);
     }
 
-    /// Reads a consistent `(generation, name)` snapshot if a complete name is present.
+    /// Writes `name` as a present, enabled device slot from a non-realtime thread.
+    pub fn write_name(&mut self, name: &str) {
+        self.write_device_meta(true, true, name);
+    }
+
+    /// Reads a consistent `(generation, present, enabled, name)` snapshot.
     #[must_use]
-    pub fn read_name(&self) -> Option<(u64, String)> {
+    pub fn read_device_meta(&self) -> Option<(u64, bool, bool, String)> {
         let gen1 = self.generation.load(Ordering::Acquire);
         if gen1 == 0 || (gen1 & 1) != 0 {
             return None;
         }
+        let present = self.present.load(Ordering::Acquire);
+        let enabled = self.enabled.load(Ordering::Acquire);
         let len = (self.name_len.load(Ordering::Acquire) as usize).min(SHM_DEVICE_NAME_MAX_BYTES);
         let mut buf = [0u8; SHM_DEVICE_NAME_MAX_BYTES];
         buf[..len].copy_from_slice(&self.name_utf8[..len]);
@@ -105,7 +125,15 @@ impl ShmDeviceNameSlot {
         }
         std::str::from_utf8(&buf[..len])
             .ok()
-            .map(|s| (gen1, s.to_string()))
+            .map(|s| (gen1, present, enabled, s.to_string()))
+    }
+
+    /// Reads a consistent `(generation, name)` snapshot if a complete name is present.
+    #[must_use]
+    pub fn read_name(&self) -> Option<(u64, String)> {
+        self.read_device_meta()
+            .filter(|(_, present, _, _)| *present)
+            .map(|(generation, _, _, name)| (generation, name))
     }
 }
 
@@ -253,18 +281,34 @@ impl ShmArena {
             .map_err(|e| AudioBackendError::IpcError(format!("invalid shm name: {e}")))?;
         let len = core::mem::size_of::<ShmArenaLayout>();
 
-        // SAFETY: POSIX `shm_open`, `ftruncate`, `mmap`, and `close` with validated `c_name` and `len`.
+        // SAFETY: POSIX `shm_open`, `fchmod`, `ftruncate`, `mmap`, and `close` with validated `c_name` and `len`.
         unsafe {
-            let fd = libc::shm_open(
-                c_name.as_ptr(),
-                libc::O_CREAT | libc::O_RDWR,
-                libc::S_IRUSR as libc::c_uint | libc::S_IWUSR as libc::c_uint,
-            );
+            let fd = libc::shm_open(c_name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o666);
             if fd < 0 {
                 return Err(AudioBackendError::IpcError(format!(
                     "shm_open({name}) failed: {}",
                     std::io::Error::last_os_error()
                 )));
+            }
+            if libc::fchmod(fd, 0o666) != 0 {
+                let err = std::io::Error::last_os_error();
+                match err.raw_os_error() {
+                    Some(libc::EPERM) => {
+                        libc::close(fd);
+                        return Err(AudioBackendError::PermissionDenied(format!(
+                            "fchmod({name}, 0o666) failed: {err}"
+                        )));
+                    }
+                    // macOS XNU returns EINVAL for fchmod on POSIX shm descriptors, while
+                    // shm_open(..., 0o666) already creates the segment with 0o666 mode.
+                    Some(libc::EINVAL) => {}
+                    _ => {
+                        libc::close(fd);
+                        return Err(AudioBackendError::IpcError(format!(
+                            "fchmod({name}, 0o666) failed: {err}"
+                        )));
+                    }
+                }
             }
             if libc::ftruncate(fd, len as libc::off_t) != 0 {
                 let err = std::io::Error::last_os_error();
@@ -372,6 +416,12 @@ impl ShmArena {
         }
     }
 
+    /// Returns the raw pointer to the mapped [`ShmArenaLayout`].
+    #[must_use]
+    pub fn as_layout_ptr(&self) -> *const ShmArenaLayout {
+        self.ptr.cast_const()
+    }
+
     /// Returns a shared reference to the arena header.
     #[must_use]
     pub fn header(&self) -> &ShmArenaHeader {
@@ -422,6 +472,176 @@ impl Drop for ShmArena {
             // SAFETY: `self.ptr` and `self.len` came from a successful `mmap`.
             unsafe {
                 libc::munmap(self.ptr.cast::<libc::c_void>(), self.len);
+            }
+        }
+    }
+}
+
+/// Control-plane [`AudioBackend`] implementation backed by POSIX shared memory
+/// ([`ShmArena`]) for cross-process synchronization with `Voxid.driver` (ADR 0106).
+#[cfg(unix)]
+pub struct MacOsShmAudioBackend {
+    arena: ShmArena,
+    slots: [Option<(DeviceDirection, DeviceId, String, bool)>; SHM_ARENA_TOTAL_SLOTS],
+}
+
+#[cfg(unix)]
+impl MacOsShmAudioBackend {
+    /// Opens or creates the default cross-user shared memory arena (`SHM_ARENA_NAME`).
+    pub fn open_default() -> Result<Self, AudioBackendError> {
+        Self::open_named(SHM_ARENA_NAME)
+    }
+
+    /// Opens or creates a named shared memory arena and initializes it for the current process.
+    pub fn open_named(name: &str) -> Result<Self, AudioBackendError> {
+        let mut arena = ShmArena::create_or_open(name)?;
+        arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, std::process::id());
+        Ok(Self {
+            arena,
+            slots: core::array::from_fn(|_| None),
+        })
+    }
+
+    /// Returns a shared reference to the underlying [`ShmArena`].
+    #[must_use]
+    pub fn arena(&self) -> &ShmArena {
+        &self.arena
+    }
+
+    fn find_slot_index(&self, id: DeviceId) -> Option<usize> {
+        self.slots.iter().position(|entry| {
+            entry
+                .as_ref()
+                .is_some_and(|(_, dev_id, _, _)| *dev_id == id)
+        })
+    }
+
+    fn allocate_slot_index(&self, direction: DeviceDirection) -> Option<usize> {
+        let range = match direction {
+            DeviceDirection::Input => 0..SHM_ARENA_INPUT_SLOTS,
+            DeviceDirection::Output => SHM_ARENA_INPUT_SLOTS..SHM_ARENA_TOTAL_SLOTS,
+        };
+        range.into_iter().find(|&idx| self.slots[idx].is_none())
+    }
+}
+
+#[cfg(unix)]
+impl AudioBackend for MacOsShmAudioBackend {
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities {
+            max_inputs: SHM_ARENA_INPUT_SLOTS,
+            max_outputs: SHM_ARENA_OUTPUT_SLOTS,
+            supports_dynamic_hotplug: true,
+        }
+    }
+
+    fn add_device(&mut self, spec: VirtualDeviceSpec) -> Result<(), AudioBackendError> {
+        if !spec.format.is_valid() {
+            return Err(AudioBackendError::UnsupportedFormat(spec.format));
+        }
+        if self.find_slot_index(spec.id).is_some() {
+            return Err(AudioBackendError::DuplicateDeviceId(spec.id));
+        }
+        let idx = self
+            .allocate_slot_index(spec.direction)
+            .ok_or(AudioBackendError::CapacityExceeded(spec.direction))?;
+        self.slots[idx] = Some((spec.direction, spec.id, spec.name.clone(), spec.enabled));
+        if let Some(slot) = self.arena.slot(idx) {
+            slot.header.active.store(spec.enabled, Ordering::Release);
+            slot.header.peer_alive.store(true, Ordering::Release);
+        }
+        if let Some(name_slot) = self.arena.device_name_slot_mut(idx) {
+            name_slot.write_device_meta(true, spec.enabled, &spec.name);
+        }
+        Ok(())
+    }
+
+    fn remove_device(&mut self, id: DeviceId) -> Result<(), AudioBackendError> {
+        let idx = self
+            .find_slot_index(id)
+            .ok_or(AudioBackendError::DeviceNotFound(id))?;
+        self.slots[idx] = None;
+        if let Some(slot) = self.arena.slot(idx) {
+            slot.header.active.store(false, Ordering::Release);
+        }
+        if let Some(name_slot) = self.arena.device_name_slot_mut(idx) {
+            name_slot.write_device_meta(false, false, "");
+        }
+        Ok(())
+    }
+
+    fn rename_device(&mut self, id: DeviceId, new_name: &str) -> Result<(), AudioBackendError> {
+        let idx = self
+            .find_slot_index(id)
+            .ok_or(AudioBackendError::DeviceNotFound(id))?;
+        let enabled = if let Some((_, _, name, en)) = &mut self.slots[idx] {
+            *name = new_name.to_string();
+            *en
+        } else {
+            return Err(AudioBackendError::DeviceNotFound(id));
+        };
+        if let Some(name_slot) = self.arena.device_name_slot_mut(idx) {
+            name_slot.write_device_meta(true, enabled, new_name);
+        }
+        Ok(())
+    }
+
+    fn set_device_enabled(&mut self, id: DeviceId, enabled: bool) -> Result<(), AudioBackendError> {
+        let idx = self
+            .find_slot_index(id)
+            .ok_or(AudioBackendError::DeviceNotFound(id))?;
+        let name = if let Some((_, _, name, en)) = &mut self.slots[idx] {
+            *en = enabled;
+            name.clone()
+        } else {
+            return Err(AudioBackendError::DeviceNotFound(id));
+        };
+        if let Some(slot) = self.arena.slot(idx) {
+            slot.header.active.store(enabled, Ordering::Release);
+        }
+        if let Some(name_slot) = self.arena.device_name_slot_mut(idx) {
+            name_slot.write_device_meta(true, enabled, &name);
+        }
+        Ok(())
+    }
+
+    fn device_state(&self, id: DeviceId) -> Result<DeviceLifecycleState, AudioBackendError> {
+        let idx = self
+            .find_slot_index(id)
+            .ok_or(AudioBackendError::DeviceNotFound(id))?;
+        let enabled = self.slots[idx].as_ref().is_some_and(|(_, _, _, en)| *en);
+        if enabled {
+            Ok(DeviceLifecycleState::Enabled)
+        } else {
+            Ok(DeviceLifecycleState::Disabled)
+        }
+    }
+
+    fn list_devices(&self) -> Vec<VirtualDeviceSpec> {
+        self.slots
+            .iter()
+            .flatten()
+            .map(|(dir, id, name, enabled)| VirtualDeviceSpec {
+                id: *id,
+                name: name.clone(),
+                direction: *dir,
+                format: AudioFormat::stereo_48khz(128),
+                enabled: *enabled,
+            })
+            .collect()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for MacOsShmAudioBackend {
+    fn drop(&mut self) {
+        self.arena
+            .header_mut()
+            .peer_alive
+            .store(false, Ordering::Release);
+        for idx in 0..SHM_ARENA_TOTAL_SLOTS {
+            if let Some(slot) = self.arena.slot(idx) {
+                slot.header.active.store(false, Ordering::Release);
             }
         }
     }

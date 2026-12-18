@@ -104,7 +104,7 @@ cat > "$STAGING_DIR/Contents/Info.plist" <<EOF
     <key>CFBundleVersion</key>
     <string>${VERSION}</string>
     <key>VoxidShmProtocolVersion</key>
-    <integer>2</integer>
+    <integer>3</integer>
     <key>CFPlugInFactories</key>
     <dict>
         <key>4D2A1F00-7B8C-4D9E-A123-456789ABCDEF</key>

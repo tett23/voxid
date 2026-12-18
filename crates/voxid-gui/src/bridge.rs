@@ -362,6 +362,20 @@ impl GuiEngineBridge {
         let ipc_server = IpcServer::bind(&socket_path)?;
         let mut runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::EmbeddedInGui)?;
+        let mut backend_warnings = Vec::new();
+        #[cfg(target_os = "macos")]
+        {
+            match voxid::backend::MacOsShmAudioBackend::open_default() {
+                Ok(backend) => {
+                    runtime.attach_virtual_backend(Box::new(backend));
+                    backend_warnings.extend(runtime.take_backend_warnings());
+                }
+                Err(err) => {
+                    backend_warnings
+                        .push(format!("virtual audio SHM backend attach failed: {err}"));
+                }
+            }
+        }
         let mut io_driver =
             voxid::io::PlatformAudioIoDriver::new(config.audio.buffer_frames as usize);
         if let Some(graph) = runtime.take_graph()
@@ -409,7 +423,7 @@ impl GuiEngineBridge {
             driver_installer: Box::new(OsascriptDriverInstaller),
             settings_opener: Box::new(MacOsSystemSettingsOpener),
             profiles,
-            backend_warnings: Vec::new(),
+            backend_warnings,
             ipc_recording_dirty: false,
         })
     }
