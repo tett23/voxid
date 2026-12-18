@@ -342,6 +342,7 @@ fn print_profile_summary(profile: &VoiceProfileConfig) {
         mix_pct,
         breathiness_pct,
         spectral_tilt_db,
+        ..
     } = profile.params;
     println!(
         "{}\tmode={}\tpitch={pitch_semitones:+.1}st\tformant={formant_shift_st:+.1}st\twidth={stereo_width_pct:.0}%\tmix={mix_pct:.0}%\tbreath={breathiness_pct:.0}%\ttilt={spectral_tilt_db:+.1}dB",
