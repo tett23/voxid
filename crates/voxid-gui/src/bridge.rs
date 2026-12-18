@@ -391,6 +391,19 @@ impl GuiEngineBridge {
         }
     }
 
+    /// Returns the bound loopback address of `LocalBridgeServer` when active.
+    #[must_use]
+    pub fn local_bridge_addr(&self) -> Option<std::net::SocketAddr> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.local_bridge.as_ref().map(|b| b.local_addr())
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            None
+        }
+    }
+
     /// Triggers privileged `Voxid.driver` installation or update via the configured installer.
     pub fn install_or_update_driver(&mut self) -> GuiDriverInstallOutcome {
         self.driver_installer.install_driver()

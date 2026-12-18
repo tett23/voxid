@@ -538,32 +538,111 @@ pub struct SeHeaderLayoutPlan {
     pub search_box_rendered_width_px: f32,
 }
 
-/// Computes the SE header layout plan for a given viewport width, queue count, and compact mode (ADR 0056).
+/// Minimum viewport width (px) required to render `bottom-bgm-se-deck` in 2 columns (ADR 0086).
+pub const DECK_TWO_COLUMN_MIN_WIDTH_PX: f32 = 920.0;
+pub const DECK_OUTER_PADDING_X_PX: f32 = 12.0;
+pub const DECK_OUTER_PADDING_Y_PX: f32 = 8.0;
+pub const DECK_COLUMN_GAP_PX: f32 = 12.0;
+pub const DECK_LEFT_COLUMN_WEIGHT: f32 = 1.05;
+pub const DECK_RIGHT_COLUMN_WEIGHT: f32 = 1.65;
+
+/// Pure layout plan for the two-column / single-column bottom BGM & SE deck (ADR 0086).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BottomDeckLayoutPlan {
+    pub two_columns: bool,
+    pub left_card_width_px: f32,
+    pub right_card_width_px: f32,
+    pub scrolls_outer_cards: bool,
+}
+
+/// Pure presentation model for the Stream Deck Bridge status badge in `se-queues-header` (ADR 0086).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamDeckBridgePresentation {
+    pub is_active: bool,
+    pub badge_label: String,
+    pub endpoint_label: Option<String>,
+}
+
+/// Computes the two-column vs. single-column layout plan for `bottom-bgm-se-deck` (ADR 0086).
+#[must_use]
+pub fn plan_bottom_deck_layout(available_width_px: f32) -> BottomDeckLayoutPlan {
+    if available_width_px.is_finite() && available_width_px >= DECK_TWO_COLUMN_MIN_WIDTH_PX {
+        let content_w =
+            (available_width_px - 2.0 * DECK_OUTER_PADDING_X_PX - DECK_COLUMN_GAP_PX).max(0.0);
+        let total_weight = DECK_LEFT_COLUMN_WEIGHT + DECK_RIGHT_COLUMN_WEIGHT;
+        let left_card_width_px = content_w * (DECK_LEFT_COLUMN_WEIGHT / total_weight);
+        let right_card_width_px = content_w * (DECK_RIGHT_COLUMN_WEIGHT / total_weight);
+        BottomDeckLayoutPlan {
+            two_columns: true,
+            left_card_width_px,
+            right_card_width_px,
+            scrolls_outer_cards: false,
+        }
+    } else {
+        BottomDeckLayoutPlan {
+            two_columns: false,
+            left_card_width_px: 0.0,
+            right_card_width_px: 0.0,
+            scrolls_outer_cards: true,
+        }
+    }
+}
+
+/// Builds the display model for the Stream Deck Bridge status badge in `se-queues-header` (ADR 0086).
+#[must_use]
+pub fn stream_deck_bridge_presentation(
+    enabled: bool,
+    port: u16,
+    bound_addr: Option<std::net::SocketAddr>,
+) -> StreamDeckBridgePresentation {
+    if let Some(addr) = bound_addr {
+        StreamDeckBridgePresentation {
+            is_active: true,
+            badge_label: "Stream Deck Bridge: ON".to_string(),
+            endpoint_label: Some(addr.to_string()),
+        }
+    } else if enabled {
+        StreamDeckBridgePresentation {
+            is_active: false,
+            badge_label: "Stream Deck Bridge: Inactive".to_string(),
+            endpoint_label: Some(format!("127.0.0.1:{port}")),
+        }
+    } else {
+        StreamDeckBridgePresentation {
+            is_active: false,
+            badge_label: "Stream Deck Bridge: OFF".to_string(),
+            endpoint_label: None,
+        }
+    }
+}
+
+/// Computes the SE header layout plan for a given viewport width, queue count, and compact mode (ADR 0056, ADR 0086).
 pub fn plan_se_header_layout(
     viewport_width_px: f32,
     queue_count: usize,
     compact_mode: bool,
 ) -> SeHeaderLayoutPlan {
+    let deck_plan = plan_bottom_deck_layout(viewport_width_px);
+    let available_toolbar_width_px = if deck_plan.two_columns {
+        (deck_plan.right_card_width_px - 20.0).max(0.0)
+    } else {
+        (viewport_width_px - 2.0 * DECK_OUTER_PADDING_X_PX - 20.0).max(0.0)
+    };
     let left_estimated_px = 180.0 + (queue_count as f32) * 145.0;
     let right_estimated_px = if compact_mode {
         SE_SEARCH_BOX_MIN_WIDTH_PX + 190.0
     } else {
-        96.0
-    };
-    let splits_into_two_rows =
-        viewport_width_px < 800.0 || (left_estimated_px + right_estimated_px > viewport_width_px);
-    let search_box_rendered_width_px = if compact_mode {
         SE_SEARCH_BOX_MIN_WIDTH_PX
-    } else {
-        0.0
     };
+    let splits_into_two_rows = viewport_width_px < 800.0
+        || (left_estimated_px + right_estimated_px > available_toolbar_width_px);
     SeHeaderLayoutPlan {
         left_region_wraps: true,
         right_region_flex_shrink_zero: true,
         se_search_box_min_width_px: SE_SEARCH_BOX_MIN_WIDTH_PX,
         se_search_box_flex_shrink_zero: true,
         splits_into_two_rows,
-        search_box_rendered_width_px,
+        search_box_rendered_width_px: SE_SEARCH_BOX_MIN_WIDTH_PX,
     }
 }
 
@@ -9669,7 +9748,7 @@ impl Render for VoxidApp {
                 PaneHeightDragTarget::BottomDeckHeight,
                 cx,
             ))
-            .child(self.render_bottom_bgm_se_deck(cx));
+            .child(self.render_bottom_bgm_se_deck(window, cx));
 
         if self.show_settings_panel {
             root = root.child(self.render_settings_panel(cx));
@@ -9999,26 +10078,42 @@ impl VoxidApp {
         (filtered[start..end].to_vec(), page, total_pages)
     }
 
-    fn render_bottom_bgm_se_deck(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_BGM_SE_DECK);
+    fn deck_card_container(id: &'static str) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .rounded_md()
+            .px(px(10.0))
+            .py(px(7.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+    }
+
+    fn render_bgm_deck_card(
+        &self,
+        two_columns: bool,
+        left_card_width_px: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let bgm_enabled = self.is_bgm_deck_enabled();
         let bgm_disabled_reason = self.bgm_deck_disabled_reason();
-        let se_any_enabled = self.is_se_deck_enabled();
-        let se_disabled_reason = self.se_deck_disabled_reason();
         let tracks = self.bgm_tracks();
         let active_track = self.bgm_selected_track_id.clone();
+        let active_track_name = active_track
+            .as_deref()
+            .and_then(|aid| tracks.iter().find(|(tid, _)| tid == aid))
+            .map(|(_, name)| name.clone());
         let is_playing = self.bgm_playing;
         let mode = self.bgm_transition_mode;
         let fade_sec = self.bgm_fade_seconds;
-        let queues = self.se_queue_statuses();
-        let total_se_count = self
-            .bridge
-            .as_ref()
-            .map_or(0, |b| b.config().se_buttons.len());
-        let compact_mode = self.is_se_compact_mode();
-        let (visible_buttons, page, total_pages) = self.visible_se_buttons();
 
-        let mut track_row = div().flex().items_center().gap_1();
+        let mut track_row = div().w_full().flex().flex_wrap().items_center().gap_1();
         for (tid, tname) in tracks {
             let track_enabled = self
                 .bridge
@@ -10027,27 +10122,33 @@ impl VoxidApp {
             if bgm_enabled && track_enabled {
                 let selected = active_track.as_deref() == Some(tid.as_str());
                 let tid_click = tid.clone();
+                let tid_dbg = tid.clone();
                 track_row = track_row.child(
-                    small_toggle(format!("bgm-track-{tid}"), tname, selected).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    small_toggle(format!("bgm-track-{tid}"), tname, selected)
+                        .debug_selector(move || format!("bgm-track-{tid_dbg}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.bgm_switch_track(&tid_click);
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 );
             } else {
-                track_row =
-                    track_row.child(small_toggle_disabled(format!("bgm-track-{tid}"), tname));
+                let tid_dbg = tid.clone();
+                track_row = track_row.child(
+                    small_toggle_disabled(format!("bgm-track-{tid}"), tname)
+                        .debug_selector(move || format!("bgm-track-{tid_dbg}")),
+                );
             }
         }
 
-        let mut bgm_left = div()
+        let header_row = div()
+            .w_full()
             .flex()
             .items_center()
+            .justify_between()
             .gap_2()
             .child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(if bgm_enabled {
                         TEXT_PRIMARY
@@ -10059,6 +10160,7 @@ impl VoxidApp {
             .child(
                 div()
                     .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(if is_playing && bgm_enabled {
                         ACCENT_BLUE
                     } else {
@@ -10069,21 +10171,13 @@ impl VoxidApp {
                     } else {
                         "STOPPED"
                     }),
-            )
-            .child(track_row);
-        if let Some(reason) = bgm_disabled_reason {
-            bgm_left = bgm_left.child(
-                div()
-                    .id("bgm-deck-disabled-reason")
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(reason),
             );
-        }
 
         let bgm_controls = if bgm_enabled {
             div()
+                .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_1()
                 .child(
@@ -10092,6 +10186,7 @@ impl VoxidApp {
                         if is_playing { "Stop" } else { "Play" },
                         is_playing,
                     )
+                    .debug_selector(|| "bgm-deck-play".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.bgm_playing {
                             this.bgm_stop();
@@ -10107,6 +10202,7 @@ impl VoxidApp {
                         "Instant",
                         mode == voxid::config::BgmTransitionMode::Instant,
                     )
+                    .debug_selector(|| "bgm-mode-instant".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Instant);
                         cx.notify();
@@ -10118,18 +10214,19 @@ impl VoxidApp {
                         "Fade",
                         mode == voxid::config::BgmTransitionMode::Fade,
                     )
+                    .debug_selector(|| "bgm-mode-fade".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Fade);
                         cx.notify();
                     })),
                 )
                 .child(
-                    small_toggle("bgm-fade-dec", "-0.5s", false).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    small_toggle("bgm-fade-dec", "-0.5s", false)
+                        .debug_selector(|| "bgm-fade-dec".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
                 .child(
                     div()
@@ -10138,44 +10235,168 @@ impl VoxidApp {
                         .child(format!("{fade_sec:.1}s")),
                 )
                 .child(
-                    small_toggle("bgm-fade-inc", "+0.5s", false).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    small_toggle("bgm-fade-inc", "+0.5s", false)
+                        .debug_selector(|| "bgm-fade-inc".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
         } else {
             div()
+                .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_1()
-                .child(small_toggle_disabled("bgm-deck-play", "Play"))
-                .child(small_toggle_disabled("bgm-mode-instant", "Instant"))
-                .child(small_toggle_disabled("bgm-mode-fade", "Fade"))
-                .child(small_toggle_disabled("bgm-fade-dec", "-0.5s"))
+                .child(
+                    small_toggle_disabled("bgm-deck-play", "Play")
+                        .debug_selector(|| "bgm-deck-play".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-mode-instant", "Instant")
+                        .debug_selector(|| "bgm-mode-instant".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-mode-fade", "Fade")
+                        .debug_selector(|| "bgm-mode-fade".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-fade-dec", "-0.5s")
+                        .debug_selector(|| "bgm-fade-dec".to_string()),
+                )
                 .child(
                     div()
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED))
                         .child(format!("{fade_sec:.1}s")),
                 )
-                .child(small_toggle_disabled("bgm-fade-inc", "+0.5s"))
+                .child(
+                    small_toggle_disabled("bgm-fade-inc", "+0.5s")
+                        .debug_selector(|| "bgm-fade-inc".to_string()),
+                )
         };
 
-        let bgm_bar = div()
+        let status_row = if let Some(reason) = bgm_disabled_reason {
+            div()
+                .id("bgm-deck-disabled-reason")
+                .debug_selector(|| "bgm-deck-disabled-reason".to_string())
+                .w_full()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(reason)
+        } else {
+            let track_summary = match active_track_name {
+                Some(name) => format!("Active: {name} (Loop)"),
+                None => "No track selected".to_string(),
+            };
+            div()
+                .id("bgm-deck-track-summary")
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(track_summary),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(48.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .overflow_hidden()
+                        .child(div().h_full().w_full().bg(rgb(if is_playing {
+                            ACCENT_GREEN
+                        } else {
+                            BORDER_SUBTLE
+                        }))),
+                )
+        };
+
+        let card = Self::deck_card_container("bgm-deck-card")
+            .overflow_y_scroll()
+            .child(header_row)
+            .child(track_row)
+            .child(bgm_controls)
+            .child(status_row);
+
+        if two_columns {
+            card.w(px(left_card_width_px)).flex_shrink_0()
+        } else {
+            card.w_full().flex_shrink_0()
+        }
+    }
+
+    fn render_se_queues_card(
+        &mut self,
+        two_columns: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let se_any_enabled = self.is_se_deck_enabled();
+        let se_disabled_reason = self.se_deck_disabled_reason();
+        let queues = self.se_queue_statuses();
+        let total_se_count = self
+            .bridge
+            .as_ref()
+            .map_or(0, |b| b.config().se_buttons.len());
+        let compact_mode = self.is_se_compact_mode();
+        let (visible_buttons, page, total_pages) = self.visible_se_buttons();
+        let (bridge_enabled, bridge_port, bridge_addr) = self.bridge.as_ref().map_or_else(
+            || (false, voxid::config::DEFAULT_LOCAL_BRIDGE_PORT, None),
+            |b| {
+                let cfg = &b.config().local_bridge;
+                (cfg.enabled, cfg.port, b.local_bridge_addr())
+            },
+        );
+        let bridge_pres = stream_deck_bridge_presentation(bridge_enabled, bridge_port, bridge_addr);
+
+        let mut bridge_status = div()
+            .id("se-bridge-status")
+            .debug_selector(|| "se-bridge-status".to_string())
+            .flex()
+            .items_center()
+            .gap_2();
+        if let Some(endpoint) = bridge_pres.endpoint_label {
+            bridge_status =
+                bridge_status.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(endpoint));
+        }
+        bridge_status = bridge_status.child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if bridge_pres.is_active {
+                    ACCENT_GREEN
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .bg(rgb(BG_TRACK))
+                .text_xs()
+                .text_color(rgb(if bridge_pres.is_active {
+                    ACCENT_GREEN
+                } else {
+                    TEXT_MUTED
+                }))
+                .child(bridge_pres.badge_label),
+        );
+
+        let se_queues_header = div()
+            .id("se-queues-header")
+            .debug_selector(|| "se-queues-header".to_string())
             .w_full()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_2()
-            .child(bgm_left)
-            .child(bgm_controls);
-
-        let queue_left = div()
-            .flex()
-            .items_center()
-            .gap_1()
             .child(
                 div()
                     .text_sm()
@@ -10188,75 +10409,181 @@ impl VoxidApp {
                     .child(format!("SE Queues ({total_se_count})")),
             )
             .child(
-                small_toggle("se-filter-all", "All", self.se_selected_queue_id.is_none()).on_click(
-                    cx.listener(|this, _, _, cx| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(bridge_status)
+                    .child(
+                        small_toggle(
+                            "se-panel-collapse",
+                            if self.se_panel_collapsed {
+                                "Expand"
+                            } else {
+                                "Collapse"
+                            },
+                            self.se_panel_collapsed,
+                        )
+                        .debug_selector(|| "se-panel-collapse".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.se_panel_collapsed = !this.se_panel_collapsed;
+                            cx.notify();
+                        })),
+                    ),
+            );
+
+        let mut card = Self::deck_card_container("se-queues-card").child(se_queues_header);
+        if let Some(reason) = se_disabled_reason {
+            card = card.child(
+                div()
+                    .id("se-deck-disabled-reason")
+                    .debug_selector(|| "se-deck-disabled-reason".to_string())
+                    .w_full()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(reason),
+            );
+        }
+
+        if !self.se_panel_collapsed {
+            if !queues.is_empty() {
+                let mut status_row = div()
+                    .id("se-queues-status-row")
+                    .debug_selector(|| "se-queues-status-row".to_string())
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.0));
+                for q in &queues {
+                    let qid_clr = q.queue_id.clone();
+                    let qid_dbg = q.queue_id.clone();
+                    let qid_pill_dbg = q.queue_id.clone();
+                    let q_enabled = self.is_se_queue_enabled(&q.queue_id);
+                    let clr_btn = if q_enabled {
+                        small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false)
+                            .debug_selector(move || format!("se-clr-{qid_dbg}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.clear_se_queue(&qid_clr);
+                                cx.notify();
+                            }))
+                    } else {
+                        small_toggle_disabled(format!("se-clr-{}", q.queue_id), "Clear")
+                            .debug_selector(move || format!("se-clr-{qid_dbg}"))
+                    };
+                    let pill = div()
+                        .id(format!("se-queue-pill-{}", q.queue_id))
+                        .debug_selector(move || format!("se-queue-pill-{qid_pill_dbg}"))
+                        .min_w(px(140.0))
+                        .flex_1()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(if q.active > 0 {
+                            ACCENT_GREEN
+                        } else {
+                            BORDER_SUBTLE
+                        }))
+                        .rounded_sm()
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(q.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child(format!("Q:{}", q.queued)),
+                                        )
+                                        .child(clr_btn),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if q.active > 0 {
+                                    ACCENT_GREEN
+                                } else {
+                                    TEXT_MUTED
+                                }))
+                                .child(if q.active > 0 {
+                                    format!("Playing: {}", q.active)
+                                } else {
+                                    "Idle".to_string()
+                                }),
+                        );
+                    status_row = status_row.child(pill);
+                }
+                card = card.child(status_row);
+            }
+
+            let mut left_toolbar = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    small_toggle(
+                        "se-filter-all",
+                        format!("All ({total_se_count})"),
+                        self.se_selected_queue_id.is_none(),
+                    )
+                    .debug_selector(|| "se-filter-all".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.se_selected_queue_id = None;
                         this.se_page_index = 0;
                         cx.notify();
-                    }),
-                ),
-            );
-
-        let mut left_filter_region = div()
-            .flex_1()
-            .min_w(px(200.0))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(queue_left);
-
-        for q in &queues {
-            let qid_sel = q.queue_id.clone();
-            let qid_clr = q.queue_id.clone();
-            let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
-            let q_enabled = self.is_se_queue_enabled(&q.queue_id);
-            let mut badge = div().flex().items_center().gap_1().child(
-                small_toggle(
-                    format!("se-q-{}", q.queue_id),
-                    format!("{} [{}+{}]", q.name, q.active, q.queued),
-                    is_sel,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.se_selected_queue_id = Some(qid_sel.clone());
-                    this.se_page_index = 0;
-                    cx.notify();
-                })),
-            );
-            if q_enabled {
-                badge = badge.child(
-                    small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.clear_se_queue(&qid_clr);
-                            cx.notify();
-                        }),
-                    ),
+                    })),
                 );
-            } else {
-                badge = badge.child(small_toggle_disabled(
-                    format!("se-clr-{}", q.queue_id),
-                    "Clear",
-                ));
+            for q in &queues {
+                let qid_sel = q.queue_id.clone();
+                let qid_dbg = q.queue_id.clone();
+                let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
+                left_toolbar = left_toolbar.child(
+                    small_toggle(format!("se-q-{}", q.queue_id), q.name.clone(), is_sel)
+                        .debug_selector(move || format!("se-q-{qid_dbg}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.se_selected_queue_id = Some(qid_sel.clone());
+                            this.se_page_index = 0;
+                            cx.notify();
+                        })),
+                );
             }
-            left_filter_region = left_filter_region.child(badge);
-        }
-        left_filter_region = left_filter_region.child(
-            small_toggle("se-deck-add-queue", "+ Add SE Queue", false).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.add_se_queue_from_deck();
-                    cx.notify();
-                },
-            )),
-        );
+            left_toolbar = left_toolbar.child(
+                small_toggle("se-deck-add-queue", "+ Add SE Queue", false)
+                    .debug_selector(|| "se-deck-add-queue".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.add_se_queue_from_deck();
+                        cx.notify();
+                    })),
+            );
 
-        let mut right_control_region = div().flex().items_center().gap_2().flex_shrink_0();
-        if compact_mode {
             let search_label = if self.se_search_query.is_empty() {
-                "Search SE...".to_string()
+                "Filter SE...".to_string()
             } else {
-                format!("Search: {}", self.se_search_query)
+                format!("Filter: {}", self.se_search_query)
             };
-            right_control_region = right_control_region.child(
+            let mut right_toolbar = div().flex().items_center().gap_2().flex_shrink_0().child(
                 small_toggle_with_icon(
                     "se-search-box",
                     render_svg_icon(
@@ -10271,6 +10598,7 @@ impl VoxidApp {
                     search_label,
                     self.se_search_focused,
                 )
+                .debug_selector(|| "se-search-box".to_string())
                 .min_w(px(SE_SEARCH_BOX_MIN_WIDTH_PX))
                 .flex_shrink_0()
                 .justify_start()
@@ -10280,8 +10608,9 @@ impl VoxidApp {
                 })),
             );
             if !self.se_search_query.is_empty() {
-                right_control_region = right_control_region.child(
+                right_toolbar = right_toolbar.child(
                     small_icon_toggle("se-search-clear", render_close_icon(TEXT_MUTED), false)
+                        .debug_selector(|| "se-search-clear".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.se_search_query.clear();
                             this.se_page_index = 0;
@@ -10289,119 +10618,71 @@ impl VoxidApp {
                         })),
                 );
             }
-            right_control_region = right_control_region
-                .child(
-                    small_icon_toggle(
-                        "se-page-prev",
-                        render_svg_icon(IconKind::ChevronLeft, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-                        false,
+            if compact_mode {
+                right_toolbar = right_toolbar
+                    .child(
+                        small_icon_toggle(
+                            "se-page-prev",
+                            render_svg_icon(IconKind::ChevronLeft, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            false,
+                        )
+                        .debug_selector(|| "se-page-prev".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.se_page_index = this.se_page_index.saturating_sub(1);
+                            cx.notify();
+                        })),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.se_page_index = this.se_page_index.saturating_sub(1);
-                        cx.notify();
-                    })),
-                )
-                .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child(format!(
-                    "{}/{}",
-                    page + 1,
-                    total_pages
-                )))
-                .child(
-                    small_icon_toggle(
-                        "se-page-next",
-                        render_svg_icon(IconKind::ChevronRight, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.se_page_index + 1 < total_pages {
-                            this.se_page_index += 1;
-                        }
-                        cx.notify();
-                    })),
-                );
-        }
+                    .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child(format!(
+                        "{}/{}",
+                        page + 1,
+                        total_pages
+                    )))
+                    .child(
+                        small_icon_toggle(
+                            "se-page-next",
+                            render_svg_icon(IconKind::ChevronRight, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            false,
+                        )
+                        .debug_selector(|| "se-page-next".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.se_page_index + 1 < total_pages {
+                                this.se_page_index += 1;
+                            }
+                            cx.notify();
+                        })),
+                    );
+            }
 
-        right_control_region = right_control_region.child(
-            small_toggle(
-                "se-panel-collapse",
-                if self.se_panel_collapsed {
-                    "Expand"
-                } else {
-                    "Collapse"
-                },
-                self.se_panel_collapsed,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.se_panel_collapsed = !this.se_panel_collapsed;
-                cx.notify();
-            })),
-        );
+            let se_pads_toolbar = div()
+                .id("se-pads-toolbar")
+                .debug_selector(|| "se-pads-toolbar".to_string())
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(left_toolbar)
+                .child(right_toolbar);
+            card = card.child(se_pads_toolbar);
 
-        let queue_header = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(left_filter_region)
-            .child(right_control_region);
+            let content_state = if queues.is_empty() {
+                SeDeckContentState::NoQueues
+            } else if total_se_count == 0 {
+                SeDeckContentState::NoSeButtons
+            } else if visible_buttons.is_empty() {
+                SeDeckContentState::NoFilterMatches
+            } else {
+                SeDeckContentState::ButtonsVisible
+            };
+            let oneshots = self.oneshot_inputs();
 
-        let desired_h = clamp_deck_height(self.deck_height_px);
-        let effective_h = match *self.window_root_bounds.borrow() {
-            Some(b) => effective_panel_height(
-                desired_h,
-                DECK_HEIGHT_MIN_PX,
-                (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0),
-                MAIN_PANE_MIN_HEIGHT_PX,
-            ),
-            None => desired_h,
-        };
-
-        let mut se_container = div()
-            .id("bottom-bgm-se-deck")
-            .w_full()
-            .h(px(effective_h))
-            .flex_shrink_0()
-            .overflow_hidden()
-            .bg(rgb(BG_PANEL))
-            .border_t_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .px_3()
-            .py_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(bgm_bar);
-
-        let content_state = if queues.is_empty() {
-            SeDeckContentState::NoQueues
-        } else if total_se_count == 0 {
-            SeDeckContentState::NoSeButtons
-        } else if visible_buttons.is_empty() {
-            SeDeckContentState::NoFilterMatches
-        } else {
-            SeDeckContentState::ButtonsVisible
-        };
-        let oneshots = self.oneshot_inputs();
-
-        se_container = se_container.child(queue_header);
-        if let Some(reason) = se_disabled_reason {
-            se_container = se_container.child(
-                div()
-                    .id("se-deck-disabled-reason")
-                    .w_full()
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(reason),
-            );
-        }
-        if !self.se_panel_collapsed {
             match content_state {
                 SeDeckContentState::NoQueues => {
-                    se_container = se_container.child(
+                    card = card.child(
                         div()
                             .id("se-deck-empty-no-queue")
+                            .debug_selector(|| "se-deck-empty-no-queue".to_string())
                             .w_full()
                             .flex()
                             .flex_wrap()
@@ -10428,9 +10709,10 @@ impl VoxidApp {
                     );
                 }
                 SeDeckContentState::NoSeButtons => {
-                    se_container = se_container.child(
+                    card = card.child(
                         div()
                             .id("se-deck-empty-no-pads")
+                            .debug_selector(|| "se-deck-empty-no-pads".to_string())
                             .w_full()
                             .flex()
                             .flex_wrap()
@@ -10454,9 +10736,10 @@ impl VoxidApp {
                     );
                 }
                 SeDeckContentState::NoFilterMatches => {
-                    se_container = se_container.child(
+                    card = card.child(
                         div()
                             .id("se-deck-empty-no-matches")
+                            .debug_selector(|| "se-deck-empty-no-matches".to_string())
                             .w_full()
                             .flex()
                             .items_center()
@@ -10481,53 +10764,102 @@ impl VoxidApp {
                     );
                 }
                 SeDeckContentState::ButtonsVisible => {
-                    let mut pad_list = if compact_mode {
-                        div()
-                            .id("se-pad-list")
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .max_h(px(72.0))
-                            .overflow_hidden()
-                    } else {
-                        div()
-                            .id("se-pad-list")
-                            .w_full()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                    };
+                    let mut pad_list = div()
+                        .id("se-pad-list")
+                        .debug_selector(|| "se-pad-list".to_string())
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(5.0));
                     for btn in visible_buttons {
                         let bid = btn.id.clone();
-                        let label = match btn.shortcut {
-                            Some(ref k) => format!("[{k}] {}", btn.label),
-                            None => btn.label.clone(),
-                        };
-                        if self.is_se_queue_enabled(&btn.queue_id) {
-                            pad_list = pad_list.child(
-                                small_toggle(format!("se-pad-{}", btn.id), label, false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                        let bid_dbg = btn.id.clone();
+                        let enabled = self.is_se_queue_enabled(&btn.queue_id);
+                        if compact_mode {
+                            let label = match btn.shortcut {
+                                Some(ref k) => format!("[{k}] {}", btn.label),
+                                None => btn.label.clone(),
+                            };
+                            let pad = if enabled {
+                                small_toggle(format!("se-pad-{}", btn.id), label, false)
+                                    .debug_selector(move || format!("se-pad-{bid_dbg}"))
+                                    .min_w(px(145.0))
+                                    .justify_start()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.trigger_se_button(&bid);
                                         cx.notify();
-                                    }),
-                                ),
-                            );
+                                    }))
+                            } else {
+                                small_toggle_disabled(format!("se-pad-{}", btn.id), label)
+                                    .debug_selector(move || format!("se-pad-{bid_dbg}"))
+                                    .min_w(px(145.0))
+                                    .min_h(px(WCAG_TARGET_MIN_PX))
+                            };
+                            pad_list = pad_list.child(pad);
                         } else {
-                            pad_list = pad_list
-                                .child(small_toggle_disabled(format!("se-pad-{}", btn.id), label));
+                            let queue_name = queues
+                                .iter()
+                                .find(|q| q.queue_id == btn.queue_id)
+                                .map_or_else(|| btn.queue_id.clone(), |q| q.name.clone());
+                            let title = match btn.shortcut {
+                                Some(ref k) => format!("[{k}] {}", btn.label),
+                                None => btn.label.clone(),
+                            };
+                            let base = div()
+                                .id(format!("se-pad-{}", btn.id))
+                                .debug_selector(move || format!("se-pad-{bid_dbg}"))
+                                .min_w(px(116.0))
+                                .min_h(px(WCAG_TARGET_MIN_PX))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(BORDER_SUBTLE))
+                                .bg(rgb(BG_TRACK))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if enabled {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_MUTED
+                                        }))
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(queue_name),
+                                );
+                            let pad = if enabled {
+                                base.cursor_pointer()
+                                    .hover(|s| s.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x262c38)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.trigger_se_button(&bid);
+                                        cx.notify();
+                                    }))
+                            } else {
+                                base.opacity(0.5)
+                            };
+                            pad_list = pad_list.child(pad);
                         }
                     }
-                    se_container = se_container.child(pad_list);
+                    card = card.child(pad_list);
                 }
             }
 
             if !oneshots.is_empty() {
                 let mut strip = div()
                     .id("se-oneshot-strip")
+                    .debug_selector(|| "se-oneshot-strip".to_string())
                     .w_full()
                     .flex()
                     .flex_wrap()
@@ -10541,6 +10873,7 @@ impl VoxidApp {
                     );
                 for (id, name, _) in oneshots {
                     let trig_id = id.clone();
+                    let trig_dbg = id.clone();
                     let pad_id = id.clone();
                     strip = strip.child(
                         div()
@@ -10549,6 +10882,7 @@ impl VoxidApp {
                             .gap_1()
                             .child(
                                 small_toggle(format!("se-oneshot-trig-{id}"), name, false)
+                                    .debug_selector(move || format!("se-oneshot-trig-{trig_dbg}"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.trigger_one_shot_by_id(&trig_id);
                                         cx.notify();
@@ -10563,10 +10897,92 @@ impl VoxidApp {
                             ),
                     );
                 }
-                se_container = se_container.child(strip);
+                card = card.child(strip);
             }
         }
-        se_container
+
+        if two_columns {
+            card.flex_1().min_w(px(0.0))
+        } else {
+            card.w_full().flex_shrink_0()
+        }
+    }
+
+    fn render_bottom_bgm_se_deck(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_BGM_SE_DECK);
+        let available_width_px = {
+            let vp_w = f32::from(window.viewport_size().width);
+            if vp_w.is_finite() && vp_w > 0.0 {
+                vp_w
+            } else {
+                match *self.window_root_bounds.borrow() {
+                    Some(b) => f32::from(b.size.width),
+                    None => 1280.0,
+                }
+            }
+        };
+        let deck_layout = plan_bottom_deck_layout(available_width_px);
+
+        let desired_h = clamp_deck_height(self.deck_height_px);
+        let effective_h = match *self.window_root_bounds.borrow() {
+            Some(b) => effective_panel_height(
+                desired_h,
+                DECK_HEIGHT_MIN_PX,
+                (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0),
+                MAIN_PANE_MIN_HEIGHT_PX,
+            ),
+            None => desired_h,
+        };
+
+        let bgm_card =
+            self.render_bgm_deck_card(deck_layout.two_columns, deck_layout.left_card_width_px, cx);
+        let se_card = self.render_se_queues_card(deck_layout.two_columns, cx);
+
+        let cards_grid = if deck_layout.two_columns {
+            div()
+                .id("deck-cards-grid")
+                .debug_selector(|| "deck-cards-grid".to_string())
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(DECK_COLUMN_GAP_PX))
+                .flex_1()
+                .min_h(px(0.0))
+                .child(bgm_card)
+                .child(se_card)
+        } else {
+            div()
+                .id("deck-cards-grid")
+                .debug_selector(|| "deck-cards-grid".to_string())
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .child(bgm_card)
+                .child(se_card)
+        };
+
+        div()
+            .id("bottom-bgm-se-deck")
+            .debug_selector(|| "bottom-bgm-se-deck".to_string())
+            .w_full()
+            .h(px(effective_h))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .bg(rgb(BG_PANEL))
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .px(px(DECK_OUTER_PADDING_X_PX))
+            .py(px(DECK_OUTER_PADDING_Y_PX))
+            .flex()
+            .flex_col()
+            .child(cards_grid)
     }
 
     fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -12525,5 +12941,71 @@ mod tests {
             assert!(top.buttons_flex_shrink_zero);
             assert_eq!(top.clipped_button_count, 0);
         }
+    }
+
+    #[test]
+    fn adr0086_i1_a1_bottom_deck_layout_plan_two_columns_and_wrap() {
+        use super::{
+            DECK_COLUMN_GAP_PX, DECK_LEFT_COLUMN_WEIGHT, DECK_OUTER_PADDING_X_PX,
+            DECK_RIGHT_COLUMN_WEIGHT, DECK_TWO_COLUMN_MIN_WIDTH_PX, plan_bottom_deck_layout,
+        };
+
+        let std_plan = plan_bottom_deck_layout(1280.0);
+        assert!(std_plan.two_columns);
+        assert!(!std_plan.scrolls_outer_cards);
+        let expected_content_w = 1280.0 - 2.0 * DECK_OUTER_PADDING_X_PX - DECK_COLUMN_GAP_PX;
+        let total_w = DECK_LEFT_COLUMN_WEIGHT + DECK_RIGHT_COLUMN_WEIGHT;
+        assert!(
+            (std_plan.left_card_width_px
+                - expected_content_w * (DECK_LEFT_COLUMN_WEIGHT / total_w))
+                .abs()
+                < 0.01
+        );
+        assert!(
+            (std_plan.right_card_width_px
+                - expected_content_w * (DECK_RIGHT_COLUMN_WEIGHT / total_w))
+                .abs()
+                < 0.01
+        );
+        assert!(std_plan.left_card_width_px < std_plan.right_card_width_px);
+
+        let boundary = plan_bottom_deck_layout(DECK_TWO_COLUMN_MIN_WIDTH_PX);
+        assert!(boundary.two_columns);
+        assert!(!boundary.scrolls_outer_cards);
+        assert!(boundary.left_card_width_px > 0.0);
+        assert!(boundary.right_card_width_px > boundary.left_card_width_px);
+
+        for narrow_w in [919.0_f32, 760.0, 0.0, f32::NAN] {
+            let wrap = plan_bottom_deck_layout(narrow_w);
+            assert!(
+                !wrap.two_columns,
+                "width {narrow_w} must wrap into single column"
+            );
+            assert!(wrap.scrolls_outer_cards);
+            assert_eq!(wrap.left_card_width_px, 0.0);
+            assert_eq!(wrap.right_card_width_px, 0.0);
+        }
+    }
+
+    #[test]
+    fn adr0086_i2_a2_stream_deck_bridge_presentation_states() {
+        use super::stream_deck_bridge_presentation;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let bound = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 19840);
+        let active = stream_deck_bridge_presentation(true, 19840, Some(bound));
+        assert!(active.is_active);
+        assert_eq!(active.badge_label, "Stream Deck Bridge: ON");
+        assert_eq!(active.endpoint_label.as_deref(), Some("127.0.0.1:19840"));
+
+        let inactive = stream_deck_bridge_presentation(true, 19845, None);
+        assert!(!inactive.is_active);
+        assert_eq!(inactive.badge_label, "Stream Deck Bridge: Inactive");
+        assert_eq!(inactive.endpoint_label.as_deref(), Some("127.0.0.1:19845"));
+
+        let disabled = stream_deck_bridge_presentation(false, 19840, None);
+        assert!(!disabled.is_active);
+        assert_eq!(disabled.badge_label, "Stream Deck Bridge: OFF");
+        assert_eq!(disabled.endpoint_label, None);
     }
 }
