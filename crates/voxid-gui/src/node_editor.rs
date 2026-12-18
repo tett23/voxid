@@ -121,6 +121,7 @@ const GROUP_STACK_GAP_Y: f32 = 14.0;
 const AUTO_ALIGN_START_X: f32 = 32.0;
 const AUTO_ALIGN_START_Y: f32 = 32.0;
 const AUTO_ALIGN_COL_PITCH_X: f32 = NODE_WIDTH + 64.0;
+const AUTO_ALIGN_MIN_HORIZONTAL_GAP_PX: f32 = 64.0;
 const AUTO_ALIGN_MIN_VERTICAL_GAP_PX: f32 = CANVAS_GRID_STEP_PX;
 
 const NODE_CARD_BORDER_Y: f32 = 2.0;
@@ -1044,17 +1045,33 @@ fn ceil_to_grid(value: f32, grid: f32) -> f32 {
     (value / grid).ceil() * grid
 }
 
-/// Computes a non-overlapping layered layout for `graph`:
-/// `Input` nodes in column 0, intermediate nodes in topological columns `1..=max_mid_col`,
-/// and `Output` nodes in column `max_mid_col + 1` (ADR 0045, ADR 0065).
-pub fn compute_auto_align_positions(graph: &AudioGraphConfig) -> BTreeMap<String, NodePosition> {
-    let mut node_map: BTreeMap<&str, &GraphNodeConfig> = BTreeMap::new();
+/// Applies a non-overlapping layered layout to `graph`, treating groups as
+/// single topological endpoints and aligning group members inside each group
+/// (ADR 0045, ADR 0065, ADR 0120). Returns `true` if any node or group position changed.
+pub fn apply_auto_align_layout(graph: &mut AudioGraphConfig) -> bool {
+    if graph.nodes.is_empty() && graph.node_groups.is_empty() {
+        return false;
+    }
+
+    let prev_node_positions: Vec<NodePosition> = graph.nodes.iter().map(|n| n.position).collect();
+    let prev_group_positions: Vec<NodePosition> =
+        graph.node_groups.iter().map(|g| g.position).collect();
+
+    let mut normalized_nodes = graph.nodes.clone();
+    for group in &graph.node_groups {
+        layout_group_members(group, &mut normalized_nodes);
+    }
+
     let mut mid_ids: BTreeSet<&str> = BTreeSet::new();
     for node in &graph.nodes {
-        node_map.insert(node.id.as_str(), node);
-        if !matches!(node.kind, GraphNodeKind::Input | GraphNodeKind::Output) {
+        if !is_node_in_any_group(&node.id, &graph.node_groups)
+            && !matches!(node.kind, GraphNodeKind::Input | GraphNodeKind::Output)
+        {
             mid_ids.insert(node.id.as_str());
         }
+    }
+    for group in &graph.node_groups {
+        mid_ids.insert(group.id.as_str());
     }
 
     let mut mid_col: BTreeMap<&str, usize> = mid_ids.iter().map(|&id| (id, 1)).collect();
@@ -1100,31 +1117,124 @@ pub fn compute_auto_align_positions(graph: &AudioGraphConfig) -> BTreeMap<String
     let max_mid_col = mid_col.values().copied().max().unwrap_or(0);
     let output_col = max_mid_col + 1;
 
-    let mut columns: BTreeMap<usize, Vec<&GraphNodeConfig>> = BTreeMap::new();
-    for node in &graph.nodes {
+    enum AlignEndpointKind {
+        Node(usize),
+        Group(usize),
+    }
+    struct AlignEndpoint<'a> {
+        id: &'a str,
+        current_y: f32,
+        width: f32,
+        height: f32,
+        kind: AlignEndpointKind,
+    }
+
+    let mut columns: BTreeMap<usize, Vec<AlignEndpoint<'_>>> = BTreeMap::new();
+    for (idx, node) in graph.nodes.iter().enumerate() {
+        if is_node_in_any_group(&node.id, &graph.node_groups) {
+            continue;
+        }
         let col = match node.kind {
             GraphNodeKind::Input => 0,
             GraphNodeKind::Output => output_col,
             _ => mid_col.get(node.id.as_str()).copied().unwrap_or(1),
         };
-        columns.entry(col).or_default().push(node);
+        columns.entry(col).or_default().push(AlignEndpoint {
+            id: node.id.as_str(),
+            current_y: node.position.y,
+            width: NODE_WIDTH,
+            height: node_card_height(node),
+            kind: AlignEndpointKind::Node(idx),
+        });
+    }
+    for (idx, group) in graph.node_groups.iter().enumerate() {
+        let col = mid_col.get(group.id.as_str()).copied().unwrap_or(1);
+        let (_, _, width, height) = compute_group_bounds(group, &normalized_nodes).unwrap_or((
+            group.position.x,
+            group.position.y,
+            GROUP_EMPTY_WIDTH,
+            GROUP_EMPTY_HEIGHT,
+        ));
+        columns.entry(col).or_default().push(AlignEndpoint {
+            id: group.id.as_str(),
+            current_y: group.position.y,
+            width,
+            height,
+            kind: AlignEndpointKind::Group(idx),
+        });
     }
 
-    let mut result = BTreeMap::new();
-    for (col, mut nodes_in_col) in columns {
-        nodes_in_col.sort_by(|a, b| {
-            a.position
-                .y
-                .total_cmp(&b.position.y)
-                .then_with(|| a.id.cmp(&b.id))
+    let max_col = columns.keys().copied().max().unwrap_or(0);
+    let mut col_x = vec![AUTO_ALIGN_START_X; max_col + 1];
+    for c in 0..max_col {
+        let max_w = columns
+            .get(&c)
+            .into_iter()
+            .flatten()
+            .map(|ep| ep.width)
+            .fold(0.0_f32, f32::max);
+        let step = AUTO_ALIGN_COL_PITCH_X.max(max_w + AUTO_ALIGN_MIN_HORIZONTAL_GAP_PX);
+        col_x[c + 1] = ceil_to_grid(col_x[c] + step, NODE_GRID_SNAP_PX);
+    }
+
+    let mut node_updates: Vec<(usize, NodePosition)> = Vec::new();
+    let mut group_updates: Vec<(usize, NodePosition)> = Vec::new();
+    for (col, mut endpoints) in columns {
+        endpoints.sort_by(|a, b| {
+            a.current_y
+                .total_cmp(&b.current_y)
+                .then_with(|| a.id.cmp(b.id))
         });
-        let x = AUTO_ALIGN_START_X + col as f32 * AUTO_ALIGN_COL_PITCH_X;
+        let x = col_x[col];
         let mut y = AUTO_ALIGN_START_Y;
-        for node in nodes_in_col {
-            result.insert(node.id.clone(), NodePosition { x, y });
-            let y_raw = y + node_card_height(node) + AUTO_ALIGN_MIN_VERTICAL_GAP_PX;
+        for ep in endpoints {
+            let pos = NodePosition { x, y };
+            match ep.kind {
+                AlignEndpointKind::Node(idx) => node_updates.push((idx, pos)),
+                AlignEndpointKind::Group(idx) => group_updates.push((idx, pos)),
+            }
+            let y_raw = y + ep.height + AUTO_ALIGN_MIN_VERTICAL_GAP_PX;
             y = ceil_to_grid(y_raw, NODE_GRID_SNAP_PX);
         }
+    }
+
+    for (idx, pos) in node_updates {
+        graph.nodes[idx].position = pos;
+    }
+    for (idx, pos) in group_updates {
+        graph.node_groups[idx].position = pos;
+    }
+    for group in &graph.node_groups {
+        layout_group_members(group, &mut graph.nodes);
+    }
+
+    let nodes_changed = graph.nodes.iter().zip(&prev_node_positions).any(|(n, prev)| {
+        (n.position.x - prev.x).abs() > f32::EPSILON || (n.position.y - prev.y).abs() > f32::EPSILON
+    });
+    let groups_changed = graph
+        .node_groups
+        .iter()
+        .zip(&prev_group_positions)
+        .any(|(g, prev)| {
+            (g.position.x - prev.x).abs() > f32::EPSILON
+                || (g.position.y - prev.y).abs() > f32::EPSILON
+        });
+    nodes_changed || groups_changed
+}
+
+/// Computes a non-overlapping layered layout for `graph`:
+/// `Input` nodes in column 0, intermediate endpoints (standalone nodes and groups)
+/// in topological columns `1..=max_mid_col`, and `Output` nodes in column `max_mid_col + 1`
+/// (ADR 0045, ADR 0065, ADR 0120).
+pub fn compute_auto_align_positions(graph: &AudioGraphConfig) -> BTreeMap<String, NodePosition> {
+    let mut aligned = graph.clone();
+    apply_auto_align_layout(&mut aligned);
+    let mut result = BTreeMap::new();
+    for node in &aligned.nodes {
+        result.insert(node.id.clone(), node.position);
+    }
+    for group in &aligned.node_groups {
+        result.insert(group.id.clone(), group.position);
     }
     result
 }
@@ -5006,6 +5116,155 @@ mod tests {
         assert_eq!(aligned["a"].x - aligned["in"].x, 240.0);
         assert_eq!(aligned["b"].x - aligned["a"].x, 240.0);
         assert_eq!(aligned["out"].x - aligned["b"].x, 240.0);
+    }
+
+    #[test]
+    fn adr0120_i1_i2_auto_align_groups_prevent_overlap_and_align_members() {
+        let mut empty = AudioGraphConfig::default();
+        assert!(!apply_auto_align_layout(&mut empty));
+        assert!(compute_auto_align_positions(&empty).is_empty());
+
+        let mut graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("in", GraphNodeKind::Input, 500.0, 200.0),
+                test_node_with_kind("g1", GraphNodeKind::GainPan, 900.0, 600.0),
+                test_node_with_kind("g2", GraphNodeKind::Equalizer, 50.0, 700.0),
+                test_node_with_kind("comp", GraphNodeKind::Compressor, 120.0, 150.0),
+                test_node_with_kind("out", GraphNodeKind::Output, 10.0, 10.0),
+            ],
+            edges: vec![
+                test_edge("in", "out", "grp-1", "in"),
+                test_edge("grp-1", "out", "out", "in"),
+                test_edge("in", "out", "comp", "in"),
+                test_edge("comp", "out", "out", "in"),
+            ],
+            node_groups: vec![NodeGroupConfig {
+                id: "grp-1".to_string(),
+                name: "Group 1".to_string(),
+                node_ids: vec!["g1".to_string(), "g2".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 100.0, y: 100.0 },
+            }],
+        };
+
+        let computed = compute_auto_align_positions(&graph);
+        assert!(apply_auto_align_layout(&mut graph));
+
+        for node in &graph.nodes {
+            assert_eq!(computed.get(&node.id), Some(&node.position));
+        }
+        for group in &graph.node_groups {
+            assert_eq!(computed.get(&group.id), Some(&group.position));
+        }
+
+        let mut endpoint_bounds: Vec<(String, (f32, f32, f32, f32))> = Vec::new();
+        for node in &graph.nodes {
+            if !is_node_in_any_group(&node.id, &graph.node_groups) {
+                endpoint_bounds.push((
+                    node.id.clone(),
+                    endpoint_bounds_world(&graph, &node.id).expect("standalone node bounds"),
+                ));
+            }
+        }
+        for group in &graph.node_groups {
+            endpoint_bounds.push((
+                group.id.clone(),
+                endpoint_bounds_world(&graph, &group.id).expect("group bounds"),
+            ));
+        }
+        for i in 0..endpoint_bounds.len() {
+            for j in (i + 1)..endpoint_bounds.len() {
+                assert!(
+                    !rects_intersect(endpoint_bounds[i].1, endpoint_bounds[j].1),
+                    "endpoints {} and {} intersect: {:?} vs {:?}",
+                    endpoint_bounds[i].0,
+                    endpoint_bounds[j].0,
+                    endpoint_bounds[i].1,
+                    endpoint_bounds[j].1
+                );
+            }
+        }
+
+        let group = &graph.node_groups[0];
+        let (gx, gy, gw, gh) = compute_group_bounds(group, &graph.nodes).expect("group bounds");
+        assert_eq!(group.position.x, 272.0);
+        for nid in &group.node_ids {
+            let member = graph.nodes.iter().find(|n| &n.id == nid).expect("member");
+            let nh = node_card_height_for_group_state(member, true);
+            assert!(
+                member.position.x >= gx
+                    && member.position.y >= gy
+                    && member.position.x + NODE_WIDTH <= gx + gw
+                    && member.position.y + nh <= gy + gh,
+                "member {nid} outside group bounds: {:?} not in {:?}",
+                (member.position.x, member.position.y, NODE_WIDTH, nh),
+                (gx, gy, gw, gh)
+            );
+        }
+    }
+
+    #[test]
+    fn adr0120_i3_i4_auto_align_expands_column_pitch_for_wide_groups_and_snaps() {
+        let mut graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("in", GraphNodeKind::Input, 0.0, 0.0),
+                test_node_with_kind("g1", GraphNodeKind::GainPan, 0.0, 0.0),
+                test_node_with_kind("g2", GraphNodeKind::GainPan, 0.0, 0.0),
+                test_node_with_kind("comp", GraphNodeKind::Compressor, 0.0, 120.0),
+                test_node_with_kind("out", GraphNodeKind::Output, 0.0, 0.0),
+            ],
+            edges: vec![
+                test_edge("in", "out", "grp-1", "in"),
+                test_edge("grp-1", "out", "out", "in"),
+                test_edge("in", "out", "comp", "in"),
+                test_edge("comp", "out", "out", "in"),
+            ],
+            node_groups: vec![NodeGroupConfig {
+                id: "grp-1".to_string(),
+                name: "Group 1".to_string(),
+                node_ids: vec!["g1".to_string(), "g2".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 0.0, y: 40.0 },
+            }],
+        };
+
+        assert!(apply_auto_align_layout(&mut graph));
+
+        let in_pos = graph.nodes.iter().find(|n| n.id == "in").unwrap().position;
+        let comp_pos = graph.nodes.iter().find(|n| n.id == "comp").unwrap().position;
+        let out_pos = graph.nodes.iter().find(|n| n.id == "out").unwrap().position;
+        let grp = &graph.node_groups[0];
+        let (_, grp_y, grp_w, grp_h) = compute_group_bounds(grp, &graph.nodes).unwrap();
+
+        assert_eq!(in_pos.x, AUTO_ALIGN_START_X);
+        assert_eq!(grp.position.x, 272.0);
+        assert_eq!(comp_pos.x, 272.0);
+        assert_eq!(grp_w, GROUP_MIN_WIDTH);
+        assert_eq!(out_pos.x - grp.position.x, 336.0);
+        assert_eq!(out_pos.x, 608.0);
+
+        for node in &graph.nodes {
+            if !is_node_in_any_group(&node.id, &graph.node_groups) {
+                assert_eq!(node.position.x % NODE_GRID_SNAP_PX, 0.0);
+                assert_eq!(node.position.y % NODE_GRID_SNAP_PX, 0.0);
+            }
+        }
+        for group in &graph.node_groups {
+            assert_eq!(group.position.x % NODE_GRID_SNAP_PX, 0.0);
+            assert_eq!(group.position.y % NODE_GRID_SNAP_PX, 0.0);
+        }
+
+        let vertical_gap = comp_pos.y - (grp_y + grp_h);
+        assert!(
+            vertical_gap >= AUTO_ALIGN_MIN_VERTICAL_GAP_PX,
+            "vertical gap {vertical_gap} < {AUTO_ALIGN_MIN_VERTICAL_GAP_PX}"
+        );
+
+        let snapshot = graph.clone();
+        assert!(!apply_auto_align_layout(&mut graph));
+        assert_eq!(graph, snapshot);
     }
 
     #[test]
