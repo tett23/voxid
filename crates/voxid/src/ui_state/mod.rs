@@ -294,13 +294,17 @@ pub enum IoClockMode {
     TimerFallback,
 }
 
-/// ハードウェアおよびグラフから収集した遅延内訳（フレーム単位、ADR 0023）。
+/// ハードウェアおよびグラフから収集した遅延内訳（フレーム単位、ADR 0023、ADR 0108）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeviceLatencyMetrics {
     pub actual_buffer_frames: u32,
     pub device_latency_frames: u32,
     pub safety_offset_frames: u32,
     pub graph_latency_frames: u32,
+    #[serde(default)]
+    pub input_device_latency_frames: u32,
+    #[serde(default)]
+    pub asrc_buffer_frames: u32,
 }
 
 impl DeviceLatencyMetrics {
@@ -311,8 +315,17 @@ impl DeviceLatencyMetrics {
         let total_frames = u64::from(self.actual_buffer_frames)
             + u64::from(self.device_latency_frames)
             + u64::from(self.safety_offset_frames)
-            + u64::from(self.graph_latency_frames);
+            + u64::from(self.graph_latency_frames)
+            + u64::from(self.input_device_latency_frames)
+            + u64::from(self.asrc_buffer_frames);
         ((total_frames as f64) * 1000.0 / sr) as f32
+    }
+
+    /// 出力デバイスのハードウェア遅延が 10.0 ms（`sample_rate_hz / 100` フレーム）を超えるか判定する（ADR 0108）。
+    #[must_use]
+    pub fn is_high_output_device_latency(self, sample_rate_hz: u32) -> bool {
+        let threshold_frames = sample_rate_hz.max(1) / 100; // 10.0 ms
+        self.device_latency_frames > threshold_frames
     }
 }
 

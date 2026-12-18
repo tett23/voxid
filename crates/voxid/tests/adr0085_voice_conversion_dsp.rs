@@ -352,7 +352,15 @@ fn adr0085_i4_a2_unvoiced_protect_cepstrum_tilt_and_breathiness() {
         vc.set_param(GraphNodeParamKey::BreathinessPct, breath_pct);
         let mut out = vec![[0.0_f32, 0.0_f32]; frames];
         vc.process_block(&voiced_stereo, &mut out, true, false);
-        let tail: Vec<f32> = out[2048..].iter().map(|f| f[0]).collect();
+        let tail_len = frames - 2048;
+        let tail: Vec<f32> = out[2048..]
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let w = 0.5 * (1.0 - (TAU * i as f32 / tail_len as f32).cos());
+                f[0] * w
+            })
+            .collect();
         goertzel_power(&tail, 3700.0, sr) + goertzel_power(&tail, 5300.0, sr)
     };
     let high_0 = run_voiced_high_energy(0.0);

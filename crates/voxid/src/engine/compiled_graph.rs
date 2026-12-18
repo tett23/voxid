@@ -1317,6 +1317,79 @@ impl CompiledAudioGraph {
             .and_then(|n| n.voice_conversion.as_ref())
     }
 
+    /// Returns the maximum cumulative algorithmic latency across the active graph paths in frames (ADR 0108).
+    #[must_use]
+    pub fn latency_frames(&self) -> u32 {
+        let mut node_latencies = vec![0usize; self.nodes.len()];
+        let mut group_latencies = vec![0usize; self.node_groups.len()];
+
+        let source_latency = |src: SignalSource, n_lat: &[usize], g_lat: &[usize]| -> usize {
+            match src {
+                SignalSource::Node(idx) => n_lat.get(idx).copied().unwrap_or(0),
+                SignalSource::Group(gi) => g_lat.get(gi).copied().unwrap_or(0),
+            }
+        };
+
+        let own_latency = |node: &CompiledNode, group_active: bool| -> usize {
+            if !group_active || !node.enabled || node.bypass {
+                return 0;
+            }
+            match node.kind {
+                GraphNodeKind::VoiceConversion => node
+                    .voice_conversion
+                    .as_ref()
+                    .map_or(0, VoiceConversionProcessor::latency_samples),
+                GraphNodeKind::BinauralPanner => {
+                    node.binaural.as_ref().map_or(0, |b| b.latency_samples())
+                }
+                GraphNodeKind::Delay => node.delay_samples,
+                _ => 0,
+            }
+        };
+
+        for &step in &self.steps {
+            match step {
+                CompiledStep::Node(idx) => {
+                    let node = &self.nodes[idx];
+                    let in_lat = node
+                        .input_sources
+                        .iter()
+                        .map(|&s| source_latency(s, &node_latencies, &group_latencies))
+                        .max()
+                        .unwrap_or(0);
+                    let group_active = node.group_index.is_none_or(|gi| {
+                        self.node_groups[gi].enabled && !self.node_groups[gi].bypass
+                    });
+                    node_latencies[idx] = in_lat.saturating_add(own_latency(node, group_active));
+                }
+                CompiledStep::Group(gi) => {
+                    let group = &self.node_groups[gi];
+                    let mut cur_lat = group
+                        .input_sources
+                        .iter()
+                        .map(|&s| source_latency(s, &node_latencies, &group_latencies))
+                        .max()
+                        .unwrap_or(0);
+                    let group_active = group.enabled && !group.bypass;
+                    for &member_idx in &group.member_indices {
+                        let node = &self.nodes[member_idx];
+                        cur_lat = cur_lat.saturating_add(own_latency(node, group_active));
+                        node_latencies[member_idx] = cur_lat;
+                    }
+                    group_latencies[gi] = cur_lat;
+                }
+            }
+        }
+
+        let max_frames = node_latencies
+            .iter()
+            .copied()
+            .chain(group_latencies.iter().copied())
+            .max()
+            .unwrap_or(0);
+        u32::try_from(max_frames).unwrap_or(u32::MAX)
+    }
+
     /// Updates `enabled` on node `node_index` without allocating.
     pub fn set_node_enabled(&mut self, node_index: usize, enabled: bool) {
         if let Some(node) = self.nodes.get_mut(node_index) {

@@ -1,6 +1,6 @@
 # ADR 0108: 遅延削減、計測是正および声変換 DSP ボトルネック最適化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

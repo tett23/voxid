@@ -607,6 +607,14 @@ impl AudioGraph {
         Ok(())
     }
 
+    /// Returns the cumulative algorithmic latency of active DSP nodes in frames (ADR 0108).
+    #[must_use]
+    pub fn latency_frames(&self) -> u32 {
+        self.compiled_graph
+            .as_ref()
+            .map_or(0, |cg| cg.latency_frames())
+    }
+
     /// Installs the SPSC return producer used to send replaced [`CompiledAudioGraph`]s
     /// back to the control thread for deallocation.
     pub fn set_graph_return_producer(&mut self, tx: GraphReturnProducer) {

@@ -45,13 +45,24 @@ impl AsrcConfig {
     /// Builds a safe default ASRC configuration from `block_frames` and `ring_capacity_frames`.
     #[must_use]
     pub fn for_block_frames(block_frames: usize, ring_capacity_frames: usize) -> Self {
+        Self::for_block_frames_with_multiplier(block_frames, ring_capacity_frames, 1)
+    }
+
+    /// Builds an ASRC configuration with an explicit target-fill multiplier (ADR 0108).
+    #[must_use]
+    pub fn for_block_frames_with_multiplier(
+        block_frames: usize,
+        ring_capacity_frames: usize,
+        target_fill_multiplier: usize,
+    ) -> Self {
         let block = block_frames.max(1);
         let cap = ring_capacity_frames.max(2);
+        let mult = target_fill_multiplier.max(1);
         let max_target = cap / 2;
         let min_target = block.min(max_target);
-        let target_fill_frames = (block.saturating_mul(2)).clamp(min_target, max_target);
+        let target_fill_frames = block.saturating_mul(mult).clamp(min_target, max_target);
         let high_watermark_frames = target_fill_frames
-            .saturating_add(block.saturating_mul(2))
+            .saturating_add(block)
             .clamp(target_fill_frames, cap);
         Self {
             enabled: true,
@@ -63,6 +74,25 @@ impl AsrcConfig {
             max_integral: 25_000.0,
             max_rate_adjust: 0.0005,
         }
+    }
+
+    /// Overrides `target_fill_frames` and adjusts `high_watermark_frames` safely within `ring_capacity_frames`.
+    #[must_use]
+    pub fn with_target_fill_frames(
+        mut self,
+        target_fill_frames: usize,
+        block_frames: usize,
+        ring_capacity_frames: usize,
+    ) -> Self {
+        let block = block_frames.max(1);
+        let cap = ring_capacity_frames.max(2);
+        let max_target = cap / 2;
+        self.target_fill_frames = target_fill_frames.clamp(1, max_target.max(1));
+        self.high_watermark_frames = self
+            .target_fill_frames
+            .saturating_add(block)
+            .clamp(self.target_fill_frames, cap);
+        self
     }
 }
 
@@ -349,6 +379,22 @@ impl CaptureBridgePool {
         self.slots.get(index).map(|s| s.state)
     }
 
+    /// Returns the maximum target ASRC fill frames across active non-direct slots (ADR 0108).
+    #[must_use]
+    pub fn asrc_buffer_frames(&self, direct_slots: &[bool]) -> u32 {
+        let frames = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(idx, slot)| {
+                slot.asrc.enabled && !direct_slots.get(*idx).copied().unwrap_or(false)
+            })
+            .map(|(_, slot)| slot.asrc.target_fill_frames)
+            .max()
+            .unwrap_or(0);
+        u32::try_from(frames).unwrap_or(u32::MAX)
+    }
+
     /// Returns the number of readable frames currently buffered in slot `index`.
     #[must_use]
     pub fn slot_available_frames(&self, index: usize) -> Option<usize> {
@@ -395,9 +441,10 @@ impl CaptureBridgePool {
             }
             if slot.asrc.enabled {
                 let avail = view.available_frames();
+                let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
                 let should_reset = !slot.initialized || avail > slot.asrc.high_watermark_frames;
-                if should_reset && avail > slot.asrc.target_fill_frames {
-                    let excess = avail - slot.asrc.target_fill_frames;
+                if should_reset && avail > target_before_read {
+                    let excess = avail - target_before_read;
                     view.discard_frames(excess);
                 }
                 slot.initialized = true;

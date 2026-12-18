@@ -4749,7 +4749,7 @@ impl VoxidApp {
         let status = &self.state.audio_status;
         let lm = status.latency_metrics;
         let status_label = format!(
-            "{} | {} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{})",
+            "{} | {} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{} in_dev:{} asrc:{})",
             if status.running { "ACTIVE" } else { "STOPPED" },
             status.sample_rate_hz,
             status.block_size_frames,
@@ -4758,7 +4758,19 @@ impl VoxidApp {
             lm.device_latency_frames,
             lm.safety_offset_frames,
             lm.graph_latency_frames,
+            lm.input_device_latency_frames,
+            lm.asrc_buffer_frames,
         );
+        let high_latency_warning = if lm.is_high_output_device_latency(status.sample_rate_hz) {
+            let dev_ms = f64::from(lm.device_latency_frames) * 1000.0
+                / f64::from(status.sample_rate_hz.max(1));
+            Some(format!(
+                "High monitor latency: {} frames ({:.1} ms). Switch to a wired output device and match input/output devices to enable FullDuplexCallback.",
+                lm.device_latency_frames, dev_ms
+            ))
+        } else {
+            None
+        };
         let (right_icon, right_label) =
             right_pane_toggle_presentation(self.state.right_pane_collapsed);
 
@@ -5094,6 +5106,16 @@ impl VoxidApp {
                             }))
                             .child(status_label),
                     )
+                    .when_some(high_latency_warning, |row, warn_msg| {
+                        row.child(
+                            div()
+                                .id("top-bar-high-latency-warning")
+                                .debug_selector(|| "top-bar-high-latency-warning".to_string())
+                                .text_xs()
+                                .text_color(rgb(ACCENT_AMBER))
+                                .child(warn_msg),
+                        )
+                    })
                     .when_some(self.last_error.clone(), |row, err_msg| {
                         row.child(
                             div()
