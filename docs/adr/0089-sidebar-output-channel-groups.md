@@ -1,6 +1,6 @@
 # ADR 0089: 左サイドバー Virtual Outputs のチャンネルグループ管理とドラッグ＆ドロップ所属
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
