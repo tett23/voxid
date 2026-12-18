@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
+#[cfg(unix)]
 use voxid::backend::{
     AudioBackend, AudioFormat, DeviceDirection, DeviceId, MacOsShmAudioBackend,
     SHM_ARENA_INPUT_SLOTS, ShmArena, VirtualDeviceSpec,
@@ -171,6 +172,7 @@ fn adr0129_a1_bus_mute_unmute_restores_master_gain_linear() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn adr0129_a2_disabled_channels_preallocate_slots_and_resume_waveform() {
     let mut cfg = VoxidConfig::default();

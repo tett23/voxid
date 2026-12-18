@@ -1395,13 +1395,13 @@ impl PlatformAudioIoDriver {
 
         self.clock_mode = plan.mode;
         self.faulted_slots = 0;
-        let n = self.block_frames;
 
         match plan.mode {
             IoClockMode::TimerFallback => self.start_timer_fallback_inner(graph, config),
             IoClockMode::OutputCallbackDirect | IoClockMode::FullDuplexCallback => {
                 #[cfg(target_os = "macos")]
                 {
+                    let n = self.block_frames;
                     let mut processor = DirectCallbackProcessor::from_plan(
                         graph,
                         config,
