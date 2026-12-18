@@ -17,7 +17,7 @@ pub use ring::{
     OwnedSharedRing, SHARED_RING_MAGIC, SHARED_RING_VERSION, SharedRing, SharedRingHeader,
 };
 #[cfg(unix)]
-pub use shm::{MacOsShmAudioBackend, ShmArena};
+pub use shm::{MacOsShmAudioBackend, ShmArena, ShmDiscoverySnapshot};
 pub use shm::{
     SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_NAME, SHM_ARENA_OUTPUT_SLOTS,
     SHM_ARENA_TOTAL_SLOTS, SHM_DEVICE_NAME_MAX_BYTES, SHM_FILE_FALLBACK_PATH,
