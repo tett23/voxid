@@ -48,6 +48,7 @@ fn make_non_direct_config(buffer_frames: u32) -> VoxidConfig {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -120,6 +121,7 @@ fn make_composite_vc_config(buffer_frames: u32) -> VoxidConfig {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),

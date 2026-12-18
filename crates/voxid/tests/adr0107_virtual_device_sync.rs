@@ -74,6 +74,7 @@ fn sample_virtual_input_config(enabled: bool) -> VoxidConfig {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg
 }

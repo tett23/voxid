@@ -48,6 +48,7 @@ fn sample_config(mode: HowlingProtectionMode) -> VoxidConfig {
             bypass: false,
             channel_mode: Default::default(),
             eq: Default::default(),
+            mute_system_output: false,
         }],
         outputs: vec![OutputDevice {
             id: "bus-0".to_string(),

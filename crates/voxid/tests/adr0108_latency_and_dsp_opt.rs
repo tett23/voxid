@@ -48,6 +48,7 @@ fn make_vc_graph_config(sample_rate: u32, buffer_frames: u32, delay_ms: f32) -> 
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -382,6 +383,7 @@ fn adr0108_a5_composite_dsp_completes_blocks_at_256_frames_zero_alloc() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),

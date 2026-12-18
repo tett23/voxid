@@ -36,6 +36,7 @@ fn physical_input(id: &str, uid: Option<&str>) -> InputDevice {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     }
 }
 
@@ -142,6 +143,7 @@ fn adr0022_i2_a1_virtual_only_uses_timer_fallback() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(output_device(
         "virt-out",

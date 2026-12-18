@@ -12,6 +12,7 @@ use crate::capture::{CaptureProducer, MAX_CAPTURE_FRAMES};
 use crate::config::AppAudioSelector;
 use crate::engine::{AudioGraph, EngineError};
 use crate::io::DirectCallbackProcessor;
+pub use crate::io::{OsOutputMuteBackend, OsOutputMuteGuard};
 use crate::mixer::StereoFrame;
 use crate::ui_state::DeviceLatencyMetrics;
 
@@ -35,6 +36,7 @@ const K_AUDIO_HARDWARE_PROPERTY_TRANSLATE_PID_TO_PROCESS_OBJECT: u32 = u32::from
 const K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST: u32 = u32::from_be_bytes(*b"prs#");
 const K_AUDIO_PROCESS_PROPERTY_BUNDLE_ID: u32 = u32::from_be_bytes(*b"pbid");
 const K_AUDIO_DEVICE_PROPERTY_DEVICE_UID: u32 = u32::from_be_bytes(*b"uid ");
+const K_AUDIO_DEVICE_PROPERTY_MUTE: u32 = u32::from_be_bytes(*b"mute");
 const K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE: u32 = u32::from_be_bytes(*b"nsrt");
 const K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE: u32 = u32::from_be_bytes(*b"fsiz");
 const K_AUDIO_DEVICE_PROPERTY_LATENCY: u32 = u32::from_be_bytes(*b"ltnc");
@@ -121,6 +123,11 @@ struct AURenderCallbackStruct {
 
 #[link(name = "CoreAudio", kind = "framework")]
 unsafe extern "C" {
+    fn AudioObjectIsPropertySettable(
+        object_id: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        out_is_settable: *mut u8,
+    ) -> OSStatus;
     fn AudioObjectGetPropertyDataSize(
         object_id: AudioObjectID,
         address: *const AudioObjectPropertyAddress,
@@ -489,6 +496,234 @@ pub fn wait_and_restore_os_audio_defaults(
 pub fn default_device_uid(is_input: bool) -> Option<String> {
     let id = resolve_audio_object_id(None, is_input)?;
     device_uid(id)
+}
+
+/// CoreAudio `CATapMuteBehavior` の定数表現。
+#[repr(isize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaTapMuteBehavior {
+    Unmuted = 0,
+    Muted = 1,
+}
+
+/// CoreAudio プロパティ読み書きのディスパッチ抽象化 (ADR 0132 テスト用モック対応)。
+pub trait CoreAudioPropertyDispatch {
+    fn is_property_settable(&self, object_id: u32, selector: u32, scope: u32, element: u32) -> bool;
+    fn get_u32_property(
+        &self,
+        object_id: u32,
+        selector: u32,
+        scope: u32,
+        element: u32,
+    ) -> Result<u32, i32>;
+    fn set_u32_property(
+        &self,
+        object_id: u32,
+        selector: u32,
+        scope: u32,
+        element: u32,
+        value: u32,
+    ) -> Result<(), i32>;
+}
+
+struct RealCoreAudioPropertyDispatch;
+
+impl CoreAudioPropertyDispatch for RealCoreAudioPropertyDispatch {
+    fn is_property_settable(&self, object_id: u32, selector: u32, scope: u32, element: u32) -> bool {
+        let addr = AudioObjectPropertyAddress {
+            selector,
+            scope,
+            element,
+        };
+        let mut settable: u8 = 0;
+        let status = unsafe { AudioObjectIsPropertySettable(object_id, &addr, &mut settable) };
+        status == 0 && settable != 0
+    }
+
+    fn get_u32_property(
+        &self,
+        object_id: u32,
+        selector: u32,
+        scope: u32,
+        element: u32,
+    ) -> Result<u32, i32> {
+        let addr = AudioObjectPropertyAddress {
+            selector,
+            scope,
+            element,
+        };
+        let mut val: u32 = 0;
+        let mut size: u32 = size_of::<u32>() as u32;
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                object_id,
+                &addr,
+                0,
+                ptr::null(),
+                &mut size,
+                (&raw mut val).cast::<c_void>(),
+            )
+        };
+        if status == 0 {
+            Ok(val)
+        } else {
+            Err(status)
+        }
+    }
+
+    fn set_u32_property(
+        &self,
+        object_id: u32,
+        selector: u32,
+        scope: u32,
+        element: u32,
+        value: u32,
+    ) -> Result<(), i32> {
+        let addr = AudioObjectPropertyAddress {
+            selector,
+            scope,
+            element,
+        };
+        let status = unsafe {
+            AudioObjectSetPropertyData(
+                object_id,
+                &addr,
+                0,
+                ptr::null(),
+                size_of::<u32>() as u32,
+                (&raw const value).cast::<c_void>(),
+            )
+        };
+        if status == 0 { Ok(()) } else { Err(status) }
+    }
+}
+
+/// Resolves the preferred CoreAudio scope (`ScopeOutput` first, then `ScopeGlobal`)
+/// for `kAudioDevicePropertyMute` (`'mute'`).
+pub fn resolve_mute_scope_with<D: CoreAudioPropertyDispatch>(
+    dispatch: &D,
+    device_id: u32,
+) -> Option<u32> {
+    if dispatch.is_property_settable(
+        device_id,
+        K_AUDIO_DEVICE_PROPERTY_MUTE,
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT,
+        K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    ) {
+        Some(K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT)
+    } else if dispatch.is_property_settable(
+        device_id,
+        K_AUDIO_DEVICE_PROPERTY_MUTE,
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    ) {
+        Some(K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL)
+    } else {
+        None
+    }
+}
+
+/// Returns whether `kAudioDevicePropertyMute` is settable in either output or global scope.
+pub fn is_mute_settable_with<D: CoreAudioPropertyDispatch>(dispatch: &D, device_id: u32) -> bool {
+    resolve_mute_scope_with(dispatch, device_id).is_some()
+}
+
+/// Reads `kAudioDevicePropertyMute` using `ScopeOutput` first, falling back to `ScopeGlobal`.
+pub fn get_mute_with<D: CoreAudioPropertyDispatch>(
+    dispatch: &D,
+    device_id: u32,
+) -> Result<bool, String> {
+    let Some(scope) = resolve_mute_scope_with(dispatch, device_id) else {
+        return Err(format!(
+            "device {device_id} does not support kAudioDevicePropertyMute"
+        ));
+    };
+    dispatch
+        .get_u32_property(
+            device_id,
+            K_AUDIO_DEVICE_PROPERTY_MUTE,
+            scope,
+            K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        )
+        .map(|v| v != 0)
+        .map_err(|status| format!("AudioObjectGetPropertyData('mute') failed: OSStatus {status}"))
+}
+
+/// Writes `kAudioDevicePropertyMute` using `ScopeOutput` first, falling back to `ScopeGlobal`.
+pub fn set_mute_with<D: CoreAudioPropertyDispatch>(
+    dispatch: &D,
+    device_id: u32,
+    muted: bool,
+) -> Result<(), String> {
+    let Some(scope) = resolve_mute_scope_with(dispatch, device_id) else {
+        return Err(format!(
+            "device {device_id} does not support kAudioDevicePropertyMute"
+        ));
+    };
+    dispatch
+        .set_u32_property(
+            device_id,
+            K_AUDIO_DEVICE_PROPERTY_MUTE,
+            scope,
+            K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+            u32::from(muted),
+        )
+        .map_err(|status| format!("AudioObjectSetPropertyData('mute') failed: OSStatus {status}"))
+}
+
+/// Real CoreAudio [`OsOutputMuteBackend`] implementation for macOS.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MacOsOsOutputMuteBackend;
+
+impl OsOutputMuteBackend for MacOsOsOutputMuteBackend {
+    fn default_output_uid(&self) -> Option<String> {
+        default_device_uid(false)
+    }
+
+    fn is_mute_settable(&self, device_uid: &str) -> bool {
+        let Some(device_id) = resolve_exact_audio_object_id(Some(device_uid), false) else {
+            return false;
+        };
+        is_mute_settable_with(&RealCoreAudioPropertyDispatch, device_id)
+    }
+
+    fn get_mute(&self, device_uid: &str) -> Result<bool, String> {
+        let Some(device_id) = resolve_exact_audio_object_id(Some(device_uid), false) else {
+            return Err(format!("OS output device `{device_uid}` not found"));
+        };
+        get_mute_with(&RealCoreAudioPropertyDispatch, device_id)
+    }
+
+    fn set_mute(&self, device_uid: &str, muted: bool) -> Result<(), String> {
+        let Some(device_id) = resolve_exact_audio_object_id(Some(device_uid), false) else {
+            return Err(format!("OS output device `{device_uid}` not found"));
+        };
+        set_mute_with(&RealCoreAudioPropertyDispatch, device_id, muted)
+    }
+}
+
+/// Applies `CaTapMuteBehavior::Muted` when `mute_system_output == true`, returning an error
+/// if `CATapDescription` does not respond to `setMuteBehavior:` (ADR 0132 `I4`/`I5`).
+pub fn apply_tap_mute_behavior_with<R, S>(
+    mute_system_output: bool,
+    responds_to_set_mute_behavior: R,
+    set_mute_behavior: S,
+) -> Result<(), EngineError>
+where
+    R: FnOnce() -> bool,
+    S: FnOnce(CaTapMuteBehavior),
+{
+    if !mute_system_output {
+        return Ok(());
+    }
+    if !responds_to_set_mute_behavior() {
+        return Err(EngineError::Ipc(
+            "CATapDescription does not support setMuteBehavior: on this macOS version"
+                .to_string(),
+        ));
+    }
+    set_mute_behavior(CaTapMuteBehavior::Muted);
+    Ok(())
 }
 
 /// `kAudioHardwarePropertyServiceRestarted` (`'srst'`) の発火世代を返す (ADR 0124)。
@@ -1906,6 +2141,18 @@ unsafe fn objc_send_void0(obj: *mut c_void, sel: *mut c_void) {
     unsafe { f(obj, sel) };
 }
 
+unsafe fn objc_send_bool1_sel(obj: *mut c_void, sel: *mut c_void, arg_sel: *mut c_void) -> bool {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> u8 =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel, arg_sel) != 0 }
+}
+
+unsafe fn objc_send_void1_isize(obj: *mut c_void, sel: *mut c_void, arg: isize) {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, isize) =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, sel, arg) };
+}
+
 unsafe fn objc_send2_objs_count(
     obj: *mut c_void,
     sel: *mut c_void,
@@ -2005,9 +2252,16 @@ impl MacOsProcessTapStream {
     pub fn open_system_audio(
         producer: CaptureProducer,
         requested_buffer_frames: Option<u32>,
+        mute_system_output: bool,
     ) -> Result<Self, EngineError> {
         let exclude = translate_pid_to_process_object(std::process::id());
-        Self::open_tap(None, exclude, producer, requested_buffer_frames)
+        Self::open_tap(
+            None,
+            exclude,
+            producer,
+            requested_buffer_frames,
+            mute_system_output,
+        )
     }
 
     /// Opens a stereo mixdown tap for the target application (`InputSourceKind::Application`).
@@ -2017,7 +2271,13 @@ impl MacOsProcessTapStream {
         requested_buffer_frames: Option<u32>,
     ) -> Result<Self, EngineError> {
         let target_proc = resolve_process_object(selector)?;
-        Self::open_tap(Some(target_proc), None, producer, requested_buffer_frames)
+        Self::open_tap(
+            Some(target_proc),
+            None,
+            producer,
+            requested_buffer_frames,
+            false,
+        )
     }
 
     fn open_tap(
@@ -2025,6 +2285,7 @@ impl MacOsProcessTapStream {
         exclude_proc: Option<AudioObjectID>,
         mut producer: CaptureProducer,
         requested_buffer_frames: Option<u32>,
+        mute_system_output: bool,
     ) -> Result<Self, EngineError> {
         let fns = ProcessTapSymbols::load()?;
         let tap_desc_cls = unsafe { objc_getClass(c"CATapDescription".as_ptr()).cast_mut() };
@@ -2042,6 +2303,7 @@ impl MacOsProcessTapStream {
             exclude_proc,
             &mut producer,
             requested_buffer_frames,
+            mute_system_output,
         );
         unsafe { objc_autoreleasePoolPop(pool) };
 
@@ -2099,6 +2361,7 @@ impl MacOsProcessTapStream {
         exclude_proc: Option<AudioObjectID>,
         producer: &mut CaptureProducer,
         requested_buffer_frames: Option<u32>,
+        mute_system_output: bool,
     ) -> Result<(AudioObjectID, AudioObjectID), EngineError> {
         unsafe {
             let ns_array_cls = objc_getClass(c"NSArray".as_ptr()).cast_mut();
@@ -2149,6 +2412,17 @@ impl MacOsProcessTapStream {
                 return Err(EngineError::Ipc(
                     "failed to initialize CATapDescription".to_string(),
                 ));
+            }
+
+            let sel_responds = sel_registerName(c"respondsToSelector:".as_ptr()).cast_mut();
+            let sel_set_mute_behavior = sel_registerName(c"setMuteBehavior:".as_ptr()).cast_mut();
+            if let Err(err) = apply_tap_mute_behavior_with(
+                mute_system_output,
+                || objc_send_bool1_sel(desc, sel_responds, sel_set_mute_behavior),
+                |behavior| objc_send_void1_isize(desc, sel_set_mute_behavior, behavior as isize),
+            ) {
+                objc_send_void0(desc, sel_release);
+                return Err(err);
             }
 
             let uuid_obj = objc_send0(desc, sel_registerName(c"UUID".as_ptr()).cast_mut());

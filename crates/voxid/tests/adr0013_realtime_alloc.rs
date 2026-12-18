@@ -32,6 +32,7 @@ fn adr0013_i4_a3_spsc_capture_bridge_performs_zero_heap_allocations() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.inputs.push(InputDevice {
         id: "app-1".to_string(),
@@ -54,6 +55,7 @@ fn adr0013_i4_a3_spsc_capture_bridge_performs_zero_heap_allocations() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),

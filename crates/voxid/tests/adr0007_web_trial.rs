@@ -47,6 +47,7 @@ fn sample_trial_config() -> VoxidConfig {
             bypass: false,
             channel_mode: Default::default(),
             eq: Default::default(),
+            mute_system_output: false,
         }],
         outputs: vec![OutputDevice {
             id: "main".to_string(),

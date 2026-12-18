@@ -34,6 +34,7 @@ fn input_dev(id: &str, kind: InputSourceKind, driver: Option<&str>, enabled: boo
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     }
 }
 

@@ -135,6 +135,7 @@ fn default_trial_config() -> VoxidConfig {
             bypass: false,
             channel_mode: Default::default(),
             eq: Default::default(),
+            mute_system_output: false,
         }],
         outputs: vec![OutputDevice {
             id: "demo-main".to_string(),

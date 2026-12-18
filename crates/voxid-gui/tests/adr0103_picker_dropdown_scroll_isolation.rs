@@ -43,6 +43,7 @@ fn config_with_many_inputs(count: usize) -> VoxidConfig {
             bypass: false,
             channel_mode: Default::default(),
             eq: Default::default(),
+            mute_system_output: false,
         });
     }
     cfg

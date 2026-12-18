@@ -36,6 +36,7 @@ fn sample_virtual_and_non_virtual_config() -> VoxidConfig {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.inputs.push(InputDevice {
         id: "mic-phys".to_string(),
@@ -54,6 +55,7 @@ fn sample_virtual_and_non_virtual_config() -> VoxidConfig {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "out-virtual".to_string(),

@@ -57,6 +57,7 @@ fn base_input(id: &str, name: &str, kind: InputSourceKind) -> InputDevice {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     }
 }
 
