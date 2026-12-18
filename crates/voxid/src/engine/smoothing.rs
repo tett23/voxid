@@ -73,3 +73,24 @@ pub fn smoothing_samples_for_rate(sample_rate_hz: u32) -> usize {
         .round()
         .max(1.0) as usize
 }
+
+/// Crossfades `dry` and `wet` by `wet_mix` and scales by `enable_gain`.
+#[inline]
+#[must_use]
+pub fn crossfade_wet_dry(dry: [f32; 2], wet: [f32; 2], wet_mix: f32, enable_gain: f32) -> [f32; 2] {
+    let w = if wet_mix.is_finite() {
+        wet_mix.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let g = if enable_gain.is_finite() {
+        enable_gain.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dry_mix = 1.0 - w;
+    [
+        (dry[0] * dry_mix + wet[0] * w) * g,
+        (dry[1] * dry_mix + wet[1] * w) * g,
+    ]
+}

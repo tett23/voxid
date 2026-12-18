@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use crate::config::{HowlingGuardConfig, HowlingProtectionMode};
+use crate::engine::smoothing::{SmoothedParam, smoothing_samples_for_rate};
 use crate::metering::linear_to_dbfs;
 use crate::mixer::{StereoFrame, db_to_linear};
 
@@ -74,6 +75,8 @@ pub struct HowlingGuard {
     current_gain: f32,
     attack_coeff: f32,
     release_coeff: f32,
+    gain_smoother: SmoothedParam,
+    ramp_samples: usize,
     telemetry: Arc<HowlingGuardTelemetry>,
 }
 
@@ -102,6 +105,8 @@ impl HowlingGuard {
             current_gain: 1.0,
             attack_coeff,
             release_coeff,
+            gain_smoother: SmoothedParam::new(1.0),
+            ramp_samples: smoothing_samples_for_rate(sample_rate_hz.max(1)),
             telemetry: Arc::new(HowlingGuardTelemetry::new(config.mode)),
         }
     }
@@ -118,6 +123,12 @@ impl HowlingGuard {
         if mode == HowlingProtectionMode::Off {
             self.tripped = false;
             self.over_threshold_samples = 0;
+            self.gain_smoother.set_target(1.0, self.ramp_samples);
+        } else if mode == HowlingProtectionMode::AutoAttenuate && self.tripped {
+            self.gain_smoother
+                .set_target(self.attenuation_linear, self.ramp_samples);
+        } else if mode == HowlingProtectionMode::AutoDisable && self.tripped {
+            self.gain_smoother.set_target(0.0, self.ramp_samples);
         }
         self.publish_telemetry();
     }
@@ -126,6 +137,7 @@ impl HowlingGuard {
     pub fn reset(&mut self) {
         self.tripped = false;
         self.over_threshold_samples = 0;
+        self.gain_smoother.set_target(1.0, self.ramp_samples);
         self.publish_telemetry();
     }
 
@@ -155,24 +167,53 @@ impl HowlingGuard {
 
         if !self.tripped {
             self.update_detection(outputs, monitor, n, sample_rate_hz);
+            if self.tripped {
+                let target = match self.mode {
+                    HowlingProtectionMode::AutoDisable => 0.0,
+                    HowlingProtectionMode::AutoAttenuate => self.attenuation_linear,
+                    HowlingProtectionMode::Off => 1.0,
+                };
+                self.gain_smoother.set_target(target, self.ramp_samples);
+            }
         }
 
         if self.tripped {
             match self.mode {
                 HowlingProtectionMode::AutoDisable => {
-                    for out in outputs.iter_mut() {
-                        let len = n.min(out.len());
-                        out[..len].fill([0.0, 0.0]);
+                    if self.gain_smoother.is_settled() && self.gain_smoother.current <= 0.0 {
+                        for out in outputs.iter_mut() {
+                            let len = n.min(out.len());
+                            out[..len].fill([0.0, 0.0]);
+                        }
+                        monitor[..n].fill([0.0, 0.0]);
+                        self.current_gain = 0.0;
+                    } else {
+                        for f in 0..n {
+                            let g = self.gain_smoother.next_sample().clamp(0.0, 1.0);
+                            self.current_gain = g;
+                            for out in outputs.iter_mut() {
+                                if f < out.len() {
+                                    out[f][0] *= g;
+                                    out[f][1] *= g;
+                                }
+                            }
+                            monitor[f][0] *= g;
+                            monitor[f][1] *= g;
+                        }
                     }
-                    monitor[..n].fill([0.0, 0.0]);
-                    self.current_gain = 0.0;
                 }
                 HowlingProtectionMode::AutoAttenuate => {
                     let ceiling = self.safety_ceiling_linear;
                     for f in 0..n {
-                        self.current_gain +=
-                            (self.attenuation_linear - self.current_gain) * self.attack_coeff;
-                        let g = self.current_gain;
+                        let g = if !self.gain_smoother.is_settled() {
+                            self.gain_smoother.next_sample().clamp(0.0, 1.0)
+                        } else {
+                            let next = self.current_gain
+                                + (self.attenuation_linear - self.current_gain) * self.attack_coeff;
+                            self.gain_smoother = SmoothedParam::new(next);
+                            next
+                        };
+                        self.current_gain = g;
                         for out in outputs.iter_mut() {
                             if f < out.len() {
                                 out[f][0] = (out[f][0] * g).clamp(-ceiling, ceiling);
@@ -198,13 +239,20 @@ impl HowlingGuard {
         monitor: &mut [StereoFrame],
         n: usize,
     ) {
-        if self.current_gain >= 0.9999 {
+        if self.gain_smoother.is_settled() && self.current_gain >= 0.9999 {
             self.current_gain = 1.0;
+            self.gain_smoother = SmoothedParam::new(1.0);
             return;
         }
         for f in 0..n {
-            self.current_gain += (1.0 - self.current_gain) * self.release_coeff;
-            let g = self.current_gain;
+            let g = if !self.gain_smoother.is_settled() {
+                self.gain_smoother.next_sample().clamp(0.0, 1.0)
+            } else {
+                let next = self.current_gain + (1.0 - self.current_gain) * self.release_coeff;
+                self.gain_smoother = SmoothedParam::new(next);
+                next
+            };
+            self.current_gain = g;
             for out in outputs.iter_mut() {
                 if f < out.len() {
                     out[f][0] *= g;

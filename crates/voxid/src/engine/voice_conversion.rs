@@ -11,6 +11,7 @@ use crate::config::{
     SpeakerBaseline, VoiceConversionLatencyMode, VoiceConversionParams, VoiceTuningMode,
 };
 use crate::engine::compiled_graph::GraphNodeParamKey;
+use crate::engine::smoothing::{SmoothedParam, crossfade_wet_dry, smoothing_samples_for_rate};
 use crate::mixer::StereoFrame;
 
 const DEFAULT_FFT_SIZE: usize = 512;
@@ -172,6 +173,14 @@ pub struct VoiceConversionProcessor {
     half_twiddle_sin: Vec<f32>,
     twiddle_cos: Vec<f32>,
     twiddle_sin: Vec<f32>,
+
+    // Click-free enable/bypass transition state (ADR 0133)
+    ramp_samples: usize,
+    last_enabled: bool,
+    last_bypass: bool,
+    enable_gain: SmoothedParam,
+    wet_mix: SmoothedParam,
+    needs_state_reset: bool,
 }
 
 impl VoiceConversionProcessor {
@@ -293,6 +302,12 @@ impl VoiceConversionProcessor {
             half_twiddle_sin,
             twiddle_cos,
             twiddle_sin,
+            ramp_samples: smoothing_samples_for_rate(sr),
+            last_enabled: true,
+            last_bypass: false,
+            enable_gain: SmoothedParam::new(1.0),
+            wet_mix: SmoothedParam::new(1.0),
+            needs_state_reset: false,
         }
     }
 
@@ -520,6 +535,34 @@ impl VoiceConversionProcessor {
         }
     }
 
+    /// Synchronizes initial enable/bypass smoothing state without a ramp (for graph compilation).
+    pub fn sync_enable_bypass_state(&mut self, enabled: bool, bypass: bool) {
+        self.last_enabled = enabled;
+        self.last_bypass = bypass;
+        self.enable_gain = SmoothedParam::new(if enabled { 1.0 } else { 0.0 });
+        self.wet_mix = SmoothedParam::new(if bypass { 0.0 } else { 1.0 });
+        self.needs_state_reset = false;
+    }
+
+    fn reset_dsp_state(&mut self) {
+        self.ola_ring.fill(0.0);
+        self.dry_ring_l.fill(0.0);
+        self.dry_ring_r.fill(0.0);
+        self.side_ring.fill(0.0);
+        self.in_ring.fill(0.0);
+        self.ring_pos = 0;
+        self.hop_counter = 0;
+        self.prev_in_phase.fill(0.0);
+        self.sum_out_phase.fill(0.0);
+        self.yin_ring.fill(0.0);
+        self.yin_pos = 0;
+        self.yin_decim_counter = 0;
+        self.yin_hop_counter = 0;
+        self.yin_lpf_state = 0.0;
+        self.voicing_gate = 0.0;
+        self.prev_frame_energy = 0.0;
+    }
+
     /// Processes a stereo audio block with zero heap allocations and zero locks.
     pub fn process_block(
         &mut self,
@@ -529,11 +572,43 @@ impl VoiceConversionProcessor {
         bypass: bool,
     ) {
         let n = input.len().min(output.len());
-        if !enabled {
+        if enabled != self.last_enabled {
+            self.last_enabled = enabled;
+            self.enable_gain
+                .set_target(if enabled { 1.0 } else { 0.0 }, self.ramp_samples);
+            if !enabled {
+                self.needs_state_reset = true;
+            }
+        }
+        if bypass != self.last_bypass {
+            self.last_bypass = bypass;
+            self.wet_mix
+                .set_target(if bypass { 0.0 } else { 1.0 }, self.ramp_samples);
+            if bypass {
+                self.needs_state_reset = true;
+            }
+        }
+        if enabled && !bypass {
+            self.needs_state_reset = false;
+        }
+
+        if !enabled && self.enable_gain.is_settled() && self.enable_gain.current <= 0.0 {
+            if self.needs_state_reset {
+                self.reset_dsp_state();
+                self.needs_state_reset = false;
+            }
             output[..n].fill([0.0, 0.0]);
             return;
         }
-        if bypass {
+        if bypass
+            && self.enable_gain.is_settled()
+            && self.wet_mix.is_settled()
+            && self.wet_mix.current <= 0.0
+        {
+            if self.needs_state_reset {
+                self.reset_dsp_state();
+                self.needs_state_reset = false;
+            }
             for i in 0..n {
                 output[i] = [sanitize_sample(input[i][0]), sanitize_sample(input[i][1])];
             }
@@ -582,10 +657,22 @@ impl VoiceConversionProcessor {
             let wet_mix = self.effective_params.mix_pct * 0.01;
             let dry_mix = 1.0 - wet_mix;
 
-            output[i] = [
+            let processed = [
                 sanitize_sample(dry_mix * dry_l + wet_mix * wet_l),
                 sanitize_sample(dry_mix * dry_r + wet_mix * wet_r),
             ];
+            let g = self.enable_gain.next_sample();
+            let w = self.wet_mix.next_sample();
+            let out = crossfade_wet_dry([l, r], processed, w, g);
+            output[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+        }
+
+        if self.needs_state_reset
+            && ((!enabled && self.enable_gain.is_settled() && self.enable_gain.current <= 0.0)
+                || (bypass && self.wet_mix.is_settled() && self.wet_mix.current <= 0.0))
+        {
+            self.reset_dsp_state();
+            self.needs_state_reset = false;
         }
     }
 

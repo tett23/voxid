@@ -42,7 +42,7 @@ use voxid::driver::{
 use voxid::edit::{self, ChannelReorderTarget, DeviceKind, DuckingRuleUpdate};
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, MAX_DUCKING_RULES, RuntimeMode,
-    SeQueueStatusEntry,
+    SeQueueStatusEntry, compile_ducking_rules,
 };
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::engine::{
@@ -2604,7 +2604,20 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         let next = edit::set_ducking_rule(&self.config, id, update)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.apply_structural_config(next)
+        let index = self.resolve_ducking_rule_index(id).or_else(|| {
+            next.ducking
+                .iter()
+                .take(MAX_DUCKING_RULES)
+                .position(|r| r.id == id)
+        });
+        let norm = next.normalized();
+        let compiled_rule = index.and_then(|idx| compile_ducking_rules(&norm).into_iter().nth(idx));
+        self.config = next;
+        self.mark_dirty();
+        if let (Some(index), Some(rule)) = (index, compiled_rule) {
+            self.dispatch_command(EngineCommand::SetDuckingRule { index, rule })?;
+        }
+        Ok(())
     }
 
     fn resolve_ducking_rule_index(&self, id: &str) -> Option<usize> {
@@ -5182,6 +5195,58 @@ mod tests {
             IpcResponse::Ok
         ));
         assert_eq!(bridge.structural_rebuilds, 1);
+
+        bridge.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0133_a5_update_ducking_rule_live_without_structural_rebuild() {
+        let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "voxid-adr0133-a5-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("rt");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("bgm", "BGM"));
+        cfg.inputs.push(InputDevice::new("mic", "Mic"));
+        cfg.outputs.push(OutputDevice::new("stream", "Stream"));
+        cfg.ducking.push(SidechainDuckingConfig::new(
+            "duck-live",
+            "mic",
+            DuckingTarget::Input("bgm".to_string()),
+        ));
+        vfs::save_config(&cfg_path, &cfg).unwrap();
+
+        let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+        assert_eq!(bridge.structural_rebuilds, 0);
+
+        bridge
+            .update_ducking_rule(
+                "duck-live",
+                DuckingRuleUpdate {
+                    threshold_db: Some(-42.0),
+                    range_db: Some(-24.0),
+                    ratio: Some(10.0),
+                    ..Default::default()
+                },
+            )
+            .expect("live update_ducking_rule");
+
+        assert_eq!(
+            bridge.structural_rebuilds, 0,
+            "update_ducking_rule must not trigger apply_structural_config"
+        );
+        let updated = &bridge.ducking_rules()[0];
+        assert!((updated.threshold_db - (-42.0)).abs() < 1e-6);
+        assert!((updated.range_db - (-24.0)).abs() < 1e-6);
+        assert!((updated.ratio - 10.0).abs() < 1e-6);
 
         bridge.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

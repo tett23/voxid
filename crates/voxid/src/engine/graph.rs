@@ -1491,12 +1491,15 @@ impl AudioGraph {
                     self.ducking_rules.clear();
                 }
                 EngineCommand::SetDuckingRule { index, rule } => {
-                    if index < self.ducking_rules.len() {
-                        self.ducking_rules[index] = rule;
+                    if let Some(existing) = self.ducking_rules.get_mut(index) {
+                        existing.update_live_from(&rule);
                     } else if index == self.ducking_rules.len()
                         && self.ducking_rules.len() < self.ducking_rules.capacity()
                     {
                         self.ducking_rules.push(rule);
+                    }
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.update_ducking_rule(index, rule);
                     }
                 }
                 EngineCommand::SetDuckingRuleEnabled { index, enabled } => {
