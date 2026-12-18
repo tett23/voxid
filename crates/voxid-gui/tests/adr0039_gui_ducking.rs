@@ -80,6 +80,10 @@ fn adr0039_a3_gui_ducking_controls_persist_and_sync() {
     bridge
         .set_ducking_rule_enabled(&rule_id, false)
         .expect("disable ducking rule");
+    assert!(bridge.pending_save());
+    bridge
+        .flush_pending_save()
+        .expect("flush debounced ducking toggle");
 
     let saved = load_config(&cfg_path).unwrap().unwrap();
     assert_eq!(saved.ducking[0].threshold_db, -24.0);

@@ -787,6 +787,16 @@ impl CompiledDuckingRule {
         }
     }
 
+    /// Updates `enabled` in place and resets envelope/hold state when disabled.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.envelope = 0.0;
+            self.hold_remaining = 0;
+            self.current_gain = 1.0;
+        }
+    }
+
     /// Advances the envelope follower and returns the smoothed linear gain in `[min_gain_linear, 1.0]`.
     pub fn process_sample(&mut self, trigger: StereoFrame) -> f32 {
         if !self.enabled {
@@ -979,6 +989,19 @@ pub struct CompiledAudioGraph {
 }
 
 impl CompiledAudioGraph {
+    /// Returns the compiled ducking rules slice.
+    #[must_use]
+    pub fn ducking_rules(&self) -> &[CompiledDuckingRule] {
+        &self.ducking_rules
+    }
+
+    /// Updates `enabled` on compiled ducking rule `index` without allocating.
+    pub fn set_ducking_rule_enabled(&mut self, index: usize, enabled: bool) {
+        if let Some(rule) = self.ducking_rules.get_mut(index) {
+            rule.set_enabled(enabled);
+        }
+    }
+
     /// Compiles a validated [`VoxidConfig`] into a preallocated [`CompiledAudioGraph`].
     pub fn compile(
         config: &VoxidConfig,

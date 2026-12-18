@@ -395,6 +395,16 @@ impl AudioEngineRuntime {
         self.graph_node_index_map.get(node_id).copied()
     }
 
+    /// Looks up the compiled ducking rule index for a ducking rule id.
+    #[must_use]
+    pub fn ducking_rule_index(&self, id: &str) -> Option<usize> {
+        self.config
+            .ducking
+            .iter()
+            .take(super::compiled_graph::MAX_DUCKING_RULES)
+            .position(|r| r.id == id)
+    }
+
     /// Reclaims and drops any old [`CompiledAudioGraph`]s returned by the audio thread.
     pub fn drain_returned_graphs(&mut self) -> usize {
         self.graph_return_rx.drain_drop()

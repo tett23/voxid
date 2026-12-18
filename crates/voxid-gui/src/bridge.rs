@@ -37,7 +37,8 @@ use voxid::driver::{
 };
 use voxid::edit::{self, DeviceKind, DuckingRuleUpdate, InputReorderTarget};
 use voxid::engine::{
-    AudioEngineRuntime, EngineCommand, EngineError, RuntimeMode, SeQueueStatusEntry,
+    AudioEngineRuntime, EngineCommand, EngineError, MAX_DUCKING_RULES, RuntimeMode,
+    SeQueueStatusEntry,
 };
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::engine::{
@@ -1638,10 +1639,32 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    fn resolve_ducking_rule_index(&self, id: &str) -> Option<usize> {
+        if let Some(rt) = &self.runtime {
+            return rt.ducking_rule_index(id);
+        }
+        self.config
+            .ducking
+            .iter()
+            .take(MAX_DUCKING_RULES)
+            .position(|r| r.id == id)
+    }
+
     pub fn set_ducking_rule_enabled(&mut self, id: &str, enabled: bool) -> Result<(), EngineError> {
         let next = edit::set_ducking_rule_enabled(&self.config, id, enabled)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.apply_structural_config(next)
+        let index = self.resolve_ducking_rule_index(id).or_else(|| {
+            next.ducking
+                .iter()
+                .take(MAX_DUCKING_RULES)
+                .position(|r| r.id == id)
+        });
+        self.config = next;
+        self.mark_dirty();
+        if let Some(index) = index {
+            self.dispatch_command(EngineCommand::SetDuckingRuleEnabled { index, enabled })?;
+        }
+        Ok(())
     }
 
     pub fn remove_ducking_rule(&mut self, id: &str) -> Result<(), EngineError> {
