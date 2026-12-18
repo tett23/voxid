@@ -11,8 +11,9 @@ use crate::config::{
     AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, BuiltInVoicePreset, ChannelGroup,
     DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
     InputChannelMode, InputDevice, InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend,
-    MixerSnapshot, NodePosition, OutputDevice, SendTap, SidechainDuckingConfig, SpeakerBaseline,
-    ValidationError, VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
+    MixerSnapshot, NodePosition, OutputDevice, SeButtonConfig, SeQueueConfig, SendTap,
+    SidechainDuckingConfig, SpeakerBaseline, ValidationError, VoiceProfileConfig, VoiceTuningMode,
+    VoxidConfig, is_valid_profile_id,
 };
 
 /// Input or output.
@@ -210,6 +211,24 @@ pub fn add_device(
     validated(next)
 }
 
+/// Ensures an input endpoint node `in-{id}` exists in `graph` when absent.
+fn ensure_input_graph_node(graph: &mut AudioGraphConfig, id: &str, name: &str) {
+    let node_id = format!("in-{id}");
+    if !graph.nodes.iter().any(|n| n.id == node_id) {
+        let y = 80.0 + (graph.nodes.len() as f32) * 40.0;
+        graph.nodes.push(GraphNodeConfig {
+            id: node_id,
+            kind: GraphNodeKind::Input,
+            label: Some(name.to_string()),
+            device_id: Some(id.to_string()),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 80.0, y },
+            params: BTreeMap::new(),
+        });
+    }
+}
+
 /// Adds a pre-decoded file audio input (`LoopAudio` or `OneShotAudio`) with its path and auto-play flag.
 pub fn add_file_audio_input(
     config: &VoxidConfig,
@@ -228,21 +247,47 @@ pub fn add_file_audio_input(
     });
     next.inputs.push(dev);
     if let Some(ref mut g) = next.graph {
-        let node_id = format!("in-{id}");
-        if !g.nodes.iter().any(|n| n.id == node_id) {
-            let y = 80.0 + (g.nodes.len() as f32) * 40.0;
-            g.nodes.push(GraphNodeConfig {
-                id: node_id,
-                kind: GraphNodeKind::Input,
-                label: Some(name.to_string()),
-                device_id: Some(id.to_string()),
-                enabled: true,
-                bypass: false,
-                position: NodePosition { x: 80.0, y },
-                params: BTreeMap::new(),
-            });
-        }
+        ensure_input_graph_node(g, id, name);
     }
+    validated(next)
+}
+
+/// Adds an `SeQueue` input channel and links it 1:1 to a `SeQueueConfig` (creating the queue if absent) (ADR 0076).
+pub fn add_se_queue_input(
+    config: &VoxidConfig,
+    queue_id: &str,
+    queue_name: &str,
+    max_queue_len: usize,
+) -> Result<VoxidConfig, EditError> {
+    if config.outputs.iter().any(|d| d.id == queue_id) {
+        return Err(EditError::AmbiguousDevice {
+            id: queue_id.to_string(),
+        });
+    }
+    let mut next = config.clone();
+    if !next.se_queues.iter().any(|q| q.id == queue_id) {
+        next.se_queues.push(SeQueueConfig {
+            id: queue_id.to_string(),
+            name: queue_name.to_string(),
+            max_queue_len,
+        });
+    }
+    let mut dev = InputDevice::new(queue_id, queue_name);
+    dev.source_kind = InputSourceKind::SeQueue;
+    next.inputs.push(dev);
+    if let Some(ref mut g) = next.graph {
+        ensure_input_graph_node(g, queue_id, queue_name);
+    }
+    validated(next)
+}
+
+/// Adds an SE pad button configuration and validates queue references and asset path (ADR 0076).
+pub fn add_se_button(
+    config: &VoxidConfig,
+    button: SeButtonConfig,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    next.se_buttons.push(button);
     validated(next)
 }
 

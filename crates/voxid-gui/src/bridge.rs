@@ -16,12 +16,12 @@ use voxid::catalog::{
 };
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, BgmDeckConfig,
-    BgmTransitionMode, BinauralMode, BuiltInVoicePreset, ChannelGroup, DuckingTarget,
-    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
+    BgmTransitionMode, BinauralMode, BuiltInVoicePreset, ChannelGroup, DEFAULT_SE_QUEUE_CAPACITY,
+    DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
     HowlingProtectionMode, InputChannelMode, InputDevice, InputSoloMode, InputSourceKind,
-    MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget,
-    SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig,
-    VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+    MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget, SeButtonConfig,
+    SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline,
+    UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -1099,6 +1099,67 @@ impl GuiEngineBridge {
         }
     }
 
+    /// Generates an unused `(queue_id, display_name)` pair for a new SE queue (ADR 0076).
+    pub fn next_unique_se_queue_id(&self) -> (String, String) {
+        let mut n = self.config.se_queues.len() + 1;
+        loop {
+            let id = format!("se-queue-{n}");
+            if !self.config.se_queues.iter().any(|q| q.id == id)
+                && !self.config.inputs.iter().any(|d| d.id == id)
+                && !self.config.outputs.iter().any(|d| d.id == id)
+            {
+                return (id, format!("SE Queue {n}"));
+            }
+            n += 1;
+        }
+    }
+
+    /// Generates an unused `SeButtonConfig.id` derived from `base_name` (ADR 0076).
+    pub fn next_unique_se_button_id(&self, base_name: &str) -> String {
+        let mut slug = String::new();
+        let mut last_dash = false;
+        for ch in base_name.chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+                last_dash = false;
+            } else if !last_dash && !slug.is_empty() {
+                slug.push('-');
+                last_dash = true;
+            }
+        }
+        while slug.ends_with('-') {
+            slug.pop();
+        }
+        if slug.is_empty() {
+            slug.push_str("pad");
+        }
+        let base = format!("se-pad-{slug}");
+        if !self.config.se_buttons.iter().any(|b| b.id == base) {
+            return base;
+        }
+        let mut n = 2usize;
+        loop {
+            let candidate = format!("{base}-{n}");
+            if !self.config.se_buttons.iter().any(|b| b.id == candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    /// Returns existing `SeQueueConfig` entries that are not yet linked to any input or output device (ADR 0076).
+    pub fn unlinked_se_queues(&self) -> Vec<SeQueueConfig> {
+        self.config
+            .se_queues
+            .iter()
+            .filter(|q| {
+                !self.config.inputs.iter().any(|d| d.id == q.id)
+                    && !self.config.outputs.iter().any(|d| d.id == q.id)
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn set_master_bypass(&mut self, bypass: bool) -> Result<(), EngineError> {
         self.dispatch_command(EngineCommand::SetMasterBypass(bypass))
     }
@@ -1814,6 +1875,108 @@ impl GuiEngineBridge {
         }
         self.apply_structural_config(next)?;
         Ok(id)
+    }
+
+    /// Adds an `SeQueue` input channel, creating a new `SeQueueConfig` when `queue_id` is `None` or unconfigured (ADR 0076).
+    pub fn add_se_queue_input(
+        &mut self,
+        queue_id: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<String, EngineError> {
+        let (resolved_id, resolved_name) = match queue_id {
+            Some(id) => {
+                let fallback = self
+                    .config
+                    .se_queues
+                    .iter()
+                    .find(|q| q.id == id)
+                    .map(|q| q.name.as_str())
+                    .unwrap_or(id);
+                (id.to_string(), name.unwrap_or(fallback).to_string())
+            }
+            None => {
+                let (gen_id, gen_name) = self.next_unique_se_queue_id();
+                (gen_id, name.map_or(gen_name, str::to_string))
+            }
+        };
+        let max_queue_len = self
+            .config
+            .se_queues
+            .iter()
+            .find(|q| q.id == resolved_id)
+            .map_or(DEFAULT_SE_QUEUE_CAPACITY, |q| q.max_queue_len);
+        let next =
+            edit::add_se_queue_input(&self.config, &resolved_id, &resolved_name, max_queue_len)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)?;
+        Ok(resolved_id)
+    }
+
+    /// Registers an audio asset as an SE pad button, resolving or creating an enabled `SeQueue` input (ADR 0076).
+    pub fn add_se_button_from_asset(
+        &mut self,
+        asset: &AudioAssetEntry,
+        preferred_queue_id: Option<&str>,
+    ) -> Result<SeButtonConfig, EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            WavFileDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
+        }
+
+        let mut next = self.config.clone();
+        let target_queue_id = if let Some(qid) = preferred_queue_id
+            && self.config.se_queues.iter().any(|q| q.id == qid)
+            && self.config.is_se_queue_input_enabled(qid)
+        {
+            qid.to_string()
+        } else if let Some(q) = self
+            .config
+            .se_queues
+            .iter()
+            .find(|q| self.config.is_se_queue_input_enabled(&q.id))
+        {
+            q.id.clone()
+        } else if let Some(unlinked) = self.unlinked_se_queues().into_iter().next() {
+            next = edit::add_se_queue_input(
+                &next,
+                &unlinked.id,
+                &unlinked.name,
+                unlinked.max_queue_len,
+            )
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            unlinked.id
+        } else {
+            let (new_qid, new_qname) = self.next_unique_se_queue_id();
+            next = edit::add_se_queue_input(&next, &new_qid, &new_qname, DEFAULT_SE_QUEUE_CAPACITY)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            new_qid
+        };
+
+        let btn_id = self.next_unique_se_button_id(&asset.name);
+        let label = if asset.name.trim().is_empty() {
+            btn_id.clone()
+        } else {
+            asset.name.clone()
+        };
+        let button = SeButtonConfig {
+            id: btn_id,
+            label,
+            queue_id: target_queue_id,
+            asset_path: asset.path.clone(),
+            shortcut: None,
+        };
+        next = edit::add_se_button(&next, button.clone())
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)?;
+        Ok(button)
+    }
+
+    #[doc(hidden)]
+    pub fn apply_structural_config_for_test(
+        &mut self,
+        next: VoxidConfig,
+    ) -> Result<(), EngineError> {
+        self.apply_structural_config(next)
     }
 
     /// Switches a file audio input between loop (`LoopAudio`) and one-shot (`OneShotAudio`) mode (ADR 0019).
