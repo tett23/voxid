@@ -1,6 +1,6 @@
 # ADR 0078: 左サイドバー Input チャンネルのドラッグ＆ドロップ並び替えと最上部移動
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
