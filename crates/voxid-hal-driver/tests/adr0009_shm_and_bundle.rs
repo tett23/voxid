@@ -1,10 +1,13 @@
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use voxid::backend::{
     DeviceDirection, DeviceId, RealtimeAudioSlice, SHM_ARENA_MAGIC, ShmArena, shm_name_for_uid,
 };
 use voxid::driver::SHM_PROTOCOL_VERSION;
+#[cfg(target_os = "macos")]
 use voxid::driver::inspect::inspect_bundle;
 use voxid_hal_driver::HalDriverState;
 

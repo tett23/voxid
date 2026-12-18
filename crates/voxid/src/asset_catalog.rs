@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-#[cfg(any(test, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
 use crate::config::{AudioAssetCategory, AudioAssetLibraryConfig, InputSourceKind};
@@ -370,7 +370,7 @@ fn scan_wav_dir(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
