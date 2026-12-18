@@ -1,6 +1,6 @@
 # ADR 0144: 波形ペインの水平ズーム操作とノードエディタの 100% リセットボタンの明示化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

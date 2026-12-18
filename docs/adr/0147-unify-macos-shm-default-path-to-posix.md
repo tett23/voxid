@@ -1,6 +1,6 @@
 # ADR 0147: macOS 共有メモリの既定経路を POSIX `/voxid-shm-v1` に統一
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

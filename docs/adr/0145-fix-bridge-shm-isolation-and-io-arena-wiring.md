@@ -1,6 +1,6 @@
 # ADR 0145: `GuiEngineBridge` の SHM 隔離誤判定の解消と `io_driver` への `ShmArena` 配線
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

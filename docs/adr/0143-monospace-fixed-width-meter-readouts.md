@@ -1,6 +1,6 @@
 # ADR 0143: 波形カードヘッダの dBTP と LUFS 数値表示の等幅固定幅化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

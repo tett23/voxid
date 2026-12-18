@@ -1,6 +1,6 @@
 # ADR 0148: 仮想デバイス SHM パイプラインの結合と回帰テスト整備
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
