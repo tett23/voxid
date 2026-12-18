@@ -390,6 +390,7 @@ mod macos_tests {
         // Do NOT call poll_shm_names_once manually; initialize() must perform initial sync.
         let mut host = AudioServerPlugInHostInterface {
             properties_changed: Some(noop_properties_changed),
+            ..Default::default()
         };
         assert_eq!(
             unsafe {

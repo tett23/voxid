@@ -410,6 +410,7 @@ fn adr0106_a2_hal_monitor_auto_attaches_and_notifies_device_list() {
 
     let mut host = AudioServerPlugInHostInterface {
         properties_changed: Some(capture_properties_changed),
+        ..Default::default()
     };
     let inst = create_plugin_instance();
     let vtable = unsafe {
