@@ -1,6 +1,6 @@
 # ADR 0085: 声変換 DSP 品質の拡張と萌え声およびイケボ向けチューニング
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
