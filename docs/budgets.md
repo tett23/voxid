@@ -5,3 +5,4 @@
 | 名前 | 指標と単位 | 比較 | 値 | 計測のコマンド | ADR |
 | --- | --- | --- | --- | --- | --- |
 | 通常 CI 実行時間 | 所要時間 (s) | <= | 300 | `gh run list --workflow ci.yml --branch main --status completed --limit 1 --json createdAt,updatedAt --jq '.[0] | ((.updatedAt | fromdateiso8601) - (.createdAt | fromdateiso8601))'` | [ADR 0027](adr/0027-standard-ci-duration-budget.md) A1 |
+| テストスキップ数 | スキップ件数 (件) | <= | 0 | `python3 -c 'import re, subprocess, sys; p0 = subprocess.run(["cargo", "test", "--workspace", "--no-run"], capture_output=True, text=True); sys.exit(p0.returncode) if p0.returncode else None; p = subprocess.run(["cargo", "test", "--workspace", "--no-fail-fast", "--", "--format=terse"], capture_output=True, text=True); ms = re.findall(r"^test result:.*?(\d+) ignored;", p.stdout, re.M); sys.exit(1) if not ms else print(sum(int(m) for m in ms))'` | [ADR 0079](adr/0079-zero-skipped-tests-budget.md) A1 |
