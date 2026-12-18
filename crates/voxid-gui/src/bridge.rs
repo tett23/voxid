@@ -241,6 +241,35 @@ fn config_requires_audio_reload(current: &VoxidConfig, next: &VoxidConfig) -> bo
     current_audio != *next
 }
 
+#[cfg(all(unix, not(target_family = "wasm")))]
+struct MonitorSwitchOutcome {
+    driver: voxid::io::PlatformAudioIoDriver,
+    restored_graph: Option<voxid::engine::AudioGraph>,
+    warnings: Vec<String>,
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn start_driver_with_fallback(
+    driver: &mut voxid::io::PlatformAudioIoDriver,
+    graph: voxid::engine::AudioGraph,
+    config: &VoxidConfig,
+    context_label: &str,
+    warnings: &mut Vec<String>,
+) -> Option<voxid::engine::AudioGraph> {
+    let mut unrecovered_graph = None;
+    if let Err((graph, err)) = driver.start_with_config_recoverable(graph, config) {
+        warnings.push(format!(
+            "{context_label} failed ({err}); falling back to timer mode"
+        ));
+        if let Err((graph, fb_err)) = driver.start_timer_fallback(graph, config) {
+            warnings.push(format!("{context_label} timer fallback failed ({fb_err})"));
+            unrecovered_graph = Some(graph);
+        }
+    }
+    warnings.extend(driver.take_warnings());
+    unrecovered_graph
+}
+
 pub struct GuiEngineBridge {
     mode: RuntimeMode,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -272,7 +301,7 @@ pub struct GuiEngineBridge {
     #[cfg(all(unix, not(target_family = "wasm")))]
     io_driver: Option<voxid::io::PlatformAudioIoDriver>,
     #[cfg(all(unix, not(target_family = "wasm")))]
-    monitor_switch_rx: Option<std::sync::mpsc::Receiver<voxid::io::PlatformAudioIoDriver>>,
+    monitor_switch_rx: Option<std::sync::mpsc::Receiver<MonitorSwitchOutcome>>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     monitor_switch_pending_restart: bool,
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -379,9 +408,15 @@ impl GuiEngineBridge {
         let mut io_driver =
             voxid::io::PlatformAudioIoDriver::new(config.audio.buffer_frames as usize);
         if let Some(graph) = runtime.take_graph()
-            && let Err(_err) = io_driver.start_with_config(graph, &config)
+            && let Some(unrecovered) = start_driver_with_fallback(
+                &mut io_driver,
+                graph,
+                &config,
+                "audio driver startup",
+                &mut backend_warnings,
+            )
         {
-            // Keep embedded runtime usable if audio device start fails.
+            runtime.restore_graph(unrecovered);
         }
 
         let local_bridge = if config.local_bridge.enabled {
@@ -671,6 +706,9 @@ impl GuiEngineBridge {
                 use voxid::io::AudioIoDriver;
                 let stats = driver.stats();
                 status.clock_mode = stats.clock_mode;
+                if !driver.is_running() {
+                    status.running = false;
+                }
                 if stats.latency_metrics.actual_buffer_frames > 0 {
                     status.latency_metrics = stats.latency_metrics;
                     status.block_size_frames = stats.latency_metrics.actual_buffer_frames;
@@ -678,6 +716,8 @@ impl GuiEngineBridge {
                         .latency_metrics
                         .total_latency_ms(status.sample_rate_hz);
                 }
+            } else if self.monitor_switch_rx.is_none() && self.pending_buffer_switch.is_none() {
+                status.running = false;
             }
             return status;
         }
@@ -724,7 +764,7 @@ impl GuiEngineBridge {
             },
         );
         AudioEngineStatus {
-            running: true,
+            running: false,
             sample_rate_hz: sr,
             block_size_frames: latency_metrics.actual_buffer_frames.max(1),
             estimated_latency_ms: latency_metrics.total_latency_ms(sr),
@@ -784,8 +824,17 @@ impl GuiEngineBridge {
                 graph.set_max_block_frames(buffer_frames as usize);
             }
             let mut new_driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames as usize);
-            if let Some(graph) = graph_opt {
-                let _ = new_driver.start_with_config(graph, &self.config);
+            if let Some(graph) = graph_opt
+                && let Some(unrecovered) = start_driver_with_fallback(
+                    &mut new_driver,
+                    graph,
+                    &self.config,
+                    "audio driver buffer update",
+                    &mut self.backend_warnings,
+                )
+                && let Some(rt) = &mut self.runtime
+            {
+                rt.restore_graph(unrecovered);
             }
             self.io_driver = Some(new_driver);
         }
@@ -933,8 +982,9 @@ impl GuiEngineBridge {
                     match outcome {
                         BufferSwitchOutcome::Switched {
                             buffer_frames,
-                            driver,
+                            mut driver,
                         } => {
+                            self.backend_warnings.extend(driver.take_warnings());
                             self.io_driver = Some(driver);
                             self.config.audio.buffer_frames = buffer_frames;
                             if let Some(rt) = &mut self.runtime {
@@ -948,7 +998,8 @@ impl GuiEngineBridge {
                             driver,
                             error,
                         } => {
-                            if let Some(d) = driver {
+                            if let Some(mut d) = driver {
+                                self.backend_warnings.extend(d.take_warnings());
                                 self.io_driver = Some(d);
                             }
                             self.config.audio.buffer_frames = restored_frames;
@@ -2377,14 +2428,20 @@ impl GuiEngineBridge {
                 return false;
             };
             match rx.try_recv() {
-                Ok(driver) => {
+                Ok(outcome) => {
                     self.monitor_switch_rx = None;
+                    self.backend_warnings.extend(outcome.warnings);
+                    if let Some(graph) = outcome.restored_graph
+                        && let Some(rt) = &mut self.runtime
+                    {
+                        rt.restore_graph(graph);
+                    }
                     if self.monitor_switch_pending_restart && self.runtime.is_some() {
                         self.monitor_switch_pending_restart = false;
-                        self.spawn_monitor_driver_restart(driver);
+                        self.spawn_monitor_driver_restart(outcome.driver);
                     } else {
                         self.monitor_switch_pending_restart = false;
-                        self.io_driver = Some(driver);
+                        self.io_driver = Some(outcome.driver);
                     }
                     true
                 }
@@ -2408,10 +2465,22 @@ impl GuiEngineBridge {
         let (tx, rx) = std::sync::mpsc::channel();
         self.monitor_switch_rx = Some(rx);
         std::thread::spawn(move || {
+            let mut warnings = Vec::new();
+            let mut restored_graph = None;
             if let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(&mut driver) {
-                let _ = driver.start_with_config(graph, &config_snapshot);
+                restored_graph = start_driver_with_fallback(
+                    &mut driver,
+                    graph,
+                    &config_snapshot,
+                    "monitor device switch driver restart",
+                    &mut warnings,
+                );
             }
-            let _ = tx.send(driver);
+            let _ = tx.send(MonitorSwitchOutcome {
+                driver,
+                restored_graph,
+                warnings,
+            });
         });
     }
 
@@ -2419,8 +2488,14 @@ impl GuiEngineBridge {
     fn wait_for_monitor_device_switch(&mut self) {
         if let Some(rx) = self.monitor_switch_rx.take() {
             self.monitor_switch_pending_restart = false;
-            if let Ok(driver) = rx.recv() {
-                self.io_driver = Some(driver);
+            if let Ok(outcome) = rx.recv() {
+                self.backend_warnings.extend(outcome.warnings);
+                if let Some(graph) = outcome.restored_graph
+                    && let Some(rt) = &mut self.runtime
+                {
+                    rt.restore_graph(graph);
+                }
+                self.io_driver = Some(outcome.driver);
             }
         }
     }
@@ -3185,12 +3260,52 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Drains non-fatal OS virtual device synchronization warnings.
+    /// Drains non-fatal OS virtual device and audio driver warnings (ADR 0111).
     pub fn take_warnings(&mut self) -> Vec<String> {
         if let Some(rt) = &mut self.runtime {
             self.backend_warnings.extend(rt.take_backend_warnings());
         }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if let Some(driver) = &mut self.io_driver {
+            self.backend_warnings.extend(driver.take_warnings());
+        }
         core::mem::take(&mut self.backend_warnings)
+    }
+
+    /// Returns `true` when the embedded audio driver has faulted capture slots or fell back
+    /// to `TimerFallback` despite physical outputs being configured (ADR 0111).
+    #[must_use]
+    pub fn is_audio_degraded(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if let Some(driver) = &self.io_driver {
+            use voxid::io::AudioIoDriver;
+            let stats = driver.stats();
+            if stats.faulted_slots > 0 {
+                return true;
+            }
+            if stats.clock_mode == voxid::ui_state::IoClockMode::TimerFallback {
+                let planned = voxid::io::select_clock_plan_with_resolver(&self.config, |_| None);
+                if planned.mode != voxid::ui_state::IoClockMode::TimerFallback {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns `true` when the embedded `PlatformAudioIoDriver` is currently running a timer fallback loop.
+    #[must_use]
+    pub fn is_timer_fallback_active(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.io_driver
+                .as_ref()
+                .is_some_and(|d| d.uses_timer_thread())
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            false
+        }
     }
 
     /// Renames the device mapped to `cid`, persists `config.toml`, and reloads the engine.
@@ -4076,8 +4191,15 @@ impl GuiEngineBridge {
                 let _ = rt.load_file_sources(&WavFileDecoder);
                 if let Some(driver) = &mut self.io_driver
                     && let Some(graph) = rt.take_graph()
+                    && let Some(unrecovered) = start_driver_with_fallback(
+                        driver,
+                        graph,
+                        &norm,
+                        "audio driver config reload",
+                        &mut self.backend_warnings,
+                    )
                 {
-                    let _ = driver.start_with_config(graph, &norm);
+                    rt.restore_graph(unrecovered);
                 }
             }
         } else {

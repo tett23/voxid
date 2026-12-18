@@ -626,7 +626,7 @@ impl MacOsInputStream {
         mut producer: CaptureProducer,
         requested_buffer_frames: Option<u32>,
     ) -> Result<Self, EngineError> {
-        let dev_id = resolve_audio_object_id(uid, true).ok_or_else(|| {
+        let dev_id = resolve_exact_audio_object_id(uid, true).ok_or_else(|| {
             EngineError::Ipc(format!(
                 "no macOS input device found for {}",
                 uid.unwrap_or("default")
@@ -1183,6 +1183,158 @@ pub struct MacOsFullDuplexStream {
 
 unsafe impl Send for MacOsFullDuplexStream {}
 
+/// Ordered AUHAL configuration step for `MacOsFullDuplexStream::open_recoverable` (ADR 0111).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum FullDuplexAuhalSetupStep {
+    EnableIo {
+        scope: u32,
+        element: u32,
+        enable: bool,
+    },
+    SetCurrentDevice {
+        dev_id: u32,
+    },
+    SetStreamFormat {
+        scope: u32,
+        element: u32,
+        sample_rate_hz: u32,
+    },
+    SetRenderCallback {
+        scope: u32,
+        element: u32,
+    },
+    Initialize,
+    Start,
+}
+
+/// Builds the exact AUHAL property setup sequence for `MacOsFullDuplexStream::open_recoverable`
+/// so `CURRENT_DEVICE` is bound before Bus 1 `STREAM_FORMAT` (ADR 0111 I3).
+#[must_use]
+#[doc(hidden)]
+pub const fn build_full_duplex_auhal_setup_steps(
+    dev_id: u32,
+    dev_rate_hz: u32,
+) -> [FullDuplexAuhalSetupStep; 8] {
+    let bus1_rate = if dev_rate_hz == 0 {
+        SAMPLE_RATE_HZ
+    } else {
+        dev_rate_hz
+    };
+    [
+        FullDuplexAuhalSetupStep::EnableIo {
+            scope: K_AUDIO_UNIT_SCOPE_INPUT,
+            element: 1,
+            enable: true,
+        },
+        FullDuplexAuhalSetupStep::EnableIo {
+            scope: K_AUDIO_UNIT_SCOPE_OUTPUT,
+            element: 0,
+            enable: true,
+        },
+        FullDuplexAuhalSetupStep::SetCurrentDevice { dev_id },
+        FullDuplexAuhalSetupStep::SetStreamFormat {
+            scope: K_AUDIO_UNIT_SCOPE_OUTPUT,
+            element: 1,
+            sample_rate_hz: bus1_rate,
+        },
+        FullDuplexAuhalSetupStep::SetStreamFormat {
+            scope: K_AUDIO_UNIT_SCOPE_INPUT,
+            element: 0,
+            sample_rate_hz: SAMPLE_RATE_HZ,
+        },
+        FullDuplexAuhalSetupStep::SetRenderCallback {
+            scope: K_AUDIO_UNIT_SCOPE_INPUT,
+            element: 0,
+        },
+        FullDuplexAuhalSetupStep::Initialize,
+        FullDuplexAuhalSetupStep::Start,
+    ]
+}
+
+unsafe fn execute_full_duplex_auhal_setup(
+    unit: AudioUnit,
+    dev_id: AudioObjectID,
+    dev_rate_hz: u32,
+    callback: unsafe extern "C" fn(
+        *mut c_void,
+        *mut u32,
+        *const c_void,
+        u32,
+        u32,
+        *mut AudioBufferList,
+    ) -> OSStatus,
+    ref_con: *mut c_void,
+) -> Result<(), EngineError> {
+    let steps = build_full_duplex_auhal_setup_steps(dev_id, dev_rate_hz);
+    let mut initialized = false;
+    for step in steps {
+        let status = unsafe {
+            match step {
+                FullDuplexAuhalSetupStep::EnableIo {
+                    scope,
+                    element,
+                    enable,
+                } => set_hal_io_enable(unit, scope, element, enable),
+                FullDuplexAuhalSetupStep::SetCurrentDevice { dev_id } => AudioUnitSetProperty(
+                    unit,
+                    K_AUDIO_OUTPUT_UNIT_PROPERTY_CURRENT_DEVICE,
+                    K_AUDIO_UNIT_SCOPE_GLOBAL,
+                    0,
+                    (&raw const dev_id).cast::<c_void>(),
+                    size_of::<AudioObjectID>() as u32,
+                ),
+                FullDuplexAuhalSetupStep::SetStreamFormat {
+                    scope,
+                    element,
+                    sample_rate_hz,
+                } => {
+                    let asbd = stereo_f32_asbd(sample_rate_hz);
+                    AudioUnitSetProperty(
+                        unit,
+                        K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
+                        scope,
+                        element,
+                        (&raw const asbd).cast::<c_void>(),
+                        size_of::<AudioStreamBasicDescription>() as u32,
+                    )
+                }
+                FullDuplexAuhalSetupStep::SetRenderCallback { scope, element } => {
+                    let cb = AURenderCallbackStruct {
+                        input_proc: Some(callback),
+                        input_proc_ref_con: ref_con,
+                    };
+                    AudioUnitSetProperty(
+                        unit,
+                        K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK,
+                        scope,
+                        element,
+                        (&raw const cb).cast::<c_void>(),
+                        size_of::<AURenderCallbackStruct>() as u32,
+                    )
+                }
+                FullDuplexAuhalSetupStep::Initialize => {
+                    let s = AudioUnitInitialize(unit);
+                    if s == 0 {
+                        initialized = true;
+                    }
+                    s
+                }
+                FullDuplexAuhalSetupStep::Start => AudioOutputUnitStart(unit),
+            }
+        };
+        if status != 0 {
+            if initialized {
+                unsafe { AudioUnitUninitialize(unit) };
+            }
+            return Err(EngineError::Ipc(format!(
+                "CoreAudio AUHAL full-duplex setup failed at {step:?} (status={status})"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl MacOsFullDuplexStream {
     /// Opens a full-duplex AUHAL stream on `uid` (or OS default output when `None`).
     /// Returns an error if an explicit `uid` does not match any connected device.
@@ -1215,32 +1367,11 @@ impl MacOsFullDuplexStream {
         let in_metrics =
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, true);
         latency_metrics.input_device_latency_frames = in_metrics.device_latency_frames;
+        let dev_rate_hz = device_sample_rate(dev_id);
         let unit = match new_hal_unit() {
             Ok(u) => u,
             Err(err) => return Err((processor, err)),
         };
-        unsafe {
-            let s1 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_INPUT, 1, true);
-            let s2 = set_hal_io_enable(unit, K_AUDIO_UNIT_SCOPE_OUTPUT, 0, true);
-            let asbd = stereo_f32_asbd(SAMPLE_RATE_HZ);
-            let s3 = AudioUnitSetProperty(
-                unit,
-                K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
-                K_AUDIO_UNIT_SCOPE_OUTPUT,
-                1,
-                (&raw const asbd).cast::<c_void>(),
-                size_of::<AudioStreamBasicDescription>() as u32,
-            );
-            if s1 != 0 || s2 != 0 || s3 != 0 {
-                AudioComponentInstanceDispose(unit);
-                return Err((
-                    processor,
-                    EngineError::Ipc(format!(
-                        "CoreAudio AUHAL full-duplex IO setup failed ({s1}, {s2}, {s3})"
-                    )),
-                ));
-            }
-        }
 
         let mut state = Box::new(FullDuplexCallbackState {
             unit,
@@ -1250,7 +1381,13 @@ impl MacOsFullDuplexStream {
         });
         let ref_con = (&raw mut *state).cast::<c_void>();
         if let Err(err) = unsafe {
-            set_hal_device_and_render_callback(unit, dev_id, full_duplex_render_callback, ref_con)
+            execute_full_duplex_auhal_setup(
+                unit,
+                dev_id,
+                dev_rate_hz,
+                full_duplex_render_callback,
+                ref_con,
+            )
         } {
             unsafe { AudioComponentInstanceDispose(unit) };
             return Err((state.processor, err));
