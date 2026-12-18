@@ -14,11 +14,12 @@ use voxid::config::{
     EqBandConfig, EqFilterType, MAX_EQ_BANDS, ParametricEqConfig,
 };
 use voxid::engine::audio_edit::{
-    DEFAULT_SILENCE_PAD_FRAMES, DEFAULT_SILENCE_THRESHOLD_DB, FadeCurve, FoleyEqPreset, FrameRange,
-    apply_fade_in, apply_fade_out, apply_parametric_eq_offline, compute_waveform_columns,
-    cut_range, detect_non_silent_range, encode_wav_f32_stereo, trim_to_range,
+    AudioExportFormat, DEFAULT_SILENCE_PAD_FRAMES, DEFAULT_SILENCE_THRESHOLD_DB, FadeCurve,
+    FoleyEqPreset, FrameRange, apply_fade_in, apply_fade_out, apply_parametric_eq_offline,
+    compute_waveform_columns, cut_range, detect_non_silent_range, encode_export_audio,
+    encode_wav_f32_stereo, trim_to_range,
 };
-use voxid::file_source::DecodedAudioClip;
+use voxid::file_source::{AudioFormat, DecodedAudioClip};
 use voxid::mixer::StereoFrame;
 
 use crate::app::{
@@ -65,6 +66,7 @@ pub struct WaveformEditorSession {
     pub confirm_discard_on_close: bool,
     pub preview_playing: bool,
     pub preview_range_offset: usize,
+    pub export_format: AudioExportFormat,
     pub status_message: Option<String>,
     eq_drag_snapshot_pending: bool,
     drag_anchor_frame: Option<usize>,
@@ -75,6 +77,10 @@ impl WaveformEditorSession {
     #[must_use]
     pub fn from_clip(source_path: PathBuf, asset_name: String, clip: DecodedAudioClip) -> Self {
         let len = clip.frames.len();
+        let export_format = AudioFormat::from_path(&source_path)
+            .map(AudioExportFormat::from_audio_format)
+            .filter(|fmt| fmt.is_supported_on_current_target())
+            .unwrap_or(AudioExportFormat::WavF32);
         Self {
             source_path,
             asset_name,
@@ -93,6 +99,7 @@ impl WaveformEditorSession {
             confirm_discard_on_close: false,
             preview_playing: false,
             preview_range_offset: 0,
+            export_format,
             status_message: None,
             eq_drag_snapshot_pending: false,
             drag_anchor_frame: None,
@@ -429,6 +436,30 @@ impl WaveformEditorSession {
         ))
     }
 
+    /// Sets the target export format for saving (ADR 0126).
+    pub fn set_export_format(&mut self, format: AudioExportFormat) {
+        self.export_format = format;
+        if !format.is_supported_on_current_target() {
+            self.status_message = Some(format!(
+                "{} の書き出しはこの環境で未対応です。WAV または FLAC を選択してください。",
+                format.display_name()
+            ));
+        } else {
+            self.status_message = None;
+        }
+    }
+
+    /// Encodes the edited buffer (with EQ if enabled) into the selected [`AudioExportFormat`] (ADR 0126).
+    pub fn encode_export_audio(&self) -> Result<Vec<u8>, String> {
+        let frames = if self.eq_preview_enabled {
+            apply_parametric_eq_offline(&self.working_frames, &self.eq_config, self.sample_rate_hz)
+        } else {
+            self.working_frames.clone()
+        };
+        encode_export_audio(&frames, self.sample_rate_hz, self.export_format)
+            .map_err(|e| e.to_string())
+    }
+
     /// Encodes the edited buffer (with EQ if enabled) into 32-bit IEEE float WAV bytes.
     pub fn encode_export_wav(&self) -> Result<Vec<u8>, String> {
         let frames = if self.eq_preview_enabled {
@@ -550,19 +581,16 @@ impl VoxidApp {
 
     /// Exports the current foley editor session using `SaveAsNew` or `OverwriteWithBackup`.
     pub fn save_foley_editor(&mut self, overwrite_with_backup: bool) {
-        let Some((source_path, wav_bytes)) =
+        let Some((source_path, export_format, audio_bytes)) =
             self.foley_editor
                 .as_ref()
-                .and_then(|s| match s.encode_export_wav() {
-                    Ok(bytes) => Some((s.source_path.clone(), bytes)),
-                    Err(err) => {
-                        let _ = err;
-                        None
-                    }
+                .and_then(|s| match s.encode_export_audio() {
+                    Ok(bytes) => Some((s.source_path.clone(), s.export_format, bytes)),
+                    Err(_) => None,
                 })
         else {
             if let Some(s) = &mut self.foley_editor
-                && let Err(err) = s.encode_export_wav()
+                && let Err(err) = s.encode_export_audio()
             {
                 s.status_message = Some(format!("書き出しエラー: {err}"));
             }
@@ -572,7 +600,12 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        match bridge.save_edited_foley_wav(&source_path, &wav_bytes, overwrite_with_backup) {
+        match bridge.save_edited_foley_audio(
+            &source_path,
+            &audio_bytes,
+            export_format,
+            overwrite_with_backup,
+        ) {
             Ok((out_path, backup_path)) => {
                 self.asset_catalog = bridge.scan_audio_assets();
                 if let Some(s) = &mut self.foley_editor {

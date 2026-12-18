@@ -28,7 +28,7 @@ use voxid::engine::{
     EngineCommand, EngineError, IpcResponse, RuntimeLock, default_runtime_dir, send_ipc_request,
     socket_file_path,
 };
-use voxid::file_source::WavFileDecoder;
+use voxid::file_source::SymphoniaAudioDecoder;
 use voxid::fs as vfs;
 use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 use voxid::mixer::SoloMode;
@@ -157,7 +157,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             eprintln!("voxid: warning: {w}");
         }
     }
-    for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
+    for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
         eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
@@ -793,7 +793,7 @@ fn reload_from_disk(path: &Path, runtime: &mut AudioEngineRuntime) -> CliResult<
     for warning in runtime.take_backend_warnings() {
         eprintln!("voxid: warning: {warning}");
     }
-    for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
+    for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
         eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
     }
     Ok(())
@@ -893,7 +893,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     for w in runtime.take_backend_warnings() {
         eprintln!("voxid: warning: {w}");
     }
-    for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
+    for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
         eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
     }
 

@@ -163,8 +163,10 @@ fn adr0020_i4_a2_import_skips_directories_and_non_wav_files() {
     let valid_wav = src_dir.join("valid.wav");
     let missing_wav = src_dir.join("missing.wav");
     let mp3_file = src_dir.join("track.mp3");
+    let txt_file = src_dir.join("notes.txt");
     fs::write(&valid_wav, b"valid-wav-bytes").unwrap();
     fs::write(&mp3_file, b"mp3-bytes").unwrap();
+    fs::write(&txt_file, b"text-bytes").unwrap();
 
     let asset_dirs = AudioAssetDirsConfig::default();
     let report = import_external_assets(
@@ -176,14 +178,19 @@ fn adr0020_i4_a2_import_skips_directories_and_non_wav_files() {
             sub_dir.clone(),
             missing_wav.clone(),
             mp3_file.clone(),
+            txt_file.clone(),
         ],
     )
     .unwrap();
 
-    assert_eq!(report.imported.len(), 1);
+    assert_eq!(report.imported.len(), 2);
     assert_eq!(
         report.imported[0].dest_path,
         dir.join("recordings").join("valid.wav")
+    );
+    assert_eq!(
+        report.imported[1].dest_path,
+        dir.join("recordings").join("track.mp3")
     );
 
     assert_eq!(report.skipped.len(), 3);
@@ -191,7 +198,7 @@ fn adr0020_i4_a2_import_skips_directories_and_non_wav_files() {
     assert_eq!(report.skipped[0].reason, AssetImportSkipReason::IsDirectory);
     assert_eq!(report.skipped[1].source_path, missing_wav);
     assert_eq!(report.skipped[1].reason, AssetImportSkipReason::NotFound);
-    assert_eq!(report.skipped[2].source_path, mp3_file);
+    assert_eq!(report.skipped[2].source_path, txt_file);
     assert_eq!(
         report.skipped[2].reason,
         AssetImportSkipReason::UnsupportedExtension

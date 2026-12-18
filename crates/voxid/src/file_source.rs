@@ -7,6 +7,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+
 use crate::backend::SAMPLE_RATE_HZ;
 use crate::config::{
     BGM_FADE_SECONDS_MIN, BgmDeckConfig, BgmTransitionMode, DEFAULT_BGM_FADE_SECONDS,
@@ -14,6 +22,78 @@ use crate::config::{
 };
 use crate::engine::EngineError;
 use crate::mixer::StereoFrame;
+
+/// Supported audio file extensions (lowercase, without leading dot) for decode,
+/// asset catalog scanning, and external file drop (ADR 0126).
+pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &["wav", "flac", "mp3", "ogg", "m4a", "aac"];
+
+/// Returns `true` if `ext` (case-insensitive, with or without leading dot) is a supported audio format.
+#[must_use]
+pub fn is_supported_audio_extension(ext: &str) -> bool {
+    let trimmed = ext.trim_start_matches('.');
+    SUPPORTED_AUDIO_EXTENSIONS
+        .iter()
+        .any(|candidate| trimmed.eq_ignore_ascii_case(candidate))
+}
+
+/// Returns `true` if `path` has a supported audio file extension (ADR 0126).
+#[must_use]
+pub fn is_supported_audio_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(is_supported_audio_extension)
+}
+
+/// Supported audio container and codec formats (ADR 0126).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioFormat {
+    Wav,
+    Flac,
+    Mp3,
+    OggVorbis,
+    M4a,
+}
+
+impl AudioFormat {
+    /// Determines format from a file extension (case-insensitive, with or without leading dot).
+    #[must_use]
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        let ext = ext.trim_start_matches('.');
+        if ext.eq_ignore_ascii_case("wav") {
+            Some(Self::Wav)
+        } else if ext.eq_ignore_ascii_case("flac") {
+            Some(Self::Flac)
+        } else if ext.eq_ignore_ascii_case("mp3") {
+            Some(Self::Mp3)
+        } else if ext.eq_ignore_ascii_case("ogg") {
+            Some(Self::OggVorbis)
+        } else if ext.eq_ignore_ascii_case("m4a") || ext.eq_ignore_ascii_case("aac") {
+            Some(Self::M4a)
+        } else {
+            None
+        }
+    }
+
+    /// Determines format from a file path's extension.
+    #[must_use]
+    pub fn from_path(path: &Path) -> Option<Self> {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .and_then(Self::from_extension)
+    }
+
+    /// Returns the canonical lowercase file extension without a leading dot.
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Flac => "flac",
+            Self::Mp3 => "mp3",
+            Self::OggVorbis => "ogg",
+            Self::M4a => "m4a",
+        }
+    }
+}
 
 /// Default capacity of the SPSC queue returning replaced clips to the control thread.
 pub const DEFAULT_FILE_RETURN_CAPACITY: usize = 64;
@@ -28,6 +108,12 @@ pub struct DecodedAudioClip {
 /// Non-real-time audio file decoder producing 48 kHz stereo clips.
 pub trait AudioFileDecoder: Send + Sync {
     fn decode_stereo_48khz(&self, path: &Path) -> Result<DecodedAudioClip, EngineError>;
+
+    fn decode_bytes(
+        &self,
+        bytes: &[u8],
+        format_hint: Option<AudioFormat>,
+    ) -> Result<DecodedAudioClip, EngineError>;
 }
 
 /// Standard uncompressed RIFF WAVE decoder (16/24/32-bit PCM and 32-bit IEEE float).
@@ -110,6 +196,191 @@ impl AudioFileDecoder for WavFileDecoder {
                 "filesystem WAV decoding is unavailable without `fs` feature".to_string(),
             ))
         }
+    }
+
+    fn decode_bytes(
+        &self,
+        bytes: &[u8],
+        format_hint: Option<AudioFormat>,
+    ) -> Result<DecodedAudioClip, EngineError> {
+        if let Some(fmt) = format_hint
+            && fmt != AudioFormat::Wav
+        {
+            return Err(EngineError::InvalidConfig(format!(
+                "WavFileDecoder only supports WAV, got {}",
+                fmt.extension()
+            )));
+        }
+        self.decode_bytes(bytes)
+    }
+}
+
+/// Pure-Rust multi-format audio decoder backed by `symphonia` (ADR 0126).
+///
+/// Supports WAV, FLAC, MP3, Ogg Vorbis, and AAC/M4A across all targets including `wasm32`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SymphoniaAudioDecoder;
+
+impl SymphoniaAudioDecoder {
+    /// Decodes an in-memory audio byte slice into a 48 kHz stereo [`DecodedAudioClip`].
+    pub fn decode_bytes(
+        &self,
+        bytes: &[u8],
+        format_hint: Option<AudioFormat>,
+    ) -> Result<DecodedAudioClip, EngineError> {
+        if bytes.is_empty() {
+            return Err(EngineError::InvalidConfig(
+                "audio input is empty".to_string(),
+            ));
+        }
+
+        let cursor = std::io::Cursor::new(bytes.to_vec());
+        let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
+        let mut hint = Hint::new();
+        if let Some(fmt) = format_hint {
+            hint.with_extension(fmt.extension());
+        }
+
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                mss,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(|e| EngineError::InvalidConfig(format!("failed to probe audio format: {e}")))?;
+
+        let mut format = probed.format;
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .ok_or_else(|| {
+                EngineError::InvalidConfig("no supported audio track found".to_string())
+            })?;
+
+        let track_id = track.id;
+        let mut detected_rate = track.codec_params.sample_rate;
+        let mut decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .map_err(|e| {
+                EngineError::InvalidConfig(format!("failed to create audio decoder: {e}"))
+            })?;
+
+        let mut raw_stereo: Vec<StereoFrame> = Vec::new();
+        loop {
+            let packet = match format.next_packet() {
+                Ok(packet) => packet,
+                Err(SymphoniaError::IoError(err))
+                    if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    break;
+                }
+                Err(SymphoniaError::ResetRequired) => {
+                    decoder.reset();
+                    continue;
+                }
+                Err(err) => {
+                    return Err(EngineError::InvalidConfig(format!(
+                        "audio demux error: {err}"
+                    )));
+                }
+            };
+
+            if packet.track_id() != track_id {
+                continue;
+            }
+
+            match decoder.decode(&packet) {
+                Ok(audio_buf) => {
+                    let spec = *audio_buf.spec();
+                    if detected_rate.is_none() && spec.rate > 0 {
+                        detected_rate = Some(spec.rate);
+                    }
+                    let ch = spec.channels.count();
+                    if ch == 0 {
+                        return Err(EngineError::InvalidConfig(
+                            "audio stream has 0 channels".to_string(),
+                        ));
+                    }
+                    let mut sample_buf = SampleBuffer::<f32>::new(audio_buf.capacity() as u64, spec);
+                    sample_buf.copy_interleaved_ref(audio_buf);
+                    let samples = sample_buf.samples();
+                    raw_stereo.reserve(samples.len() / ch);
+                    for frame in samples.chunks_exact(ch) {
+                        let l = if frame[0].is_finite() { frame[0] } else { 0.0 };
+                        let r = if ch == 1 {
+                            l
+                        } else if frame[1].is_finite() {
+                            frame[1]
+                        } else {
+                            0.0
+                        };
+                        raw_stereo.push([l, r]);
+                    }
+                }
+                Err(SymphoniaError::IoError(err))
+                    if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    break;
+                }
+                Err(SymphoniaError::DecodeError(msg)) => {
+                    return Err(EngineError::InvalidConfig(format!(
+                        "audio decode error: {msg}"
+                    )));
+                }
+                Err(err) => {
+                    return Err(EngineError::InvalidConfig(format!(
+                        "audio decode error: {err}"
+                    )));
+                }
+            }
+        }
+
+        let src_rate = detected_rate.filter(|&r| r > 0).ok_or_else(|| {
+            EngineError::InvalidConfig("audio stream has unknown or 0 Hz sample rate".to_string())
+        })?;
+
+        let resampled = if src_rate == SAMPLE_RATE_HZ {
+            raw_stereo
+        } else {
+            resample_stereo_linear(&raw_stereo, src_rate, SAMPLE_RATE_HZ)
+        };
+
+        Ok(DecodedAudioClip {
+            sample_rate_hz: SAMPLE_RATE_HZ,
+            frames: Arc::from(resampled),
+        })
+    }
+}
+
+impl AudioFileDecoder for SymphoniaAudioDecoder {
+    fn decode_stereo_48khz(&self, path: &Path) -> Result<DecodedAudioClip, EngineError> {
+        #[cfg(feature = "fs")]
+        {
+            let bytes = std::fs::read(path).map_err(|e| {
+                EngineError::InvalidConfig(format!(
+                    "failed to read audio file `{}`: {e}",
+                    path.display()
+                ))
+            })?;
+            self.decode_bytes(&bytes, AudioFormat::from_path(path))
+        }
+        #[cfg(not(feature = "fs"))]
+        {
+            let _ = path;
+            Err(EngineError::InvalidConfig(
+                "filesystem audio decoding is unavailable without `fs` feature".to_string(),
+            ))
+        }
+    }
+
+    fn decode_bytes(
+        &self,
+        bytes: &[u8],
+        format_hint: Option<AudioFormat>,
+    ) -> Result<DecodedAudioClip, EngineError> {
+        self.decode_bytes(bytes, format_hint)
     }
 }
 
