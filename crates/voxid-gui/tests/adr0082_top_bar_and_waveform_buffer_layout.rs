@@ -126,7 +126,7 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir)
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -327,7 +327,7 @@ fn adr0082_i3_a3_narrow_viewport_top_bar_and_waveform_toolbar_wrap(cx: &mut gpui
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.open_window(size(px(680.0), px(720.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir)
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

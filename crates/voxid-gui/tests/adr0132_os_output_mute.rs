@@ -90,7 +90,7 @@ async fn adr0132_a1_top_bar_os_mute_toggle_and_unsupported_error(cx: &mut gpui::
     fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -162,7 +162,7 @@ async fn adr0132_a2_i1_os_mute_guard_restores_on_clean_exit(cx: &mut gpui::TestA
     fs::write(&cfg_path, VoxidConfig::default().to_toml_string().unwrap()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -232,7 +232,7 @@ async fn adr0132_a4_gui_system_audio_mute_direct_inspector_toggle(cx: &mut gpui:
     fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

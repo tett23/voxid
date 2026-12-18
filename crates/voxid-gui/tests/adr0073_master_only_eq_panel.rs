@@ -79,7 +79,7 @@ fn adr0073_i1_a1_bottom_eq_panel_has_no_device_tab_and_targets_master_only(
     cfg.outputs.push(OutputDevice::new("out-1", "Main"));
     save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
         // Select input channel and edit band 0 -> updates master_eq only.
         this.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
@@ -160,7 +160,7 @@ fn adr0073_i2_a2_legacy_device_eq_config_loads_and_stays_isolated_from_panel(
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &parsed).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
         // Select input channel and edit Master EQ via bottom panel.
         this.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));

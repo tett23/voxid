@@ -103,7 +103,7 @@ fn adr0035_i2_a2_non_waveform_tab_drains_without_notify(cx: &mut gpui::TestAppCo
     cfg.outputs.push(OutputDevice::new("main", "Main"));
     save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
         this.detach_bridge_for_test();
         let _ = this.tick_ui();

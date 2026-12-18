@@ -53,7 +53,7 @@ fn adr0089_i1_i2_a1_a2_a3_gui_sidebar_output_groups_drag_persist_and_restart(
 
     let (_win, app) = {
         let win = cx.add_window(|_window, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir)
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir)
         });
         let entity = win.root(cx).unwrap();
         (win, entity)
@@ -206,7 +206,11 @@ fn adr0089_i1_i2_a1_a2_a3_gui_sidebar_output_groups_drag_persist_and_restart(
     // 6. Restart a fresh VoxidApp and verify Out groups, membership, enabled, gain_db, monitor are restored.
     let (_win2, app2) = {
         let win = cx.add_window(|_window, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.join("run2"))
+            VoxidApp::new_with_config_and_runtime_dir_for_test(
+                cx,
+                cfg_path.clone(),
+                dir.join("run2"),
+            )
         });
         let entity = win.root(cx).unwrap();
         (win, entity)

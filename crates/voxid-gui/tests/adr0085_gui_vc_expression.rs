@@ -136,7 +136,7 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
     vfs::save_config(&cfg_path, &vc_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

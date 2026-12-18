@@ -147,8 +147,9 @@ async fn adr0066_i3_a2_param_rows_render_sliders_and_buttons(cx: &mut gpui::Test
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &full_dsp_graph_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -230,8 +231,9 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &full_dsp_graph_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 

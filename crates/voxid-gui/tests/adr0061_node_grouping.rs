@@ -89,8 +89,9 @@ fn adr0061_i3_create_group_arity_error_sets_last_error_without_modifying_graph(
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -120,8 +121,9 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 

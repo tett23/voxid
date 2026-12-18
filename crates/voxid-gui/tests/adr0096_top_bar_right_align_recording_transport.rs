@@ -91,7 +91,7 @@ fn adr0096_i1_i2_a1_a2_right_align_recording_transport_and_left_align_status(
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -139,7 +139,7 @@ fn adr0096_i1_i2_a1_a2_right_align_recording_transport_and_left_align_status(
         cfg_demo.inputs.push(InputDevice::new("in-1", "Mic 1"));
         cfg_demo.outputs.push(OutputDevice::new("out-1", "Main"));
         save_config(&cfg_path_demo, &cfg_demo).unwrap();
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path_demo, dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path_demo, dir.clone())
     });
     let mut vcx_demo = VisualTestContext::from_window(window_demo.into(), cx);
     window_demo
@@ -190,7 +190,7 @@ fn adr0096_i3_a2_narrow_viewport_wrap_and_target_size(cx: &mut gpui::TestAppCont
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.open_window(size(px(680.0), px(720.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir)
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

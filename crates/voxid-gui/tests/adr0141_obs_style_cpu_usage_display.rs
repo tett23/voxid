@@ -37,7 +37,7 @@ fn adr0141_a1_a2_status_bar_formats_and_omits_cpu_usage(cx: &mut gpui::TestAppCo
     save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir)
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -81,7 +81,7 @@ fn adr0141_a4_tick_ui_samples_cpu_usage_at_one_hz(cx: &mut gpui::TestAppContext)
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
 
     app.update(cx, |this, _cx| {
         this.detach_bridge_for_test();

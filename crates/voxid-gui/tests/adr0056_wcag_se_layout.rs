@@ -153,7 +153,7 @@ fn adr0056_i1_i2_empty_and_many_queue_app_state_with_se_filter(cx: &mut gpui::Te
     save_config(&empty_cfg, &config_with_se_queues(0, 0)).unwrap();
 
     let empty_app =
-        cx.new(|ctx| VoxidApp::new_with_config_and_runtime_dir(ctx, empty_cfg, empty_rt));
+        cx.new(|ctx| VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, empty_cfg, empty_rt));
     empty_app.update(cx, |this, _| {
         assert!(this.se_queue_statuses().is_empty());
         assert!(!this.is_se_compact_mode());
@@ -167,7 +167,8 @@ fn adr0056_i1_i2_empty_and_many_queue_app_state_with_se_filter(cx: &mut gpui::Te
     let many_rt = many_dir.join("run");
     save_config(&many_cfg, &config_with_se_queues(8, 40)).unwrap();
 
-    let many_app = cx.new(|ctx| VoxidApp::new_with_config_and_runtime_dir(ctx, many_cfg, many_rt));
+    let many_app =
+        cx.new(|ctx| VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, many_cfg, many_rt));
     many_app.update(cx, |this, _| {
         let statuses = this.se_queue_statuses();
         assert_eq!(statuses.len(), 8);

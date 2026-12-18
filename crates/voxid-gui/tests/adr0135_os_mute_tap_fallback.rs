@@ -104,7 +104,7 @@ async fn adr0135_a1_i1_i2_i3_os_mute_fallback_toggles_and_restores_mute_os_direc
     fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -224,7 +224,7 @@ async fn adr0135_a2_i3_os_mute_fallback_restores_on_clean_exit(cx: &mut gpui::Te
     fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -268,7 +268,7 @@ async fn adr0135_a3_i4_os_mute_fallback_without_system_audio_sets_error(
     fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -297,7 +297,7 @@ async fn adr0135_a4_i5_top_bar_shows_tap_label_without_degraded(cx: &mut gpui::T
     fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

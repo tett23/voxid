@@ -61,7 +61,7 @@ fn adr0020_i5_a3_a4_external_drop_category_and_non_blocking_loading() {
     let src_wav = ext_dir.join("drop_sfx.wav");
     fs::write(&src_wav, b"RIFF-drop-sfx").unwrap();
 
-    let bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     let report = bridge
         .import_external_assets(AudioAssetCategory::Sfx, std::slice::from_ref(&src_wav))
         .unwrap();

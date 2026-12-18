@@ -189,7 +189,7 @@ fn adr0059_i1_a1_switch_profile_noop_when_active_and_synced() {
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
     // Verify in EmbeddedInGui mode
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     assert_eq!(bridge.active_profile_id(), Some("prof-a"));
     assert!(!bridge.pending_save());
     let disk_before = fs::read_to_string(&cfg_path).unwrap();
@@ -229,7 +229,7 @@ fn adr0059_i1_a1_switch_profile_noop_when_active_and_synced() {
         }
     });
 
-    let mut attached = GuiEngineBridge::startup(cfg_path, rt_dir_att).unwrap();
+    let mut attached = GuiEngineBridge::startup_for_test(cfg_path, rt_dir_att).unwrap();
     assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
     recorded.lock().unwrap().clear();
 
@@ -277,7 +277,7 @@ fn adr0059_i2_a2_switch_profile_updates_voice_conversion_without_stop() {
     vfs::save_config(&cfg_path, &initial_cfg).unwrap();
 
     // 1. EmbeddedInGui: switching A -> B sets pending_save without synchronous disk write
-    let mut embedded = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut embedded = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let disk_before = fs::read_to_string(&cfg_path).unwrap();
     embedded.switch_profile("prof-b").unwrap();
     assert_eq!(embedded.active_profile_id(), Some("prof-b"));
@@ -327,7 +327,7 @@ fn adr0059_i2_a2_switch_profile_updates_voice_conversion_without_stop() {
         }
     });
 
-    let mut attached = GuiEngineBridge::startup(cfg_path.clone(), rt_dir_att).unwrap();
+    let mut attached = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir_att).unwrap();
     assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
     recorded.lock().unwrap().clear();
 
@@ -413,7 +413,7 @@ fn adr0059_i2_a2_switch_profile_updates_voice_conversion_without_stop() {
     vfs::save_config(&cfg_path, &cfg_no_vc).unwrap();
     let rt_dir_no_vc = dir.join("rt-no-vc");
     fs::create_dir_all(&rt_dir_no_vc).unwrap();
-    let mut no_vc_bridge = GuiEngineBridge::startup(cfg_path, rt_dir_no_vc).unwrap();
+    let mut no_vc_bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir_no_vc).unwrap();
     no_vc_bridge.switch_profile("prof-b").unwrap();
     assert_eq!(no_vc_bridge.active_profile_id(), Some("prof-b"));
     assert!(no_vc_bridge.pending_save());

@@ -101,7 +101,8 @@ fn adr0063_a3_gui_foley_editor_open_zoom_select_and_eq_preset(cx: &mut TestAppCo
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir.clone()));
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
 
     app.update(cx, |this, _cx| {
         this.open_foley_editor_for_path(&wav_path, Some("take-01.wav".to_string()));

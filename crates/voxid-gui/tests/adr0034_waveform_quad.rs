@@ -81,7 +81,7 @@ fn adr0034_i3_a3_waveform_quad_rendering_compiles_for_native_and_wasm(
     cfg.outputs.push(OutputDevice::new("main", "Main"));
     save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
         this.detach_bridge_for_test();
         for seq in 1..=8 {

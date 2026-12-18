@@ -124,7 +124,8 @@ async fn adr0083_i2_a2_startup_non_destructive_and_custom_ikemen_preserved(
     let empty_cfg = empty_dir.join("config.toml");
     vfs::save_config(&empty_cfg, &vc_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(empty_cfg.clone(), empty_dir.clone()).unwrap();
+    let mut bridge =
+        GuiEngineBridge::startup_for_test(empty_cfg.clone(), empty_dir.clone()).unwrap();
     assert!(bridge.profiles().is_empty());
     assert_eq!(bridge.active_profile_id(), None);
     assert!(
@@ -140,7 +141,7 @@ async fn adr0083_i2_a2_startup_non_destructive_and_custom_ikemen_preserved(
     let _ = bridge.shutdown();
 
     let empty_win = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, empty_cfg.clone(), empty_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, empty_cfg.clone(), empty_dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(empty_win.into(), cx);
     vcx.run_until_parked();
@@ -170,7 +171,7 @@ async fn adr0083_i2_a2_startup_non_destructive_and_custom_ikemen_preserved(
     vfs::save_profile(&p_cfg, &p2).unwrap();
 
     let cycle_win = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, p_cfg.clone(), p_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, p_cfg.clone(), p_dir.clone())
     });
     let mut vcx_cycle = VisualTestContext::from_window(cycle_win.into(), cx);
     vcx_cycle.run_until_parked();
@@ -211,7 +212,7 @@ async fn adr0083_i2_a2_startup_non_destructive_and_custom_ikemen_preserved(
     vfs::save_profile(&custom_cfg, &custom_sampled).unwrap();
 
     let mut custom_bridge =
-        GuiEngineBridge::startup(custom_cfg.clone(), custom_dir.clone()).unwrap();
+        GuiEngineBridge::startup_for_test(custom_cfg.clone(), custom_dir.clone()).unwrap();
     let ensured_voice = custom_bridge
         .ensure_preset_profile(BuiltInVoicePreset::IkemenVoice)
         .unwrap();
@@ -223,7 +224,11 @@ async fn adr0083_i2_a2_startup_non_destructive_and_custom_ikemen_preserved(
     let _ = custom_bridge.shutdown();
 
     let custom_win = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, custom_cfg.clone(), custom_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            custom_cfg.clone(),
+            custom_dir.clone(),
+        )
     });
     let mut vcx_custom = VisualTestContext::from_window(custom_win.into(), cx);
     vcx_custom.run_until_parked();
@@ -278,7 +283,7 @@ async fn adr0083_i3_a3_gui_one_click_add_switch_delete_and_restore(cx: &mut gpui
     vfs::save_profile(&cfg_path, &warm).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

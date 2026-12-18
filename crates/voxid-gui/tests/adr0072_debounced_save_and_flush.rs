@@ -156,7 +156,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     cfg.inputs.push(bgm2);
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir.clone()).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir.clone()).unwrap();
     // Create a second profile so switch_profile has a valid target.
     let prof = bridge
         .create_profile(
@@ -444,7 +444,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     bridge.shutdown().unwrap();
 
     // Restart and verify sync_into_shell_state restores group enabled & solo.
-    let mut reopened = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut reopened = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     let mut shell = VoxidShellState::new(
         voxid::ui_state::SnapshotId("default".to_string()),
         vec![voxid::ui_state::SnapshotId("default".to_string())],
@@ -479,7 +479,8 @@ fn adr0072_i1_i2_a2_continuous_drag_trailing_debounce_and_no_mid_drag_io(
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir));
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir));
 
     app.update(cx, |this, _cx| {
         this.state.selected_target = Some(voxid::ui_state::SelectionTarget::Channel(ChannelId(0)));
@@ -544,7 +545,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
         let rt_dir = dir.join("run");
         vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-        let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+        let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
         bridge.set_input_gain_db(ChannelId(0), 2.5).unwrap();
         assert!(bridge.pending_save());
         bridge.shutdown().unwrap();
@@ -561,7 +562,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
         vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
         {
-            let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+            let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
             bridge.set_group_enabled(GroupId(0), false).unwrap();
             assert!(bridge.pending_save());
         }
@@ -598,7 +599,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
             }
         });
 
-        let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+        let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
         assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);
         bridge.set_input_gain_db(ChannelId(0), -7.5).unwrap();
         assert!(bridge.pending_save());
@@ -617,7 +618,7 @@ fn adr0072_i3_a3_voxid_app_drop_and_window_close_flush(cx: &mut gpui::TestAppCon
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
     let win = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     cx.run_until_parked();
 
@@ -639,7 +640,7 @@ fn adr0072_i3_a3_voxid_app_drop_and_window_close_flush(cx: &mut gpui::TestAppCon
     vfs::save_config(&cfg_path2, &sample_config()).unwrap();
 
     let win2 = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path2.clone(), dir2.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path2.clone(), dir2.clone())
     });
     cx.run_until_parked();
     win2.update(cx, |this, window, _cx| {
@@ -663,7 +664,7 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
     create_dummy_wav(&wav_path);
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
 
     // 1. save_recording_settings clears pending_save and persists prior dirty edits too.
     bridge.set_input_gain_db(ChannelId(0), 1.5).unwrap();

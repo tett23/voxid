@@ -50,8 +50,8 @@ fn adr0111_i1_bridge_driver_start_failure_recovers_graph_and_records_warning() {
     .expect("save config");
 
     // 1. startup()
-    let mut bridge =
-        GuiEngineBridge::startup(config_path, runtime_dir).expect("bridge startup must succeed");
+    let mut bridge = GuiEngineBridge::startup_for_test(config_path, runtime_dir)
+        .expect("bridge startup must succeed");
     assert!(
         bridge.is_timer_fallback_active(),
         "startup failure must fall back to TimerFallback"
@@ -146,7 +146,11 @@ fn adr0111_i4_add_picked_input_selects_normalized_index_by_str_id(cx: &mut gpui:
     save_config(&config_path, &cfg).expect("save config");
 
     let window = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, config_path.clone(), runtime_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            config_path.clone(),
+            runtime_dir.clone(),
+        )
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -188,7 +192,11 @@ fn adr0111_gui_surfaces_driver_failure_banner_instead_of_silent_active(
     .expect("save config");
 
     let window = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, config_path.clone(), runtime_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            config_path.clone(),
+            runtime_dir.clone(),
+        )
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

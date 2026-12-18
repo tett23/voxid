@@ -69,7 +69,7 @@ fn adr0076_i1_a1_picker_adds_foley_oneshot_and_se_queue(cx: &mut gpui::TestAppCo
     save_config(&cfg_path, &initial).unwrap();
 
     let window = cx.add_window(|_, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
     });
 
     window
@@ -152,7 +152,7 @@ fn adr0076_i2_a2_bottom_se_deck_visibility_and_empty_states(cx: &mut gpui::TestA
     save_config(&cfg_path, &empty_cfg).unwrap();
 
     let window = cx.add_window(|_, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
     });
     cx.run_until_parked();
 
@@ -247,7 +247,7 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.add_window(|_, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
     });
 
     let rec_entry = AudioAssetEntry {

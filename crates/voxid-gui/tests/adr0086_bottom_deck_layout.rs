@@ -136,7 +136,7 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
 
     // 1. Standard desktop width (1280x800): side-by-side two-column `.deck-card` layout
     let std_window = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.join("r1"))
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("r1"))
     });
     let mut vcx = VisualTestContext::from_window(std_window.into(), cx);
     vcx.run_until_parked();
@@ -227,7 +227,7 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
 
     // 2. Narrow width (760x800): wraps into stacked single column (bgm-deck-card above se-queues-card)
     let narrow_window = cx.open_window(size(px(760.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.join("r2"))
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("r2"))
     });
     let mut narrow_vcx = VisualTestContext::from_window(narrow_window.into(), cx);
     narrow_vcx.run_until_parked();
@@ -261,7 +261,11 @@ fn adr0086_i2_i3_a2_a3_empty_compact_collapse_and_divider_drag(cx: &mut gpui::Te
     save_config(&empty_cfg_path, &VoxidConfig::default()).unwrap();
 
     let empty_win = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, empty_cfg_path, empty_dir.join("run"))
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            empty_cfg_path,
+            empty_dir.join("run"),
+        )
     });
     let mut empty_vcx = VisualTestContext::from_window(empty_win.into(), cx);
     empty_vcx.run_until_parked();
@@ -281,7 +285,11 @@ fn adr0086_i2_i3_a2_a3_empty_compact_collapse_and_divider_drag(cx: &mut gpui::Te
     save_config(&compact_cfg_path, &rich_deck_config(36, false)).unwrap();
 
     let compact_win = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, compact_cfg_path, compact_dir.join("run"))
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            compact_cfg_path,
+            compact_dir.join("run"),
+        )
     });
     let mut vcx = VisualTestContext::from_window(compact_win.into(), cx);
     vcx.run_until_parked();

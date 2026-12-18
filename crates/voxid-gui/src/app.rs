@@ -1297,6 +1297,25 @@ impl VoxidApp {
         config_path: PathBuf,
         runtime_dir: PathBuf,
     ) -> Self {
+        Self::new_with_config_and_runtime_dir_inner(cx, config_path, runtime_dir, false)
+    }
+
+    /// Test-friendly constructor that isolates file-backed SHM under `runtime_dir/voxid-shm-v1`
+    /// even when `voxid-gui` is compiled without `cfg(test)` (ADR 0145).
+    pub fn new_with_config_and_runtime_dir_for_test(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+    ) -> Self {
+        Self::new_with_config_and_runtime_dir_inner(cx, config_path, runtime_dir, true)
+    }
+
+    fn new_with_config_and_runtime_dir_inner(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        explicit_isolated_shm: bool,
+    ) -> Self {
         voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         let mut state = VoxidShellState::new(
             SnapshotId("default".to_string()),
@@ -1352,7 +1371,11 @@ impl VoxidApp {
 
         let mut last_error = None;
         #[cfg(not(target_family = "wasm"))]
-        let mut bridge = match GuiEngineBridge::startup(config_path, runtime_dir) {
+        let mut bridge = match if explicit_isolated_shm {
+            GuiEngineBridge::startup_for_test(config_path, runtime_dir)
+        } else {
+            GuiEngineBridge::startup(config_path, runtime_dir)
+        } {
             Ok(mut b) => {
                 b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
                 let warnings = b.take_warnings();
@@ -1368,7 +1391,7 @@ impl VoxidApp {
         };
         #[cfg(target_family = "wasm")]
         let mut bridge = {
-            let _ = (config_path, runtime_dir);
+            let _ = (config_path, runtime_dir, explicit_isolated_shm);
             match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
                 Ok(b) => {
                     b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);

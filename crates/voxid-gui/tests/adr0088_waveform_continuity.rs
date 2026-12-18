@@ -362,7 +362,8 @@ fn adr0088_i2_a2_live_operations_keep_waveform_flowing(cx: &mut gpui::TestAppCon
     cfg.active_profile = Some("prof-a".to_string());
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir));
+    let app = cx
+        .new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir));
 
     app.update(cx, |this, _cx| {
         let ch0 = ChannelId(0);
@@ -499,7 +500,7 @@ fn adr0088_i2_a2_async_background_tasks_do_not_stall_tick_ui(cx: &mut gpui::Test
         rx: Some(rx_drv),
     };
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app.update(cx, |this, _cx| {
         this.bridge_mut().unwrap().set_preflight_environment(
             Platform::MacOs,

@@ -67,7 +67,7 @@ fn adr0080_i1_i3_a1_a3_set_ducking_rule_enabled_live_and_debounced_save() {
     save_config(&cfg_path, &initial).unwrap();
 
     // 1. EmbeddedInGui: 10 consecutive toggles without save, debounced save timing, missing ID error.
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let saves_before = bridge.config_save_count();
 
     for i in 0..10 {
@@ -144,7 +144,7 @@ fn adr0080_i1_i3_a1_a3_set_ducking_rule_enabled_live_and_debounced_save() {
         }
     });
 
-    let mut attached = GuiEngineBridge::startup(cfg_path.clone(), rt_dir_att).unwrap();
+    let mut attached = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir_att).unwrap();
     assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
     recorded.lock().unwrap().clear();
 
@@ -213,7 +213,8 @@ fn adr0080_i1_i3_a1_a3_toggle_channel_ducking_strip_multi_rule_gpui(cx: &mut gpu
     ));
     save_config(&cfg_path, &cfg.normalized()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir));
+    let app = cx
+        .new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir));
 
     app.update(cx, |this, _cx| {
         let bgm_cid = ChannelId(0);
