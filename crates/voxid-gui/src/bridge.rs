@@ -5319,6 +5319,7 @@ mod tests {
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    #[cfg(target_os = "macos")]
     fn temp_dir(label: &str) -> PathBuf {
         let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("voxid-{label}-{}-{n}", std::process::id()));
