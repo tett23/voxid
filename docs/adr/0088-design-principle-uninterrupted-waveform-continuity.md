@@ -1,6 +1,6 @@
 # ADR 0088: 設計原則: UI 操作、パラメータ変更、および非同期処理で 2D/3D 波形の更新と描画を止めない（波形非停止原則）
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
