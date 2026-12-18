@@ -85,6 +85,7 @@ fn adr0028_a1_a2_a3_gui_compile_and_meter_unit_tests() {
         delay_ms: 0.0,
         phase_inverted: false,
         conversion_bypass: false,
+        channel_mode: Default::default(),
         bus_sends: Vec::new(),
     };
 

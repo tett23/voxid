@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::{
     AudioGraphConfig, DuckingTarget, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
-    EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType, GraphNodeKind, MAX_EQ_BANDS,
-    ParametricEqConfig, SidechainDuckingConfig, VoxidConfig,
+    EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType, GraphNodeKind, InputChannelMode,
+    MAX_EQ_BANDS, ParametricEqConfig, SidechainDuckingConfig, VoxidConfig,
 };
 use crate::mixer::{StereoFrame, db_to_linear, pan_gains};
 use crate::profile_scope;
@@ -33,6 +33,43 @@ pub const DEFAULT_GRAPH_RETURN_CAPACITY: usize = 32;
 #[inline]
 pub(crate) fn sanitize_sample(x: f32) -> f32 {
     if x.is_finite() { x } else { 0.0 }
+}
+
+fn fill_compiled_input_node(
+    node: &mut CompiledNode,
+    inputs: &[&[StereoFrame]],
+    input_duck_gains: &[Vec<f32>],
+    input_eqs: &mut [ParametricEqProcessor],
+    n: usize,
+    apply_input_routing: bool,
+) {
+    if node.enabled
+        && let Some(dev_idx) = node.device_index
+        && let Some(in_buf) = inputs.get(dev_idx)
+    {
+        let copy_n = n.min(in_buf.len());
+        let duck = input_duck_gains.get(dev_idx);
+        for i in 0..copy_n {
+            let dg = duck.map_or(1.0, |v| v[i]);
+            let routed = if apply_input_routing {
+                node.channel_mode.route_frame(in_buf[i])
+            } else {
+                in_buf[i]
+            };
+            node.output_buffer[i] = [
+                sanitize_sample(routed[0] * dg),
+                sanitize_sample(routed[1] * dg),
+            ];
+        }
+        if copy_n < n {
+            node.output_buffer[copy_n..n].fill([0.0, 0.0]);
+        }
+        if let Some(eq) = input_eqs.get_mut(dev_idx) {
+            eq.process_block(&mut node.output_buffer[..n]);
+        }
+    } else {
+        node.output_buffer[..n].fill([0.0, 0.0]);
+    }
 }
 
 /// Fixed-size parameter identifier for zero-allocation live graph node updates (ADR 0037).
@@ -899,6 +936,7 @@ struct CompiledNode {
     enabled: bool,
     bypass: bool,
     device_index: Option<usize>,
+    channel_mode: InputChannelMode,
     input_sources: Vec<usize>,
     output_buffer: Vec<StereoFrame>,
     gain_db: f32,
@@ -1049,12 +1087,21 @@ impl CompiledAudioGraph {
                 None
             };
 
+            let channel_mode = if cfg.kind == GraphNodeKind::Input {
+                device_index
+                    .and_then(|di| norm.inputs.get(di))
+                    .map_or(InputChannelMode::Stereo, |d| d.channel_mode)
+            } else {
+                InputChannelMode::Stereo
+            };
+
             nodes.push(CompiledNode {
                 id: cfg.id.clone(),
                 kind: cfg.kind,
                 enabled: cfg.enabled,
                 bypass: cfg.bypass,
                 device_index,
+                channel_mode,
                 input_sources: std::mem::take(&mut incoming_by_idx[idx]),
                 output_buffer: vec![[0.0, 0.0]; max_block_frames],
                 gain_db,
@@ -1350,12 +1397,41 @@ impl CompiledAudioGraph {
         }
     }
 
+    /// Updates the mono/stereo channel routing mode for all input nodes bound to `device_index` without allocating.
+    pub fn set_input_channel_mode(&mut self, device_index: usize, channel_mode: InputChannelMode) {
+        for node in &mut self.nodes {
+            if node.kind == GraphNodeKind::Input && node.device_index == Some(device_index) {
+                node.channel_mode = channel_mode;
+            }
+        }
+    }
+
     /// Executes one audio block in topological order with zero heap allocations.
     pub fn process_block(
         &mut self,
         inputs: &[&[StereoFrame]],
         outputs: &mut [&mut [StereoFrame]],
         frames: usize,
+    ) -> usize {
+        self.process_block_with_routing(inputs, outputs, frames, true)
+    }
+
+    /// Executes one audio block when `AudioGraph` has already applied `InputChannelMode` routing.
+    pub(crate) fn process_block_pre_routed(
+        &mut self,
+        inputs: &[&[StereoFrame]],
+        outputs: &mut [&mut [StereoFrame]],
+        frames: usize,
+    ) -> usize {
+        self.process_block_with_routing(inputs, outputs, frames, false)
+    }
+
+    fn process_block_with_routing(
+        &mut self,
+        inputs: &[&[StereoFrame]],
+        outputs: &mut [&mut [StereoFrame]],
+        frames: usize,
+        apply_input_routing: bool,
     ) -> usize {
         profile_scope!(SPAN_COMPILED_GRAPH_BLOCK);
         let n = frames.min(self.max_block_frames);
@@ -1402,29 +1478,14 @@ impl CompiledAudioGraph {
                     let has_input_node = self.node_groups[g_idx].has_input_node;
                     if idx == entry_index {
                         if has_input_node {
-                            let node = &mut self.nodes[idx];
-                            if node.enabled
-                                && let Some(dev_idx) = node.device_index
-                                && let Some(in_buf) = inputs.get(dev_idx)
-                            {
-                                let copy_n = n.min(in_buf.len());
-                                let duck = self.input_duck_gains.get(dev_idx);
-                                for i in 0..copy_n {
-                                    let dg = duck.map_or(1.0, |v| v[i]);
-                                    node.output_buffer[i] = [
-                                        sanitize_sample(in_buf[i][0] * dg),
-                                        sanitize_sample(in_buf[i][1] * dg),
-                                    ];
-                                }
-                                if copy_n < n {
-                                    node.output_buffer[copy_n..n].fill([0.0, 0.0]);
-                                }
-                                if let Some(eq) = self.input_eqs.get_mut(dev_idx) {
-                                    eq.process_block(&mut node.output_buffer[..n]);
-                                }
-                            } else {
-                                node.output_buffer[..n].fill([0.0, 0.0]);
-                            }
+                            fill_compiled_input_node(
+                                &mut self.nodes[idx],
+                                inputs,
+                                &self.input_duck_gains,
+                                &mut self.input_eqs,
+                                n,
+                                apply_input_routing,
+                            );
                             self.node_groups[g_idx].bypass_buffer[..n]
                                 .copy_from_slice(&self.nodes[idx].output_buffer[..n]);
                         } else {
@@ -1473,28 +1534,14 @@ impl CompiledAudioGraph {
             match node.kind {
                 GraphNodeKind::Input => {
                     profile_scope!(SPAN_COMPILED_NODE_INPUT);
-                    if node.enabled
-                        && let Some(dev_idx) = node.device_index
-                        && let Some(in_buf) = inputs.get(dev_idx)
-                    {
-                        let copy_n = n.min(in_buf.len());
-                        let duck = self.input_duck_gains.get(dev_idx);
-                        for i in 0..copy_n {
-                            let dg = duck.map_or(1.0, |v| v[i]);
-                            node.output_buffer[i] = [
-                                sanitize_sample(in_buf[i][0] * dg),
-                                sanitize_sample(in_buf[i][1] * dg),
-                            ];
-                        }
-                        if copy_n < n {
-                            node.output_buffer[copy_n..n].fill([0.0, 0.0]);
-                        }
-                        if let Some(eq) = self.input_eqs.get_mut(dev_idx) {
-                            eq.process_block(&mut node.output_buffer[..n]);
-                        }
-                    } else {
-                        node.output_buffer[..n].fill([0.0, 0.0]);
-                    }
+                    fill_compiled_input_node(
+                        node,
+                        inputs,
+                        &self.input_duck_gains,
+                        &mut self.input_eqs,
+                        n,
+                        apply_input_routing,
+                    );
                 }
                 GraphNodeKind::Output => {
                     profile_scope!(SPAN_COMPILED_NODE_OUTPUT);

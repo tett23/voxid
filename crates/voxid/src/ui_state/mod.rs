@@ -7,7 +7,7 @@ pub mod ring;
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::config::{AudioGraphConfig, GraphPortRef, HowlingProtectionMode};
+use crate::config::{AudioGraphConfig, GraphPortRef, HowlingProtectionMode, InputChannelMode};
 pub use loading::{
     ConsentAction, ConsentPromptState, LOADING_THRESHOLD_MS, LoadingTracker, OperationId,
     PendingOperation, UiBlockingReason,
@@ -78,6 +78,7 @@ pub struct ChannelMixerState {
     pub delay_ms: f32,
     pub phase_inverted: bool,
     pub conversion_bypass: bool,
+    pub channel_mode: InputChannelMode,
     pub bus_sends: Vec<BusSend>,
 }
 
@@ -557,6 +558,12 @@ impl VoxidShellState {
         }
     }
 
+    pub fn set_channel_mode(&mut self, id: ChannelId, channel_mode: InputChannelMode) {
+        if let Some(ch) = self.channel_mut(id) {
+            ch.channel_mode = channel_mode;
+        }
+    }
+
     pub fn set_channel_bus_send(&mut self, id: ChannelId, send: BusSend) {
         if let Some(ch) = self.channel_mut(id) {
             let clamped = BusSend {
@@ -889,6 +896,7 @@ mod tests {
             delay_ms: 0.0,
             phase_inverted: false,
             conversion_bypass: false,
+            channel_mode: InputChannelMode::Stereo,
             bus_sends: Vec::new(),
         }
     }

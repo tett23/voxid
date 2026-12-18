@@ -30,6 +30,7 @@ fn adr0013_i4_a3_spsc_capture_bridge_performs_zero_heap_allocations() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.inputs.push(InputDevice {
@@ -51,6 +52,7 @@ fn adr0013_i4_a3_spsc_capture_bridge_performs_zero_heap_allocations() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {

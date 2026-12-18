@@ -10,9 +10,9 @@ use crate::asset_catalog::normalize_asset_path;
 use crate::config::{
     AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, BuiltInVoicePreset, ChannelGroup,
     DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
-    InputDevice, InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot,
-    NodePosition, OutputDevice, SendTap, SidechainDuckingConfig, SpeakerBaseline, ValidationError,
-    VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
+    InputChannelMode, InputDevice, InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend,
+    MixerSnapshot, NodePosition, OutputDevice, SendTap, SidechainDuckingConfig, SpeakerBaseline,
+    ValidationError, VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
 };
 
 /// Input or output.
@@ -410,6 +410,15 @@ pub fn set_input_bypass(
     bypass: bool,
 ) -> Result<VoxidConfig, EditError> {
     update_input_only(config, id, |d| d.bypass = bypass)
+}
+
+/// Sets the mono/stereo channel routing mode of an input device (ADR 0077).
+pub fn set_input_channel_mode(
+    config: &VoxidConfig,
+    id: &str,
+    channel_mode: InputChannelMode,
+) -> Result<VoxidConfig, EditError> {
+    update_input_only(config, id, |d| d.channel_mode = channel_mode)
 }
 
 /// Creates a new channel group with neutral parameters.

@@ -39,6 +39,7 @@ fn sample_config() -> VoxidConfig {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg

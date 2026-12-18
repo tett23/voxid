@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::backend::AudioBackendError;
 use crate::catalog::CatalogSnapshot;
 use crate::config::{
-    BgmTransitionMode, HowlingProtectionMode, InputSoloMode, RecordingTarget,
+    BgmTransitionMode, HowlingProtectionMode, InputChannelMode, InputSoloMode, RecordingTarget,
     SendTap as ConfigSendTap, VoxidConfig,
 };
 use crate::file_source::{DecodedAudioClip, FilePlaybackMode};
@@ -135,6 +135,10 @@ pub enum EngineCommand {
     SetInputDelayMs {
         id: InputId,
         delay_ms: f32,
+    },
+    SetInputChannelMode {
+        id: InputId,
+        channel_mode: InputChannelMode,
     },
     SetBusGainDb {
         id: BusId,

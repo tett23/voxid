@@ -29,6 +29,7 @@ fn sample_channel(
         delay_ms: 0.0,
         phase_inverted: false,
         conversion_bypass: false,
+        channel_mode: Default::default(),
         bus_sends: vec![BusSend {
             bus_id: BusId(1),
             level_db: 0.0,

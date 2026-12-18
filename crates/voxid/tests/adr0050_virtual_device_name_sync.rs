@@ -31,6 +31,7 @@ fn sample_virtual_and_non_virtual_config() -> VoxidConfig {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.inputs.push(InputDevice {
@@ -48,6 +49,7 @@ fn sample_virtual_and_non_virtual_config() -> VoxidConfig {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {

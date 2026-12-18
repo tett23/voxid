@@ -35,6 +35,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            channel_mode: Default::default(),
             eq: Default::default(),
         })
         .collect();

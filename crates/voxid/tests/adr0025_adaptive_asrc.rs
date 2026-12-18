@@ -22,6 +22,7 @@ fn make_test_config(input_id: &str) -> VoxidConfig {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {

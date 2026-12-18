@@ -25,7 +25,7 @@ use voxid::config::{
     DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
     DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
     EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
-    GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
+    GraphNodeKind, GraphPortRef, InputChannelMode, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
     ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig,
     normalize_eq_slope,
 };
@@ -2510,6 +2510,7 @@ impl VoxidApp {
             delay_ms: 0.0,
             phase_inverted: false,
             conversion_bypass: false,
+            channel_mode: InputChannelMode::Stereo,
             bus_sends: Vec::new(),
         });
         self.state.selected_target = Some(SelectionTarget::Channel(id));
@@ -3364,6 +3365,51 @@ impl VoxidApp {
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.set_input_bypass(cid, bypass);
         }
+    }
+
+    pub(crate) fn apply_channel_mode(&mut self, cid: ChannelId, mode: InputChannelMode) {
+        self.state.set_channel_mode(cid, mode);
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.set_input_channel_mode(cid, mode);
+        }
+    }
+
+    pub(crate) fn render_input_channel_mode_row(
+        &self,
+        cid: ChannelId,
+        current_mode: InputChannelMode,
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let buttons = [
+            (InputChannelMode::Stereo, "Stereo", "stereo"),
+            (InputChannelMode::MonoL, "Mono L", "monol"),
+            (InputChannelMode::MonoR, "Mono R", "monor"),
+            (InputChannelMode::MonoSum, "Mono Sum", "monosum"),
+        ]
+        .into_iter()
+        .map(|(mode, label, suffix)| {
+            let btn_id = format!("{id_prefix}{suffix}");
+            let dbg_id = btn_id.clone();
+            pill_button(btn_id, label, current_mode == mode)
+                .debug_selector(move || dbg_id.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_channel_mode(cid, mode);
+                    cx.notify();
+                }))
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Input Mode"),
+            )
+            .child(div().flex().flex_wrap().gap_1().children(buttons))
     }
 
     fn apply_output_monitor(&mut self, cid: ChannelId, monitor: bool) {
@@ -6273,7 +6319,13 @@ impl VoxidApp {
                                                 cx.notify();
                                             })),
                                     ),
-                            );
+                            )
+                            .child(self.render_input_channel_mode_row(
+                                cid,
+                                ch.channel_mode,
+                                "insp-chmode-",
+                                cx,
+                            ));
 
                         // Output Routing from this Input
                         content = content.child(

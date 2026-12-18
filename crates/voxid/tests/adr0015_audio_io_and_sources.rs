@@ -55,6 +55,7 @@ fn base_input(id: &str, name: &str, kind: InputSourceKind) -> InputDevice {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     }
 }

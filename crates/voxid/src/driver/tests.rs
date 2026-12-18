@@ -353,6 +353,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
                 phase_invert: false,
                 delay_ms: 0.0,
                 bypass: false,
+                channel_mode: Default::default(),
                 eq: Default::default(),
             },
             InputDevice {
@@ -370,6 +371,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
                 phase_invert: false,
                 delay_ms: 0.0,
                 bypass: false,
+                channel_mode: Default::default(),
                 eq: Default::default(),
             },
         ],
