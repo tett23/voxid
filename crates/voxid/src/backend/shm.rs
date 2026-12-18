@@ -739,6 +739,17 @@ impl Drop for ShmArena {
     }
 }
 
+/// Non-destructive read-only snapshot of an existing shared memory arena.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShmDiscoverySnapshot {
+    pub header_valid: bool,
+    pub peer_alive: bool,
+    pub protocol_version: u32,
+    pub engine_pid: u32,
+    pub devices: Vec<VirtualDeviceSpec>,
+}
+
 /// Control-plane [`AudioBackend`] implementation backed by POSIX shared memory
 /// ([`ShmArena`]) for cross-process synchronization with `Voxid.driver` (ADR 0106).
 #[cfg(unix)]
@@ -749,6 +760,82 @@ pub struct MacOsShmAudioBackend {
 
 #[cfg(unix)]
 impl MacOsShmAudioBackend {
+    /// Inspects an already-mapped [`ShmArena`] without mutating its header or slots.
+    #[must_use]
+    pub fn inspect_arena(arena: &ShmArena) -> ShmDiscoverySnapshot {
+        let header = arena.header();
+        let protocol_version = header.protocol_version;
+        let engine_pid = header.engine_pid.load(Ordering::Acquire);
+        let peer_alive = header.peer_alive.load(Ordering::Acquire);
+        let header_valid = header.magic == SHM_ARENA_MAGIC
+            && protocol_version == crate::driver::SHM_PROTOCOL_VERSION;
+
+        let devices = if header_valid && peer_alive {
+            (0..SHM_ARENA_TOTAL_SLOTS)
+                .filter_map(|idx| {
+                    let (_, present, enabled, name) =
+                        arena.device_name_slot(idx)?.read_device_meta()?;
+                    if !present {
+                        return None;
+                    }
+                    let (direction, id) = if idx < SHM_ARENA_INPUT_SLOTS {
+                        (DeviceDirection::Input, DeviceId(idx as u32))
+                    } else {
+                        (
+                            DeviceDirection::Output,
+                            DeviceId((idx - SHM_ARENA_INPUT_SLOTS) as u32),
+                        )
+                    };
+                    Some(VirtualDeviceSpec {
+                        id,
+                        name,
+                        direction,
+                        format: AudioFormat::stereo_48khz(128),
+                        enabled,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        ShmDiscoverySnapshot {
+            header_valid,
+            peer_alive,
+            protocol_version,
+            engine_pid,
+            devices,
+        }
+    }
+
+    /// Opens an existing named POSIX shared memory arena and returns a read-only snapshot.
+    pub fn inspect_named(name: &str) -> Result<ShmDiscoverySnapshot, AudioBackendError> {
+        let arena = ShmArena::open_existing(name)?;
+        Ok(Self::inspect_arena(&arena))
+    }
+
+    /// Opens an existing file-backed shared memory arena at `path` and returns a read-only snapshot.
+    pub fn inspect_file(
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<ShmDiscoverySnapshot, AudioBackendError> {
+        let arena = ShmArena::open_existing_file(path)?;
+        Ok(Self::inspect_arena(&arena))
+    }
+
+    /// Inspects the default macOS shared memory arena (`SHM_FILE_FALLBACK_PATH`, then
+    /// `SHM_ARENA_NAME`) without initializing or mutating it.
+    pub fn inspect_default() -> Result<ShmDiscoverySnapshot, AudioBackendError> {
+        match Self::inspect_file(SHM_FILE_FALLBACK_PATH) {
+            Ok(snapshot) if snapshot.header_valid && snapshot.peer_alive => Ok(snapshot),
+            Ok(fallback_snapshot) => match Self::inspect_named(SHM_ARENA_NAME) {
+                Ok(named_snapshot) if named_snapshot.header_valid && named_snapshot.peer_alive => {
+                    Ok(named_snapshot)
+                }
+                _ => Ok(fallback_snapshot),
+            },
+            Err(_) => Self::inspect_named(SHM_ARENA_NAME),
+        }
+    }
     /// Opens or creates the default cross-user POSIX shared memory arena (`SHM_ARENA_NAME`)
     /// with `0o666` permissions under `umask(0)` (ADR 0117, ADR 0147).
     pub fn open_default() -> Result<Self, AudioBackendError> {
