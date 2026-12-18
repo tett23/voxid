@@ -573,6 +573,143 @@ pub struct RecordingConfig {
     pub target: RecordingTarget,
 }
 
+/// `Settings - Audio Recording` で提示する選択可能な録音ターゲット候補 (ADR 0074)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingTargetCandidate {
+    /// 設定保存および録音開始に用いるターゲット値。
+    pub target: RecordingTarget,
+    /// GUI ボタンへ表示する利用者向けラベル（例: `"Monitor Output"`, `"Input: Mic 1"`, `"Bus: Main"`）。
+    pub label: String,
+}
+
+fn is_graph_endpoint_active(
+    graph: &AudioGraphConfig,
+    kind: GraphNodeKind,
+    device_id: &str,
+) -> bool {
+    graph.nodes.iter().any(|node| {
+        node.kind == kind
+            && node.device_id.as_deref() == Some(device_id)
+            && node.enabled
+            && graph.edges.iter().any(|edge| {
+                edge.enabled
+                    && match kind {
+                        GraphNodeKind::Input => edge.from.node_id == node.id,
+                        GraphNodeKind::Output => edge.to.node_id == node.id,
+                        _ => false,
+                    }
+            })
+    })
+}
+
+fn is_device_active(
+    config: &VoxidConfig,
+    kind: GraphNodeKind,
+    device_id: &str,
+    device_enabled: bool,
+) -> bool {
+    if !device_enabled {
+        return false;
+    }
+    config
+        .graph
+        .as_ref()
+        .is_none_or(|graph| is_graph_endpoint_active(graph, kind, device_id))
+}
+
+/// 指定された `target` が現在の構成において有効かつアクティブかを判定する (ADR 0074)。
+#[must_use]
+pub fn is_recording_target_active(config: &VoxidConfig, target: &RecordingTarget) -> bool {
+    match target {
+        RecordingTarget::MonitorOutput => true,
+        RecordingTarget::Input { id } => config
+            .inputs
+            .iter()
+            .find(|d| d.id == *id)
+            .is_some_and(|d| is_device_active(config, GraphNodeKind::Input, &d.id, d.enabled)),
+        RecordingTarget::OutputBus { id } => config
+            .outputs
+            .iter()
+            .find(|d| d.id == *id)
+            .is_some_and(|d| is_device_active(config, GraphNodeKind::Output, &d.id, d.enabled)),
+    }
+}
+
+/// 非アクティブな `config.recording.target` を `RecordingTarget::MonitorOutput` へフォールバックして返す (ADR 0074)。
+/// 返り値の 2 番目の要素はフォールバックが発生したかを示す。
+#[must_use]
+pub fn resolve_effective_recording_target(config: &VoxidConfig) -> (RecordingTarget, bool) {
+    if is_recording_target_active(config, &config.recording.target) {
+        (config.recording.target.clone(), false)
+    } else {
+        (RecordingTarget::MonitorOutput, true)
+    }
+}
+
+fn display_name<'a>(id: &'a str, name: &'a str) -> &'a str {
+    let trimmed = name.trim();
+    if trimmed.is_empty() { id } else { trimmed }
+}
+
+fn build_device_candidates<F>(
+    items: &[(&str, &str)],
+    prefix: &str,
+    make_target: F,
+) -> Vec<RecordingTargetCandidate>
+where
+    F: Fn(String) -> RecordingTarget,
+{
+    let mut name_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for &(id, name) in items {
+        *name_counts.entry(display_name(id, name)).or_insert(0) += 1;
+    }
+    items
+        .iter()
+        .map(|&(id, name)| {
+            let disp = display_name(id, name);
+            let label = if name_counts.get(disp).copied().unwrap_or(0) > 1 {
+                format!("{prefix}: {disp} ({id})")
+            } else {
+                format!("{prefix}: {disp}")
+            };
+            RecordingTargetCandidate {
+                target: make_target(id.to_string()),
+                label,
+            }
+        })
+        .collect()
+}
+
+/// 現在の構成で選択可能な録音ターゲット候補一覧を、表示ラベル付きで構築する (ADR 0074)。
+#[must_use]
+pub fn eligible_recording_targets(config: &VoxidConfig) -> Vec<RecordingTargetCandidate> {
+    let mut candidates = vec![RecordingTargetCandidate {
+        target: RecordingTarget::MonitorOutput,
+        label: "Monitor Output".to_string(),
+    }];
+    let active_inputs: Vec<(&str, &str)> = config
+        .inputs
+        .iter()
+        .filter(|d| is_device_active(config, GraphNodeKind::Input, &d.id, d.enabled))
+        .map(|d| (d.id.as_str(), d.name.as_str()))
+        .collect();
+    candidates.extend(build_device_candidates(&active_inputs, "Input", |id| {
+        RecordingTarget::Input { id }
+    }));
+
+    let active_outputs: Vec<(&str, &str)> = config
+        .outputs
+        .iter()
+        .filter(|d| is_device_active(config, GraphNodeKind::Output, &d.id, d.enabled))
+        .map(|d| (d.id.as_str(), d.name.as_str()))
+        .collect();
+    candidates.extend(build_device_candidates(&active_outputs, "Bus", |id| {
+        RecordingTarget::OutputBus { id }
+    }));
+
+    candidates
+}
+
 /// Automatic protection mode against howling and sustained overload (ADR 0021).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -27,7 +27,8 @@ use voxid::config::{
     EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
     GraphNodeKind, GraphPortRef, InputSourceKind, MAX_EQ_BANDS, OutputTargetKind,
     ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, UiLayoutConfig, VoxidConfig,
-    normalize_eq_slope,
+    eligible_recording_targets, is_recording_target_active, normalize_eq_slope,
+    resolve_effective_recording_target,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -1063,7 +1064,7 @@ impl VoxidApp {
             .and_then(|b| b.config().recording.output_dir.clone())
             .unwrap_or_default();
         let recording_target_draft = bridge.as_ref().map_or_else(RecordingTarget::default, |b| {
-            b.config().recording.target.clone()
+            resolve_effective_recording_target(b.config()).0
         });
 
         let last_recording_elapsed_sec = if state.audio_status.recording_active {
@@ -3559,7 +3560,7 @@ impl VoxidApp {
     fn current_recording_target(&self) -> RecordingTarget {
         self.bridge
             .as_ref()
-            .map(|b| b.config().recording.target.clone())
+            .map(|b| resolve_effective_recording_target(b.config()).0)
             .unwrap_or_else(|| self.recording_target_draft.clone())
     }
 
@@ -3573,7 +3574,7 @@ impl VoxidApp {
                     .output_dir
                     .clone()
                     .unwrap_or_default();
-                self.recording_target_draft = bridge.config().recording.target.clone();
+                self.recording_target_draft = resolve_effective_recording_target(bridge.config()).0;
             }
             self.recording_settings_error = None;
         } else if self.active_asset_text_field == Some(AssetTextField::RecordingOutputDir) {
@@ -3615,13 +3616,24 @@ impl VoxidApp {
         }
     }
 
-    pub fn reset_recording_dir_default(&mut self) {
+    fn persist_recording_settings(&mut self, output_dir: Option<String>, clear_input: bool) {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        match bridge.save_recording_settings(None, self.recording_target_draft.clone()) {
+        let effective_target =
+            if is_recording_target_active(bridge.config(), &self.recording_target_draft) {
+                self.recording_target_draft.clone()
+            } else {
+                RecordingTarget::MonitorOutput
+            };
+        self.recording_target_draft = effective_target.clone();
+        match bridge.save_recording_settings(output_dir, effective_target) {
             Ok(()) => {
-                self.recording_dir_input.clear();
+                if clear_input {
+                    self.recording_dir_input.clear();
+                } else {
+                    self.active_asset_text_field = None;
+                }
                 self.recording_settings_error = None;
                 self.asset_catalog = bridge.scan_audio_assets();
             }
@@ -3631,21 +3643,17 @@ impl VoxidApp {
         }
     }
 
+    pub fn reset_recording_dir_default(&mut self) {
+        self.persist_recording_settings(None, true);
+    }
+
     pub fn save_recording_settings(&mut self) {
-        let Some(bridge) = &mut self.bridge else {
-            return;
+        let output_dir = if self.recording_dir_input.is_empty() {
+            None
+        } else {
+            Some(self.recording_dir_input.clone())
         };
-        let output_dir = Some(self.recording_dir_input.clone());
-        match bridge.save_recording_settings(output_dir, self.recording_target_draft.clone()) {
-            Ok(()) => {
-                self.recording_settings_error = None;
-                self.active_asset_text_field = None;
-                self.asset_catalog = bridge.scan_audio_assets();
-            }
-            Err(err) => {
-                self.recording_settings_error = Some(err.to_string());
-            }
-        }
+        self.persist_recording_settings(output_dir, false);
     }
 
     fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -9519,56 +9527,47 @@ impl VoxidApp {
             |b| b.effective_recording_dir().display().to_string(),
         );
         let dir_focused = self.active_asset_text_field == Some(AssetTextField::RecordingOutputDir);
-        let input_ids: Vec<String> = self
-            .bridge
-            .as_ref()
-            .map(|b| b.config().inputs.iter().map(|i| i.id.clone()).collect())
-            .unwrap_or_default();
-        let output_ids: Vec<String> = self
-            .bridge
-            .as_ref()
-            .map(|b| b.config().outputs.iter().map(|o| o.id.clone()).collect())
-            .unwrap_or_default();
+        let candidates = if let Some(bridge) = self.bridge.as_ref() {
+            if !is_recording_target_active(bridge.config(), &self.recording_target_draft) {
+                self.recording_target_draft = RecordingTarget::MonitorOutput;
+            }
+            eligible_recording_targets(bridge.config())
+        } else {
+            vec![voxid::config::RecordingTargetCandidate {
+                target: RecordingTarget::MonitorOutput,
+                label: "Monitor Output".to_string(),
+            }]
+        };
 
-        let mut target_row = div().flex().flex_wrap().gap_1().child(
-            pill_button(
-                "rec-target-monitor",
-                "Monitor Output",
-                self.recording_target_draft == RecordingTarget::MonitorOutput,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.recording_target_draft = RecordingTarget::MonitorOutput;
-                cx.notify();
-            })),
-        );
-        for (idx, id) in input_ids.iter().enumerate() {
-            let target = RecordingTarget::Input { id: id.clone() };
+        let mut target_row = div().flex().flex_wrap().gap_1();
+        let mut input_idx = 0usize;
+        let mut bus_idx = 0usize;
+        for candidate in candidates {
+            let (elem_id, selector) = match &candidate.target {
+                RecordingTarget::MonitorOutput => (
+                    "rec-target-monitor".to_string(),
+                    "rec-target-monitor".to_string(),
+                ),
+                RecordingTarget::Input { .. } => {
+                    let id = format!("rec-target-in-{input_idx}");
+                    input_idx += 1;
+                    (id.clone(), id)
+                }
+                RecordingTarget::OutputBus { .. } => {
+                    let id = format!("rec-target-bus-{bus_idx}");
+                    bus_idx += 1;
+                    (id.clone(), id)
+                }
+            };
+            let target = candidate.target;
             let active = self.recording_target_draft == target;
             target_row = target_row.child(
-                pill_button(
-                    format!("rec-target-in-{idx}"),
-                    format!("Input: {id}"),
-                    active,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.recording_target_draft = target.clone();
-                    cx.notify();
-                })),
-            );
-        }
-        for (idx, id) in output_ids.iter().enumerate() {
-            let target = RecordingTarget::OutputBus { id: id.clone() };
-            let active = self.recording_target_draft == target;
-            target_row = target_row.child(
-                pill_button(
-                    format!("rec-target-bus-{idx}"),
-                    format!("Bus: {id}"),
-                    active,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.recording_target_draft = target.clone();
-                    cx.notify();
-                })),
+                pill_button(elem_id, candidate.label, active)
+                    .debug_selector(move || selector.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.recording_target_draft = target.clone();
+                        cx.notify();
+                    })),
             );
         }
 
