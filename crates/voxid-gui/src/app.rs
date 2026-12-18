@@ -3346,7 +3346,9 @@ impl VoxidApp {
                     self.save_recording_settings();
                 } else if field == AssetTextField::AssetLoadDir {
                     let raw = self.asset_dir_input.clone();
-                    self.add_asset_load_dir(&raw);
+                    if !raw.trim().is_empty() {
+                        self.add_asset_load_dir(&raw);
+                    }
                 } else {
                     self.active_asset_text_field = None;
                 }
@@ -12779,6 +12781,7 @@ impl VoxidApp {
             target_row = target_row.child(
                 pill_button(elem_id, candidate.label, active)
                     .debug_selector(move || selector.clone())
+                    .flex_shrink_0()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.recording_target_draft = target.clone();
                         cx.notify();
@@ -12789,11 +12792,15 @@ impl VoxidApp {
         div()
             .id("settings-pane-recording")
             .debug_selector(|| "settings-pane-recording".to_string())
+            .min_w(px(0.0))
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap_3()
             .child(
                 div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .text_xs()
                     .text_color(rgb(TEXT_MUTED))
                     .child(format!("Effective Output Dir: {effective_dir}")),
@@ -12806,7 +12813,10 @@ impl VoxidApp {
                     .child(
                         div()
                             .id("recording-dir-input")
+                            .debug_selector(|| "recording-dir-input".to_string())
                             .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
                             .px_2()
                             .py_1()
                             .rounded_sm()
@@ -12843,6 +12853,7 @@ impl VoxidApp {
                             false,
                         )
                         .debug_selector(|| "recording-choose-folder".to_string())
+                        .flex_shrink_0()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.choose_recording_folder();
                             cx.notify();
@@ -12863,7 +12874,14 @@ impl VoxidApp {
                     .child(target_row),
             )
             .when_some(self.recording_settings_error.clone(), |panel, err| {
-                panel.child(div().text_xs().text_color(rgb(ACCENT_RED)).child(err))
+                panel.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .text_xs()
+                        .text_color(rgb(ACCENT_RED))
+                        .child(err),
+                )
             })
             .child(
                 div()
@@ -12874,6 +12892,7 @@ impl VoxidApp {
                     .child(
                         pill_button("recording-reset-default", "Reset Default", false)
                             .debug_selector(|| "recording-reset-default".to_string())
+                            .flex_shrink_0()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reset_recording_dir_default();
                                 cx.notify();
@@ -12882,6 +12901,7 @@ impl VoxidApp {
                     .child(
                         pill_button("recording-save-settings", "Save", true)
                             .debug_selector(|| "recording-save-settings".to_string())
+                            .flex_shrink_0()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_recording_settings();
                                 cx.notify();
@@ -12913,6 +12933,7 @@ impl VoxidApp {
                     active_cat == AudioAssetCategory::Bgm,
                 )
                 .debug_selector(|| "settings-assets-cat-bgm".to_string())
+                .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_settings_asset_category(AudioAssetCategory::Bgm);
                     cx.notify();
@@ -12925,6 +12946,7 @@ impl VoxidApp {
                     active_cat == AudioAssetCategory::Sfx,
                 )
                 .debug_selector(|| "settings-assets-cat-sfx".to_string())
+                .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_settings_asset_category(AudioAssetCategory::Sfx);
                     cx.notify();
@@ -12937,6 +12959,7 @@ impl VoxidApp {
                     active_cat == AudioAssetCategory::Recorded,
                 )
                 .debug_selector(|| "settings-assets-cat-recorded".to_string())
+                .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_settings_asset_category(AudioAssetCategory::Recorded);
                     cx.notify();
@@ -12974,6 +12997,8 @@ impl VoxidApp {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
                                 .text_xs()
                                 .text_color(rgb(TEXT_PRIMARY))
                                 .child(dir),
@@ -12981,6 +13006,7 @@ impl VoxidApp {
                         .child(
                             pill_button(remove_id, "Remove", false)
                                 .debug_selector(move || remove_selector.clone())
+                                .flex_shrink_0()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_asset_load_dir(&dir_for_remove);
                                     cx.notify();
@@ -12990,9 +13016,26 @@ impl VoxidApp {
             }
         }
 
+        let add_button = if self.asset_dir_input.trim().is_empty() {
+            pill_button_disabled("settings-assets-add-path", "Add")
+                .debug_selector(|| "settings-assets-add-path".to_string())
+                .flex_shrink_0()
+        } else {
+            pill_button("settings-assets-add-path", "Add", true)
+                .debug_selector(|| "settings-assets-add-path".to_string())
+                .flex_shrink_0()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let raw = this.asset_dir_input.clone();
+                    this.add_asset_load_dir(&raw);
+                    cx.notify();
+                }))
+        };
+
         div()
             .id("settings-pane-assets")
             .debug_selector(|| "settings-pane-assets".to_string())
+            .min_w(px(0.0))
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap_3()
@@ -13020,6 +13063,8 @@ impl VoxidApp {
                             .id("settings-assets-dir-input")
                             .debug_selector(|| "settings-assets-dir-input".to_string())
                             .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
                             .px_2()
                             .py_1()
                             .rounded_sm()
@@ -13047,15 +13092,7 @@ impl VoxidApp {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        pill_button("settings-assets-add-path", "Add", true)
-                            .debug_selector(|| "settings-assets-add-path".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let raw = this.asset_dir_input.clone();
-                                this.add_asset_load_dir(&raw);
-                                cx.notify();
-                            })),
-                    )
+                    .child(add_button)
                     .child(
                         pill_button_with_icon(
                             "settings-assets-add-folder",
@@ -13064,6 +13101,7 @@ impl VoxidApp {
                             false,
                         )
                         .debug_selector(|| "settings-assets-add-folder".to_string())
+                        .flex_shrink_0()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.choose_asset_folder();
                             cx.notify();
@@ -13071,7 +13109,14 @@ impl VoxidApp {
                     ),
             )
             .when_some(self.asset_settings_error.clone(), |panel, err| {
-                panel.child(div().text_xs().text_color(rgb(ACCENT_RED)).child(err))
+                panel.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .text_xs()
+                        .text_color(rgb(ACCENT_RED))
+                        .child(err),
+                )
             })
     }
 
@@ -13079,6 +13124,7 @@ impl VoxidApp {
         let active_tab = self.active_settings_tab;
         let sidebar = div()
             .w(px(160.0))
+            .flex_shrink_0()
             .pr_3()
             .border_r_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -13128,11 +13174,22 @@ impl VoxidApp {
             .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .track_focus(&self.asset_text_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.active_asset_text_field.is_some()
+                    && !is_settings_shortcut(&event.keystroke)
+                {
+                    this.handle_asset_text_key_down(event, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .items_center()
             .justify_center()
             .child(
                 div()
+                    .id("settings-panel-modal")
+                    .debug_selector(|| "settings-panel-modal".to_string())
                     .w(px(700.0))
                     .p_4()
                     .rounded_md()
@@ -13173,7 +13230,13 @@ impl VoxidApp {
                             .items_start()
                             .gap_4()
                             .child(sidebar)
-                            .child(div().flex_1().child(right_pane)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .child(right_pane),
+                            ),
                     ),
             )
     }
