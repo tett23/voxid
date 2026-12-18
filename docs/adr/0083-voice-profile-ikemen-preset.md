@@ -1,6 +1,6 @@
 # ADR 0083: 声変換プリセット「イケボ（Ikemen Voice）」の追加と非破壊プロファイル導入
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
