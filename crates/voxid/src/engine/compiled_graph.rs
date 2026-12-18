@@ -1555,29 +1555,6 @@ impl CompiledAudioGraph {
                     let member_len = self.node_groups[g_idx].member_indices.len();
 
                     if member_len == 0 {
-                        if !group_enabled {
-                            self.node_groups[g_idx].output_buffer[..n].fill([0.0, 0.0]);
-                        } else {
-                            for i in 0..n {
-                                self.node_groups[g_idx].output_buffer[i] = [
-                                    sanitize_sample(self.scratch[i][0]),
-                                    sanitize_sample(self.scratch[i][1]),
-                                ];
-                            }
-                        }
-                        continue;
-                    }
-
-                    if !group_enabled {
-                        for m_pos in 0..member_len {
-                            let m_idx = self.node_groups[g_idx].member_indices[m_pos];
-                            self.nodes[m_idx].output_buffer[..n].fill([0.0, 0.0]);
-                        }
-                        self.node_groups[g_idx].output_buffer[..n].fill([0.0, 0.0]);
-                        continue;
-                    }
-
-                    if group_bypass {
                         for i in 0..n {
                             self.node_groups[g_idx].output_buffer[i] = [
                                 sanitize_sample(self.scratch[i][0]),
@@ -1587,12 +1564,31 @@ impl CompiledAudioGraph {
                         continue;
                     }
 
-                    let mut halted = false;
+                    if !group_enabled || group_bypass {
+                        for m_pos in 0..member_len {
+                            let m_idx = self.node_groups[g_idx].member_indices[m_pos];
+                            self.nodes[m_idx].output_buffer[..n].fill([0.0, 0.0]);
+                        }
+                        for i in 0..n {
+                            self.node_groups[g_idx].output_buffer[i] = [
+                                sanitize_sample(self.scratch[i][0]),
+                                sanitize_sample(self.scratch[i][1]),
+                            ];
+                        }
+                        continue;
+                    }
+
                     for m_pos in 0..member_len {
                         let m_idx = self.node_groups[g_idx].member_indices[m_pos];
-                        if halted || !self.nodes[m_idx].enabled {
-                            halted = true;
-                            self.nodes[m_idx].output_buffer[..n].fill([0.0, 0.0]);
+                        if !self.nodes[m_idx].enabled || self.nodes[m_idx].bypass {
+                            for i in 0..n {
+                                let s = [
+                                    sanitize_sample(self.scratch[i][0]),
+                                    sanitize_sample(self.scratch[i][1]),
+                                ];
+                                self.nodes[m_idx].output_buffer[i] = s;
+                                self.scratch[i] = s;
+                            }
                         } else {
                             process_compiled_node(
                                 &mut self.nodes[m_idx],
@@ -1610,12 +1606,7 @@ impl CompiledAudioGraph {
                         }
                     }
 
-                    if halted {
-                        self.node_groups[g_idx].output_buffer[..n].fill([0.0, 0.0]);
-                    } else {
-                        self.node_groups[g_idx].output_buffer[..n]
-                            .copy_from_slice(&self.scratch[..n]);
-                    }
+                    self.node_groups[g_idx].output_buffer[..n].copy_from_slice(&self.scratch[..n]);
                 }
             }
         }

@@ -269,20 +269,20 @@ fn adr0098_i4_a4_group_header_fits_within_min_width(cx: &mut gpui::TestAppContex
     let en = vcx
         .debug_bounds("group-en-grp-1")
         .expect("group ON button bounds");
-    let byp = vcx
-        .debug_bounds("group-byp-grp-1")
-        .expect("group BYP button bounds");
+    // Per ADR 0104, group header BYP button is not rendered.
+    assert!(
+        vcx.debug_bounds("group-byp-grp-1").is_none(),
+        "group BYP button must be hidden per ADR 0104"
+    );
     let ungroup = vcx
         .debug_bounds("group-ungroup-grp-1")
         .expect("group Ungroup button bounds");
 
     let frame_right: f32 = (frame.origin.x + frame.size.width).into();
     let en_right: f32 = (en.origin.x + en.size.width).into();
-    let byp_right: f32 = (byp.origin.x + byp.size.width).into();
     let ungroup_right: f32 = (ungroup.origin.x + ungroup.size.width).into();
 
     assert!(en_right <= frame_right, "ON button overflowed frame");
-    assert!(byp_right <= frame_right, "BYP button overflowed frame");
     assert!(
         ungroup_right <= frame_right,
         "Ungroup button ({ungroup_right}) overflowed frame right ({frame_right})"

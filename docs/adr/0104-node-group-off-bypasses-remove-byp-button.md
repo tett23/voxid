@@ -1,6 +1,6 @@
 # ADR 0104: グループおよびグループ内ノードの OFF 自動バイパス化とグループ内 BYP ボタン削除
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

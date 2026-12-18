@@ -392,10 +392,13 @@ fn adr0061_i2_group_disabled_silences_all_nodes_and_output() {
     let mut outputs: [&mut [[f32; 2]]; 1] = [&mut out_buf];
 
     compiled.process_block(&inputs, &mut outputs, 128);
-    assert!(
-        out_buf.iter().all(|f| f[0] == 0.0 && f[1] == 0.0),
-        "disabled group must silence group output"
-    );
+    // Updated per ADR 0104: disabled group bypasses internal DSP and passes input through.
+    for (i, frame) in out_buf.iter().enumerate() {
+        assert!(
+            (frame[0] - in_buf[i][0]).abs() < 1e-6 && (frame[1] - in_buf[i][1]).abs() < 1e-6,
+            "disabled group must pass input through unchanged at frame {i}: {frame:?}"
+        );
+    }
 }
 
 #[test]
@@ -508,9 +511,10 @@ fn adr0061_i2_member_disabled_halts_downstream_and_silences_exit() {
     let mut outputs: [&mut [[f32; 2]]; 1] = [&mut out_buf];
 
     compiled.process_block(&inputs, &mut outputs, 128);
+    // Updated per ADR 0104: disabling a group member bypasses only that member and continues downstream.
     assert!(
-        out_buf.iter().all(|f| f[0] == 0.0 && f[1] == 0.0),
-        "disabling a group member must halt downstream nodes in the group and silence exit"
+        out_buf.iter().any(|f| f[0].abs() > 0.3 && f[1].abs() > 0.3),
+        "disabling a group member must bypass only that node and allow downstream processing"
     );
 }
 
