@@ -20,6 +20,9 @@ const MAX_CAPTURE_SLOTS: usize = 32;
 /// Maximum number of frames handled per OS audio callback without heap allocation.
 pub const MAX_CAPTURE_FRAMES: usize = 4096;
 
+/// Default upper cap for `AsrcConfig::for_block_frames` target fill (5.33 ms at 48 kHz).
+pub const DEFAULT_MAX_TARGET_FILL_FRAMES: usize = 256;
+
 /// Adaptive sample rate conversion (ASRC) control parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AsrcConfig {
@@ -45,7 +48,20 @@ impl AsrcConfig {
     /// Builds a safe default ASRC configuration from `block_frames` and `ring_capacity_frames`.
     #[must_use]
     pub fn for_block_frames(block_frames: usize, ring_capacity_frames: usize) -> Self {
-        Self::for_block_frames_with_multiplier(block_frames, ring_capacity_frames, 1)
+        let block = block_frames.max(1);
+        let cap = ring_capacity_frames.max(2);
+        let capped_block = block.min(DEFAULT_MAX_TARGET_FILL_FRAMES);
+        let max_target = cap / 2;
+        let target_fill_frames = capped_block.clamp(1, max_target.max(1));
+        let high_watermark_frames = target_fill_frames
+            .saturating_add(block)
+            .clamp(target_fill_frames, cap);
+        Self {
+            enabled: true,
+            target_fill_frames,
+            high_watermark_frames,
+            ..Self::for_block_frames_with_multiplier(block, cap, 1)
+        }
     }
 
     /// Builds an ASRC configuration with an explicit target-fill multiplier (ADR 0108).
