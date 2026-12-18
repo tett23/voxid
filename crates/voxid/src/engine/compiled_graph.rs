@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::{
-    AudioGraphConfig, DuckingTarget, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
-    EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType, GraphNodeKind, InputChannelMode,
-    MAX_EQ_BANDS, ParametricEqConfig, SidechainDuckingConfig, VoxidConfig,
+    AudioGraphConfig, BuiltInVoicePreset, DuckingTarget, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
+    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EqBandConfig, EqFilterType, GraphNodeKind,
+    InputChannelMode, MAX_EQ_BANDS, ParametricEqConfig, SidechainDuckingConfig, VoxidConfig,
 };
 use crate::mixer::{StereoFrame, db_to_linear, pan_gains};
 use crate::profile_scope;
@@ -1105,13 +1105,16 @@ impl CompiledAudioGraph {
             };
 
             let dsp = DspNodeParams::from_params(&cfg.params, sample_rate_hz);
-            let voice_conversion = if cfg.kind == GraphNodeKind::VoiceConversion {
-                Some(VoiceConversionProcessor::from_params(
+            let voice_conversion = match cfg.kind {
+                GraphNodeKind::VoiceConversion => Some(VoiceConversionProcessor::from_params(
                     &cfg.params,
                     sample_rate_hz,
-                ))
-            } else {
-                None
+                )),
+                GraphNodeKind::VoiceProfile => Some(voice_conversion_from_voice_profile_params(
+                    &cfg.params,
+                    sample_rate_hz,
+                )),
+                _ => None,
             };
             let binaural = if cfg.kind == GraphNodeKind::BinauralPanner {
                 Some(Box::new(BinauralPannerProcessor::from_params(
@@ -1335,7 +1338,7 @@ impl CompiledAudioGraph {
                 return 0;
             }
             match node.kind {
-                GraphNodeKind::VoiceConversion => node
+                GraphNodeKind::VoiceConversion | GraphNodeKind::VoiceProfile => node
                     .voice_conversion
                     .as_ref()
                     .map_or(0, VoiceConversionProcessor::latency_samples),
@@ -1504,7 +1507,7 @@ impl CompiledAudioGraph {
             (GraphNodeKind::NoiseSuppressor, GraphNodeParamKey::ThresholdDb) => {
                 node.dsp.noise_suppressor.threshold_db = value.clamp(-90.0, 0.0);
             }
-            (GraphNodeKind::VoiceConversion, _) => {
+            (GraphNodeKind::VoiceConversion | GraphNodeKind::VoiceProfile, _) => {
                 if let Some(ref mut vc) = node.voice_conversion {
                     vc.set_param(key, value);
                 }
@@ -1967,7 +1970,7 @@ fn process_compiled_node(
                 }
             }
         }
-        GraphNodeKind::VoiceConversion => {
+        GraphNodeKind::VoiceConversion | GraphNodeKind::VoiceProfile => {
             profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
             if let Some(ref mut vc) = node.voice_conversion {
                 vc.process_block(
@@ -2141,4 +2144,36 @@ impl GraphReturnConsumer {
         }
         count
     }
+}
+
+fn voice_conversion_from_voice_profile_params(
+    params: &BTreeMap<String, toml::Value>,
+    sample_rate_hz: u32,
+) -> VoiceConversionProcessor {
+    const DSP_KEYS: &[&str] = &[
+        "voice_tuning_mode",
+        "pitch_semitones",
+        "formant_shift_st",
+        "stereo_width_pct",
+        "mix_pct",
+        "breathiness_pct",
+        "spectral_tilt_db",
+        "target_f0_hz",
+        "baseline_f0_hz",
+    ];
+    let has_dsp_params = DSP_KEYS.iter().any(|k| params.contains_key(*k));
+    if !has_dsp_params
+        && let Some(preset) = params
+            .get("profile_id")
+            .and_then(toml::Value::as_str)
+            .and_then(BuiltInVoicePreset::parse)
+    {
+        let mut preset_params = BTreeMap::new();
+        crate::edit::populate_voice_profile_node_params(
+            &mut preset_params,
+            &preset.to_profile_config(),
+        );
+        return VoiceConversionProcessor::from_params(&preset_params, sample_rate_hz);
+    }
+    VoiceConversionProcessor::from_params(params, sample_rate_hz)
 }

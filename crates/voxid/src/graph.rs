@@ -60,6 +60,7 @@ pub enum GraphNodeKind {
     GainPan,
     Delay,
     VoiceConversion,
+    VoiceProfile,
     NoiseGate,
     NoiseSuppressor,
     Equalizer,
@@ -80,6 +81,7 @@ impl GraphNodeKind {
             Self::GainPan => "Gain / Pan",
             Self::Delay => "Delay",
             Self::VoiceConversion => "Voice Conversion",
+            Self::VoiceProfile => "Voice Profile",
             Self::NoiseGate => "Noise Gate",
             Self::NoiseSuppressor => "Noise Suppressor",
             Self::Equalizer => "Equalizer",
@@ -102,6 +104,7 @@ impl GraphNodeKind {
             Self::GainPan
             | Self::Delay
             | Self::VoiceConversion
+            | Self::VoiceProfile
             | Self::NoiseGate
             | Self::NoiseSuppressor
             | Self::Equalizer
@@ -118,6 +121,7 @@ impl GraphNodeKind {
             Self::GainPan,
             Self::Delay,
             Self::VoiceConversion,
+            Self::VoiceProfile,
             Self::NoiseGate,
             Self::NoiseSuppressor,
             Self::Equalizer,
@@ -871,6 +875,24 @@ fn validate_node_device_ref(
                 });
             }
         }
+        GraphNodeKind::VoiceProfile => {
+            if let Some(val) = node.params.get("profile_id") {
+                let Some(profile_id) = val.as_str() else {
+                    return Err(GraphValidationError::InvalidParameter {
+                        node_id: node.id.clone(),
+                        key: "profile_id".to_string(),
+                        reason: "expected string value".to_string(),
+                    });
+                };
+                if !crate::config::is_valid_profile_id(profile_id) {
+                    return Err(GraphValidationError::InvalidParameter {
+                        node_id: node.id.clone(),
+                        key: "profile_id".to_string(),
+                        reason: "invalid profile_id".to_string(),
+                    });
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -969,6 +991,24 @@ fn validate_node_params(node: &GraphNodeConfig) -> Result<(), GraphValidationErr
                             reason: "expected string or numeric value".to_string(),
                         });
                     }
+                }
+            }
+        }
+        GraphNodeKind::VoiceProfile => {
+            if let Some(val) = node.params.get("profile_id") {
+                let Some(profile_id) = val.as_str() else {
+                    return Err(GraphValidationError::InvalidParameter {
+                        node_id: node.id.clone(),
+                        key: "profile_id".to_string(),
+                        reason: "expected string value".to_string(),
+                    });
+                };
+                if !crate::config::is_valid_profile_id(profile_id) {
+                    return Err(GraphValidationError::InvalidParameter {
+                        node_id: node.id.clone(),
+                        key: "profile_id".to_string(),
+                        reason: "invalid profile_id".to_string(),
+                    });
                 }
             }
         }

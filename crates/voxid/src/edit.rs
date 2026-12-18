@@ -1458,6 +1458,75 @@ pub fn set_active_profile(
     validated(next)
 }
 
+fn write_voice_profile_dsp_params(
+    params: &mut BTreeMap<String, toml::Value>,
+    profile: &VoiceProfileConfig,
+) {
+    params.insert(
+        "voice_tuning_mode".to_string(),
+        toml::Value::Float(profile.mode.to_param_f32() as f64),
+    );
+    params.insert(
+        "pitch_semitones".to_string(),
+        toml::Value::Float(f64::from(profile.params.pitch_semitones)),
+    );
+    params.insert(
+        "formant_shift_st".to_string(),
+        toml::Value::Float(f64::from(profile.params.formant_shift_st)),
+    );
+    params.insert(
+        "stereo_width_pct".to_string(),
+        toml::Value::Float(f64::from(profile.params.stereo_width_pct)),
+    );
+    params.insert(
+        "mix_pct".to_string(),
+        toml::Value::Float(f64::from(profile.params.mix_pct)),
+    );
+    params.insert(
+        "breathiness_pct".to_string(),
+        toml::Value::Float(f64::from(profile.params.breathiness_pct)),
+    );
+    params.insert(
+        "spectral_tilt_db".to_string(),
+        toml::Value::Float(f64::from(profile.params.spectral_tilt_db)),
+    );
+    if let Some(target_f0) = profile.target_f0_hz {
+        params.insert(
+            "target_f0_hz".to_string(),
+            toml::Value::Float(f64::from(target_f0)),
+        );
+    }
+    if let Some(baseline) = profile.baseline {
+        params.insert(
+            "baseline_f0_hz".to_string(),
+            toml::Value::Float(f64::from(baseline.f0_median_hz)),
+        );
+    }
+}
+
+/// Populates a `VoiceProfile` node's `params` map with `profile_id`,
+/// `profile_name`, and synchronized DSP parameters (ADR 0122).
+pub fn populate_voice_profile_node_params(
+    params: &mut BTreeMap<String, toml::Value>,
+    profile: &VoiceProfileConfig,
+) {
+    params.insert(
+        "profile_id".to_string(),
+        toml::Value::String(profile.id.clone()),
+    );
+    params.insert(
+        "profile_name".to_string(),
+        toml::Value::String(profile.name.clone()),
+    );
+    if profile.target_f0_hz.is_none() {
+        params.remove("target_f0_hz");
+    }
+    if profile.baseline.is_none() {
+        params.remove("baseline_f0_hz");
+    }
+    write_voice_profile_dsp_params(params, profile);
+}
+
 /// Applies a validated [`VoiceProfileConfig`] to `VoxidConfig`, updating `active_profile`
 /// and synchronizing any `VoiceConversion` nodes in `config.graph` (ADR 0038).
 pub fn apply_voice_profile_to_config(
@@ -1470,49 +1539,44 @@ pub fn apply_voice_profile_to_config(
     if let Some(ref mut graph) = next.graph {
         for node in &mut graph.nodes {
             if node.kind == GraphNodeKind::VoiceConversion {
-                node.params.insert(
-                    "voice_tuning_mode".to_string(),
-                    toml::Value::Float(profile.mode.to_param_f32() as f64),
-                );
-                node.params.insert(
-                    "pitch_semitones".to_string(),
-                    toml::Value::Float(f64::from(profile.params.pitch_semitones)),
-                );
-                node.params.insert(
-                    "formant_shift_st".to_string(),
-                    toml::Value::Float(f64::from(profile.params.formant_shift_st)),
-                );
-                node.params.insert(
-                    "stereo_width_pct".to_string(),
-                    toml::Value::Float(f64::from(profile.params.stereo_width_pct)),
-                );
-                node.params.insert(
-                    "mix_pct".to_string(),
-                    toml::Value::Float(f64::from(profile.params.mix_pct)),
-                );
-                node.params.insert(
-                    "breathiness_pct".to_string(),
-                    toml::Value::Float(f64::from(profile.params.breathiness_pct)),
-                );
-                node.params.insert(
-                    "spectral_tilt_db".to_string(),
-                    toml::Value::Float(f64::from(profile.params.spectral_tilt_db)),
-                );
-                if let Some(target_f0) = profile.target_f0_hz {
-                    node.params.insert(
-                        "target_f0_hz".to_string(),
-                        toml::Value::Float(f64::from(target_f0)),
-                    );
-                }
-                if let Some(baseline) = profile.baseline {
-                    node.params.insert(
-                        "baseline_f0_hz".to_string(),
-                        toml::Value::Float(f64::from(baseline.f0_median_hz)),
-                    );
-                }
+                write_voice_profile_dsp_params(&mut node.params, profile);
             }
         }
     }
+    validated(next)
+}
+
+/// Applies a validated [`VoiceProfileConfig`] to a single `VoiceProfile` node
+/// without modifying `config.active_profile` or other nodes (ADR 0122).
+pub fn apply_voice_profile_to_node(
+    config: &VoxidConfig,
+    node_id: &str,
+    profile: &VoiceProfileConfig,
+) -> Result<VoxidConfig, EditError> {
+    profile.validate().map_err(EditError::Invalid)?;
+    let mut next = config.clone();
+    let Some(ref mut graph) = next.graph else {
+        return Err(EditError::GraphNodeNotFound {
+            id: node_id.to_string(),
+        });
+    };
+    let node = graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == node_id)
+        .ok_or_else(|| EditError::GraphNodeNotFound {
+            id: node_id.to_string(),
+        })?;
+    if node.kind != GraphNodeKind::VoiceProfile {
+        return Err(EditError::Invalid(ValidationError::InvalidGraph(
+            crate::graph::GraphValidationError::InvalidParameter {
+                node_id: node.id.clone(),
+                key: "kind".to_string(),
+                reason: "expected VoiceProfile node".to_string(),
+            },
+        )));
+    }
+    populate_voice_profile_node_params(&mut node.params, profile);
     validated(next)
 }
 

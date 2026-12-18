@@ -151,7 +151,8 @@ fn adr0051_i1_insert_node_replaces_edge_with_snapped_midpoint() {
     );
 
     // Menu kind list matches the 8 single-in/single-out intermediate kinds
-    assert_eq!(INSERTABLE_EDGE_NODE_KINDS.len(), 8);
+    assert_eq!(INSERTABLE_EDGE_NODE_KINDS.len(), 9);
+    assert!(INSERTABLE_EDGE_NODE_KINDS.contains(&GraphNodeKind::VoiceProfile));
     assert!(!INSERTABLE_EDGE_NODE_KINDS.contains(&GraphNodeKind::Splitter));
     assert!(!INSERTABLE_EDGE_NODE_KINDS.contains(&GraphNodeKind::Mixer));
 }
