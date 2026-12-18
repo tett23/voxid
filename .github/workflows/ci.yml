@@ -126,7 +126,7 @@ jobs:
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
           pactl set-default-sink voxid_ci_sink
           pactl set-default-source voxid_ci_source
-      - run: cargo test -p voxid-gui
+      - run: cargo test -p voxid-gui -- --test-threads=1
 
   wasm-web:
     needs: changes
