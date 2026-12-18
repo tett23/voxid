@@ -1,6 +1,6 @@
 # ADR 0115: macOS HAL ドライバの共有メモリ経路修正と coreaudiod 再起動時の OS 既定入出力保持
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

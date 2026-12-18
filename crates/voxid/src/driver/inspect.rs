@@ -636,11 +636,19 @@ impl PrivilegedOps for RealPrivilegedOps {
                 Ok(())
             }
             InstallStep::RestartCoreAudio => {
+                #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
+                let default_snapshot = crate::io_macos::capture_os_audio_defaults();
+
                 let status = Command::new("killall")
                     .arg("coreaudiod")
                     .status()
                     .map_err(&io_err)?;
                 if status.success() {
+                    #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
+                    {
+                        let _ =
+                            crate::io_macos::wait_and_restore_os_audio_defaults(&default_snapshot);
+                    }
                     Ok(())
                 } else {
                     Err(DriverError::Io {
