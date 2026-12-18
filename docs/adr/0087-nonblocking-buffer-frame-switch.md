@@ -1,6 +1,6 @@
 # ADR 0087: Buf ボタン押下時のバッファサイズ切替の非同期化とエラー復帰
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
