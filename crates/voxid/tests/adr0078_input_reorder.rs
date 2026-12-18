@@ -21,6 +21,7 @@ fn sample_config() -> VoxidConfig {
         enabled: true,
         solo: false,
         monitor: false,
+        collapsed: false,
     });
     cfg.normalized()
 }

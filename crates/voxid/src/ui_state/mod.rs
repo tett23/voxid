@@ -102,13 +102,23 @@ pub enum SelectionTarget {
     Group(GroupId),
 }
 
-/// Center pane display mode (ADR 0011).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Center pane display mode (ADR 0011, ADR 0094).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CenterPaneMode {
     #[default]
     Waveform2D,
     NodeEditor,
     Split,
+}
+
+/// Left sidebar tab selection (ADR 0019, ADR 0094).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarTab {
+    #[default]
+    Devices,
+    Assets,
 }
 
 /// Extended inspector selection target supporting graph nodes and edges (ADR 0011).
@@ -206,16 +216,20 @@ pub fn picker_category_state(supported: bool, item_count: usize) -> PickerCatego
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WaveformScope {
     EnabledOnly,
+    #[default]
     All,
     SelectedOnly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Timebase {
     Ms500,
+    #[default]
     Sec2,
     Sec10,
 }
