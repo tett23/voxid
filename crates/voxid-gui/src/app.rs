@@ -1135,6 +1135,10 @@ pub struct VoxidApp {
     pub recording_target_draft: RecordingTarget,
     pub recording_settings_error: Option<String>,
     pub recording_status_notice: Option<String>,
+    pub monitor_device_switch_op_id: Option<OperationId>,
+    pub recording_folder_picker_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub recording_folder_picker_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pub dragging_dsp_param: Option<DspParamDragState>,
@@ -1449,6 +1453,10 @@ impl VoxidApp {
             recording_target_draft,
             recording_settings_error: None,
             recording_status_notice: None,
+            monitor_device_switch_op_id: None,
+            recording_folder_picker_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            recording_folder_picker_rx: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             dragging_dsp_param: None,
@@ -1519,6 +1527,8 @@ impl VoxidApp {
         dirty |= self.poll_external_asset_import();
         dirty |= self.poll_driver_install();
         dirty |= self.poll_voice_calibration();
+        dirty |= self.poll_recording_folder_picker();
+        dirty |= self.poll_monitor_device_switch();
         #[cfg(target_family = "wasm")]
         {
             self.loading_tick_ms = self.loading_tick_ms.saturating_add(UI_TICK_INTERVAL_MS);
@@ -2112,6 +2122,24 @@ impl VoxidApp {
         self.voice_calibration_op_id = Some(op_id);
         self.voice_calibration_node_id = Some(node_id);
         self.voice_calibration_rx = Some(rx);
+    }
+
+    /// テスト向けに非同期録音フォルダ選択の開始状態と受信チャネルを注入する。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn inject_recording_folder_picker_rx_for_test(
+        &mut self,
+        rx: std::sync::mpsc::Receiver<Option<String>>,
+    ) {
+        let now_ms = self.now_ms();
+        if let Some(old_op_id) = self.recording_folder_picker_op_id.take() {
+            self.state.loading_tracker.finish(old_op_id);
+        }
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Choosing recording folder", now_ms, false);
+        self.recording_folder_picker_op_id = Some(op_id);
+        self.recording_folder_picker_rx = Some(rx);
     }
 
     pub fn graph_node_param_for_test(&self, node_id: &str, key: &str) -> Option<f64> {
@@ -2967,11 +2995,21 @@ impl VoxidApp {
     }
 
     fn select_monitor_device(&mut self, label: String, device: Option<String>) {
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_monitor_device(device)
-        {
-            self.last_error = Some(err.to_string());
-            return;
+        let now_ms = self.now_ms();
+        let mut switch_started = false;
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.set_monitor_device(device) {
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            switch_started = bridge.is_monitor_device_switch_in_progress();
+        }
+        if switch_started && self.monitor_device_switch_op_id.is_none() {
+            let op_id = self
+                .state
+                .loading_tracker
+                .start("Switching monitor device", now_ms, false);
+            self.monitor_device_switch_op_id = Some(op_id);
         }
         if let Some(idx) = self.monitor_devices.iter().position(|d| d == &label) {
             self.selected_monitor_device_idx = idx;
@@ -2981,6 +3019,21 @@ impl VoxidApp {
         }
         self.last_error = None;
         self.active_picker = None;
+    }
+
+    fn poll_monitor_device_switch(&mut self) -> bool {
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        let completed = bridge.poll_monitor_device_switch();
+        let still_running = bridge.is_monitor_device_switch_in_progress();
+        if (completed || !still_running)
+            && let Some(op_id) = self.monitor_device_switch_op_id.take()
+        {
+            self.state.loading_tracker.finish(op_id);
+            return true;
+        }
+        completed
     }
 
     fn add_new_channel(&mut self, direction: IoDirection) {
@@ -4193,37 +4246,107 @@ impl VoxidApp {
         }
     }
 
-    pub fn choose_recording_folder(&mut self) {
-        #[cfg(target_os = "macos")]
+    /// 録音出力フォルダ選択ダイアログが進行中であるとき `true` を返す。
+    #[must_use]
+    pub fn is_recording_folder_picker_in_progress(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
         {
-            if let Ok(output) = std::process::Command::new("osascript")
-                .args([
-                    "-e",
-                    "POSIX path of (choose folder with prompt \"Select Recording Output Directory\")",
-                ])
-                .output()
-                && output.status.success()
-            {
-                let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !chosen.is_empty() {
-                    self.recording_dir_input = chosen;
-                    self.recording_settings_error = None;
+            self.recording_folder_picker_op_id.is_some()
+                || self.recording_folder_picker_rx.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.recording_folder_picker_op_id.is_some()
+        }
+    }
+
+    pub fn choose_recording_folder(&mut self) {
+        if self.is_recording_folder_picker_in_progress() {
+            return;
+        }
+        let now_ms = self.now_ms();
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Choosing recording folder", now_ms, false);
+        self.recording_folder_picker_op_id = Some(op_id);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+            self.recording_folder_picker_rx = Some(rx);
+            std::thread::spawn(move || {
+                let mut chosen: Option<String> = None;
+                #[cfg(target_os = "macos")]
+                {
+                    if let Ok(output) = std::process::Command::new("osascript")
+                        .args([
+                            "-e",
+                            "POSIX path of (choose folder with prompt \"Select Recording Output Directory\")",
+                        ])
+                        .output()
+                        && output.status.success()
+                    {
+                        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !trimmed.is_empty() {
+                            chosen = Some(trimmed);
+                        }
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if let Ok(output) = std::process::Command::new("zenity")
+                        .args(["--file-selection", "--directory"])
+                        .output()
+                        && output.status.success()
+                    {
+                        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !trimmed.is_empty() {
+                            chosen = Some(trimmed);
+                        }
+                    }
+                }
+                let _ = tx.send(chosen);
+            });
+        }
+
+        #[cfg(target_family = "wasm")]
+        if let Some(op_id) = self.recording_folder_picker_op_id.take() {
+            self.state.loading_tracker.finish(op_id);
+        }
+    }
+
+    pub(crate) fn poll_recording_folder_picker(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(rx) = &self.recording_folder_picker_rx else {
+                return false;
+            };
+            match rx.try_recv() {
+                Ok(chosen) => {
+                    self.recording_folder_picker_rx = None;
+                    if let Some(op_id) = self.recording_folder_picker_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    if let Some(dir) = chosen {
+                        self.recording_dir_input = dir;
+                        self.recording_settings_error = None;
+                    }
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.recording_folder_picker_rx = None;
+                    if let Some(op_id) = self.recording_folder_picker_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    true
                 }
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(target_family = "wasm")]
         {
-            if let Ok(output) = std::process::Command::new("zenity")
-                .args(["--file-selection", "--directory"])
-                .output()
-                && output.status.success()
-            {
-                let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !chosen.is_empty() {
-                    self.recording_dir_input = chosen;
-                    self.recording_settings_error = None;
-                }
-            }
+            false
         }
     }
 

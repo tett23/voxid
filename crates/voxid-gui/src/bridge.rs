@@ -144,6 +144,10 @@ pub struct GuiEngineBridge {
     #[cfg(all(unix, not(target_family = "wasm")))]
     io_driver: Option<voxid::io::PlatformAudioIoDriver>,
     #[cfg(all(unix, not(target_family = "wasm")))]
+    monitor_switch_rx: Option<std::sync::mpsc::Receiver<voxid::io::PlatformAudioIoDriver>>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    monitor_switch_pending_restart: bool,
+    #[cfg(all(unix, not(target_family = "wasm")))]
     attached_wf_tx: Option<WaveformProducer>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     attached_wf_rx: Option<WaveformConsumer>,
@@ -200,6 +204,8 @@ impl GuiEngineBridge {
                 local_bridge: None,
                 runtime: None,
                 io_driver: None,
+                monitor_switch_rx: None,
+                monitor_switch_pending_restart: false,
                 attached_wf_tx: Some(wf_tx),
                 attached_wf_rx: Some(wf_rx),
                 catalog: Box::new(NativeAudioSourceCatalog::new()),
@@ -248,6 +254,8 @@ impl GuiEngineBridge {
             local_bridge,
             runtime: Some(runtime),
             io_driver: Some(io_driver),
+            monitor_switch_rx: None,
+            monitor_switch_pending_restart: false,
             attached_wf_tx: None,
             attached_wf_rx: None,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
@@ -293,6 +301,10 @@ impl GuiEngineBridge {
             runtime: Some(runtime),
             #[cfg(all(unix, not(target_family = "wasm")))]
             io_driver: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            monitor_switch_rx: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            monitor_switch_pending_restart: false,
             #[cfg(all(unix, not(target_family = "wasm")))]
             attached_wf_tx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -575,6 +587,7 @@ impl GuiEngineBridge {
     /// Polls the embedded IPC server and local HTTP/WebSocket bridge when running in `EmbeddedInGui` mode.
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub fn poll_ipc(&mut self) {
+        self.poll_monitor_device_switch();
         if let Some(server) = self.ipc_server.take() {
             let _ = server.poll(|req| self.handle_embedded_ipc(req));
             self.ipc_server = Some(server);
@@ -916,6 +929,7 @@ impl GuiEngineBridge {
         #[cfg(all(unix, not(target_family = "wasm")))]
         match self.mode {
             RuntimeMode::EmbeddedInGui => {
+                self.wait_for_monitor_device_switch();
                 if let Some(driver) = &mut self.io_driver
                     && let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(driver)
                     && let Some(rt) = &mut self.runtime
@@ -1686,17 +1700,85 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
+    /// Returns whether an asynchronous monitor-device driver restart is in progress.
+    #[must_use]
+    pub fn is_monitor_device_switch_in_progress(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.monitor_switch_rx.is_some()
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            false
+        }
+    }
+
+    /// Polls a background monitor-device driver restart and restores `io_driver` on completion.
+    pub fn poll_monitor_device_switch(&mut self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let Some(rx) = &self.monitor_switch_rx else {
+                return false;
+            };
+            match rx.try_recv() {
+                Ok(driver) => {
+                    self.monitor_switch_rx = None;
+                    if self.monitor_switch_pending_restart && self.runtime.is_some() {
+                        self.monitor_switch_pending_restart = false;
+                        self.spawn_monitor_driver_restart(driver);
+                    } else {
+                        self.monitor_switch_pending_restart = false;
+                        self.io_driver = Some(driver);
+                    }
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.monitor_switch_rx = None;
+                    self.monitor_switch_pending_restart = false;
+                    true
+                }
+            }
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            false
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn spawn_monitor_driver_restart(&mut self, mut driver: voxid::io::PlatformAudioIoDriver) {
+        let config_snapshot = self.config.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.monitor_switch_rx = Some(rx);
+        std::thread::spawn(move || {
+            if let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(&mut driver) {
+                let _ = driver.start_with_config(graph, &config_snapshot);
+            }
+            let _ = tx.send(driver);
+        });
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn wait_for_monitor_device_switch(&mut self) {
+        if let Some(rx) = self.monitor_switch_rx.take() {
+            self.monitor_switch_pending_restart = false;
+            if let Ok(driver) = rx.recv() {
+                self.io_driver = Some(driver);
+            }
+        }
+    }
+
     pub fn set_monitor_device(&mut self, device: Option<String>) -> Result<(), EngineError> {
         self.config.monitor_device = device.clone();
         self.mark_dirty();
         let res = self.dispatch_command(EngineCommand::SetMonitorDevice(device));
         #[cfg(all(unix, not(target_family = "wasm")))]
-        if let (Some(rt), Some(driver)) = (&mut self.runtime, &mut self.io_driver)
-            && let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(driver)
-        {
-            rt.restore_graph(graph);
-            if let Some(graph) = rt.take_graph() {
-                let _ = driver.start_with_config(graph, &self.config);
+        if self.runtime.is_some() {
+            if let Some(driver) = self.io_driver.take() {
+                self.spawn_monitor_driver_restart(driver);
+            } else if self.monitor_switch_rx.is_some() {
+                self.monitor_switch_pending_restart = true;
             }
         }
         res
@@ -3167,6 +3249,9 @@ impl GuiEngineBridge {
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
             self.config_save_count = self.config_save_count.saturating_add(1);
         }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        self.wait_for_monitor_device_switch();
 
         if let Some(rt) = &mut self.runtime {
             #[cfg(all(unix, not(target_family = "wasm")))]
