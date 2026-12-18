@@ -527,3 +527,90 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
     });
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[gpui::test]
+fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Structural check (A1, A2): vertical scaling via waveform_amplitude_ratio and
+    // horizontal bucket count directly from timebase.visible_bucket_count().
+    let app_rs = include_str!("../src/app.rs");
+    let paint_start = app_rs
+        .find("fn paint_waveform_canvas(")
+        .expect("paint_waveform_canvas must exist");
+    let paint_end = app_rs[paint_start..]
+        .find("\n}\n")
+        .expect("paint_waveform_canvas closing brace");
+    let paint_body = &app_rs[paint_start..paint_start + paint_end];
+    assert!(
+        paint_body.contains("waveform_amplitude_ratio(col.peak_l_linear, waveform_zoom) * lane_h"),
+        "paint_waveform_canvas must scale peak_l via waveform_amplitude_ratio (A1)"
+    );
+    assert!(
+        paint_body.contains("waveform_amplitude_ratio(col.peak_r_linear, waveform_zoom) * lane_h"),
+        "paint_waveform_canvas must scale peak_r via waveform_amplitude_ratio (A1)"
+    );
+    assert!(
+        paint_body.contains("timebase.visible_bucket_count().max(1)"),
+        "paint_waveform_canvas must use timebase.visible_bucket_count() for total (A2)"
+    );
+    let prod_code = &app_rs[..app_rs.find("#[cfg(test)]").unwrap_or(app_rs.len())];
+    assert!(
+        !prod_code.contains("effective_waveform_bucket_count"),
+        "effective_waveform_bucket_count must be removed (A2)"
+    );
+
+    let dir = temp_dir("vz");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    save_config(&cfg_path, &sample_config_with_channels(1)).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let app = window.root(cx).unwrap();
+
+    let first_cid = app.read_with(cx, |this, _| this.state.visible_waveform_channels()[0].id);
+    app.update(cx, |this, cx| {
+        this.detach_bridge_for_test();
+        this.state.timebase = voxid::ui_state::Timebase::Sec2;
+        for seq in 1..=250 {
+            assert!(
+                this.push_waveform_bucket_for_test(voxid::ui_state::WaveformBucket {
+                    channel_id: first_cid,
+                    seq,
+                    peak_l_linear: 0.1,
+                    peak_r_linear: 0.08,
+                    rms_l_linear: 0.05,
+                    rms_r_linear: 0.04,
+                    true_peak_dbtp: -20.0,
+                    lufs_momentary: -24.0,
+                    clipped: false,
+                })
+            );
+        }
+        assert!(this.tick_waveform());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+
+    click_selector(&mut vcx, "waveform-zoom-in");
+    app.read_with(cx, |this, _| {
+        assert!((this.waveform_zoom - 1.25).abs() < 1e-4);
+        assert_eq!(this.state.timebase.visible_bucket_count(), 200);
+    });
+    assert!(
+        debug_bounds_dyn(&mut vcx, format!("waveform-canvas-{}", first_cid.0)).is_some(),
+        "waveform canvas must remain rendered after vertical zoom in (A1, A2)"
+    );
+
+    click_selector(&mut vcx, "waveform-zoom-reset");
+    app.read_with(cx, |this, _| {
+        assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
+        assert_eq!(this.state.timebase.visible_bucket_count(), 200);
+    });
+
+    let _ = fs::remove_dir_all(&dir);
+}

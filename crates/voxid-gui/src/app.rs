@@ -41,11 +41,10 @@ use voxid::io::{OsOutputMuteBackend, OsOutputMuteGuard, default_os_output_mute_b
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
     ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
-    MAX_GAIN_DB, MAX_HISTORY_BUCKETS, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode,
-    ReorderPlacement, SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId,
-    Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket,
-    WaveformConsumer, WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope,
-    picker_category_state,
+    MAX_GAIN_DB, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, ReorderPlacement,
+    SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId, Timebase,
+    TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket, WaveformConsumer,
+    WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -10248,7 +10247,7 @@ impl VoxidApp {
         let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history.as_ref());
         let (true_peak, lufs, clip_latched, buckets) = match history {
             Some(h) => {
-                let count = effective_waveform_bucket_count(timebase, waveform_zoom);
+                let count = timebase.visible_bucket_count();
                 let skip = h.buckets.len().saturating_sub(count);
                 let visible: Vec<WaveformBucket> = h.buckets.iter().skip(skip).copied().collect();
                 (
@@ -14498,10 +14497,16 @@ fn paint_eq_curve_canvas(
     }
 }
 
-pub(crate) fn effective_waveform_bucket_count(timebase: Timebase, waveform_zoom: f32) -> usize {
-    let base = timebase.visible_bucket_count().max(1) as f32;
+pub(crate) fn waveform_amplitude_ratio(linear: f32, waveform_zoom: f32) -> f32 {
+    if !linear.is_finite() {
+        return 0.0;
+    }
     let zoom = UiLayoutConfig::clamp_waveform_zoom(waveform_zoom);
-    ((base / zoom).round() as usize).clamp(1, MAX_HISTORY_BUCKETS)
+    let scaled = linear.max(0.0) * zoom;
+    if !scaled.is_finite() {
+        return 1.0;
+    }
+    shape_waveform_sample(scaled).clamp(0.0, 1.0)
 }
 
 pub(crate) fn step_waveform_zoom(current: f32, delta: f32) -> f32 {
@@ -14581,15 +14586,15 @@ fn paint_waveform_canvas(
         return;
     }
 
-    let total = effective_waveform_bucket_count(timebase, waveform_zoom).max(1);
+    let total = timebase.visible_bucket_count().max(1);
     let step_w = w / total as f32;
     let start_idx = total.saturating_sub(buckets.len());
 
     for col in &cols {
         let bx = x0 + (start_idx + col.start_bucket) as f32 * step_w;
         let bar_w = ((col.end_bucket - col.start_bucket) as f32 * step_w).max(1.0);
-        let peak_l = shape_waveform_sample(col.peak_l_linear) * lane_h;
-        let peak_r = shape_waveform_sample(col.peak_r_linear) * lane_h;
+        let peak_l = waveform_amplitude_ratio(col.peak_l_linear, waveform_zoom) * lane_h;
+        let peak_r = waveform_amplitude_ratio(col.peak_r_linear, waveform_zoom) * lane_h;
 
         let top_l = mid_y - peak_l;
 
@@ -15710,27 +15715,68 @@ mod tests {
     }
 
     #[test]
-    fn adr0144_i2_effective_waveform_bucket_count_scales_and_clamps() {
-        use super::effective_waveform_bucket_count;
-        use voxid::ui_state::{MAX_HISTORY_BUCKETS, Timebase};
+    fn adr0153_i1_waveform_amplitude_ratio_clamps_bounds_and_non_finite() {
+        use super::waveform_amplitude_ratio;
 
-        for tb in [Timebase::Ms500, Timebase::Sec2, Timebase::Sec10] {
-            assert_eq!(
-                effective_waveform_bucket_count(tb, 1.0),
-                tb.visible_bucket_count()
-            );
-            for zoom in [0.25, 1.0, 4.0] {
-                let count = effective_waveform_bucket_count(tb, zoom);
-                assert!((1..=MAX_HISTORY_BUCKETS).contains(&count));
+        assert_eq!(waveform_amplitude_ratio(0.0, 4.0), 0.0);
+        assert_eq!(waveform_amplitude_ratio(-0.5, 2.0), 0.0);
+        assert_eq!(waveform_amplitude_ratio(f32::NAN, 1.0), 0.0);
+        assert_eq!(waveform_amplitude_ratio(f32::INFINITY, 1.0), 0.0);
+        assert_eq!(waveform_amplitude_ratio(f32::NEG_INFINITY, 4.0), 0.0);
+
+        for linear in [0.0_f32, 0.01, 0.1, 0.5, 1.0, 2.0, f32::MAX] {
+            for zoom in [0.05_f32, 0.25, 1.0, 4.0, 8.0, f32::NAN, f32::INFINITY] {
+                let ratio = waveform_amplitude_ratio(linear, zoom);
+                assert!(
+                    ratio.is_finite() && (0.0..=1.0).contains(&ratio),
+                    "ratio={ratio} out of [0, 1] for linear={linear}, zoom={zoom}"
+                );
             }
         }
-        assert_eq!(effective_waveform_bucket_count(Timebase::Sec2, 1.0), 200);
-        assert_eq!(effective_waveform_bucket_count(Timebase::Sec2, 4.0), 50);
-        assert_eq!(effective_waveform_bucket_count(Timebase::Sec2, 0.25), 800);
-        assert_eq!(
-            effective_waveform_bucket_count(Timebase::Sec10, 0.25),
-            MAX_HISTORY_BUCKETS
+    }
+
+    #[test]
+    fn adr0153_i2_i3_waveform_amplitude_ratio_scales_vertically() {
+        use super::{shape_waveform_sample, waveform_amplitude_ratio};
+
+        for linear in [0.01_f32, 0.1, 0.25, 0.5, 1.0] {
+            assert_eq!(
+                waveform_amplitude_ratio(linear, 1.0),
+                shape_waveform_sample(linear).clamp(0.0, 1.0)
+            );
+        }
+
+        let r_1x = waveform_amplitude_ratio(0.1, 1.0);
+        let r_4x = waveform_amplitude_ratio(0.1, 4.0);
+        assert_eq!(r_1x, shape_waveform_sample(0.1));
+        assert_eq!(r_4x, shape_waveform_sample(0.4));
+        assert!(r_4x > r_1x && r_4x <= 1.0);
+
+        assert_eq!(waveform_amplitude_ratio(0.5, 4.0), 1.0);
+
+        let r_half_1x = waveform_amplitude_ratio(0.5, 1.0);
+        let r_half_quarter = waveform_amplitude_ratio(0.5, 0.25);
+        assert_eq!(r_half_quarter, shape_waveform_sample(0.125));
+        assert!(r_half_quarter < r_half_1x);
+    }
+
+    #[test]
+    fn adr0153_i4_a2_waveform_zoom_preserves_timebase_visible_bucket_count() {
+        use voxid::ui_state::{MAX_HISTORY_BUCKETS, Timebase};
+
+        let app_rs = include_str!("app.rs");
+        let prod_code = &app_rs[..app_rs.find("#[cfg(test)]").unwrap_or(app_rs.len())];
+        assert!(
+            !prod_code.contains("effective_waveform_bucket_count"),
+            "effective_waveform_bucket_count must be removed (ADR 0153 I4, A2)"
         );
+
+        assert_eq!(Timebase::Ms500.visible_bucket_count(), 50);
+        assert_eq!(Timebase::Sec2.visible_bucket_count(), 200);
+        assert_eq!(Timebase::Sec10.visible_bucket_count(), 1000);
+        for tb in [Timebase::Ms500, Timebase::Sec2, Timebase::Sec10] {
+            assert!((1..=MAX_HISTORY_BUCKETS).contains(&tb.visible_bucket_count()));
+        }
     }
 
     #[test]
