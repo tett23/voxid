@@ -275,7 +275,8 @@ fn rewire_group_edges(graph: &mut AudioGraphConfig, group_id: &str) -> Result<()
         return Ok(());
     }
 
-    let mut ext_in_sources: BTreeSet<GraphPortRef> = BTreeSet::new();
+    let mut ext_in_member_sources: BTreeSet<GraphPortRef> = BTreeSet::new();
+    let mut ext_in_group_sources: BTreeSet<GraphPortRef> = BTreeSet::new();
     let mut ext_in_targets: BTreeSet<String> = BTreeSet::new();
     let mut ext_out_member_sources: BTreeSet<String> = BTreeSet::new();
     let mut ext_out_member_targets: BTreeSet<GraphPortRef> = BTreeSet::new();
@@ -293,7 +294,7 @@ fn rewire_group_edges(graph: &mut AudioGraphConfig, group_id: &str) -> Result<()
         }
         match (from_in, to_in) {
             (false, true) => {
-                ext_in_sources.insert(edge.from.clone());
+                ext_in_member_sources.insert(edge.from.clone());
                 ext_in_targets.insert(edge.to.node_id.clone());
             }
             (true, false) => {
@@ -306,7 +307,7 @@ fn rewire_group_edges(graph: &mut AudioGraphConfig, group_id: &str) -> Result<()
             }
             (false, false) => {
                 if edge.to.node_id == group_id && edge.from.node_id != group_id {
-                    ext_in_sources.insert(edge.from.clone());
+                    ext_in_group_sources.insert(edge.from.clone());
                 } else if edge.from.node_id == group_id && edge.to.node_id != group_id {
                     ext_out_group_targets.insert(edge.to.clone());
                 }
@@ -314,7 +315,11 @@ fn rewire_group_edges(graph: &mut AudioGraphConfig, group_id: &str) -> Result<()
         }
     }
 
-    if ext_in_targets.len() > 1 || ext_in_sources.len() > 1 {
+    if ext_in_targets.len() > 1
+        || (!ext_in_group_sources.is_empty()
+            && !ext_in_targets.is_empty()
+            && ext_in_member_sources != ext_in_group_sources)
+    {
         return Err(format!(
             "group `{group_id}` cannot absorb conflicting external input edges"
         ));
@@ -8553,5 +8558,188 @@ mod tests {
             .unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn adr0130_port(node_id: &str, port: &str) -> GraphPortRef {
+        GraphPortRef {
+            node_id: node_id.to_string(),
+            port: port.to_string(),
+        }
+    }
+
+    fn adr0130_edge(from_node: &str, from_port: &str, to_node: &str, to_port: &str) -> GraphEdgeConfig {
+        GraphEdgeConfig {
+            from: adr0130_port(from_node, from_port),
+            to: adr0130_port(to_node, to_port),
+            enabled: true,
+        }
+    }
+
+    fn adr0130_group(id: &str, node_ids: Vec<&str>) -> NodeGroupConfig {
+        NodeGroupConfig {
+            id: id.to_string(),
+            name: "Group 1".to_string(),
+            node_ids: node_ids.into_iter().map(str::to_string).collect(),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        }
+    }
+
+    #[test]
+    fn adr0130_i1_a1_drop_unwired_node_into_group_with_multiple_external_inputs() {
+        let mut graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+                test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+                test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+                test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+            ],
+            edges: vec![
+                adr0130_edge("a", "out", "grp-1", "in"),
+                adr0130_edge("b", "out", "grp-1", "in"),
+            ],
+            node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+        };
+
+        insert_node_into_group(&mut graph, "grp-1", "n-free").unwrap();
+        let group = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+        assert_eq!(group.node_ids, vec!["n-member", "n-free"]);
+        assert_eq!(graph.edges.len(), 2);
+        assert!(graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "a" && e.to.node_id == "grp-1" && e.to.port == "in"));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "b" && e.to.node_id == "grp-1" && e.to.port == "in"));
+    }
+
+    #[test]
+    fn adr0130_i2_a1_matching_and_conflicting_fan_in_sources_on_group_drop() {
+        // Matching fan-in sources {a, b} -> deduplicated to 2 edges
+        let mut matching_graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+                test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+                test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+                test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+            ],
+            edges: vec![
+                adr0130_edge("a", "out", "grp-1", "in"),
+                adr0130_edge("b", "out", "grp-1", "in"),
+                adr0130_edge("a", "out", "n-free", "in"),
+                adr0130_edge("b", "out", "n-free", "in"),
+            ],
+            node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+        };
+        insert_node_into_group(&mut matching_graph, "grp-1", "n-free").unwrap();
+        assert_eq!(matching_graph.edges.len(), 2);
+        assert!(matching_graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "a" && e.to.node_id == "grp-1" && e.to.port == "in"));
+        assert!(matching_graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "b" && e.to.node_id == "grp-1" && e.to.port == "in"));
+
+        // Subset fan-in source {a} -> conflict error
+        let mut subset_graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+                test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+                test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+                test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+            ],
+            edges: vec![
+                adr0130_edge("a", "out", "grp-1", "in"),
+                adr0130_edge("b", "out", "grp-1", "in"),
+                adr0130_edge("a", "out", "n-free", "in"),
+            ],
+            node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+        };
+        let err_subset = insert_node_into_group(&mut subset_graph, "grp-1", "n-free").unwrap_err();
+        assert_eq!(
+            err_subset,
+            "group `grp-1` cannot absorb conflicting external input edges"
+        );
+
+        // Disjoint fan-in source {c} -> conflict error
+        let mut disjoint_graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+                test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+                test_node_with_kind("c", GraphNodeKind::Input, 10.0, 170.0),
+                test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+                test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+            ],
+            edges: vec![
+                adr0130_edge("a", "out", "grp-1", "in"),
+                adr0130_edge("b", "out", "grp-1", "in"),
+                adr0130_edge("c", "out", "n-free", "in"),
+            ],
+            node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+        };
+        let err_disjoint =
+            insert_node_into_group(&mut disjoint_graph, "grp-1", "n-free").unwrap_err();
+        assert_eq!(
+            err_disjoint,
+            "group `grp-1` cannot absorb conflicting external input edges"
+        );
+    }
+
+    #[test]
+    fn adr0130_i3_a1_rejects_external_inputs_to_multiple_group_members() {
+        let mut graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+                test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+                test_node_with_kind("n1", GraphNodeKind::Compressor, 118.0, 166.0),
+                test_node_with_kind("n2", GraphNodeKind::GainPan, 118.0, 250.0),
+            ],
+            edges: vec![
+                adr0130_edge("a", "out", "n1", "in"),
+                adr0130_edge("b", "out", "n2", "in"),
+            ],
+            node_groups: vec![adr0130_group("grp-1", vec!["n1", "n2"])],
+        };
+
+        let err = rewire_group_edges(&mut graph, "grp-1").unwrap_err();
+        assert_eq!(
+            err,
+            "group `grp-1` cannot absorb conflicting external input edges"
+        );
+    }
+
+    #[test]
+    fn adr0130_i4_a1_drop_unwired_node_into_group_with_multiple_external_outputs() {
+        let mut graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+                test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+                test_node_with_kind("out1", GraphNodeKind::Output, 450.0, 100.0),
+                test_node_with_kind("out2", GraphNodeKind::Output, 450.0, 200.0),
+            ],
+            edges: vec![
+                adr0130_edge("grp-1", "out", "out1", "in"),
+                adr0130_edge("grp-1", "out", "out2", "in"),
+            ],
+            node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+        };
+
+        insert_node_into_group(&mut graph, "grp-1", "n-free").unwrap();
+        let group = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+        assert_eq!(group.node_ids, vec!["n-member", "n-free"]);
+        assert_eq!(graph.edges.len(), 2);
+        assert!(graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "grp-1" && e.from.port == "out" && e.to.node_id == "out1"));
+        assert!(graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "grp-1" && e.from.port == "out" && e.to.node_id == "out2"));
     }
 }
