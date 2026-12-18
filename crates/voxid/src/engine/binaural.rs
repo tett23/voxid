@@ -10,6 +10,7 @@ use crate::config::{
     BINAURAL_REF_DISTANCE_M, BinauralMode, effective_binaural_azimuth_deg, wrap_azimuth_deg,
 };
 use crate::engine::compiled_graph::{BiquadKind, BiquadState, GraphNodeParamKey, sanitize_sample};
+use crate::engine::smoothing::{SmoothedParam, crossfade_wet_dry, smoothing_samples_for_rate};
 use crate::mixer::StereoFrame;
 
 /// Maximum ring-buffer length in samples for fractional ITD interpolation.
@@ -97,6 +98,13 @@ pub struct BinauralPannerProcessor {
     ild_shadow_l: BiquadState,
     ild_shadow_r: BiquadState,
     rear_pinna_shelf: BiquadState,
+    // Click-free enable/bypass transition state (ADR 0133)
+    ramp_samples: usize,
+    last_enabled: bool,
+    last_bypass: bool,
+    enable_gain: SmoothedParam,
+    wet_mix: SmoothedParam,
+    needs_state_reset: bool,
 }
 
 impl BinauralPannerProcessor {
@@ -166,6 +174,12 @@ impl BinauralPannerProcessor {
             ild_shadow_l: BiquadState::default(),
             ild_shadow_r: BiquadState::default(),
             rear_pinna_shelf: BiquadState::default(),
+            ramp_samples: smoothing_samples_for_rate(sr),
+            last_enabled: true,
+            last_bypass: false,
+            enable_gain: SmoothedParam::new(1.0),
+            wet_mix: SmoothedParam::new(1.0),
+            needs_state_reset: false,
         };
         proc.recompute_targets();
         proc.snap_smoothed_to_targets();
@@ -210,6 +224,28 @@ impl BinauralPannerProcessor {
         self.recompute_targets();
     }
 
+    /// Synchronizes initial enable/bypass smoothing state without a ramp (for graph compilation).
+    pub fn sync_enable_bypass_state(&mut self, enabled: bool, bypass: bool) {
+        self.last_enabled = enabled;
+        self.last_bypass = bypass;
+        self.enable_gain = SmoothedParam::new(if enabled { 1.0 } else { 0.0 });
+        self.wet_mix = SmoothedParam::new(if bypass { 0.0 } else { 1.0 });
+        self.needs_state_reset = false;
+    }
+
+    fn reset_dsp_state(&mut self) {
+        self.delay_ring_l.fill(0.0);
+        self.delay_ring_r.fill(0.0);
+        self.delay_write_pos = 0;
+        self.hrir_history.fill(0.0);
+        self.hrir_write_pos = 0;
+        self.air_lpf_z1 = [0.0; 2];
+        self.proximity_shelf.reset_state();
+        self.ild_shadow_l.reset_state();
+        self.ild_shadow_r.reset_state();
+        self.rear_pinna_shelf.reset_state();
+    }
+
     /// Processes a block of stereo frames in real time without heap allocation.
     pub fn process_block(
         &mut self,
@@ -219,11 +255,43 @@ impl BinauralPannerProcessor {
         bypass: bool,
     ) {
         let n = input.len().min(output.len());
-        if !enabled {
+        if enabled != self.last_enabled {
+            self.last_enabled = enabled;
+            self.enable_gain
+                .set_target(if enabled { 1.0 } else { 0.0 }, self.ramp_samples);
+            if !enabled {
+                self.needs_state_reset = true;
+            }
+        }
+        if bypass != self.last_bypass {
+            self.last_bypass = bypass;
+            self.wet_mix
+                .set_target(if bypass { 0.0 } else { 1.0 }, self.ramp_samples);
+            if bypass {
+                self.needs_state_reset = true;
+            }
+        }
+        if enabled && !bypass {
+            self.needs_state_reset = false;
+        }
+
+        if !enabled && self.enable_gain.is_settled() && self.enable_gain.current <= 0.0 {
+            if self.needs_state_reset {
+                self.reset_dsp_state();
+                self.needs_state_reset = false;
+            }
             output[..n].fill([0.0, 0.0]);
             return;
         }
-        if bypass {
+        if bypass
+            && self.enable_gain.is_settled()
+            && self.wet_mix.is_settled()
+            && self.wet_mix.current <= 0.0
+        {
+            if self.needs_state_reset {
+                self.reset_dsp_state();
+                self.needs_state_reset = false;
+            }
             for i in 0..n {
                 output[i] = [sanitize_sample(input[i][0]), sanitize_sample(input[i][1])];
             }
@@ -291,10 +359,22 @@ impl BinauralPannerProcessor {
             self.air_lpf_z1[1] =
                 sanitize_sample(self.air_lpf_z1[1] + air_alpha * (prox[1] - self.air_lpf_z1[1]));
 
-            output[i] = [
+            let wet = [
                 sanitize_sample(self.air_lpf_z1[0]),
                 sanitize_sample(self.air_lpf_z1[1]),
             ];
+            let g = self.enable_gain.next_sample();
+            let w = self.wet_mix.next_sample();
+            let out = crossfade_wet_dry([in_l, in_r], wet, w, g);
+            output[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+        }
+
+        if self.needs_state_reset
+            && ((!enabled && self.enable_gain.is_settled() && self.enable_gain.current <= 0.0)
+                || (bypass && self.wet_mix.is_settled() && self.wet_mix.current <= 0.0))
+        {
+            self.reset_dsp_state();
+            self.needs_state_reset = false;
         }
     }
 

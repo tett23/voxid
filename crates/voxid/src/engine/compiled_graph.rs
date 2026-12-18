@@ -25,6 +25,7 @@ use crate::profiler::span::{
 
 use super::EngineError;
 use super::binaural::BinauralPannerProcessor;
+use super::smoothing::{SmoothedParam, crossfade_wet_dry, smoothing_samples_for_rate};
 use super::voice_conversion::VoiceConversionProcessor;
 
 /// Default capacity of the SPSC queue returning replaced graphs to the control thread.
@@ -188,6 +189,11 @@ impl Default for BiquadState {
 }
 
 impl BiquadState {
+    pub(crate) fn reset_state(&mut self) {
+        self.z1 = [0.0, 0.0];
+        self.z2 = [0.0, 0.0];
+    }
+
     pub(crate) fn set_coefficients(
         &mut self,
         kind: BiquadKind,
@@ -591,6 +597,14 @@ impl NoiseSuppressorState {
         }
     }
 
+    /// Resets internal envelope and noise floor state without changing parameters.
+    pub fn reset_state(&mut self) {
+        self.signal_env = 0.0;
+        let thresh_lin = 10.0_f32.powf(self.threshold_db.clamp(-90.0, 0.0) / 20.0);
+        self.noise_floor = thresh_lin * 0.25;
+        self.gain = 1.0;
+    }
+
     /// Processes a single stereo frame with zero heap allocations.
     #[inline]
     pub fn process_frame(&mut self, frame: StereoFrame) -> StereoFrame {
@@ -760,6 +774,9 @@ pub struct CompiledDuckingRule {
     pub envelope: f32,
     pub hold_remaining: u32,
     pub current_gain: f32,
+    pub enable_gain: SmoothedParam,
+    pub gain_smoother: SmoothedParam,
+    pub ramp_samples: usize,
 }
 
 impl CompiledDuckingRule {
@@ -775,6 +792,7 @@ impl CompiledDuckingRule {
         let hold_samples = ((cfg.hold_ms.max(0.0) * 0.001) * sr as f32)
             .round()
             .max(0.0) as u32;
+        let ramp_samples = smoothing_samples_for_rate(sr);
         Self {
             trigger_input_index,
             target_kind,
@@ -788,22 +806,39 @@ impl CompiledDuckingRule {
             envelope: 0.0,
             hold_remaining: 0,
             current_gain: 1.0,
+            enable_gain: SmoothedParam::new(if cfg.enabled { 1.0 } else { 0.0 }),
+            gain_smoother: SmoothedParam::new(1.0),
+            ramp_samples,
         }
     }
 
-    /// Updates `enabled` in place and resets envelope/hold state when disabled.
+    /// Updates `enabled` in place and ramps `enable_gain` smoothly over `ramp_samples`.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
-        if !enabled {
-            self.envelope = 0.0;
-            self.hold_remaining = 0;
-            self.current_gain = 1.0;
+        self.enable_gain
+            .set_target(if enabled { 1.0 } else { 0.0 }, self.ramp_samples);
+    }
+
+    /// Updates rule parameters from `updated` while preserving live envelope and smoother state.
+    pub fn update_live_from(&mut self, updated: &CompiledDuckingRule) {
+        let prev_enabled = self.enabled;
+        self.trigger_input_index = updated.trigger_input_index;
+        self.target_kind = updated.target_kind;
+        self.threshold_linear = updated.threshold_linear;
+        self.min_gain_linear = updated.min_gain_linear;
+        self.ratio = updated.ratio;
+        self.attack_coeff = updated.attack_coeff;
+        self.release_coeff = updated.release_coeff;
+        self.hold_samples = updated.hold_samples;
+        self.ramp_samples = updated.ramp_samples;
+        if updated.enabled != prev_enabled {
+            self.set_enabled(updated.enabled);
         }
     }
 
     /// Advances the envelope follower and returns the smoothed linear gain in `[min_gain_linear, 1.0]`.
     pub fn process_sample(&mut self, trigger: StereoFrame) -> f32 {
-        if !self.enabled {
+        if !self.enabled && self.enable_gain.is_settled() && self.enable_gain.current <= 0.0 {
             self.current_gain = 1.0;
             self.envelope = 0.0;
             self.hold_remaining = 0;
@@ -848,7 +883,14 @@ impl CompiledDuckingRule {
         }
 
         self.current_gain = sanitize_sample(self.current_gain).clamp(self.min_gain_linear, 1.0);
-        self.current_gain
+        let duck_gain = self.current_gain;
+        let enable_g = self.enable_gain.next_sample().clamp(0.0, 1.0);
+        if !self.enabled && self.enable_gain.is_settled() && self.enable_gain.current <= 0.0 {
+            self.envelope = 0.0;
+            self.hold_remaining = 0;
+            self.current_gain = 1.0;
+        }
+        1.0 + (duck_gain - 1.0) * enable_g
     }
 
     #[inline]
@@ -924,7 +966,10 @@ pub(crate) fn compute_ducking_gains(
         g[..len].fill(1.0);
     }
     for rule in rules.iter_mut() {
-        if !rule.enabled {
+        if !rule.enabled && rule.enable_gain.is_settled() && rule.enable_gain.current <= 0.0 {
+            rule.envelope = 0.0;
+            rule.hold_remaining = 0;
+            rule.current_gain = 1.0;
             continue;
         }
         let trig_buf = inputs.get(rule.trigger_input_index).copied().unwrap_or(&[]);
@@ -974,6 +1019,10 @@ struct CompiledNode {
     voice_conversion: Option<VoiceConversionProcessor>,
     binaural: Option<Box<BinauralPannerProcessor>>,
     group_index: Option<usize>,
+    enable_gain: SmoothedParam,
+    wet_mix: SmoothedParam,
+    ramp_samples: usize,
+    needs_state_reset: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1014,6 +1063,17 @@ impl CompiledAudioGraph {
     pub fn set_ducking_rule_enabled(&mut self, index: usize, enabled: bool) {
         if let Some(rule) = self.ducking_rules.get_mut(index) {
             rule.set_enabled(enabled);
+        }
+    }
+
+    /// Updates compiled ducking rule `index` in place while preserving live state, or appends if at end.
+    pub fn update_ducking_rule(&mut self, index: usize, rule: CompiledDuckingRule) {
+        if let Some(existing) = self.ducking_rules.get_mut(index) {
+            existing.update_live_from(&rule);
+        } else if index == self.ducking_rules.len()
+            && self.ducking_rules.len() < self.ducking_rules.capacity()
+        {
+            self.ducking_rules.push(rule);
         }
     }
 
@@ -1105,7 +1165,7 @@ impl CompiledAudioGraph {
             };
 
             let dsp = DspNodeParams::from_params(&cfg.params, sample_rate_hz);
-            let voice_conversion = match cfg.kind {
+            let mut voice_conversion = match cfg.kind {
                 GraphNodeKind::VoiceConversion => Some(VoiceConversionProcessor::from_params(
                     &cfg.params,
                     sample_rate_hz,
@@ -1116,14 +1176,17 @@ impl CompiledAudioGraph {
                 )),
                 _ => None,
             };
-            let binaural = if cfg.kind == GraphNodeKind::BinauralPanner {
-                Some(Box::new(BinauralPannerProcessor::from_params(
-                    &cfg.params,
-                    sample_rate_hz,
-                )))
+            if let Some(ref mut vc) = voice_conversion {
+                vc.sync_enable_bypass_state(cfg.enabled, cfg.bypass);
+            }
+            let mut binaural = if cfg.kind == GraphNodeKind::BinauralPanner {
+                let mut bin = BinauralPannerProcessor::from_params(&cfg.params, sample_rate_hz);
+                bin.sync_enable_bypass_state(cfg.enabled, cfg.bypass);
+                Some(Box::new(bin))
             } else {
                 None
             };
+            let _ = &mut binaural;
 
             let channel_mode = if cfg.kind == GraphNodeKind::Input {
                 device_index
@@ -1133,6 +1196,7 @@ impl CompiledAudioGraph {
                 InputChannelMode::Stereo
             };
 
+            let ramp_samples = smoothing_samples_for_rate(sample_rate_hz);
             let n_idx = nodes.len();
             node_index_by_id.insert(cfg.id.as_str(), n_idx);
             nodes.push(CompiledNode {
@@ -1153,6 +1217,10 @@ impl CompiledAudioGraph {
                 voice_conversion,
                 binaural,
                 group_index: None,
+                enable_gain: SmoothedParam::new(if cfg.enabled { 1.0 } else { 0.0 }),
+                wet_mix: SmoothedParam::new(if cfg.bypass { 0.0 } else { 1.0 }),
+                ramp_samples,
+                needs_state_reset: false,
             });
         }
 
@@ -1395,15 +1463,33 @@ impl CompiledAudioGraph {
 
     /// Updates `enabled` on node `node_index` without allocating.
     pub fn set_node_enabled(&mut self, node_index: usize, enabled: bool) {
-        if let Some(node) = self.nodes.get_mut(node_index) {
+        if let Some(node) = self.nodes.get_mut(node_index)
+            && node.enabled != enabled
+        {
             node.enabled = enabled;
+            node.enable_gain
+                .set_target(if enabled { 1.0 } else { 0.0 }, node.ramp_samples);
+            if !enabled {
+                node.needs_state_reset = true;
+            } else if !node.bypass {
+                node.needs_state_reset = false;
+            }
         }
     }
 
     /// Updates `bypass` on node `node_index` without allocating.
     pub fn set_node_bypass(&mut self, node_index: usize, bypass: bool) {
-        if let Some(node) = self.nodes.get_mut(node_index) {
+        if let Some(node) = self.nodes.get_mut(node_index)
+            && node.bypass != bypass
+        {
             node.bypass = bypass;
+            node.wet_mix
+                .set_target(if bypass { 0.0 } else { 1.0 }, node.ramp_samples);
+            if bypass {
+                node.needs_state_reset = true;
+            } else if node.enabled {
+                node.needs_state_reset = false;
+            }
         }
     }
 
@@ -1768,51 +1854,50 @@ fn process_compiled_node(
         }
         GraphNodeKind::GainPan => {
             profile_scope!(SPAN_COMPILED_NODE_GAIN_PAN);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else if node.bypass {
-                for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
-                }
-            } else {
+            if !try_output_settled_node(node, scratch, n) {
                 let gain = db_to_linear(node.gain_db);
                 let (pl, pr) = pan_gains(node.pan * 100.0);
                 for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0] * gain * pl),
-                        sanitize_sample(scratch[i][1] * gain * pr),
-                    ];
+                    let dry = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+                    let wet = [sanitize_sample(dry[0] * gain * pl), sanitize_sample(dry[1] * gain * pr)];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry(dry, wet, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
                 }
+                maybe_reset_settled_node_state(node);
             }
         }
         GraphNodeKind::Delay => {
             profile_scope!(SPAN_COMPILED_NODE_DELAY);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else if node.bypass || node.delay_ring.is_empty() || node.delay_samples == 0 {
-                for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
+            if !try_output_settled_node(node, scratch, n) {
+                if node.delay_ring.is_empty() || node.delay_samples == 0 {
+                    for i in 0..n {
+                        let dry = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+                        let g = node.enable_gain.next_sample();
+                        let w = node.wet_mix.next_sample();
+                        let out = crossfade_wet_dry(dry, dry, w, g);
+                        node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+                    }
+                } else {
+                    let ring_len = node.delay_ring.len();
+                    for i in 0..n {
+                        let dry = [
+                            sanitize_sample(scratch[i][0]),
+                            sanitize_sample(scratch[i][1]),
+                        ];
+                        let read_pos =
+                            (node.delay_write_pos + ring_len - node.delay_samples) % ring_len;
+                        let delayed = node.delay_ring[read_pos];
+                        node.delay_ring[node.delay_write_pos] = dry;
+                        node.delay_write_pos = (node.delay_write_pos + 1) % ring_len;
+                        let g = node.enable_gain.next_sample();
+                        let w = node.wet_mix.next_sample();
+                        let out = crossfade_wet_dry(dry, delayed, w, g);
+                        node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+                    }
                 }
-            } else {
-                let ring_len = node.delay_ring.len();
-                for i in 0..n {
-                    let sample = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
-                    let read_pos =
-                        (node.delay_write_pos + ring_len - node.delay_samples) % ring_len;
-                    let delayed = node.delay_ring[read_pos];
-                    node.delay_ring[node.delay_write_pos] = sample;
-                    node.delay_write_pos = (node.delay_write_pos + 1) % ring_len;
-                    node.output_buffer[i] = delayed;
-                }
+                maybe_reset_settled_node_state(node);
             }
         }
         GraphNodeKind::Splitter => {
@@ -1843,16 +1928,7 @@ fn process_compiled_node(
         }
         GraphNodeKind::Compressor => {
             profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else if node.bypass {
-                for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
-                }
-            } else {
+            if !try_output_settled_node(node, scratch, n) {
                 let attack_coeff = time_coeff_ms(node.dsp.comp_attack_ms, sample_rate_hz);
                 let release_coeff = time_coeff_ms(node.dsp.comp_release_ms, sample_rate_hz);
                 let threshold_db = node.dsp.comp_threshold_db;
@@ -1875,22 +1951,18 @@ fn process_compiled_node(
                     };
                     let over_db = (env_db - threshold_db).max(0.0);
                     let gain = db_to_linear(makeup_db - over_db * slope);
-                    node.output_buffer[i] = [sanitize_sample(l * gain), sanitize_sample(r * gain)];
+                    let wet = [sanitize_sample(l * gain), sanitize_sample(r * gain)];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry([l, r], wet, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
                 }
+                maybe_reset_settled_node_state(node);
             }
         }
         GraphNodeKind::Limiter => {
             profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else if node.bypass {
-                for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
-                }
-            } else {
+            if !try_output_settled_node(node, scratch, n) {
                 let ceiling_lin = db_to_linear(node.dsp.limiter_ceiling_db);
                 let release_coeff = time_coeff_ms(node.dsp.limiter_release_ms, sample_rate_hz);
                 for i in 0..n {
@@ -1910,22 +1982,18 @@ fn process_compiled_node(
                     } else {
                         1.0
                     };
-                    node.output_buffer[i] = [sanitize_sample(l * gain), sanitize_sample(r * gain)];
+                    let wet = [sanitize_sample(l * gain), sanitize_sample(r * gain)];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry([l, r], wet, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
                 }
+                maybe_reset_settled_node_state(node);
             }
         }
         GraphNodeKind::NoiseGate => {
             profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else if node.bypass {
-                for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
-                }
-            } else {
+            if !try_output_settled_node(node, scratch, n) {
                 let threshold_lin = db_to_linear(node.dsp.gate_threshold_db);
                 let attack_coeff = time_coeff_ms(node.dsp.gate_attack_ms, sample_rate_hz);
                 let release_coeff = time_coeff_ms(node.dsp.gate_release_ms, sample_rate_hz);
@@ -1941,33 +2009,34 @@ fn process_compiled_node(
                     };
                     node.dsp.gate_envelope =
                         coeff * node.dsp.gate_envelope + (1.0 - coeff) * target;
-                    let g = node.dsp.gate_envelope;
-                    node.output_buffer[i] = [sanitize_sample(l * g), sanitize_sample(r * g)];
+                    let gate_g = node.dsp.gate_envelope;
+                    let wet = [sanitize_sample(l * gate_g), sanitize_sample(r * gate_g)];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry([l, r], wet, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
                 }
+                maybe_reset_settled_node_state(node);
             }
         }
         GraphNodeKind::Equalizer => {
             profile_scope!(SPAN_DSP_PARAMETRIC_EQ);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else if node.bypass {
+            if !try_output_settled_node(node, scratch, n) {
                 for i in 0..n {
-                    node.output_buffer[i] = [
+                    let dry = [
                         sanitize_sample(scratch[i][0]),
                         sanitize_sample(scratch[i][1]),
                     ];
-                }
-            } else {
-                for i in 0..n {
-                    let mut frame = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
+                    let mut wet = dry;
                     for band in &mut node.dsp.eq_bands {
-                        frame = band.process_frame(frame);
+                        wet = band.process_frame(wet);
                     }
-                    node.output_buffer[i] = frame;
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry(dry, wet, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
                 }
+                maybe_reset_settled_node_state(node);
             }
         }
         GraphNodeKind::VoiceConversion | GraphNodeKind::VoiceProfile => {
@@ -1979,14 +2048,13 @@ fn process_compiled_node(
                     node.enabled,
                     node.bypass,
                 );
-            } else if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else {
+            } else if !try_output_settled_node(node, scratch, n) {
                 for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
+                    let dry = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry(dry, dry, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
                 }
             }
         }
@@ -1999,39 +2067,84 @@ fn process_compiled_node(
                     node.enabled,
                     node.bypass,
                 );
-            } else if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else {
+            } else if !try_output_settled_node(node, scratch, n) {
                 for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
+                    let dry = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry(dry, dry, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
                 }
             }
         }
         GraphNodeKind::NoiseSuppressor => {
             profile_scope!(SPAN_DSP_NOISE_SUPPRESSOR);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else if node.bypass {
+            if !try_output_settled_node(node, scratch, n) {
                 for i in 0..n {
-                    node.output_buffer[i] = [
+                    let dry = [
                         sanitize_sample(scratch[i][0]),
                         sanitize_sample(scratch[i][1]),
                     ];
+                    let wet = node.dsp.noise_suppressor.process_frame(dry);
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry(dry, wet, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
                 }
-            } else {
-                for i in 0..n {
-                    let frame = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
-                    node.output_buffer[i] = node.dsp.noise_suppressor.process_frame(frame);
-                }
+                maybe_reset_settled_node_state(node);
             }
         }
     }
+}
+
+fn reset_compiled_node_state(node: &mut CompiledNode) {
+    node.delay_ring.fill([0.0, 0.0]);
+    node.delay_write_pos = 0;
+    for band in &mut node.dsp.eq_bands {
+        band.reset_state();
+    }
+    node.dsp.comp_envelope = 0.0;
+    node.dsp.limiter_envelope = 0.0;
+    node.dsp.gate_envelope = 0.0;
+    node.dsp.noise_suppressor.reset_state();
+}
+
+fn maybe_reset_settled_node_state(node: &mut CompiledNode) {
+    if node.needs_state_reset
+        && ((!node.enabled
+            && node.enable_gain.is_settled()
+            && node.enable_gain.current <= 0.0)
+            || (node.bypass && node.wet_mix.is_settled() && node.wet_mix.current <= 0.0))
+    {
+        reset_compiled_node_state(node);
+        node.needs_state_reset = false;
+    }
+}
+
+fn try_output_settled_node(node: &mut CompiledNode, scratch: &[StereoFrame], n: usize) -> bool {
+    if !node.enabled && node.enable_gain.is_settled() && node.enable_gain.current <= 0.0 {
+        if node.needs_state_reset {
+            reset_compiled_node_state(node);
+            node.needs_state_reset = false;
+        }
+        node.output_buffer[..n].fill([0.0, 0.0]);
+        return true;
+    }
+    if node.bypass
+        && node.enable_gain.is_settled()
+        && node.wet_mix.is_settled()
+        && node.wet_mix.current <= 0.0
+    {
+        if node.needs_state_reset {
+            reset_compiled_node_state(node);
+            node.needs_state_reset = false;
+        }
+        for i in 0..n {
+            node.output_buffer[i] = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+        }
+        return true;
+    }
+    false
 }
 
 fn param_f32(val: &toml::Value) -> Option<f32> {
