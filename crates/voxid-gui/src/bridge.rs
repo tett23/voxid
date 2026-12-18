@@ -16,8 +16,8 @@ use voxid::catalog::{
 };
 use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, BgmDeckConfig,
-    BgmTransitionMode, BinauralMode, BuiltInVoicePreset, ChannelGroup, DEFAULT_SE_QUEUE_CAPACITY,
-    DuckingTarget, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
+    BgmTransitionMode, BinauralMode, BuiltInVoicePreset, DEFAULT_SE_QUEUE_CAPACITY, DuckingTarget,
+    GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
     HowlingProtectionMode, InputChannelMode, InputDevice, InputSoloMode, InputSourceKind,
     MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget, SeButtonConfig,
     SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline,
@@ -1243,9 +1243,15 @@ impl GuiEngineBridge {
             state.add_group(IoGroup {
                 id: GroupId(idx as u32),
                 name: g.name.clone(),
+                direction: if g.kind.is_output() {
+                    IoDirection::Output
+                } else {
+                    IoDirection::Input
+                },
                 collapsed: false,
                 enabled: g.enabled,
                 solo: g.solo,
+                monitor: g.monitor,
                 gain_db: g.gain_db,
                 member_ids: Vec::new(),
             });
@@ -1276,7 +1282,7 @@ impl GuiEngineBridge {
                 .config
                 .groups
                 .iter()
-                .find(|g| g.member_ids.contains(&inp.id))
+                .find(|g| g.kind != GroupKind::Output && g.member_ids.contains(&inp.id))
                 .and_then(|g| group_id_map.get(g.id.as_str()).copied());
             let bus_sends = self
                 .config
@@ -1316,11 +1322,17 @@ impl GuiEngineBridge {
         for (idx, out) in self.config.outputs.iter().enumerate() {
             let cid = ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32);
             output_monitor_enabled.insert(cid, out.monitor);
+            let gid = self
+                .config
+                .groups
+                .iter()
+                .find(|g| g.kind == GroupKind::Output && g.member_ids.contains(&out.id))
+                .and_then(|g| group_id_map.get(g.id.as_str()).copied());
             state.add_channel(ChannelMixerState {
                 id: cid,
                 name: out.name.clone(),
                 direction: IoDirection::Output,
-                group_id: None,
+                group_id: gid,
                 enabled: out.enabled,
                 solo: false,
                 gain_db: out.gain_db,
@@ -1402,16 +1414,25 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Generates an unused `(id, display_name)` pair for a new DCA group.
-    pub fn next_unique_group_id(&self) -> (String, String) {
-        let mut n = self.config.groups.len() + 1;
+    /// Generates an unused `(id, display_name)` pair for a new channel group of the given kind.
+    pub fn next_unique_group_id_for_kind(&self, kind: GroupKind) -> (String, String) {
+        let (id_prefix, name_prefix) = match kind {
+            GroupKind::Output => ("out-grp-", "Out Group"),
+            GroupKind::Dca | GroupKind::Link => ("grp-", "Group"),
+        };
+        let mut n = self.config.groups.iter().filter(|g| g.kind == kind).count() + 1;
         loop {
-            let id = format!("grp-{n}");
+            let id = format!("{id_prefix}{n}");
             if !self.config.groups.iter().any(|g| g.id == id) {
-                return (id, format!("Group {n}"));
+                return (id, format!("{name_prefix} {n}"));
             }
             n += 1;
         }
+    }
+
+    /// Generates an unused `(id, display_name)` pair for a new DCA group.
+    pub fn next_unique_group_id(&self) -> (String, String) {
+        self.next_unique_group_id_for_kind(GroupKind::Dca)
     }
 
     /// Generates an unused `(queue_id, display_name)` pair for a new SE queue (ADR 0076).
@@ -1829,11 +1850,38 @@ impl GuiEngineBridge {
                 id.0
             )));
         };
+        if grp.kind.is_output() {
+            return Err(EngineError::InvalidConfig(format!(
+                "group `{}` is an output group and does not support solo",
+                grp.id
+            )));
+        }
         grp.solo = solo;
         self.mark_dirty();
         self.dispatch_command(EngineCommand::SetGroupSolo {
             id: EngineGroupId(id.0),
             solo,
+        })
+    }
+
+    pub fn set_group_monitor(&mut self, id: GroupId, monitor: bool) -> Result<(), EngineError> {
+        let Some(grp) = self.config.groups.get_mut(id.0 as usize) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown group {}",
+                id.0
+            )));
+        };
+        if !grp.kind.is_output() {
+            return Err(EngineError::InvalidConfig(format!(
+                "group `{}` is not an output group",
+                grp.id
+            )));
+        }
+        grp.monitor = monitor;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetGroupMonitor {
+            id: EngineGroupId(id.0),
+            monitor,
         })
     }
 
@@ -2739,21 +2787,19 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
-    pub fn add_group(&mut self, id: &str, name: &str) -> Result<(), EngineError> {
-        let mut next = self.config.clone();
-        next.groups.push(ChannelGroup {
-            id: id.to_string(),
-            name: name.to_string(),
-            kind: GroupKind::Dca,
-            member_ids: Vec::new(),
-            gain_db: 0.0,
-            mute: false,
-            enabled: true,
-            solo: false,
-        });
-        next.validate()
+    pub fn add_group_with_kind(
+        &mut self,
+        id: &str,
+        name: &str,
+        kind: GroupKind,
+    ) -> Result<(), EngineError> {
+        let next = edit::create_group(&self.config, id, name, kind)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         self.apply_structural_config(next)
+    }
+
+    pub fn add_group(&mut self, id: &str, name: &str) -> Result<(), EngineError> {
+        self.add_group_with_kind(id, name, GroupKind::Dca)
     }
 
     pub fn remove_group(&mut self, id: &str) -> Result<(), EngineError> {

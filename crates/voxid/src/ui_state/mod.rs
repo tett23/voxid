@@ -86,9 +86,11 @@ pub struct ChannelMixerState {
 pub struct IoGroup {
     pub id: GroupId,
     pub name: String,
+    pub direction: IoDirection,
     pub collapsed: bool,
     pub enabled: bool,
     pub solo: bool,
+    pub monitor: bool,
     /// Allowed range: -60.0 to 12.0 dB.
     pub gain_db: f32,
     pub member_ids: Vec<ChannelId>,
@@ -510,9 +512,26 @@ impl VoxidShellState {
         true
     }
 
-    pub fn assign_channel_group(&mut self, channel_id: ChannelId, group_id: Option<GroupId>) {
+    pub fn assign_channel_group(
+        &mut self,
+        channel_id: ChannelId,
+        group_id: Option<GroupId>,
+    ) -> bool {
+        let Some(channel_dir) = self.channel(channel_id).map(|c| c.direction) else {
+            return false;
+        };
+        if let Some(gid) = group_id {
+            let Some(target_dir) = self.group(gid).map(|g| g.direction) else {
+                return false;
+            };
+            if target_dir != channel_dir {
+                return false;
+            }
+        }
         for group in &mut self.groups {
-            group.member_ids.retain(|&m| m != channel_id);
+            if group.direction == channel_dir {
+                group.member_ids.retain(|&m| m != channel_id);
+            }
         }
         if let Some(gid) = group_id
             && let Some(group) = self.group_mut(gid)
@@ -523,6 +542,7 @@ impl VoxidShellState {
         if let Some(ch) = self.channel_mut(channel_id) {
             ch.group_id = group_id;
         }
+        true
     }
 
     /// Reorders an input channel in `self.channels` without altering `ChannelId` or `histories`,
@@ -682,6 +702,12 @@ impl VoxidShellState {
     pub fn set_group_solo(&mut self, id: GroupId, solo: bool) {
         if let Some(group) = self.group_mut(id) {
             group.solo = solo;
+        }
+    }
+
+    pub fn set_group_monitor(&mut self, id: GroupId, monitor: bool) {
+        if let Some(group) = self.group_mut(id) {
+            group.monitor = monitor;
         }
     }
 

@@ -73,7 +73,7 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
     let groups: Vec<DcaGroupConfig> = norm
         .groups
         .iter()
-        .filter(|g| g.kind == GroupKind::Dca)
+        .filter(|g| matches!(g.kind, GroupKind::Dca | GroupKind::Output))
         .map(|g| DcaGroupConfig {
             id: group_ids[&g.id],
             name: g.name.clone(),
@@ -82,18 +82,27 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
             muted: g.mute,
             solo: g.solo,
             master_gain_db: g.gain_db,
+            monitor: g.monitor,
         })
         .collect();
 
     let buses: Vec<OutputBusConfig> = norm
         .outputs
         .iter()
-        .map(|o| OutputBusConfig {
-            id: bus_ids[&o.id],
-            name: o.name.clone(),
-            master_gain_db: o.gain_db,
-            muted: o.mute || !o.enabled,
-            monitor: o.monitor,
+        .map(|o| {
+            let group_id = norm
+                .groups
+                .iter()
+                .find(|g| g.kind == GroupKind::Output && g.member_ids.contains(&o.id))
+                .and_then(|g| group_ids.get(&g.id).copied());
+            OutputBusConfig {
+                id: bus_ids[&o.id],
+                name: o.name.clone(),
+                master_gain_db: o.gain_db,
+                muted: o.mute || !o.enabled,
+                monitor: o.monitor,
+                group_id,
+            }
         })
         .collect();
 

@@ -175,6 +175,10 @@ pub enum EngineCommand {
         id: GroupId,
         solo: bool,
     },
+    SetGroupMonitor {
+        id: GroupId,
+        monitor: bool,
+    },
     SetMonitorDevice(Option<String>),
     SetMaxBlockFrames(u32),
     ApplySnapshot(MixerSnapshot),

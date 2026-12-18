@@ -35,6 +35,7 @@ fn sample_config() -> VoxidConfig {
         mute: false,
         enabled: true,
         solo: false,
+        monitor: false,
     });
     cfg.normalized()
 }

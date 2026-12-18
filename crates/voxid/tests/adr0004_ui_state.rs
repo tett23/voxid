@@ -85,9 +85,11 @@ fn adr0004_i1_mixer_parameter_clamping() {
     state.add_group(IoGroup {
         id: GroupId(10),
         name: "Voices".to_string(),
+        direction: IoDirection::Input,
         collapsed: false,
         enabled: true,
         solo: false,
+        monitor: false,
         gain_db: 0.0,
         member_ids: vec![ChannelId(1)],
     });
@@ -131,9 +133,11 @@ fn adr0004_i2_sidebar_filter_search_and_enabled_only() {
         state.add_group(IoGroup {
             id: gid,
             name: name.to_string(),
+            direction: IoDirection::Input,
             collapsed: false,
             enabled: true,
             solo: false,
+            monitor: false,
             gain_db: 0.0,
             member_ids: Vec::new(),
         });
@@ -297,9 +301,11 @@ fn adr0004_i7_waveform_scope_track_selection() {
     state.add_group(IoGroup {
         id: GroupId(10),
         name: "G1".to_string(),
+        direction: IoDirection::Input,
         collapsed: false,
         enabled: true,
         solo: false,
+        monitor: false,
         gain_db: 0.0,
         member_ids: vec![ChannelId(1), ChannelId(2)],
     });

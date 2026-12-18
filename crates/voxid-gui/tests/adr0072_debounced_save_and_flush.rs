@@ -44,6 +44,7 @@ fn sample_config() -> VoxidConfig {
         gain_db: 0.0,
         mute: false,
         solo: false,
+        monitor: false,
     });
     cfg.sends.push(MixerSend {
         input_id: "mic-1".to_string(),

@@ -26,6 +26,14 @@ impl MixerSnapshot {
             if !bus_ids.insert(bus.id) {
                 return Err(MixerError::DuplicateBusId(bus.id));
             }
+            if let Some(group_id) = bus.group_id
+                && !group_ids.contains(&group_id)
+            {
+                return Err(MixerError::UnknownBusGroupReference {
+                    bus_id: bus.id,
+                    group_id,
+                });
+            }
         }
 
         for input in &self.inputs {

@@ -48,6 +48,16 @@ pub enum EditError {
     GroupNotFound {
         id: String,
     },
+    GroupDirectionMismatch {
+        group_id: String,
+        device_id: String,
+    },
+    OutputGroupOnlyOperation {
+        id: String,
+    },
+    InputGroupOnlyOperation {
+        id: String,
+    },
     MemberAlreadyInGroup {
         group_id: String,
         member_id: String,
@@ -117,6 +127,22 @@ impl fmt::Display for EditError {
                 )
             }
             EditError::GroupNotFound { id } => write!(f, "no group with id `{id}`"),
+            EditError::GroupDirectionMismatch {
+                group_id,
+                device_id,
+            } => write!(
+                f,
+                "device `{device_id}` cannot belong to group `{group_id}` due to direction mismatch"
+            ),
+            EditError::OutputGroupOnlyOperation { id } => {
+                write!(f, "group `{id}` is not an output group")
+            }
+            EditError::InputGroupOnlyOperation { id } => {
+                write!(
+                    f,
+                    "group `{id}` is an output group and does not support solo"
+                )
+            }
             EditError::MemberAlreadyInGroup {
                 group_id,
                 member_id,
@@ -513,6 +539,23 @@ pub fn add_group_member(
     member_id: &str,
 ) -> Result<VoxidConfig, EditError> {
     let mut next = config.clone();
+    let group_is_output = next
+        .groups
+        .iter()
+        .find(|g| g.id == group_id)
+        .ok_or_else(|| EditError::GroupNotFound {
+            id: group_id.to_string(),
+        })?
+        .kind
+        .is_output();
+    if let Ok(device_kind) = resolve_kind(config, None, member_id)
+        && (device_kind == DeviceKind::Output) != group_is_output
+    {
+        return Err(EditError::GroupDirectionMismatch {
+            group_id: group_id.to_string(),
+            device_id: member_id.to_string(),
+        });
+    }
     let group = next
         .groups
         .iter_mut()
@@ -577,17 +620,26 @@ pub fn assign_device_group(
     device_id: &str,
     group_id: Option<&str>,
 ) -> Result<VoxidConfig, EditError> {
-    let _kind = resolve_kind(config, kind, device_id)?;
-    if let Some(gid) = group_id
-        && !config.groups.iter().any(|g| g.id == gid)
-    {
-        return Err(EditError::GroupNotFound {
-            id: gid.to_string(),
-        });
+    let resolved_kind = resolve_kind(config, kind, device_id)?;
+    let is_output_device = resolved_kind == DeviceKind::Output;
+    if let Some(gid) = group_id {
+        let Some(target_group) = config.groups.iter().find(|g| g.id == gid) else {
+            return Err(EditError::GroupNotFound {
+                id: gid.to_string(),
+            });
+        };
+        if target_group.kind.is_output() != is_output_device {
+            return Err(EditError::GroupDirectionMismatch {
+                group_id: gid.to_string(),
+                device_id: device_id.to_string(),
+            });
+        }
     }
     let mut next = config.clone();
     for group in &mut next.groups {
-        group.member_ids.retain(|m| m != device_id);
+        if group.kind.is_output() == is_output_device {
+            group.member_ids.retain(|m| m != device_id);
+        }
     }
     if let Some(gid) = group_id
         && let Some(group) = next.groups.iter_mut().find(|g| g.id == gid)
@@ -635,12 +687,18 @@ pub fn reorder_input_and_group(
     if let InputReorderTarget::Before(anchor_id) | InputReorderTarget::After(anchor_id) = target {
         ensure_input_device(config, anchor_id)?;
     }
-    if let Some(Some(gid)) = target_group_id
-        && !config.groups.iter().any(|g| g.id == gid)
-    {
-        return Err(EditError::GroupNotFound {
-            id: gid.to_string(),
-        });
+    if let Some(Some(gid)) = target_group_id {
+        let Some(target_group) = config.groups.iter().find(|g| g.id == gid) else {
+            return Err(EditError::GroupNotFound {
+                id: gid.to_string(),
+            });
+        };
+        if target_group.kind.is_output() {
+            return Err(EditError::GroupDirectionMismatch {
+                group_id: gid.to_string(),
+                device_id: source_id.to_string(),
+            });
+        }
     }
 
     let prev_order = config.effective_input_order();
@@ -705,13 +763,38 @@ pub fn set_group_gain(config: &VoxidConfig, id: &str, db: f32) -> Result<VoxidCo
     update_group(config, id, |g| g.gain_db = db)
 }
 
-/// Enables or disables solo on a channel group.
+/// Enables or disables solo on an input channel group.
 pub fn set_group_solo(
     config: &VoxidConfig,
     id: &str,
     solo: bool,
 ) -> Result<VoxidConfig, EditError> {
+    let target = config
+        .groups
+        .iter()
+        .find(|g| g.id == id)
+        .ok_or_else(|| EditError::GroupNotFound { id: id.to_string() })?;
+    if target.kind.is_output() {
+        return Err(EditError::InputGroupOnlyOperation { id: id.to_string() });
+    }
     update_group(config, id, |g| g.solo = solo)
+}
+
+/// Enables or disables monitor routing on an output channel group.
+pub fn set_group_monitor(
+    config: &VoxidConfig,
+    id: &str,
+    monitor: bool,
+) -> Result<VoxidConfig, EditError> {
+    let target = config
+        .groups
+        .iter()
+        .find(|g| g.id == id)
+        .ok_or_else(|| EditError::GroupNotFound { id: id.to_string() })?;
+    if !target.kind.is_output() {
+        return Err(EditError::OutputGroupOnlyOperation { id: id.to_string() });
+    }
+    update_group(config, id, |g| g.monitor = monitor)
 }
 
 /// Creates or updates a send from an input to an output bus.
