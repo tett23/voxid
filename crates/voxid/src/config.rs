@@ -2004,6 +2004,10 @@ pub enum ValidationError {
     InvalidRecordingOutputDir {
         reason: String,
     },
+    InvalidAssetDir {
+        category: AudioAssetCategory,
+        reason: String,
+    },
     DanglingRecordingTarget {
         target: String,
     },
@@ -2129,6 +2133,14 @@ impl fmt::Display for ValidationError {
             }
             ValidationError::InvalidRecordingOutputDir { reason } => {
                 write!(f, "invalid recording.output_dir: {reason}")
+            }
+            ValidationError::InvalidAssetDir { category, reason } => {
+                let key = match category {
+                    AudioAssetCategory::Bgm => "bgm",
+                    AudioAssetCategory::Sfx => "sfx",
+                    AudioAssetCategory::Recorded => "recorded",
+                };
+                write!(f, "invalid assets.asset_dirs.{key}: {reason}")
             }
             ValidationError::EmptyProfileId => f.write_str("voice profile has an empty id"),
             ValidationError::InvalidProfileId { id } => write!(
@@ -2425,6 +2437,7 @@ impl VoxidConfig {
         }
         check_howling_guard(&self.howling_guard)?;
         check_recording_config(&self.recording, &self.inputs, &self.outputs)?;
+        check_asset_dirs_config(&self.assets.asset_dirs)?;
         check_ducking_rules(&self.ducking, &self.inputs, &self.outputs)?;
         check_bgm_and_se_config(
             &self.bgm_deck,
@@ -2634,6 +2647,56 @@ fn check_howling_guard(cfg: &HowlingGuardConfig) -> Result<(), ValidationError> 
         return Err(ValidationError::InvalidHowlingGuardConfig {
             field: "safety_ceiling_dbfs",
         });
+    }
+    Ok(())
+}
+
+/// Normalizes and validates an asset directory entry (ADR 0128).
+///
+/// Trims surrounding whitespace, replaces `\` with `/`, strips trailing `/`
+/// except for root `/`, and rejects empty, NUL-containing, or `..` traversal paths.
+pub fn normalize_and_validate_asset_dir(raw_dir: &str) -> Result<String, &'static str> {
+    let trimmed = raw_dir.trim();
+    if trimmed.is_empty() {
+        return Err("asset directory must not be empty or whitespace-only");
+    }
+    if trimmed.contains('\0') {
+        return Err("asset directory must not contain NUL bytes");
+    }
+    if trimmed.split(['/', '\\']).any(|seg| seg == "..")
+        || std::path::Path::new(trimmed)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("asset directory must not contain `..` path traversal");
+    }
+    let replaced = trimmed.replace('\\', "/");
+    let stripped = replaced.trim_end_matches('/');
+    let normalized = if stripped.is_empty() && replaced.starts_with('/') {
+        "/".to_string()
+    } else {
+        stripped.to_string()
+    };
+    if normalized.is_empty() {
+        return Err("asset directory must not be empty or whitespace-only");
+    }
+    Ok(normalized)
+}
+
+fn check_asset_dirs_config(asset_dirs: &AudioAssetDirsConfig) -> Result<(), ValidationError> {
+    for (category, dirs) in [
+        (AudioAssetCategory::Bgm, &asset_dirs.bgm),
+        (AudioAssetCategory::Sfx, &asset_dirs.sfx),
+        (AudioAssetCategory::Recorded, &asset_dirs.recorded),
+    ] {
+        for dir in dirs {
+            if let Err(reason) = normalize_and_validate_asset_dir(dir) {
+                return Err(ValidationError::InvalidAssetDir {
+                    category,
+                    reason: reason.to_string(),
+                });
+            }
+        }
     }
     Ok(())
 }

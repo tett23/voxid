@@ -967,12 +967,20 @@ pub struct DraggedAsset {
     pub category: AudioAssetCategory,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Recording,
+    Assets,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetTextField {
     SearchQuery,
     ManualName,
     ManualPath,
     RecordingOutputDir,
+    AssetLoadDir,
 }
 
 struct DragAssetGhost {
@@ -1173,6 +1181,13 @@ pub struct VoxidApp {
     pub asset_text_focus: gpui::FocusHandle,
     pub previewing_asset_input: Option<(String, String)>,
     pub show_settings_panel: bool,
+    pub active_settings_tab: SettingsTab,
+    pub settings_asset_category: AudioAssetCategory,
+    pub asset_dir_input: String,
+    pub asset_settings_error: Option<String>,
+    pub asset_folder_picker_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub asset_folder_picker_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     pub foley_editor: Option<WaveformEditorSession>,
     pub recording_dir_input: String,
     pub recording_target_draft: RecordingTarget,
@@ -1508,6 +1523,13 @@ impl VoxidApp {
             asset_text_focus: cx.focus_handle(),
             previewing_asset_input: None,
             show_settings_panel: false,
+            active_settings_tab: SettingsTab::default(),
+            settings_asset_category: AudioAssetCategory::Bgm,
+            asset_dir_input: String::new(),
+            asset_settings_error: None,
+            asset_folder_picker_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            asset_folder_picker_rx: None,
             foley_editor: None,
             recording_dir_input,
             recording_target_draft,
@@ -1682,6 +1704,7 @@ impl VoxidApp {
         dirty |= self.poll_driver_install();
         dirty |= self.poll_voice_calibration();
         dirty |= self.poll_recording_folder_picker();
+        dirty |= self.poll_asset_folder_picker();
         dirty |= self.poll_monitor_device_switch();
         dirty |= self.drain_bridge_warnings();
         #[cfg(target_family = "wasm")]
@@ -2304,6 +2327,24 @@ impl VoxidApp {
             .start("Choosing recording folder", now_ms, false);
         self.recording_folder_picker_op_id = Some(op_id);
         self.recording_folder_picker_rx = Some(rx);
+    }
+
+    /// テスト向けに非同期アセットフォルダ選択の開始状態と受信チャネルを注入する (ADR 0128)。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn inject_asset_folder_picker_rx_for_test(
+        &mut self,
+        rx: std::sync::mpsc::Receiver<Option<String>>,
+    ) {
+        let now_ms = self.now_ms();
+        if let Some(old_op_id) = self.asset_folder_picker_op_id.take() {
+            self.state.loading_tracker.finish(old_op_id);
+        }
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Choosing asset folder", now_ms, false);
+        self.asset_folder_picker_op_id = Some(op_id);
+        self.asset_folder_picker_rx = Some(rx);
     }
 
     pub fn graph_node_param_for_test(&self, node_id: &str, key: &str) -> Option<f64> {
@@ -3090,6 +3131,7 @@ impl VoxidApp {
             AssetTextField::ManualName => &mut self.manual_asset_name,
             AssetTextField::ManualPath => &mut self.manual_asset_path,
             AssetTextField::RecordingOutputDir => &mut self.recording_dir_input,
+            AssetTextField::AssetLoadDir => &mut self.asset_dir_input,
         };
         let key = event.keystroke.key.as_str();
         match key {
@@ -3102,6 +3144,9 @@ impl VoxidApp {
                     self.register_manual_asset_from_form();
                 } else if field == AssetTextField::RecordingOutputDir {
                     self.save_recording_settings();
+                } else if field == AssetTextField::AssetLoadDir {
+                    let raw = self.asset_dir_input.clone();
+                    self.add_asset_load_dir(&raw);
                 } else {
                     self.active_asset_text_field = None;
                 }
@@ -4697,8 +4742,188 @@ impl VoxidApp {
                 self.recording_target_draft = resolve_effective_recording_target(bridge.config()).0;
             }
             self.recording_settings_error = None;
-        } else if self.active_asset_text_field == Some(AssetTextField::RecordingOutputDir) {
+            self.asset_dir_input.clear();
+            self.asset_settings_error = None;
+        } else if matches!(
+            self.active_asset_text_field,
+            Some(AssetTextField::RecordingOutputDir | AssetTextField::AssetLoadDir)
+        ) {
             self.active_asset_text_field = None;
+        }
+    }
+
+    pub fn set_settings_tab(&mut self, tab: SettingsTab) {
+        if self.active_settings_tab != tab
+            && matches!(
+                self.active_asset_text_field,
+                Some(AssetTextField::RecordingOutputDir | AssetTextField::AssetLoadDir)
+            )
+        {
+            self.active_asset_text_field = None;
+        }
+        self.active_settings_tab = tab;
+    }
+
+    pub fn set_settings_asset_category(&mut self, category: AudioAssetCategory) {
+        self.settings_asset_category = category;
+        self.asset_settings_error = None;
+    }
+
+    pub fn add_asset_load_dir(&mut self, raw_dir: &str) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let next = match voxid::edit::add_asset_dir(
+            bridge.config(),
+            self.settings_asset_category,
+            raw_dir,
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.asset_settings_error = Some(err.to_string());
+                return;
+            }
+        };
+        match bridge.save_asset_dirs(next.assets.asset_dirs) {
+            Ok(()) => {
+                self.asset_dir_input.clear();
+                self.asset_settings_error = None;
+                if self.active_asset_text_field == Some(AssetTextField::AssetLoadDir) {
+                    self.active_asset_text_field = None;
+                }
+                self.asset_catalog = bridge.scan_audio_assets();
+            }
+            Err(err) => {
+                self.asset_settings_error = Some(err.to_string());
+            }
+        }
+    }
+
+    pub fn remove_asset_load_dir(&mut self, dir: &str) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let next = match voxid::edit::remove_asset_dir(
+            bridge.config(),
+            self.settings_asset_category,
+            dir,
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.asset_settings_error = Some(err.to_string());
+                return;
+            }
+        };
+        match bridge.save_asset_dirs(next.assets.asset_dirs) {
+            Ok(()) => {
+                self.asset_settings_error = None;
+                self.asset_catalog = bridge.scan_audio_assets();
+            }
+            Err(err) => {
+                self.asset_settings_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// アセット読み込みフォルダ選択ダイアログが進行中であるとき `true` を返す (ADR 0128)。
+    #[must_use]
+    pub fn is_asset_folder_picker_in_progress(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.asset_folder_picker_op_id.is_some() || self.asset_folder_picker_rx.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.asset_folder_picker_op_id.is_some()
+        }
+    }
+
+    pub fn choose_asset_folder(&mut self) {
+        if self.is_asset_folder_picker_in_progress() {
+            return;
+        }
+        let now_ms = self.now_ms();
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Choosing asset folder", now_ms, false);
+        self.asset_folder_picker_op_id = Some(op_id);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+            self.asset_folder_picker_rx = Some(rx);
+            std::thread::spawn(move || {
+                let mut chosen: Option<String> = None;
+                #[cfg(target_os = "macos")]
+                {
+                    if let Ok(output) = std::process::Command::new("osascript")
+                        .args([
+                            "-e",
+                            "POSIX path of (choose folder with prompt \"Select Asset Directory\")",
+                        ])
+                        .output()
+                        && output.status.success()
+                    {
+                        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !trimmed.is_empty() {
+                            chosen = Some(trimmed);
+                        }
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if let Ok(output) = std::process::Command::new("zenity")
+                        .args(["--file-selection", "--directory"])
+                        .output()
+                        && output.status.success()
+                    {
+                        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !trimmed.is_empty() {
+                            chosen = Some(trimmed);
+                        }
+                    }
+                }
+                let _ = tx.send(chosen);
+            });
+        }
+
+        #[cfg(target_family = "wasm")]
+        if let Some(op_id) = self.asset_folder_picker_op_id.take() {
+            self.state.loading_tracker.finish(op_id);
+        }
+    }
+
+    pub(crate) fn poll_asset_folder_picker(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(rx) = &self.asset_folder_picker_rx else {
+                return false;
+            };
+            match rx.try_recv() {
+                Ok(chosen) => {
+                    self.asset_folder_picker_rx = None;
+                    if let Some(op_id) = self.asset_folder_picker_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    if let Some(dir) = chosen {
+                        self.add_asset_load_dir(&dir);
+                    }
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.asset_folder_picker_rx = None;
+                    if let Some(op_id) = self.asset_folder_picker_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    true
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
         }
     }
 
@@ -12181,7 +12406,7 @@ impl VoxidApp {
             .child(cards_grid)
     }
 
-    fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings_recording_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let effective_dir = self.bridge.as_ref().map_or_else(
             || "recordings".to_string(),
             |b| b.effective_recording_dir().display().to_string(),
@@ -12232,6 +12457,335 @@ impl VoxidApp {
         }
 
         div()
+            .id("settings-pane-recording")
+            .debug_selector(|| "settings-pane-recording".to_string())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(format!("Effective Output Dir: {effective_dir}")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("recording-dir-input")
+                            .flex_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_WINDOW))
+                            .border_1()
+                            .border_color(rgb(if dir_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(if self.recording_dir_input.is_empty() {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(if self.recording_dir_input.is_empty() {
+                                "Default OS Downloads directory".to_string()
+                            } else {
+                                self.recording_dir_input.clone()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field =
+                                    Some(AssetTextField::RecordingOutputDir);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button_with_icon(
+                            "recording-choose-folder",
+                            render_svg_icon(IconKind::Folder, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "Browse...",
+                            false,
+                        )
+                        .debug_selector(|| "recording-choose-folder".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.choose_recording_folder();
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Recording Target"),
+                    )
+                    .child(target_row),
+            )
+            .when_some(self.recording_settings_error.clone(), |panel, err| {
+                panel.child(div().text_xs().text_color(rgb(ACCENT_RED)).child(err))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        pill_button("recording-reset-default", "Reset Default", false)
+                            .debug_selector(|| "recording-reset-default".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reset_recording_dir_default();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("recording-save-settings", "Save", true)
+                            .debug_selector(|| "recording-save-settings".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_recording_settings();
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn render_settings_assets_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_cat = self.settings_asset_category;
+        let dir_focused = self.active_asset_text_field == Some(AssetTextField::AssetLoadDir);
+        let dirs: Vec<String> = self.bridge.as_ref().map_or_else(Vec::new, |b| {
+            let asset_dirs = &b.config().assets.asset_dirs;
+            match active_cat {
+                AudioAssetCategory::Bgm => asset_dirs.bgm.clone(),
+                AudioAssetCategory::Sfx => asset_dirs.sfx.clone(),
+                AudioAssetCategory::Recorded => asset_dirs.recorded.clone(),
+            }
+        });
+
+        let category_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                pill_button(
+                    "settings-assets-cat-bgm",
+                    "BGM",
+                    active_cat == AudioAssetCategory::Bgm,
+                )
+                .debug_selector(|| "settings-assets-cat-bgm".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_asset_category(AudioAssetCategory::Bgm);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "settings-assets-cat-sfx",
+                    "SFX",
+                    active_cat == AudioAssetCategory::Sfx,
+                )
+                .debug_selector(|| "settings-assets-cat-sfx".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_asset_category(AudioAssetCategory::Sfx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "settings-assets-cat-recorded",
+                    "Recorded",
+                    active_cat == AudioAssetCategory::Recorded,
+                )
+                .debug_selector(|| "settings-assets-cat-recorded".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_asset_category(AudioAssetCategory::Recorded);
+                    cx.notify();
+                })),
+            );
+
+        let mut dir_list = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_sm()
+            .bg(rgb(BG_WINDOW))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE));
+
+        if dirs.is_empty() {
+            dir_list = dir_list.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("No directories configured for this category."),
+            );
+        } else {
+            for (index, dir) in dirs.into_iter().enumerate() {
+                let remove_id = format!("settings-assets-dir-remove-{index}");
+                let remove_selector = remove_id.clone();
+                let dir_for_remove = dir.clone();
+                dir_list = dir_list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(dir),
+                        )
+                        .child(
+                            pill_button(remove_id, "Remove", false)
+                                .debug_selector(move || remove_selector.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_asset_load_dir(&dir_for_remove);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id("settings-pane-assets")
+            .debug_selector(|| "settings-pane-assets".to_string())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Asset Directories"),
+                    )
+                    .child(category_row),
+            )
+            .child(dir_list)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("settings-assets-dir-input")
+                            .debug_selector(|| "settings-assets-dir-input".to_string())
+                            .flex_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_WINDOW))
+                            .border_1()
+                            .border_color(rgb(if dir_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(if self.asset_dir_input.is_empty() {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(if self.asset_dir_input.is_empty() {
+                                "Enter asset directory path...".to_string()
+                            } else {
+                                self.asset_dir_input.clone()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field = Some(AssetTextField::AssetLoadDir);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("settings-assets-add-path", "Add", true)
+                            .debug_selector(|| "settings-assets-add-path".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let raw = this.asset_dir_input.clone();
+                                this.add_asset_load_dir(&raw);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button_with_icon(
+                            "settings-assets-add-folder",
+                            render_svg_icon(IconKind::Folder, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "+ Add Folder",
+                            false,
+                        )
+                        .debug_selector(|| "settings-assets-add-folder".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.choose_asset_folder();
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .when_some(self.asset_settings_error.clone(), |panel, err| {
+                panel.child(div().text_xs().text_color(rgb(ACCENT_RED)).child(err))
+            })
+    }
+
+    fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_tab = self.active_settings_tab;
+        let sidebar = div()
+            .w(px(160.0))
+            .pr_3()
+            .border_r_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                pill_button(
+                    "settings-nav-recording",
+                    "Recording",
+                    active_tab == SettingsTab::Recording,
+                )
+                .debug_selector(|| "settings-nav-recording".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Recording);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "settings-nav-assets",
+                    "Assets",
+                    active_tab == SettingsTab::Assets,
+                )
+                .debug_selector(|| "settings-nav-assets".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Assets);
+                    cx.notify();
+                })),
+            );
+
+        let right_pane = match active_tab {
+            SettingsTab::Recording => self.render_settings_recording_tab(cx).into_any_element(),
+            SettingsTab::Assets => self.render_settings_assets_tab(cx).into_any_element(),
+        };
+
+        div()
             .id("settings-panel-overlay")
             .occlude()
             .absolute()
@@ -12249,7 +12803,7 @@ impl VoxidApp {
             .justify_center()
             .child(
                 div()
-                    .w(px(520.0))
+                    .w(px(700.0))
                     .p_4()
                     .rounded_md()
                     .bg(rgb(BG_PANEL))
@@ -12267,7 +12821,7 @@ impl VoxidApp {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(TEXT_PRIMARY))
-                                    .child("Settings - Audio Recording"),
+                                    .child("Settings"),
                             )
                             .child(
                                 small_icon_toggle(
@@ -12285,103 +12839,11 @@ impl VoxidApp {
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format!("Effective Output Dir: {effective_dir}")),
-                    )
-                    .child(
-                        div()
                             .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("recording-dir-input")
-                                    .flex_1()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .bg(rgb(BG_WINDOW))
-                                    .border_1()
-                                    .border_color(rgb(if dir_focused {
-                                        ACCENT_BLUE
-                                    } else {
-                                        BORDER_SUBTLE
-                                    }))
-                                    .text_xs()
-                                    .text_color(rgb(if self.recording_dir_input.is_empty() {
-                                        TEXT_MUTED
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }))
-                                    .child(if self.recording_dir_input.is_empty() {
-                                        "Default OS Downloads directory".to_string()
-                                    } else {
-                                        self.recording_dir_input.clone()
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.active_asset_text_field =
-                                            Some(AssetTextField::RecordingOutputDir);
-                                        this.asset_text_focus.focus(window, cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button_with_icon(
-                                    "recording-choose-folder",
-                                    render_svg_icon(
-                                        IconKind::Folder,
-                                        ICON_SIZE_SM_PX,
-                                        TEXT_PRIMARY,
-                                    ),
-                                    "Choose Folder...",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.choose_recording_folder();
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child("Recording Target"),
-                            )
-                            .child(target_row),
-                    )
-                    .when_some(self.recording_settings_error.clone(), |panel, err| {
-                        panel.child(div().text_xs().text_color(rgb(ACCENT_RED)).child(err))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                pill_button("recording-reset-default", "Reset Default", false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.reset_recording_dir_default();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button("recording-save-settings", "Save", true).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.save_recording_settings();
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
+                            .items_start()
+                            .gap_4()
+                            .child(sidebar)
+                            .child(div().flex_1().child(right_pane)),
                     ),
             )
     }
