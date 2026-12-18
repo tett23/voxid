@@ -704,20 +704,10 @@ pub struct MacOsShmAudioBackend {
 
 #[cfg(unix)]
 impl MacOsShmAudioBackend {
-    /// Opens or creates the default cross-user shared memory arena.
-    ///
-    /// On macOS, prefers `SHM_FILE_FALLBACK_PATH` (`/Library/Preferences/Audio/Data/voxid-shm-v1`)
-    /// so `_coreaudiod` can access it inside the `coreaudiod` sandbox with `0o666` permissions,
-    /// falling back to `SHM_ARENA_NAME` if unavailable (ADR 0115).
+    /// Opens or creates the default cross-user POSIX shared memory arena (`SHM_ARENA_NAME`)
+    /// with `0o666` permissions under `umask(0)` (ADR 0117, ADR 0147).
     pub fn open_default() -> Result<Self, AudioBackendError> {
-        #[cfg(target_os = "macos")]
-        {
-            Self::open_file(SHM_FILE_FALLBACK_PATH).or_else(|_| Self::open_named(SHM_ARENA_NAME))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Self::open_named(SHM_ARENA_NAME).or_else(|_| Self::open_file(SHM_FILE_FALLBACK_PATH))
-        }
+        Self::open_named(SHM_ARENA_NAME)
     }
 
     /// Opens or creates a named shared memory arena and initializes it for the current process.
@@ -917,11 +907,6 @@ mod tests {
     #[test]
     fn adr0115_i2_fallback_path_is_inside_coreaudiod_sandbox_writable_dir_with_0666() {
         use std::os::unix::fs::PermissionsExt;
-
-        assert!(
-            SHM_FILE_FALLBACK_PATH.starts_with("/Library/Preferences/Audio/Data/"),
-            "SHM_FILE_FALLBACK_PATH must be inside coreaudiod sandbox writable directory: {SHM_FILE_FALLBACK_PATH}"
-        );
 
         let path =
             std::env::temp_dir().join(format!("voxid-adr0115-i2-{}.bin", std::process::id()));
@@ -1141,5 +1126,88 @@ mod tests {
         drop(recreated);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn adr0147_i1_a1_open_default_uses_posix_shm_without_sip_file_creation() {
+        let _umask_guard = TestUmaskGuard::lock_only();
+
+        let mut backend = MacOsShmAudioBackend::open_default().expect("open_default");
+        assert_ne!(
+            backend.arena().header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
+            0,
+            "open_default() must set SHM_HEADER_FLAG_WORLD_RW on POSIX SHM"
+        );
+        backend
+            .add_device(VirtualDeviceSpec {
+                id: DeviceId(0),
+                name: "ADR0147 Default Mic".to_string(),
+                direction: DeviceDirection::Input,
+                format: AudioFormat::stereo_48khz(128),
+                enabled: true,
+            })
+            .expect("add_device");
+
+        let reader =
+            ShmArena::open_existing(SHM_ARENA_NAME).expect("open_existing POSIX SHM_ARENA_NAME");
+        assert_eq!(reader.header().magic, SHM_ARENA_MAGIC);
+        assert_eq!(
+            reader.header().protocol_version,
+            crate::driver::SHM_PROTOCOL_VERSION
+        );
+        assert_eq!(
+            reader.header().engine_pid.load(Ordering::Acquire),
+            std::process::id()
+        );
+        let slot = reader.device_name_slot(0).expect("slot 0");
+        let (_gen, present, enabled, name) = slot.read_device_meta().expect("slot 0 meta");
+        assert!(present);
+        assert!(enabled);
+        assert_eq!(name, "ADR0147 Default Mic");
+    }
+
+    #[test]
+    fn adr0147_i4_a4_explicit_file_backed_shm_remains_functional() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _umask_guard = TestUmaskGuard::set(0o022);
+        let path =
+            std::env::temp_dir().join(format!("voxid-adr0147-i4-{}.bin", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = MacOsShmAudioBackend::open_file(&path).expect("open_file");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o666, "explicit file-backed shm must have 0o666");
+
+        backend
+            .add_device(VirtualDeviceSpec {
+                id: DeviceId(0),
+                name: "Explicit File Mic".to_string(),
+                direction: DeviceDirection::Input,
+                format: AudioFormat::stereo_48khz(128),
+                enabled: true,
+            })
+            .expect("add_device");
+
+        let reader =
+            ShmArena::open_existing_file(&path).expect("open_existing_file on explicit path");
+        assert_eq!(reader.header().magic, SHM_ARENA_MAGIC);
+        assert_eq!(
+            reader.header().protocol_version,
+            crate::driver::SHM_PROTOCOL_VERSION
+        );
+        assert_eq!(
+            reader.header().engine_pid.load(Ordering::Acquire),
+            std::process::id()
+        );
+        let slot = reader.device_name_slot(0).expect("slot 0");
+        let (_gen, present, enabled, name) = slot.read_device_meta().expect("slot 0 meta");
+        assert!(present);
+        assert!(enabled);
+        assert_eq!(name, "Explicit File Mic");
+
+        drop(reader);
+        drop(backend);
+        let _ = std::fs::remove_file(&path);
     }
 }
