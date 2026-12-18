@@ -310,7 +310,7 @@ macOS CoreAudio では、有効な物理入力とマスター物理出力が同�
 `AudioGraphConfig::validate_and_sort` はノードとグループの ID 重複、`Input`、`Output`、`Splitter`、`Mixer` の所属、非有限の `position`、グループ所属ノードへの直接エッジ、およびグループを含む閉路を検証エラーとして拒否する。
 `CompiledAudioGraph::process_block` は、空グループを `enabled == true` 時に `in` から `out` へ素通り（`enabled == false` 時は無音）させ、非空グループを `node_ids` の先頭から末尾の縦積み直列順で処理する。
 非空グループ全体が `OFF` のときは内部全ノードとグループ `out` を無音化し、グループ全体が `BYP` のときは内部ノードを飛ばして `in` を `out` へ直接コピーし、通常実行時に内部ノードが `OFF` のときはそのノード以降の下流ノードとグループ `out` を無音化する。
-ノードエディタ上ではツールバー `add_bar` 末尾の `+ Group` ボタンからノード未選択時でも空グループを作成でき、グループ枠の `in` / `out` ポート配線、未所属ノードの枠内ドロップによる縦一列自動整列、グループ内ドラッグによる上下順並べ替え、グループ枠上の `ON`/`OFF`、`BYP`、`Ungroup` 操作、および Undo/Redo 復元を備え、単一 `in`/`out` に収まらないエッジ構成や検証違反時は変更を適用せず `last_error` へ通知する。
+ノードエディタ上ではツールバー `add_bar` 末尾の `+ Group` ボタンからノード未選択時でも空グループを作成でき、グループ枠の `in` / `out` ポート配線、未所属ノードの枠内ドロップによる縦一列自動整列、グループ内ドラッグによる上下順並べ替え、グループ枠上の `ON`/`OFF`、`BYP`、`Ungroup` 操作、および Undo/Redo 復元を備え、単一 `in`/`out` に収まらないエッジ構成や検証違反時は変更を適用せず `last_error` へ通知する。グループに所属して縦にスタックされているノードは上下で自動接続されるため、ノード自身の `in` / `out` ポートピンおよびポートからの配線操作を表示せず、グループ枠の `in` / `out` ポートのみを表示し、ノードをグループから外したときは通常どおりノード自身の `in` / `out` ポートを再表示する（[ADR 0092](adr/0092-hide-stacked-node-ports-in-group.md)）。
 
 表示対象が 0 件、または検索・フィルタの結果が 0 件のときは空白領域を残さず、`SidebarEmptyState`、`WaveformEmptyState`、`NodeEditorEmptyState`、`InspectorEmptyState`、および `PickerCategoryState` を用いて、初期未設定・絞り込み結果 0 件・環境非対応を区別した Empty State（状況説明と `+ Input`、`+ Output`、`Clear Filter`、スコープ切り替えなどの次アクション導線）を表示する（[ADR 0016](adr/0016-ui-empty-state-design-principle.md)）。
 

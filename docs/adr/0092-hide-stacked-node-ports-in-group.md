@@ -1,6 +1,6 @@
 # ADR 0092: グループ内で縦積みされたノードの IN / OUT ポート非表示
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

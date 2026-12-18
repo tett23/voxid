@@ -164,7 +164,7 @@ pub fn compute_group_bounds(
             min_x = min_x.min(node.position.x);
             min_y = min_y.min(node.position.y);
             max_x = max_x.max(node.position.x + NODE_WIDTH);
-            max_y = max_y.max(node.position.y + estimate_node_height(node.kind));
+            max_y = max_y.max(node.position.y + node_card_height_for_group_state(node, true));
         }
     }
 
@@ -191,7 +191,7 @@ fn layout_group_members(group: &NodeGroupConfig, nodes: &mut [GraphNodeConfig]) 
         if let Some(node) = nodes.iter_mut().find(|n| &n.id == nid) {
             node.position.x = group.position.x + GROUP_PAD_X;
             node.position.y = cur_y;
-            cur_y += estimate_node_height(node.kind) + GROUP_STACK_GAP_Y;
+            cur_y += node_card_height_for_group_state(node, true) + GROUP_STACK_GAP_Y;
         }
     }
 }
@@ -684,19 +684,36 @@ pub fn snap_node_position(
     )
 }
 
-/// Conservative upper-bound rendered height of a node card in canvas world pixels (ADR 0065).
+/// Returns `true` if `node_id` belongs to any group in `node_groups`.
 #[must_use]
-pub fn node_card_height(node: &GraphNodeConfig) -> f32 {
-    let (in_ports, out_ports) = node.kind.ports();
-    let port_rows = in_ports.len().max(out_ports.len()).max(1) as f32;
+pub fn is_node_in_any_group(node_id: &str, node_groups: &[NodeGroupConfig]) -> bool {
+    node_groups
+        .iter()
+        .any(|group| group.node_ids.iter().any(|id| id == node_id))
+}
+
+/// Computes the rendered height of a node card, omitting the port row when `in_group` is `true`.
+#[must_use]
+pub fn node_card_height_for_group_state(node: &GraphNodeConfig, in_group: bool) -> f32 {
     let badge_h = if dsp_node_param_summary(node).is_some() {
         NODE_PARAM_BADGE_HEIGHT
     } else {
         0.0
     };
-    let ports_h =
-        NODE_PORTS_PADDING_Y + port_rows * WCAG_TARGET_MIN_PX + (port_rows - 1.0) * PORT_ROW_GAP_Y;
+    let ports_h = if in_group {
+        0.0
+    } else {
+        let (in_ports, out_ports) = node.kind.ports();
+        let port_rows = in_ports.len().max(out_ports.len()).max(1) as f32;
+        NODE_PORTS_PADDING_Y + port_rows * WCAG_TARGET_MIN_PX + (port_rows - 1.0) * PORT_ROW_GAP_Y
+    };
     NODE_CARD_BORDER_Y + NODE_CARD_HEADER_HEIGHT + badge_h + ports_h + NODE_CARD_HEIGHT_MARGIN
+}
+
+/// Conservative upper-bound rendered height of a node card in canvas world pixels (ADR 0065).
+#[must_use]
+pub fn node_card_height(node: &GraphNodeConfig) -> f32 {
+    node_card_height_for_group_state(node, false)
 }
 
 fn ceil_to_grid(value: f32, grid: f32) -> f32 {
@@ -924,9 +941,16 @@ impl VoxidApp {
                         let mut next = curr.clone();
                         match insert_node_into_group(&mut next, &gid, nid) {
                             Ok(()) => {
+                                let should_clear_pending =
+                                    self.pending_wire_from.as_ref().is_some_and(|p| {
+                                        is_node_in_any_group(&p.node_id, &next.node_groups)
+                                    });
                                 if let Some(bridge) = &mut self.bridge {
                                     match bridge.set_graph(next) {
                                         Ok(()) => {
+                                            if should_clear_pending {
+                                                self.pending_wire_from = None;
+                                            }
                                             self.push_graph_undo(prev);
                                             self.last_error = None;
                                         }
@@ -1277,14 +1301,30 @@ impl VoxidApp {
             self.selected_graph_nodes.clear();
             self.state.graph_selection = None;
             self.selected_graph_group = created_id;
+            if let Some(snap) = self.current_graph_snapshot() {
+                self.clear_pending_wire_if_grouped(&snap);
+            }
         }
         ok
+    }
+
+    fn clear_pending_wire_if_grouped(&mut self, graph: &AudioGraphConfig) {
+        if let Some(pending) = &self.pending_wire_from
+            && is_node_in_any_group(&pending.node_id, &graph.node_groups)
+        {
+            self.pending_wire_from = None;
+        }
     }
 
     pub fn add_node_to_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {
         let gid = group_id.to_string();
         let nid = node_id.to_string();
-        self.apply_graph_mutation_with_undo(|graph| insert_node_into_group(graph, &gid, &nid))
+        let ok =
+            self.apply_graph_mutation_with_undo(|graph| insert_node_into_group(graph, &gid, &nid));
+        if ok && let Some(snap) = self.current_graph_snapshot() {
+            self.clear_pending_wire_if_grouped(&snap);
+        }
+        ok
     }
 
     pub fn remove_node_from_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {
@@ -2207,6 +2247,7 @@ impl VoxidApp {
                 Some(GraphSelectionTarget::GraphNode(id)) if id == &node.id
             ) || self.selected_graph_nodes.contains(&node.id);
             let (in_ports, out_ports) = node.kind.ports();
+            let in_group = is_node_in_any_group(&node.id, &graph.node_groups);
             let node_id = node.id.clone();
             let node_id_drag = node.id.clone();
             let node_id_ctx = node.id.clone();
@@ -2215,75 +2256,84 @@ impl VoxidApp {
                 .clone()
                 .unwrap_or_else(|| node.kind.display_name().to_string());
 
-            let mut ports_row = div().flex().justify_between().p_1().gap_1();
+            let ports_row = (!in_group).then(|| {
+                let mut ports_row = div().flex().justify_between().p_1().gap_1();
 
-            let mut in_col = div().flex().flex_col().gap_1();
-            for &port_name in in_ports {
-                let target_ref = GraphPortRef {
-                    node_id: node.id.clone(),
-                    port: port_name.to_string(),
-                };
-                let can_connect = pending_from.is_some();
-                in_col = in_col.child(
-                    div()
-                        .id(format!("port-in-{}-{port_name}", node.id))
-                        .min_h(px(WCAG_TARGET_MIN_PX))
-                        .px_1()
-                        .py(px(2.0))
-                        .rounded_sm()
-                        .bg(rgb(if can_connect { ACCENT_GREEN } else { BG_TRACK }))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_sm()
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child(render_svg_icon(
-                            IconKind::PortPin,
-                            ICON_SIZE_XS_PX,
-                            TEXT_PRIMARY,
-                        ))
-                        .child(port_name)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.complete_wire_to(target_ref.clone());
-                            cx.notify();
-                        })),
-                );
-            }
+                let mut in_col = div().flex().flex_col().gap_1();
+                for &port_name in in_ports {
+                    let target_ref = GraphPortRef {
+                        node_id: node.id.clone(),
+                        port: port_name.to_string(),
+                    };
+                    let port_id = format!("port-in-{}-{port_name}", node.id);
+                    let port_debug_id = port_id.clone();
+                    let can_connect = pending_from.is_some();
+                    in_col = in_col.child(
+                        div()
+                            .id(port_id)
+                            .debug_selector(move || port_debug_id.clone())
+                            .min_h(px(WCAG_TARGET_MIN_PX))
+                            .px_1()
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .bg(rgb(if can_connect { ACCENT_GREEN } else { BG_TRACK }))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(render_svg_icon(
+                                IconKind::PortPin,
+                                ICON_SIZE_XS_PX,
+                                TEXT_PRIMARY,
+                            ))
+                            .child(port_name)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.complete_wire_to(target_ref.clone());
+                                cx.notify();
+                            })),
+                    );
+                }
 
-            let mut out_col = div().flex().flex_col().items_end().gap_1();
-            for &port_name in out_ports {
-                let src_ref = GraphPortRef {
-                    node_id: node.id.clone(),
-                    port: port_name.to_string(),
-                };
-                let is_pending = pending_from.as_ref() == Some(&src_ref);
-                out_col = out_col.child(
-                    div()
-                        .id(format!("port-out-{}-{port_name}", node.id))
-                        .min_h(px(WCAG_TARGET_MIN_PX))
-                        .px_1()
-                        .py(px(2.0))
-                        .rounded_sm()
-                        .bg(rgb(if is_pending { ACCENT_AMBER } else { BG_TRACK }))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_sm()
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child(port_name)
-                        .child(render_svg_icon(
-                            IconKind::PortPin,
-                            ICON_SIZE_XS_PX,
-                            TEXT_PRIMARY,
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pending_wire_from = Some(src_ref.clone());
-                            cx.notify();
-                        })),
-                );
-            }
+                let mut out_col = div().flex().flex_col().items_end().gap_1();
+                for &port_name in out_ports {
+                    let src_ref = GraphPortRef {
+                        node_id: node.id.clone(),
+                        port: port_name.to_string(),
+                    };
+                    let port_id = format!("port-out-{}-{port_name}", node.id);
+                    let port_debug_id = port_id.clone();
+                    let is_pending = pending_from.as_ref() == Some(&src_ref);
+                    out_col = out_col.child(
+                        div()
+                            .id(port_id)
+                            .debug_selector(move || port_debug_id.clone())
+                            .min_h(px(WCAG_TARGET_MIN_PX))
+                            .px_1()
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .bg(rgb(if is_pending { ACCENT_AMBER } else { BG_TRACK }))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(port_name)
+                            .child(render_svg_icon(
+                                IconKind::PortPin,
+                                ICON_SIZE_XS_PX,
+                                TEXT_PRIMARY,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pending_wire_from = Some(src_ref.clone());
+                                cx.notify();
+                            })),
+                    );
+                }
 
-            ports_row = ports_row.child(in_col).child(out_col);
+                ports_row = ports_row.child(in_col).child(out_col);
+                ports_row
+            });
 
             let param_badge = dsp_node_param_summary(node);
             let card_debug_id = format!("graph-node-{}", node.id);
@@ -2446,7 +2496,7 @@ impl VoxidApp {
                             .child(badge),
                     )
                 })
-                .child(ports_row);
+                .when_some(ports_row, |d, row| d.child(row));
 
             canvas_area = canvas_area.child(card);
         }
@@ -4600,5 +4650,96 @@ mod tests {
             assert!(DSP_SLIDER_TRACK_HEIGHT_PX <= DSP_SLIDER_HEIGHT_PX);
             assert!(DSP_SLIDER_THUMB_HEIGHT_PX <= DSP_SLIDER_HEIGHT_PX);
         }
+    }
+
+    #[test]
+    fn adr0092_i1_grouped_node_hides_ports() {
+        let groups = vec![NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        }];
+        assert!(is_node_in_any_group("n-gain", &groups));
+        assert!(is_node_in_any_group("n-comp", &groups));
+        assert!(!is_node_in_any_group("n-in", &groups));
+        assert!(!is_node_in_any_group("n-out", &groups));
+        assert!(!is_node_in_any_group("n-gain", &[]));
+    }
+
+    #[test]
+    fn adr0092_i2_ungrouped_node_restores_ports() {
+        let mut graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("n-gain", GraphNodeKind::GainPan, 120.0, 140.0),
+                test_node_with_kind("n-comp", GraphNodeKind::Compressor, 120.0, 220.0),
+            ],
+            edges: Vec::new(),
+            node_groups: vec![NodeGroupConfig {
+                id: "grp-1".to_string(),
+                name: "Group 1".to_string(),
+                node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 100.0, y: 100.0 },
+            }],
+        };
+
+        assert!(is_node_in_any_group("n-gain", &graph.node_groups));
+        assert!(is_node_in_any_group("n-comp", &graph.node_groups));
+
+        // Simulate Remove from Group for n-gain
+        graph.node_groups[0].node_ids.retain(|id| id != "n-gain");
+        assert!(!is_node_in_any_group("n-gain", &graph.node_groups));
+        assert!(is_node_in_any_group("n-comp", &graph.node_groups));
+
+        // Simulate Ungroup
+        graph.node_groups.clear();
+        assert!(!is_node_in_any_group("n-comp", &graph.node_groups));
+    }
+
+    #[test]
+    fn adr0092_i4_card_height_omits_ports_when_grouped() {
+        let gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 0.0, 0.0);
+        let comp = test_node_with_kind("n-comp", GraphNodeKind::Compressor, 0.0, 0.0);
+
+        assert_eq!(
+            node_card_height_for_group_state(&gain, false),
+            node_card_height(&gain)
+        );
+        assert_eq!(
+            node_card_height_for_group_state(&comp, false),
+            node_card_height(&comp)
+        );
+
+        let expected_ports_h = NODE_PORTS_PADDING_Y + WCAG_TARGET_MIN_PX;
+        assert_eq!(
+            node_card_height_for_group_state(&gain, true),
+            node_card_height(&gain) - expected_ports_h
+        );
+        assert_eq!(
+            node_card_height_for_group_state(&comp, true),
+            node_card_height(&comp) - expected_ports_h
+        );
+
+        let group = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        let mut nodes = vec![gain.clone(), comp.clone()];
+        layout_group_members(&group, &mut nodes);
+        let bounds = compute_group_bounds(&group, &nodes).unwrap();
+        let expected_h = GROUP_PAD_TOP
+            + node_card_height_for_group_state(&gain, true)
+            + GROUP_STACK_GAP_Y
+            + node_card_height_for_group_state(&comp, true)
+            + GROUP_PAD_BOTTOM;
+        assert!((bounds.3 - expected_h).abs() < 0.01);
     }
 }
