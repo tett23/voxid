@@ -98,6 +98,7 @@ mod macos_tests {
     fn adr0050_a2_macos_hal_property_dispatch_and_properties_changed() {
         let mut host = AudioServerPlugInHostInterface {
             properties_changed: Some(mock_properties_changed),
+            ..Default::default()
         };
         let plugin_uuid = unsafe {
             CFUUIDCreateFromUUIDBytes(
