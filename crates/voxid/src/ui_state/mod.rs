@@ -445,6 +445,7 @@ pub struct VoxidShellState {
     pub histories: HashMap<ChannelId, TrackWaveformHistory>,
     pub consent_prompt: Option<ConsentPromptState>,
     pub loading_tracker: LoadingTracker,
+    pub cpu_usage_pct: Option<f32>,
 }
 
 /// Clamps gain in dB to `[-60.0, 12.0]`, replacing `NaN` with `0.0`.
@@ -503,6 +504,7 @@ impl VoxidShellState {
             histories: HashMap::new(),
             consent_prompt: None,
             loading_tracker: LoadingTracker::default(),
+            cpu_usage_pct: None,
         }
     }
 

@@ -1262,6 +1262,7 @@ pub struct VoxidApp {
     pub os_mute_tap_fallback: OsMuteTapFallbackGuard,
     pub os_output_mute_supported: bool,
     os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
+    cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -1614,6 +1615,7 @@ impl VoxidApp {
             os_mute_tap_fallback: OsMuteTapFallbackGuard::default(),
             os_output_mute_supported,
             os_output_mute_backend,
+            cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         app
@@ -1769,10 +1771,23 @@ impl VoxidApp {
             self.last_recording_elapsed_sec = current_rec;
             dirty = true;
         }
+        let now_ms = self.now_ms();
+        if let Some(pct) = self.cpu_sampler.sample(now_ms) {
+            let prev_text = self
+                .state
+                .cpu_usage_pct
+                .filter(|p| p.is_finite())
+                .map(|p| format!("{p:.1}"));
+            let next_text = pct.is_finite().then(|| format!("{pct:.1}"));
+            self.state.cpu_usage_pct = Some(pct);
+            if prev_text != next_text {
+                dirty = true;
+            }
+        }
         if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
             dirty |= self.tooltip_state.dismiss();
         } else {
-            dirty |= self.tooltip_state.tick(self.now_ms());
+            dirty |= self.tooltip_state.tick(now_ms);
         }
         dirty
     }
@@ -5386,18 +5401,10 @@ impl VoxidApp {
         } else {
             "ACTIVE"
         };
-        let status_label = format!(
-            "{} | {} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{} in_dev:{} asrc:{})",
+        let status_label = crate::cpu_usage::format_audio_status_label(
             status_state_label,
-            status.sample_rate_hz,
-            status.block_size_frames,
-            status.estimated_latency_ms,
-            lm.actual_buffer_frames,
-            lm.device_latency_frames,
-            lm.safety_offset_frames,
-            lm.graph_latency_frames,
-            lm.input_device_latency_frames,
-            lm.asrc_buffer_frames,
+            status,
+            self.state.cpu_usage_pct,
         );
         let high_latency_warning = if lm.is_high_output_device_latency(status.sample_rate_hz) {
             let dev_ms = f64::from(lm.device_latency_frames) * 1000.0
