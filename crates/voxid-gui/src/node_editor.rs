@@ -136,6 +136,8 @@ const EDGE_CONTEXT_MENU_WIDTH: f32 = 140.0;
 const EDGE_CONTEXT_MENU_HEIGHT: f32 = 44.0;
 const NODE_CONTEXT_MENU_WIDTH: f32 = 156.0;
 const NODE_CONTEXT_MENU_HEIGHT: f32 = 216.0;
+const GROUP_CONTEXT_MENU_WIDTH: f32 = 156.0;
+const GROUP_CONTEXT_MENU_HEIGHT: f32 = 112.0;
 
 pub const DSP_SLIDER_HEIGHT_PX: f32 = WCAG_TARGET_MIN_PX; // 24.0 px
 pub const DSP_SLIDER_TRACK_HEIGHT_PX: f32 = 6.0;
@@ -1522,6 +1524,7 @@ impl VoxidApp {
         self.pending_wire_from = None;
         self.node_context_menu = None;
         self.edge_context_menu = None;
+        self.group_context_menu = None;
     }
 
     fn commit_graph_drop_mutation(
@@ -2620,6 +2623,7 @@ impl VoxidApp {
 
         let mut canvas_area = div()
             .id("node-editor-canvas")
+            .debug_selector(|| "node-editor-canvas".to_string())
             .relative()
             .flex_1()
             .overflow_hidden()
@@ -2645,6 +2649,7 @@ impl VoxidApp {
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     this.node_context_menu = None;
                     this.edge_context_menu = None;
+                    this.group_context_menu = None;
                     if this.dragging_endpoint.is_none() {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
@@ -2681,6 +2686,7 @@ impl VoxidApp {
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     this.node_context_menu = None;
                     this.edge_context_menu = None;
+                    this.group_context_menu = None;
                     let px_x: f32 = ev.position.x.into();
                     let px_y: f32 = ev.position.y.into();
                     let (ox, oy) = this.graph_canvas_origin.get();
@@ -2856,6 +2862,7 @@ impl VoxidApp {
             let is_drop_target = drop_target_group_id.as_deref() == Some(group.id.as_str());
             let border_color = group_frame_border_color(is_drop_target, is_group_selected, group);
             let gid_sel = group.id.clone();
+            let gid_ctx = group.id.clone();
             let g_enabled = group.enabled;
             let g_bypass = group.bypass;
             let group_in_ref = GraphPortRef {
@@ -2894,6 +2901,8 @@ impl VoxidApp {
                             cx.stop_propagation();
                             this.dismiss_tooltip();
                             this.node_context_menu = None;
+                            this.edge_context_menu = None;
+                            this.group_context_menu = None;
                             let px_x: f32 = ev.position.x.into();
                             let px_y: f32 = ev.position.y.into();
                             this.drag_start_graph_snapshot = this.current_graph_snapshot();
@@ -2905,6 +2914,30 @@ impl VoxidApp {
                                 .and_then(|g| endpoint_position(g, &target));
                             this.dragging_endpoint = Some((target, px_x, px_y));
                             this.select_graph_group_on_left_click(&gid_sel);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.dismiss_tooltip();
+                            this.node_context_menu = None;
+                            this.edge_context_menu = None;
+                            this.select_graph_group_on_left_click(&gid_ctx);
+                            let (ox, oy) = this.graph_canvas_origin.get();
+                            let mx: f32 = ev.position.x.into();
+                            let my: f32 = ev.position.y.into();
+                            let (cw, ch) = this.canvas_bounds.get();
+                            let (cx_pos, cy_pos) = clamp_context_menu_position(
+                                mx - ox,
+                                my - oy,
+                                cw,
+                                ch,
+                                GROUP_CONTEXT_MENU_WIDTH,
+                                GROUP_CONTEXT_MENU_HEIGHT,
+                            );
+                            this.group_context_menu = Some((gid_ctx.clone(), cx_pos, cy_pos));
                             cx.notify();
                         }),
                     )
@@ -3046,6 +3079,8 @@ impl VoxidApp {
                             return;
                         }
                         this.node_context_menu = None;
+                        this.edge_context_menu = None;
+                        this.group_context_menu = None;
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         this.drag_start_graph_snapshot = this.current_graph_snapshot();
@@ -3069,6 +3104,8 @@ impl VoxidApp {
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.dismiss_tooltip();
+                        this.edge_context_menu = None;
+                        this.group_context_menu = None;
                         let (ox, oy) = this.graph_canvas_origin.get();
                         let mx: f32 = ev.position.x.into();
                         let my: f32 = ev.position.y.into();
@@ -3311,6 +3348,72 @@ impl VoxidApp {
                                 cx.notify();
                             },
                         )),
+                    ),
+            );
+        }
+
+        if let Some((ctx_group_id, mx, my)) = self.group_context_menu.clone()
+            && let Some(group) = graph.node_groups.iter().find(|g| g.id == ctx_group_id)
+        {
+            let cur_enabled = group.enabled;
+            let id_edit = ctx_group_id.clone();
+            let id_en = ctx_group_id.clone();
+            let id_ungroup = ctx_group_id;
+            canvas_area = canvas_area.child(
+                div()
+                    .id("group-context-menu")
+                    .debug_selector(|| "group-context-menu".to_string())
+                    .absolute()
+                    .left(px(mx))
+                    .top(px(my))
+                    .w(px(GROUP_CONTEXT_MENU_WIDTH))
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        pill_button("ctx-group-edit", "Edit Group", false)
+                            .debug_selector(|| "ctx-group-edit".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_graph_group_on_left_click(&id_edit);
+                                this.state.right_pane_collapsed = false;
+                                this.group_context_menu = None;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button(
+                            "ctx-group-enable",
+                            if cur_enabled {
+                                "Disable Group"
+                            } else {
+                                "Enable Group"
+                            },
+                            false,
+                        )
+                        .debug_selector(|| "ctx-group-enable".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_node_group_enabled_with_undo(&id_en, !cur_enabled);
+                            this.group_context_menu = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button("ctx-group-ungroup", "Ungroup", true)
+                            .debug_selector(|| "ctx-group-ungroup".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ungroup_node_group_with_undo(&id_ungroup);
+                                this.group_context_menu = None;
+                                cx.notify();
+                            })),
                     ),
             );
         }
@@ -7231,5 +7334,354 @@ mod tests {
             assert!(pill.min_width_px >= WCAG_TARGET_MIN_PX);
             assert!(pill.min_height_px >= WCAG_TARGET_MIN_PX);
         }
+    }
+
+    fn adr0119_test_app_config() -> voxid::config::VoxidConfig {
+        let mut cfg = voxid::config::VoxidConfig::default();
+        cfg.inputs
+            .push(voxid::config::InputDevice::new("in-1", "Mic 1"));
+        cfg.outputs
+            .push(voxid::config::OutputDevice::new("out-1", "Stream"));
+        cfg.graph = Some(AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("n-in", GraphNodeKind::Input, 40.0, 40.0),
+                test_node_with_kind("n-gain", GraphNodeKind::GainPan, 260.0, 40.0),
+                test_node_with_kind("n-out", GraphNodeKind::Output, 520.0, 40.0),
+            ],
+            edges: vec![test_edge("n-in", "out", "grp-1", "in")],
+            node_groups: vec![voxid::graph::NodeGroupConfig {
+                id: "grp-1".to_string(),
+                name: "Group 1".to_string(),
+                node_ids: vec!["n-gain".to_string()],
+                enabled: true,
+                bypass: false,
+                position: voxid::config::NodePosition { x: 240.0, y: 20.0 },
+            }],
+        });
+        cfg.normalized()
+    }
+
+    fn adr0119_temp_dir(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("voxid-adr0119-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn adr0119_group_frame_safe_pos(
+        vcx: &mut gpui::VisualTestContext,
+    ) -> gpui::Point<gpui::Pixels> {
+        let bounds = vcx
+            .debug_bounds("node-group-frame-grp-1")
+            .expect("missing debug_bounds for `node-group-frame-grp-1`");
+        point(bounds.origin.x + px(8.0), bounds.origin.y + px(32.0))
+    }
+
+    fn adr0119_right_click_group(vcx: &mut gpui::VisualTestContext) {
+        let pos = adr0119_group_frame_safe_pos(vcx);
+        vcx.simulate_mouse_move(pos, None, gpui::Modifiers::default());
+        vcx.simulate_mouse_down(pos, MouseButton::Right, gpui::Modifiers::default());
+        vcx.simulate_mouse_up(pos, MouseButton::Right, gpui::Modifiers::default());
+        vcx.run_until_parked();
+    }
+
+    fn adr0119_left_click_selector(vcx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let pos = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing debug_bounds for `{selector}`"))
+            .center();
+        vcx.simulate_mouse_move(pos, None, gpui::Modifiers::default());
+        vcx.simulate_click(pos, gpui::Modifiers::default());
+        vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0119_temp_dir("i1-right-click");
+        let cfg_path = dir.join("config.toml");
+        voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
+        let window = cx.open_window(gpui::size(px(1280.0), px(800.0)), |_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+                this.state.right_pane_collapsed = true;
+                this.node_context_menu = Some(("n-in".to_string(), 10.0, 20.0));
+                this.edge_context_menu = Some((
+                    GraphPortRef {
+                        node_id: "n-in".to_string(),
+                        port: "out".to_string(),
+                    },
+                    GraphPortRef {
+                        node_id: "n-gain".to_string(),
+                        port: "in".to_string(),
+                    },
+                    30.0,
+                    40.0,
+                ));
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        let frame_bounds = vcx
+            .debug_bounds("node-group-frame-grp-1")
+            .expect("node-group-frame-grp-1 bounds");
+        let (ox, oy, cw, ch) = window
+            .read_with(&vcx, |this, _| {
+                let (ox, oy) = this.graph_canvas_origin.get();
+                let (cw, ch) = this.canvas_bounds.get();
+                (ox, oy, cw, ch)
+            })
+            .unwrap();
+        // Click near bottom-right of the group frame and force a tight canvas bound if needed
+        window
+            .update(&mut vcx, |this, _, _| {
+                this.canvas_bounds.set((
+                    (f32::from(frame_bounds.origin.x) - ox + 40.0).max(200.0),
+                    (f32::from(frame_bounds.origin.y) - oy + 40.0).max(200.0),
+                ));
+            })
+            .unwrap();
+        let tight_bounds = window.read_with(&vcx, |this, _| this.canvas_bounds.get()).unwrap();
+        let click_pos = adr0119_group_frame_safe_pos(&mut vcx);
+        vcx.simulate_mouse_move(click_pos, None, gpui::Modifiers::default());
+        vcx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+        vcx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+        vcx.run_until_parked();
+
+        window
+            .read_with(&vcx, |this, _| {
+                let (gid, mx, my) = this
+                    .group_context_menu
+                    .as_ref()
+                    .expect("group_context_menu should be Some");
+                assert_eq!(gid, "grp-1");
+                let (expected_x, expected_y) = clamp_context_menu_position(
+                    f32::from(click_pos.x) - ox,
+                    f32::from(click_pos.y) - oy,
+                    tight_bounds.0.max(cw.min(0.0)),
+                    tight_bounds.1.max(ch.min(0.0)),
+                    GROUP_CONTEXT_MENU_WIDTH,
+                    GROUP_CONTEXT_MENU_HEIGHT,
+                );
+                assert!((mx - expected_x).abs() < 1e-3);
+                assert!((my - expected_y).abs() < 1e-3);
+                assert!(this.node_context_menu.is_none());
+                assert!(this.edge_context_menu.is_none());
+                assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+            })
+            .unwrap();
+
+        assert!(vcx.debug_bounds("group-context-menu").is_some());
+        assert!(vcx.debug_bounds("ctx-group-edit").is_some());
+        assert!(vcx.debug_bounds("ctx-group-enable").is_some());
+        assert!(vcx.debug_bounds("ctx-group-ungroup").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0119_i2_group_context_menu_actions_update_state_and_close(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0119_temp_dir("i2-actions");
+        let cfg_path = dir.join("config.toml");
+        voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
+        let window = cx.open_window(gpui::size(px(1280.0), px(800.0)), |_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+                this.state.right_pane_collapsed = true;
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        // 1. Disable Group
+        adr0119_right_click_group(&mut vcx);
+        adr0119_left_click_selector(&mut vcx, "ctx-group-enable");
+        window
+            .read_with(&vcx, |this, _| {
+                let graph = this.current_graph_snapshot().expect("graph");
+                let grp = graph
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-1")
+                    .expect("grp-1");
+                assert!(!grp.enabled);
+                assert!(this.group_context_menu.is_none());
+            })
+            .unwrap();
+
+        // 2. Edit Group
+        adr0119_right_click_group(&mut vcx);
+        adr0119_left_click_selector(&mut vcx, "ctx-group-edit");
+        window
+            .update(&mut vcx, |this, _, cx| {
+                assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+                assert!(!this.state.right_pane_collapsed);
+                assert!(this.group_context_menu.is_none());
+                this.state.right_pane_collapsed = true;
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        // 3. Ungroup
+        adr0119_right_click_group(&mut vcx);
+        adr0119_left_click_selector(&mut vcx, "ctx-group-ungroup");
+        window
+            .read_with(&vcx, |this, _| {
+                let graph = this.current_graph_snapshot().expect("graph");
+                assert!(!graph.node_groups.iter().any(|g| g.id == "grp-1"));
+                assert!(this.selected_graph_group.is_none());
+                assert!(this.group_context_menu.is_none());
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::TestAppContext) {
+        let dir = adr0119_temp_dir("i3-clears");
+        let cfg_path = dir.join("config.toml");
+        voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
+        let window = cx.open_window(gpui::size(px(1280.0), px(800.0)), |_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        // clear_graph_selection
+        adr0119_right_click_group(&mut vcx);
+        window
+            .update(&mut vcx, |this, _, _| {
+                assert!(this.group_context_menu.is_some());
+                this.clear_graph_selection();
+                assert!(this.group_context_menu.is_none());
+            })
+            .unwrap();
+
+        // escape key
+        adr0119_right_click_group(&mut vcx);
+        window
+            .update(&mut vcx, |this, window, cx| {
+                this.root_focus.focus(window, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        vcx.run_until_parked();
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_context_menu.is_none());
+            })
+            .unwrap();
+
+        // group frame left click (at top-right of group frame, outside the menu)
+        adr0119_right_click_group(&mut vcx);
+        let grp_bounds = vcx
+            .debug_bounds("node-group-frame-grp-1")
+            .expect("node-group-frame-grp-1 bounds");
+        let grp_pos = point(
+            grp_bounds.origin.x + grp_bounds.size.width - px(8.0),
+            grp_bounds.origin.y + px(8.0),
+        );
+        vcx.simulate_mouse_move(grp_pos, None, gpui::Modifiers::default());
+        vcx.simulate_click(grp_pos, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_context_menu.is_none());
+            })
+            .unwrap();
+
+        // node left click & right click
+        adr0119_right_click_group(&mut vcx);
+        adr0119_left_click_selector(&mut vcx, "graph-node-n-in");
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_context_menu.is_none());
+            })
+            .unwrap();
+
+        adr0119_right_click_group(&mut vcx);
+        let n_in_bounds = vcx
+            .debug_bounds("graph-node-n-in")
+            .expect("graph-node-n-in bounds");
+        let n_in_pos = point(
+            n_in_bounds.origin.x + px(8.0),
+            n_in_bounds.origin.y + px(32.0),
+        );
+        vcx.simulate_mouse_move(n_in_pos, None, gpui::Modifiers::default());
+        vcx.simulate_mouse_down(n_in_pos, MouseButton::Right, gpui::Modifiers::default());
+        vcx.simulate_mouse_up(n_in_pos, MouseButton::Right, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_context_menu.is_none());
+                assert!(this.node_context_menu.is_some());
+            })
+            .unwrap();
+
+        // canvas left click & right click (empty spot at bottom-right of canvas)
+        let canvas_bounds = vcx
+            .debug_bounds("node-editor-canvas")
+            .expect("node-editor-canvas bounds");
+        let empty_pos = point(
+            canvas_bounds.origin.x + canvas_bounds.size.width - px(20.0),
+            canvas_bounds.origin.y + canvas_bounds.size.height - px(20.0),
+        );
+
+        adr0119_right_click_group(&mut vcx);
+        vcx.simulate_mouse_move(empty_pos, None, gpui::Modifiers::default());
+        vcx.simulate_click(empty_pos, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_context_menu.is_none());
+            })
+            .unwrap();
+
+        adr0119_right_click_group(&mut vcx);
+        vcx.simulate_mouse_move(empty_pos, None, gpui::Modifiers::default());
+        vcx.simulate_mouse_down(empty_pos, MouseButton::Right, gpui::Modifiers::default());
+        vcx.simulate_mouse_up(empty_pos, MouseButton::Right, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_context_menu.is_none());
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

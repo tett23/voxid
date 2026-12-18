@@ -1119,6 +1119,7 @@ pub struct VoxidApp {
     pub(crate) active_snap_guides: (Option<f32>, Option<f32>),
     pub(crate) node_context_menu: Option<(String, f32, f32)>,
     pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
+    pub(crate) group_context_menu: Option<(String, f32, f32)>,
     pub channel_context_menu: Option<(ChannelId, f32, f32)>,
     pub pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
@@ -1460,6 +1461,7 @@ impl VoxidApp {
             active_snap_guides: (None, None),
             node_context_menu: None,
             edge_context_menu: None,
+            group_context_menu: None,
             channel_context_menu: None,
             pending_wire_from: None,
             next_node_seq: 1,
@@ -4401,6 +4403,13 @@ impl VoxidApp {
                 .is_some_and(GuiEngineBridge::has_pending_buffer_switch)
     }
 
+    /// Returns the buffer frame count that should appear active in `waveform_toolbar` (ADR 0119).
+    pub(crate) fn active_buffer_preset_frames(&self) -> u32 {
+        self.buffer_switch_target_frames
+            .or_else(|| self.bridge.as_ref().map(|b| b.config().audio.buffer_frames))
+            .unwrap_or(self.state.audio_status.block_size_frames)
+    }
+
     /// Switches `audio.buffer_frames` asynchronously via [`GuiEngineBridge::begin_buffer_frames_switch`]
     /// (or synchronously when `sync_buffer_switch` is enabled) (ADR 0087).
     pub fn apply_buffer_frames(&mut self, buffer_frames: u32) {
@@ -4422,7 +4431,9 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
-            if bridge.config().audio.buffer_frames == buffer_frames {
+            if bridge.config().audio.buffer_frames == buffer_frames
+                && self.state.audio_status.block_size_frames == buffer_frames
+            {
                 return;
             }
         }
@@ -9262,7 +9273,7 @@ impl VoxidApp {
             );
 
         let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
-        let current_frames = self.state.audio_status.block_size_frames;
+        let current_frames = self.active_buffer_preset_frames();
         let waveform_toolbar = div()
             .id("waveform-toolbar")
             .debug_selector(|| "waveform-toolbar".to_string())
@@ -10697,6 +10708,10 @@ impl Render for VoxidApp {
                         this.close_channel_context_menu();
                         changed = true;
                     }
+                    if this.group_context_menu.is_some() {
+                        this.group_context_menu = None;
+                        changed = true;
+                    }
                     if this.stage_rename.is_some() {
                         this.commit_stage_rename();
                         changed = true;
@@ -10746,6 +10761,10 @@ impl Render for VoxidApp {
                     }
                     if this.channel_context_menu.is_some() {
                         this.close_channel_context_menu();
+                        changed = true;
+                    }
+                    if this.group_context_menu.is_some() {
+                        this.group_context_menu = None;
                         changed = true;
                     }
                     if this.se_search_focused {
@@ -14300,5 +14319,136 @@ mod tests {
 
         let off = super::on_off_toggle_presentation(false);
         assert_eq!(off.hover_bg_color, 0x2d3544);
+    }
+
+    fn adr0119_temp_dir(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::path::PathBuf::from("/tmp").join(format!("vx119-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("runtime")).unwrap();
+        dir
+    }
+
+    fn adr0119_sample_config(buffer_frames: u32) -> voxid::config::VoxidConfig {
+        let mut cfg = voxid::config::VoxidConfig::default();
+        cfg.audio.buffer_frames = buffer_frames;
+        cfg.inputs
+            .push(voxid::config::InputDevice::new("mic", "Mic"));
+        cfg.outputs
+            .push(voxid::config::OutputDevice::new("main", "Main"));
+        cfg
+    }
+
+    #[gpui::test]
+    fn adr0119_i4_waveform_toolbar_active_preset_uses_target_or_config(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0119_temp_dir("i4-preset");
+        let cfg_path = dir.join("config.toml");
+        let runtime_dir = dir.join("runtime");
+        voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
+        let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir(
+                cx,
+                cfg_path.clone(),
+                runtime_dir.clone(),
+            )
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, _| {
+                // 1. Target overrides both bridge config and audio_status
+                this.buffer_switch_target_frames = Some(512);
+                this.state.audio_status.block_size_frames = 128;
+                assert_eq!(this.active_buffer_preset_frames(), 512);
+
+                // 2. Without target, bridge config (256) wins over audio_status (512)
+                this.buffer_switch_target_frames = None;
+                this.state.audio_status.block_size_frames = 512;
+                assert!(
+                    this.bridge.is_some(),
+                    "bridge should be Some, last_error={:?}",
+                    this.last_error
+                );
+                assert_eq!(this.active_buffer_preset_frames(), 256);
+
+                // 3. Without bridge, falls back to state.audio_status.block_size_frames
+                this.bridge = None;
+                this.state.audio_status.block_size_frames = 128;
+                assert_eq!(this.active_buffer_preset_frames(), 128);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0119_i5_apply_buffer_frames_short_circuits_only_when_config_and_status_match(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0119_temp_dir("i5-short-circuit");
+        let cfg_path = dir.join("config.toml");
+        let runtime_dir = dir.join("runtime");
+        voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
+        let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir(
+                cx,
+                cfg_path.clone(),
+                runtime_dir.clone(),
+            )
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, _| {
+                // Both config (256) and status (256) match -> short-circuits without clearing last_error
+                this.state.audio_status.block_size_frames = 256;
+                this.last_error = Some("sentinel".to_string());
+                this.apply_buffer_frames(256);
+                assert!(!this.is_buffer_switch_in_progress());
+                assert_eq!(this.buffer_switch_target_frames, None);
+                assert_eq!(this.last_error.as_deref(), Some("sentinel"));
+
+                // Config is 256, status is 512 -> does NOT short-circuit (runs bridge path & clears sentinel)
+                this.state.audio_status.block_size_frames = 512;
+                this.apply_buffer_frames(256);
+                assert_eq!(this.last_error, None);
+                assert_eq!(this.state.audio_status.block_size_frames, 256);
+
+                // Config is 256, target is 128 -> starts async worker switch
+                this.apply_buffer_frames(128);
+                assert!(this.is_buffer_switch_in_progress());
+                assert_eq!(this.buffer_switch_target_frames, Some(128));
+            })
+            .unwrap();
+
+        // Wait for async worker to finish so temp_dir cleanup is clean
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let done = window
+                .update(&mut vcx, |this, _, _| {
+                    let _ = this.tick_loading();
+                    !this.is_buffer_switch_in_progress()
+                })
+                .unwrap();
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(!this.is_buffer_switch_in_progress());
+                assert_eq!(this.state.audio_status.block_size_frames, 128);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
