@@ -93,7 +93,7 @@ where
             .outputs
             .iter()
             .enumerate()
-            .find(|(_, o)| o.enabled && o.target_kind == OutputTargetKind::PhysicalDevice)
+            .find(|(_, o)| o.target_kind == OutputTargetKind::PhysicalDevice)
         {
             let uid = out
                 .driver_device
@@ -118,7 +118,7 @@ where
     let mut has_same_device_input = false;
     if let Some(ref master_uid) = resolved_master_uid {
         for (idx, inp) in config.inputs.iter().enumerate().take(MAX_IO_SLOTS) {
-            if !inp.enabled || inp.source_kind != InputSourceKind::PhysicalDevice {
+            if inp.source_kind != InputSourceKind::PhysicalDevice {
                 continue;
             }
             let in_uid_opt = inp
@@ -180,10 +180,7 @@ impl VirtualShmIo {
         let mut in_slot = 0usize;
         for (bus_idx, inp) in config.inputs.iter().enumerate() {
             if inp.source_kind == InputSourceKind::Virtual {
-                if inp.enabled
-                    && bus_idx < MAX_IO_SLOTS
-                    && in_slot < crate::backend::SHM_ARENA_INPUT_SLOTS
-                {
+                if bus_idx < MAX_IO_SLOTS && in_slot < crate::backend::SHM_ARENA_INPUT_SLOTS {
                     inputs.push(VirtualShmRoute {
                         bus_idx,
                         shm_slot_idx: in_slot,
@@ -197,10 +194,7 @@ impl VirtualShmIo {
         let mut out_slot = 0usize;
         for (bus_idx, out) in config.outputs.iter().enumerate() {
             if out.target_kind == OutputTargetKind::Virtual {
-                if out.enabled
-                    && bus_idx < MAX_IO_SLOTS
-                    && out_slot < crate::backend::SHM_ARENA_OUTPUT_SLOTS
-                {
+                if bus_idx < MAX_IO_SLOTS && out_slot < crate::backend::SHM_ARENA_OUTPUT_SLOTS {
                     outputs.push(VirtualShmRoute {
                         bus_idx,
                         shm_slot_idx: crate::backend::SHM_ARENA_INPUT_SLOTS + out_slot,
@@ -259,11 +253,11 @@ fn open_default_virtual_shm(config: &VoxidConfig) -> Option<Arc<crate::backend::
     let needs_virtual = config
         .inputs
         .iter()
-        .any(|i| i.enabled && i.source_kind == InputSourceKind::Virtual)
+        .any(|i| i.source_kind == InputSourceKind::Virtual)
         || config
             .outputs
             .iter()
-            .any(|o| o.enabled && o.target_kind == OutputTargetKind::Virtual);
+            .any(|o| o.target_kind == OutputTargetKind::Virtual);
     if !needs_virtual {
         return None;
     }
@@ -343,8 +337,7 @@ impl DirectCallbackProcessor {
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
         let mut extra_output_rings = Vec::with_capacity(out_count);
         for (idx, out) in config.outputs.iter().enumerate().take(out_count) {
-            if out.enabled
-                && out.target_kind == OutputTargetKind::PhysicalDevice
+            if out.target_kind == OutputTargetKind::PhysicalDevice
                 && plan.master_output_bus != Some(idx)
             {
                 let ring = Arc::new(OwnedSharedRing::new(n * 16));
@@ -1060,14 +1053,12 @@ impl PlatformAudioIoDriver {
                     }
                     let mut keep_inputs = Vec::new();
                     for (idx, inp) in config.inputs.iter().enumerate() {
-                        if inp.enabled
-                            && matches!(
-                                inp.source_kind,
-                                InputSourceKind::PhysicalDevice
-                                    | InputSourceKind::SystemAudio
-                                    | InputSourceKind::Application
-                            )
-                            && !processor.is_direct_input_slot(idx)
+                        if matches!(
+                            inp.source_kind,
+                            InputSourceKind::PhysicalDevice
+                                | InputSourceKind::SystemAudio
+                                | InputSourceKind::Application
+                        ) && !processor.is_direct_input_slot(idx)
                             && let Some(producer) = processor.input_producer(idx)
                         {
                             let capture_frames = capture_block_frames(n) as u32;
@@ -1195,14 +1186,12 @@ impl PlatformAudioIoDriver {
         let mut input_streams = Vec::new();
         #[cfg(target_os = "macos")]
         for (idx, inp) in config.inputs.iter().enumerate() {
-            if inp.enabled
-                && matches!(
-                    inp.source_kind,
-                    InputSourceKind::PhysicalDevice
-                        | InputSourceKind::SystemAudio
-                        | InputSourceKind::Application
-                )
-                && let Some(producer) = pool.producer(idx)
+            if matches!(
+                inp.source_kind,
+                InputSourceKind::PhysicalDevice
+                    | InputSourceKind::SystemAudio
+                    | InputSourceKind::Application
+            ) && let Some(producer) = pool.producer(idx)
             {
                 let capture_frames = capture_block_frames(n) as u32;
                 match open_macos_capture_stream(inp, producer, capture_frames) {

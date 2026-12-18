@@ -264,6 +264,7 @@ struct GraphGroup {
 struct GraphBus {
     id: BusId,
     group_idx: Option<usize>,
+    master_gain_linear: f32,
     master_gain: SmoothedParam,
     muted: bool,
     monitor: bool,
@@ -450,21 +451,21 @@ impl AudioGraph {
         let buses: Vec<GraphBus> = snapshot
             .buses
             .iter()
-            .map(|b| GraphBus {
-                id: b.id,
-                group_idx: b
-                    .group_id
-                    .and_then(|gid| groups.iter().position(|g| g.id == gid)),
-                master_gain: SmoothedParam::new(if b.muted {
-                    0.0
-                } else {
-                    db_to_linear(b.master_gain_db)
-                }),
-                muted: b.muted,
-                monitor: b.monitor,
-                buffer: vec![[0.0, 0.0]; alloc_frames],
-                eq: ParametricEqProcessor::default(),
-                master_eq: ParametricEqProcessor::default(),
+            .map(|b| {
+                let master_gain_linear = db_to_linear(b.master_gain_db);
+                GraphBus {
+                    id: b.id,
+                    group_idx: b
+                        .group_id
+                        .and_then(|gid| groups.iter().position(|g| g.id == gid)),
+                    master_gain_linear,
+                    master_gain: SmoothedParam::new(if b.muted { 0.0 } else { master_gain_linear }),
+                    muted: b.muted,
+                    monitor: b.monitor,
+                    buffer: vec![[0.0, 0.0]; alloc_frames],
+                    eq: ParametricEqProcessor::default(),
+                    master_eq: ParametricEqProcessor::default(),
+                }
             })
             .collect();
 
@@ -841,6 +842,10 @@ impl AudioGraph {
 
         if let Some(mut cg) = self.compiled_graph.take() {
             let san = |x: f32| if x.is_finite() { x } else { 0.0 };
+            let any_solo = self.inputs.iter().any(|i| i.solo != SoloMode::Off)
+                || self.groups.iter().any(|g| g.solo);
+            let m_len = monitor.len().min(n);
+            monitor[..m_len].fill([0.0, 0.0]);
             let count = self.inputs.len().min(32);
             for i in 0..count {
                 let raw_in = inputs.get(i).copied().unwrap_or(&[]);
@@ -849,6 +854,14 @@ impl AudioGraph {
                     self.file_slots[i].fill_block(&mut self.file_scratch[..n]);
                 }
                 let bgm_for_input = bgm_active && bgm_target_input == Some(i);
+                let group_solo = self.inputs[i]
+                    .group_idx
+                    .and_then(|gi| self.groups.get(gi))
+                    .is_some_and(|g| g.solo);
+                let group_gain_target = self.inputs[i]
+                    .group_idx
+                    .and_then(|gi| self.groups.get(gi))
+                    .map_or(1.0, |g| g.gain.current);
                 let input = &mut self.inputs[i];
                 for f in 0..n {
                     let base = if f < raw_in.len() {
@@ -879,9 +892,20 @@ impl AudioGraph {
                     let fad = input.fader_gain.next_sample();
                     let pl = input.pan_left.next_sample();
                     let pr = input.pan_right.next_sample();
-                    let gain_l = act * fad * pl * input.phase_sign;
-                    let gain_r = act * fad * pr * input.phase_sign;
-                    input.compiled_scratch[f] = [san(routed[0] * gain_l), san(routed[1] * gain_r)];
+                    let pre_l = san(routed[0] * act * input.phase_sign);
+                    let pre_r = san(routed[1] * act * input.phase_sign);
+                    let post_l = san(pre_l * fad * pl);
+                    let post_r = san(pre_r * fad * pr);
+                    input.compiled_scratch[f] = [post_l, post_r];
+                    if f < monitor.len() {
+                        if input.solo == SoloMode::Pfl {
+                            monitor[f][0] += pre_l;
+                            monitor[f][1] += pre_r;
+                        } else if input.solo == SoloMode::Afl || group_solo {
+                            monitor[f][0] += post_l * group_gain_target;
+                            monitor[f][1] += post_r * group_gain_target;
+                        }
+                    }
                 }
             }
 
@@ -892,7 +916,6 @@ impl AudioGraph {
             let processed = cg.process_block_pre_routed(&input_refs[..count], outputs, n);
             self.compiled_graph = Some(cg);
 
-            monitor[..processed].fill([0.0, 0.0]);
             for (i, inp) in self.inputs.iter().enumerate().take(count) {
                 self.metering_tap.process_channel(
                     i,
@@ -919,7 +942,7 @@ impl AudioGraph {
                     let l = san(out_buf[f][0] * g);
                     let r = san(out_buf[f][1] * g);
                     out_buf[f] = [l, r];
-                    if bus.monitor || group_monitor {
+                    if !any_solo && (bus.monitor || group_monitor) {
                         monitor[f][0] += l;
                         monitor[f][1] += r;
                     }
@@ -1232,20 +1255,17 @@ impl AudioGraph {
                 }
                 EngineCommand::SetBusGainDb { id, gain_db } => {
                     if let Some(bus) = self.buses.iter_mut().find(|b| b.id == id) {
-                        let target = if bus.muted {
-                            0.0
-                        } else {
-                            db_to_linear(gain_db)
-                        };
+                        let linear = db_to_linear(gain_db);
+                        bus.master_gain_linear = linear;
+                        let target = if bus.muted { 0.0 } else { linear };
                         bus.master_gain.set_target(target, ramp);
                     }
                 }
                 EngineCommand::SetBusMute { id, muted } => {
                     if let Some(bus) = self.buses.iter_mut().find(|b| b.id == id) {
                         bus.muted = muted;
-                        if muted {
-                            bus.master_gain.set_target(0.0, ramp);
-                        }
+                        let target = if muted { 0.0 } else { bus.master_gain_linear };
+                        bus.master_gain.set_target(target, ramp);
                     }
                 }
                 EngineCommand::SetBusMonitor { id, monitor } => {

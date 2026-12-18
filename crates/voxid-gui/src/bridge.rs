@@ -290,6 +290,8 @@ pub struct GuiEngineBridge {
     #[cfg(all(unix, not(target_family = "wasm")))]
     last_dirty_at: Option<Instant>,
     config_save_count: u64,
+    #[cfg(test)]
+    structural_rebuilds: u64,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     last_written_toml: Option<String>,
     #[cfg(not(target_family = "wasm"))]
@@ -369,6 +371,8 @@ impl GuiEngineBridge {
                 pending_save: false,
                 last_dirty_at: None,
                 config_save_count: 0,
+                #[cfg(test)]
+                structural_rebuilds: 0,
                 last_written_toml: None,
                 config_watcher,
                 config_watch_rx,
@@ -451,6 +455,8 @@ impl GuiEngineBridge {
             pending_save: false,
             last_dirty_at: None,
             config_save_count: 0,
+            #[cfg(test)]
+            structural_rebuilds: 0,
             last_written_toml: None,
             config_watcher,
             config_watch_rx,
@@ -509,6 +515,8 @@ impl GuiEngineBridge {
             config,
             pending_save: false,
             config_save_count: 0,
+            #[cfg(test)]
+            structural_rebuilds: 0,
             last_written_toml: None,
             config_watcher,
             config_watch_rx,
@@ -548,6 +556,8 @@ impl GuiEngineBridge {
             #[cfg(all(unix, not(target_family = "wasm")))]
             last_dirty_at: None,
             config_save_count: 0,
+            #[cfg(test)]
+            structural_rebuilds: 0,
             last_written_toml: None,
             #[cfg(not(target_family = "wasm"))]
             config_watcher: None,
@@ -1100,6 +1110,25 @@ impl GuiEngineBridge {
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]
+    fn ipc_engine_result(res: Result<(), EngineError>) -> IpcResponse {
+        match res {
+            Ok(()) => IpcResponse::Ok,
+            Err(e) => IpcResponse::Error {
+                code: "engine_error".to_string(),
+                message: e.to_string(),
+            },
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn ipc_not_found(code: &str, kind: &str, id: &str) -> IpcResponse {
+        IpcResponse::Error {
+            code: code.to_string(),
+            message: format!("unknown {kind} `{id}`"),
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
     fn handle_embedded_ipc(&mut self, req: IpcRequest) -> IpcResponse {
         if let Some(rt) = self.runtime.as_mut()
             && let Some(resp) = rt.handle_bgm_se_ipc_request(&req)
@@ -1120,26 +1149,133 @@ impl GuiEngineBridge {
                     message: e.to_string(),
                 },
             },
-            IpcRequest::SendCommand(cmd) => match self.dispatch_command(cmd) {
-                Ok(()) => IpcResponse::Ok,
-                Err(e) => IpcResponse::Error {
-                    code: "engine_error".to_string(),
-                    message: e.to_string(),
-                },
-            },
-            IpcRequest::DevicesPan { .. }
-            | IpcRequest::DevicesMute { .. }
-            | IpcRequest::DevicesSolo { .. }
-            | IpcRequest::DevicesPhase { .. }
-            | IpcRequest::DevicesDelay { .. }
-            | IpcRequest::DevicesBypass { .. }
-            | IpcRequest::GroupGain { .. }
-            | IpcRequest::GroupSolo { .. }
-            | IpcRequest::GroupEnabled { .. }
-            | IpcRequest::BusGain { .. }
-            | IpcRequest::BusMute { .. }
-            | IpcRequest::SendSet { .. }
-            | IpcRequest::ReloadConfig
+            IpcRequest::SendCommand(cmd) => Self::ipc_engine_result(self.dispatch_command(cmd)),
+            IpcRequest::DevicesMute { id, kind, muted } => {
+                if kind.as_deref() != Some("output")
+                    && let Some(idx) = self.config.inputs.iter().position(|d| d.id == id)
+                {
+                    Self::ipc_engine_result(self.set_input_mute(ChannelId(idx as u32), muted))
+                } else if kind.as_deref() != Some("input")
+                    && let Some(idx) = self.config.outputs.iter().position(|d| d.id == id)
+                {
+                    Self::ipc_engine_result(
+                        self.set_bus_mute(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), muted),
+                    )
+                } else {
+                    Self::ipc_not_found("device_not_found", "device", &id)
+                }
+            }
+            IpcRequest::BusMute { id, muted } => {
+                if let Some(idx) = self.config.outputs.iter().position(|d| d.id == id) {
+                    Self::ipc_engine_result(
+                        self.set_bus_mute(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), muted),
+                    )
+                } else {
+                    Self::ipc_not_found("bus_not_found", "bus", &id)
+                }
+            }
+            IpcRequest::GroupEnabled { id, enabled } => {
+                if let Some(idx) = self.config.groups.iter().position(|g| g.id == id) {
+                    Self::ipc_engine_result(self.set_group_enabled(GroupId(idx as u32), enabled))
+                } else {
+                    Self::ipc_not_found("group_not_found", "group", &id)
+                }
+            }
+            IpcRequest::DevicesPan { id, pan } => {
+                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
+                    Self::ipc_engine_result(self.set_input_pan(ChannelId(idx as u32), pan))
+                } else {
+                    Self::ipc_not_found("device_not_found", "device", &id)
+                }
+            }
+            IpcRequest::DevicesSolo { id, solo } => {
+                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
+                    Self::ipc_engine_result(self.set_input_solo_mode(ChannelId(idx as u32), solo))
+                } else {
+                    Self::ipc_not_found("device_not_found", "device", &id)
+                }
+            }
+            IpcRequest::DevicesPhase { id, phase_invert } => {
+                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
+                    Self::ipc_engine_result(
+                        self.set_input_phase_invert(ChannelId(idx as u32), phase_invert),
+                    )
+                } else {
+                    Self::ipc_not_found("device_not_found", "device", &id)
+                }
+            }
+            IpcRequest::DevicesDelay { id, ms } => {
+                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
+                    Self::ipc_engine_result(self.set_input_delay_ms(ChannelId(idx as u32), ms))
+                } else {
+                    Self::ipc_not_found("device_not_found", "device", &id)
+                }
+            }
+            IpcRequest::DevicesBypass { id, bypass } => {
+                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
+                    Self::ipc_engine_result(self.set_input_bypass(ChannelId(idx as u32), bypass))
+                } else {
+                    Self::ipc_not_found("device_not_found", "device", &id)
+                }
+            }
+            IpcRequest::GroupGain { id, db } => {
+                if let Some(idx) = self.config.groups.iter().position(|g| g.id == id) {
+                    Self::ipc_engine_result(self.set_group_gain_db(GroupId(idx as u32), db))
+                } else {
+                    Self::ipc_not_found("group_not_found", "group", &id)
+                }
+            }
+            IpcRequest::GroupSolo { id, solo } => {
+                if let Some(idx) = self.config.groups.iter().position(|g| g.id == id) {
+                    Self::ipc_engine_result(self.set_group_solo(GroupId(idx as u32), solo))
+                } else {
+                    Self::ipc_not_found("group_not_found", "group", &id)
+                }
+            }
+            IpcRequest::BusGain { id, db } => {
+                if let Some(idx) = self.config.outputs.iter().position(|d| d.id == id) {
+                    Self::ipc_engine_result(
+                        self.set_bus_gain_db(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), db),
+                    )
+                } else {
+                    Self::ipc_not_found("bus_not_found", "bus", &id)
+                }
+            }
+            IpcRequest::SendSet {
+                input_id,
+                output_id,
+                level_db,
+                tap,
+            } => {
+                if let (Some(in_idx), Some(out_idx)) = (
+                    self.config.inputs.iter().position(|d| d.id == input_id),
+                    self.config.outputs.iter().position(|d| d.id == output_id),
+                ) {
+                    let existing = self
+                        .config
+                        .sends
+                        .iter()
+                        .find(|s| s.input_id == input_id && s.output_id == output_id);
+                    let mode = match tap.or_else(|| existing.map(|s| s.tap)) {
+                        Some(ConfigSendTap::PreFader) => PrePostMode::PreFader,
+                        _ => PrePostMode::PostFader,
+                    };
+                    let enabled = existing.is_none_or(|s| s.enabled);
+                    Self::ipc_engine_result(self.set_send(
+                        ChannelId(in_idx as u32),
+                        BusId(out_idx as u32),
+                        level_db,
+                        mode,
+                        enabled,
+                    ))
+                } else {
+                    IpcResponse::Error {
+                        code: "send_not_found".to_string(),
+                        message: format!("unknown send `{input_id}` -> `{output_id}`"),
+                    }
+                }
+            }
+            IpcRequest::ReloadConfig
             | IpcRequest::ProfileUse { .. }
             | IpcRequest::SnapshotApply { .. } => match vfs::load_config(&self.config_path) {
                 Ok(Some(cfg)) => match self.apply_structural_config(cfg) {
@@ -1954,6 +2090,46 @@ impl GuiEngineBridge {
         self.dispatch_graph_nodes_enabled(&updated_node_ids, enabled)
     }
 
+    pub fn set_input_mute(&mut self, id: ChannelId, muted: bool) -> Result<(), EngineError> {
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.mute = muted;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputMute {
+            id: InputId(id.0),
+            muted,
+        })
+    }
+
+    pub fn set_input_solo_mode(
+        &mut self,
+        id: ChannelId,
+        solo: InputSoloMode,
+    ) -> Result<(), EngineError> {
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        dev.solo = solo;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputSolo {
+            id: InputId(id.0),
+            solo: match solo {
+                InputSoloMode::Off => SoloMode::Off,
+                InputSoloMode::Pfl => SoloMode::Pfl,
+                InputSoloMode::Afl => SoloMode::Afl,
+            },
+        })
+    }
+
     pub fn set_input_gain_db(&mut self, id: ChannelId, gain_db: f32) -> Result<(), EngineError> {
         let clamped = clamp_gain_db(gain_db);
         let idx = id.0 as usize;
@@ -2162,6 +2338,24 @@ impl GuiEngineBridge {
             muted,
         })?;
         self.dispatch_graph_nodes_enabled(&updated_node_ids, enabled)
+    }
+
+    pub fn set_bus_mute(&mut self, id: ChannelId, muted: bool) -> Result<(), EngineError> {
+        let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
+            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        };
+        let effective_muted = {
+            let Some(dev) = self.config.outputs.get_mut(bus_idx as usize) else {
+                return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+            };
+            dev.mute = muted;
+            !dev.enabled || muted
+        };
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetBusMute {
+            id: EngineBusId(bus_idx),
+            muted: effective_muted,
+        })
     }
 
     pub fn set_bus_gain_db(&mut self, id: ChannelId, gain_db: f32) -> Result<(), EngineError> {
@@ -4371,6 +4565,10 @@ impl GuiEngineBridge {
         next: VoxidConfig,
         persist_to_disk: bool,
     ) -> Result<(), EngineError> {
+        #[cfg(test)]
+        {
+            self.structural_rebuilds = self.structural_rebuilds.saturating_add(1);
+        }
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = next.normalized();
@@ -4871,5 +5069,121 @@ struct WasmNoopSettingsOpener;
 impl SystemSettingsOpener for WasmNoopSettingsOpener {
     fn open_pane(&mut self, _pane: SystemSettingsPane) -> Result<(), String> {
         Err("unsupported in browser trial".to_string())
+    }
+}
+
+#[cfg(all(test, unix, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use voxid::config::{
+        ChannelGroup, GroupKind, InputDevice, InputSoloMode, InputSourceKind, OutputDevice,
+        OutputTargetKind,
+    };
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn adr0129_a4_embedded_ipc_mute_and_group_enabled_use_live_commands() {
+        let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "voxid-adr0129-bridge-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("run");
+
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice {
+            id: "mic-1".to_string(),
+            name: "Mic 1".to_string(),
+            enabled: true,
+            source_kind: InputSourceKind::Virtual,
+            app_selector: None,
+            driver_device: None,
+            audio_file: None,
+            gain_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: InputSoloMode::Off,
+            phase_invert: false,
+            delay_ms: 0.0,
+            bypass: false,
+            channel_mode: Default::default(),
+            eq: Default::default(),
+        });
+        cfg.outputs.push(OutputDevice {
+            id: "bus-1".to_string(),
+            name: "Bus 1".to_string(),
+            enabled: true,
+            target_kind: OutputTargetKind::Virtual,
+            driver_device: None,
+            gain_db: 0.0,
+            mute: false,
+            monitor: false,
+            eq: Default::default(),
+        });
+        cfg.groups.push(ChannelGroup {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            kind: GroupKind::Dca,
+            member_ids: vec!["mic-1".to_string()],
+            enabled: true,
+            gain_db: 0.0,
+            mute: false,
+            solo: false,
+            monitor: false,
+            collapsed: false,
+        });
+        vfs::save_config(&cfg_path, &cfg).unwrap();
+
+        let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+        assert_eq!(bridge.structural_rebuilds, 0);
+
+        // Live IPC commands must NOT trigger apply_structural_config
+        assert!(matches!(
+            bridge.handle_embedded_ipc(IpcRequest::DevicesMute {
+                id: "mic-1".to_string(),
+                kind: Some("input".to_string()),
+                muted: true,
+            }),
+            IpcResponse::Ok
+        ));
+        assert!(bridge.config().inputs[0].mute);
+
+        assert!(matches!(
+            bridge.handle_embedded_ipc(IpcRequest::BusMute {
+                id: "bus-1".to_string(),
+                muted: true,
+            }),
+            IpcResponse::Ok
+        ));
+        assert!(bridge.config().outputs[0].mute);
+
+        assert!(matches!(
+            bridge.handle_embedded_ipc(IpcRequest::GroupEnabled {
+                id: "grp-1".to_string(),
+                enabled: false,
+            }),
+            IpcResponse::Ok
+        ));
+        assert!(!bridge.config().groups[0].enabled);
+
+        assert_eq!(
+            bridge.structural_rebuilds, 0,
+            "DevicesMute, BusMute, and GroupEnabled must not trigger structural rebuilds"
+        );
+
+        // ReloadConfig MUST still trigger apply_structural_config
+        assert!(matches!(
+            bridge.handle_embedded_ipc(IpcRequest::ReloadConfig),
+            IpcResponse::Ok
+        ));
+        assert_eq!(bridge.structural_rebuilds, 1);
+
+        bridge.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
