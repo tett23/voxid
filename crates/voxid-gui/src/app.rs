@@ -193,6 +193,98 @@ fn bounds_tracker(bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>>) -> impl Into
     )
 }
 
+fn measure_text_width_px(window: &Window, text: &str, font_size_px: f32) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let font = window.text_style().font();
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .layout_line(text, px(font_size_px), &[run], None);
+    let measured: f32 = line.width.into();
+    if measured.is_finite() && measured > 0.0 {
+        measured
+    } else {
+        crate::tooltip::estimate_text_width_px(text, font_size_px)
+    }
+}
+
+pub(crate) fn with_abbreviated_tooltip(
+    el: gpui::Stateful<gpui::Div>,
+    target_id: impl Into<SharedString>,
+    label: impl Into<String>,
+    cx: &mut Context<VoxidApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let target_id: SharedString = target_id.into();
+    let label: String = label.into();
+    el.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+        let changed = if *hovered {
+            let pos = window.mouse_position();
+            let content = crate::tooltip::context_abbreviated_tooltip(target_id.as_ref(), &label);
+            this.begin_tooltip_hover(target_id.as_ref(), content, pos.x.into(), pos.y.into())
+        } else {
+            this.end_tooltip_hover(target_id.as_ref())
+        };
+        if changed {
+            cx.notify();
+        }
+    }))
+}
+
+pub(crate) fn with_truncated_tooltip(
+    el: gpui::Stateful<gpui::Div>,
+    target_id: impl Into<SharedString>,
+    full_text: impl Into<String>,
+    font_size_px: f32,
+    bounds_map: Rc<RefCell<HashMap<String, f32>>>,
+    cx: &mut Context<VoxidApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let target_id: SharedString = target_id.into();
+    let full_text: String = full_text.into();
+    let map_for_canvas = Rc::clone(&bounds_map);
+    let id_for_canvas = target_id.to_string();
+    el.relative()
+        .child(
+            div().absolute().inset_0().child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), _, _| {
+                        let w: f32 = bounds.size.width.into();
+                        map_for_canvas.borrow_mut().insert(id_for_canvas.clone(), w);
+                    },
+                )
+                .size_full(),
+            ),
+        )
+        .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+            let changed = if *hovered {
+                let pos = window.mouse_position();
+                let available_w = bounds_map
+                    .borrow()
+                    .get(target_id.as_ref())
+                    .copied()
+                    .unwrap_or(0.0);
+                let text_w = measure_text_width_px(window, &full_text, font_size_px);
+                let content =
+                    crate::tooltip::truncated_text_tooltip(&full_text, text_w, available_w);
+                this.begin_tooltip_hover(target_id.as_ref(), content, pos.x.into(), pos.y.into())
+            } else {
+                this.end_tooltip_hover(target_id.as_ref())
+            };
+            if changed {
+                cx.notify();
+            }
+        }))
+}
+
 /// Fixed upper bound of frequency response curve columns painted via `paint_quad` (ADR 0040).
 pub const MAX_EQ_CURVE_COLUMNS: usize = 256;
 /// Horizontal pixel step between adjacent EQ curve columns (ADR 0040).
@@ -1088,6 +1180,8 @@ pub struct VoxidApp {
     window_root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     sidebar_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub input_row_bounds: Rc<RefCell<HashMap<ChannelId, Bounds<Pixels>>>>,
+    pub tooltip_state: crate::tooltip::TooltipState,
+    pub(crate) tooltip_text_bounds_map: Rc<RefCell<HashMap<String, f32>>>,
     #[cfg(not(target_family = "wasm"))]
     started_at: std::time::Instant,
     #[cfg(target_family = "wasm")]
@@ -1400,6 +1494,8 @@ impl VoxidApp {
             window_root_bounds: Rc::new(RefCell::new(None)),
             sidebar_body_bounds: Rc::new(RefCell::new(None)),
             input_row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            tooltip_state: crate::tooltip::TooltipState::default(),
+            tooltip_text_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             #[cfg(not(target_family = "wasm"))]
             started_at: std::time::Instant::now(),
             #[cfg(target_family = "wasm")]
@@ -1462,7 +1558,109 @@ impl VoxidApp {
             self.last_recording_elapsed_sec = current_rec;
             dirty = true;
         }
+        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+            dirty |= self.tooltip_state.dismiss();
+        } else {
+            dirty |= self.tooltip_state.tick(self.now_ms());
+        }
         dirty
+    }
+
+    /// Starts or updates delayed hover tooltip tracking for `target_id`.
+    pub fn begin_tooltip_hover(
+        &mut self,
+        target_id: impl Into<String>,
+        content: Option<crate::tooltip::TooltipContent>,
+        anchor_x: f32,
+        anchor_y: f32,
+    ) -> bool {
+        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+            return self.tooltip_state.dismiss();
+        }
+        let now_ms = self.now_ms();
+        self.tooltip_state
+            .begin_hover(target_id, content, anchor_x, anchor_y, now_ms)
+    }
+
+    /// Ends delayed hover tooltip tracking when leaving `target_id`.
+    pub fn end_tooltip_hover(&mut self, target_id: &str) -> bool {
+        self.tooltip_state.end_hover(target_id)
+    }
+
+    /// Immediately dismisses any active or pending tooltip.
+    pub fn dismiss_tooltip(&mut self) -> bool {
+        self.tooltip_state.dismiss()
+    }
+
+    /// Returns the currently visible tooltip content and anchor coordinates, if any.
+    #[must_use]
+    pub fn visible_tooltip(&self) -> Option<(&crate::tooltip::TooltipContent, f32, f32)> {
+        self.tooltip_state.visible_tooltip()
+    }
+
+    fn render_tooltip_overlay(&self, window: &Window) -> Option<impl IntoElement> {
+        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+            return None;
+        }
+        let (content, anchor_x, anchor_y) = self.tooltip_state.visible_tooltip()?;
+        let vp = window.viewport_size();
+        let vw: f32 = vp.width.into();
+        let vh: f32 = vp.height.into();
+        let title_w = measure_text_width_px(window, &content.title, 12.0);
+        let desc_w = if content.description.is_empty() {
+            0.0
+        } else {
+            measure_text_width_px(window, &content.description, 12.0)
+        };
+        let tooltip_w =
+            (title_w.max(desc_w) + 16.0).clamp(64.0, crate::tooltip::TOOLTIP_MAX_WIDTH_PX);
+        let desc_lines = if content.description.is_empty() {
+            0.0
+        } else {
+            (desc_w / (tooltip_w - 16.0).max(1.0)).ceil().max(1.0)
+        };
+        let tooltip_h = 12.0
+            + 18.0
+            + if desc_lines > 0.0 {
+                4.0 + desc_lines * 16.0
+            } else {
+                0.0
+            };
+        let (x, y) = crate::tooltip::clamp_tooltip_position(
+            anchor_x, anchor_y, tooltip_w, tooltip_h, vw, vh,
+        );
+
+        let mut card = div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .max_w(px(crate::tooltip::TOOLTIP_MAX_WIDTH_PX))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded_md()
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(ACCENT_BLUE))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child(content.title.clone()),
+            );
+        if !content.description.is_empty() {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(content.description.clone()),
+            );
+        }
+        Some(card)
     }
 
     pub fn refresh_preflight(&mut self) {
@@ -4290,7 +4488,7 @@ impl VoxidApp {
             .flex()
             .items_center()
             .gap_2()
-            .child(
+            .child(with_abbreviated_tooltip(
                 div()
                     .id("recording-toggle")
                     .debug_selector(|| "recording-toggle".to_string())
@@ -4321,12 +4519,15 @@ impl VoxidApp {
                             rec_presentation.text_color,
                         ))
                     })
-                    .child(rec_presentation.label)
+                    .child(rec_presentation.label.clone())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_recording();
                         cx.notify();
                     })),
-            )
+                "recording-toggle",
+                rec_presentation.label,
+                cx,
+            ))
             .child(
                 div()
                     .id("recording-target-link")
@@ -4519,27 +4720,39 @@ impl VoxidApp {
                                     self.render_inline_rename_row_with_prefix("sb", rename, cx)
                                         .into_any_element()
                                 } else {
-                                    div()
-                                        .id(SharedString::from(format!("grp-name-{}", gid.0)))
-                                        .debug_selector(move || format!("grp-name-{}", gid.0))
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .on_click(cx.listener(
-                                            move |this, event: &ClickEvent, window, cx| {
-                                                if event.click_count() >= 2 {
-                                                    this.begin_inline_rename(
-                                                        SelectionTarget::Group(gid),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                } else {
-                                                    this.select_target(SelectionTarget::Group(gid));
-                                                }
-                                                cx.notify();
-                                            },
-                                        ))
-                                        .child(group.name.clone())
-                                        .into_any_element()
+                                    let grp_name_id = format!("grp-name-{}", gid.0);
+                                    with_truncated_tooltip(
+                                        div()
+                                            .id(SharedString::from(grp_name_id.clone()))
+                                            .debug_selector(move || format!("grp-name-{}", gid.0))
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .on_click(cx.listener(
+                                                move |this, event: &ClickEvent, window, cx| {
+                                                    if event.click_count() >= 2 {
+                                                        this.begin_inline_rename(
+                                                            SelectionTarget::Group(gid),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    } else {
+                                                        this.select_target(SelectionTarget::Group(
+                                                            gid,
+                                                        ));
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            ))
+                                            .child(div().truncate().child(group.name.clone())),
+                                        grp_name_id,
+                                        group.name.clone(),
+                                        12.0,
+                                        Rc::clone(&self.tooltip_text_bounds_map),
+                                        cx,
+                                    )
+                                    .into_any_element()
                                 },
                             ),
                     )
@@ -4548,23 +4761,29 @@ impl VoxidApp {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(
+                            .child(with_abbreviated_tooltip(
                                 small_toggle(format!("grp-en-{}", gid.0), "ON", group.enabled)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let cur = this.state.group(gid).is_some_and(|g| g.enabled);
                                         this.apply_group_enabled(gid, !cur);
                                         cx.notify();
                                     })),
-                            )
-                            .child(
+                                format!("grp-en-{}", gid.0),
+                                "ON",
+                                cx,
+                            ))
+                            .child(with_abbreviated_tooltip(
                                 small_toggle(format!("grp-solo-{}", gid.0), "S", group.solo)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let cur = this.state.group(gid).is_some_and(|g| g.solo);
                                         this.apply_group_solo(gid, !cur);
                                         cx.notify();
                                     })),
-                            )
-                            .child(
+                                format!("grp-solo-{}", gid.0),
+                                "S",
+                                cx,
+                            ))
+                            .child(with_abbreviated_tooltip(
                                 small_icon_toggle(
                                     format!("grp-del-{}", gid.0),
                                     render_close_icon(TEXT_MUTED),
@@ -4576,7 +4795,10 @@ impl VoxidApp {
                                         cx.notify();
                                     },
                                 )),
-                            ),
+                                format!("grp-del-{}", gid.0),
+                                "Del",
+                                cx,
+                            )),
                     ),
             );
 
@@ -5023,6 +5245,11 @@ impl VoxidApp {
             .border_1()
             .border_color(rgb(BG_PANEL))
             .track_focus(&self.asset_text_focus)
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.dismiss_tooltip() {
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.handle_asset_text_key_down(event, cx);
             }))
@@ -6106,6 +6333,11 @@ impl VoxidApp {
             .flex_col()
             .gap_1()
             .track_focus(&self.picker_focus)
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.dismiss_tooltip() {
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.handle_picker_key_down(event, cx);
             }))
@@ -6280,7 +6512,7 @@ impl VoxidApp {
                         .items_center()
                         .gap_2()
                         .min_w_0()
-                        .child(
+                        .child(with_abbreviated_tooltip(
                             small_toggle(format!("ch-en-{}", cid.0), "ON", ch.enabled).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
@@ -6288,7 +6520,10 @@ impl VoxidApp {
                                     cx.notify();
                                 }),
                             ),
-                        )
+                            format!("ch-en-{}", cid.0),
+                            "ON",
+                            cx,
+                        ))
                         .child(
                             if let Some(rename) = self
                                 .inline_rename
@@ -6298,31 +6533,43 @@ impl VoxidApp {
                                 self.render_inline_rename_row_with_prefix("sb", rename, cx)
                                     .into_any_element()
                             } else {
-                                div()
-                                    .id(SharedString::from(format!("ch-name-{}", cid.0)))
-                                    .debug_selector(move || format!("ch-name-{}", cid.0))
-                                    .text_xs()
-                                    .text_color(rgb(if ch.enabled {
-                                        TEXT_PRIMARY
-                                    } else {
-                                        TEXT_MUTED
-                                    }))
-                                    .on_click(cx.listener(
-                                        move |this, event: &ClickEvent, window, cx| {
-                                            if event.click_count() >= 2 {
-                                                this.begin_inline_rename(
-                                                    SelectionTarget::Channel(cid),
-                                                    window,
-                                                    cx,
-                                                );
-                                            } else {
-                                                this.select_target(SelectionTarget::Channel(cid));
-                                            }
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .child(ch.name.clone())
-                                    .into_any_element()
+                                let ch_name_id = format!("ch-name-{}", cid.0);
+                                with_truncated_tooltip(
+                                    div()
+                                        .id(SharedString::from(ch_name_id.clone()))
+                                        .debug_selector(move || format!("ch-name-{}", cid.0))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_xs()
+                                        .text_color(rgb(if ch.enabled {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_MUTED
+                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, window, cx| {
+                                                if event.click_count() >= 2 {
+                                                    this.begin_inline_rename(
+                                                        SelectionTarget::Channel(cid),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    this.select_target(SelectionTarget::Channel(
+                                                        cid,
+                                                    ));
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(div().truncate().child(ch.name.clone())),
+                                    ch_name_id,
+                                    ch.name.clone(),
+                                    12.0,
+                                    Rc::clone(&self.tooltip_text_bounds_map),
+                                    cx,
+                                )
+                                .into_any_element()
                             },
                         ),
                 )
@@ -6387,16 +6634,19 @@ impl VoxidApp {
                             _ => row,
                         })
                         .child(match ch.direction {
-                            IoDirection::Input => {
+                            IoDirection::Input => with_abbreviated_tooltip(
                                 small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         let cur = this.state.channel(cid).is_some_and(|c| c.solo);
                                         this.apply_channel_solo(cid, !cur);
                                         cx.notify();
                                     }),
-                                )
-                            }
-                            IoDirection::Output => {
+                                ),
+                                format!("ch-solo-{}", cid.0),
+                                "S",
+                                cx,
+                            ),
+                            IoDirection::Output => with_abbreviated_tooltip(
                                 small_toggle(format!("ch-mon-{}", cid.0), "MON", is_mon).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         let cur = this
@@ -6407,20 +6657,27 @@ impl VoxidApp {
                                         this.apply_output_monitor(cid, !cur);
                                         cx.notify();
                                     }),
-                                )
-                            }
+                                ),
+                                format!("ch-mon-{}", cid.0),
+                                "MON",
+                                cx,
+                            ),
                         })
                         .child({
                             let duck_rules = self.channel_ducking_rules(cid);
                             let duck_active = duck_rules.iter().any(|r| r.enabled);
-                            small_toggle(format!("ch-duck-{}", cid.0), "D", duck_active).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.toggle_channel_ducking_strip(cid);
-                                    cx.notify();
-                                }),
+                            with_abbreviated_tooltip(
+                                small_toggle(format!("ch-duck-{}", cid.0), "D", duck_active)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_channel_ducking_strip(cid);
+                                        cx.notify();
+                                    })),
+                                format!("ch-duck-{}", cid.0),
+                                "D",
+                                cx,
                             )
                         })
-                        .child(
+                        .child(with_abbreviated_tooltip(
                             small_icon_toggle(
                                 format!("ch-del-{}", cid.0),
                                 render_close_icon(TEXT_MUTED),
@@ -6432,7 +6689,10 @@ impl VoxidApp {
                                     cx.notify();
                                 },
                             )),
-                        ),
+                            format!("ch-del-{}", cid.0),
+                            "Del",
+                            cx,
+                        )),
                 ),
         )
         .child(
@@ -6503,6 +6763,11 @@ impl VoxidApp {
                     .text_xs()
                     .text_color(rgb(TEXT_PRIMARY))
                     .track_focus(&rename.focus_handle)
+                    .on_scroll(cx.listener(|this, _, _, cx| {
+                        if this.dismiss_tooltip() {
+                            cx.notify();
+                        }
+                    }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         this.handle_inline_rename_key_down(event, cx);
                     }))
@@ -6976,16 +7241,21 @@ impl VoxidApp {
                                         div()
                                             .flex()
                                             .gap_1()
-                                            .child(small_toggle("insp-pan-l", "L", false).on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if let Some(c) = this.state.channel(cid) {
-                                                        let v = c.pan - 0.25;
-                                                        this.apply_channel_pan(cid, v);
-                                                        cx.notify();
-                                                    }
-                                                }),
+                                            .child(with_abbreviated_tooltip(
+                                                small_toggle("insp-pan-l", "L", false).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(c) = this.state.channel(cid) {
+                                                            let v = c.pan - 0.25;
+                                                            this.apply_channel_pan(cid, v);
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ),
+                                                "insp-pan-l",
+                                                "L",
+                                                cx,
                                             ))
-                                            .child(
+                                            .child(with_abbreviated_tooltip(
                                                 small_toggle("insp-pan-r", "R", false).on_click(
                                                     cx.listener(move |this, _, _, cx| {
                                                         if let Some(c) = this.state.channel(cid) {
@@ -6995,7 +7265,10 @@ impl VoxidApp {
                                                         }
                                                     }),
                                                 ),
-                                            ),
+                                                "insp-pan-r",
+                                                "R",
+                                                cx,
+                                            )),
                                     ),
                             )
                             .child(
@@ -7164,9 +7437,11 @@ impl VoxidApp {
                                                     })),
                                                 )
                                                 .when(connected, |row| {
-                                                    row.child(
+                                                    let tap_id =
+                                                        format!("in-tap-{}-{bus_idx}", cid.0);
+                                                    row.child(with_abbreviated_tooltip(
                                                         small_toggle(
-                                                            format!("in-tap-{}-{bus_idx}", cid.0),
+                                                            tap_id.clone(),
                                                             tap_label,
                                                             mode == PrePostMode::PreFader,
                                                         )
@@ -7187,7 +7462,10 @@ impl VoxidApp {
                                                                 cx.notify();
                                                             },
                                                         )),
-                                                    )
+                                                        tap_id,
+                                                        tap_label,
+                                                        cx,
+                                                    ))
                                                     .child(
                                                         small_toggle(
                                                             format!(
@@ -7340,12 +7618,11 @@ impl VoxidApp {
                                                     })),
                                                 )
                                                 .when(connected, |row| {
-                                                    row.child(
+                                                    let tap_id =
+                                                        format!("out-tap-{bus_idx}-{}", in_cid.0);
+                                                    row.child(with_abbreviated_tooltip(
                                                         small_toggle(
-                                                            format!(
-                                                                "out-tap-{bus_idx}-{}",
-                                                                in_cid.0
-                                                            ),
+                                                            tap_id.clone(),
                                                             tap_label,
                                                             mode == PrePostMode::PreFader,
                                                         )
@@ -7366,7 +7643,10 @@ impl VoxidApp {
                                                                 cx.notify();
                                                             },
                                                         )),
-                                                    )
+                                                        tap_id,
+                                                        tap_label,
+                                                        cx,
+                                                    ))
                                                 }),
                                         ),
                                 );
@@ -7576,7 +7856,7 @@ impl VoxidApp {
                                             div()
                                                 .flex()
                                                 .gap_1()
-                                                .child(
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-rgm-{rule_id}"),
                                                         "-R",
@@ -7597,8 +7877,11 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                )
-                                                .child(
+                                                    format!("insp-duck-rgm-{rule_id}"),
+                                                    "-R",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-rgp-{rule_id}"),
                                                         "+R",
@@ -7619,8 +7902,11 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                )
-                                                .child(
+                                                    format!("insp-duck-rgp-{rule_id}"),
+                                                    "+R",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-rtm-{rule_id}"),
                                                         "-:",
@@ -7639,8 +7925,11 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                )
-                                                .child(
+                                                    format!("insp-duck-rtm-{rule_id}"),
+                                                    "-:",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-rtp-{rule_id}"),
                                                         "+:",
@@ -7659,7 +7948,10 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                ),
+                                                    format!("insp-duck-rtp-{rule_id}"),
+                                                    "+:",
+                                                    cx,
+                                                )),
                                         ),
                                 )
                                 .child(
@@ -7674,7 +7966,7 @@ impl VoxidApp {
                                             div()
                                                 .flex()
                                                 .gap_1()
-                                                .child(
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-atm-{rule_id}"),
                                                         "-A",
@@ -7695,8 +7987,11 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                )
-                                                .child(
+                                                    format!("insp-duck-atm-{rule_id}"),
+                                                    "-A",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-atp-{rule_id}"),
                                                         "+A",
@@ -7717,8 +8012,11 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                )
-                                                .child(
+                                                    format!("insp-duck-atp-{rule_id}"),
+                                                    "+A",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-hdm-{rule_id}"),
                                                         "-H",
@@ -7737,8 +8035,11 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                )
-                                                .child(
+                                                    format!("insp-duck-hdm-{rule_id}"),
+                                                    "-H",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-hdp-{rule_id}"),
                                                         "+H",
@@ -7757,8 +8058,11 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                )
-                                                .child(
+                                                    format!("insp-duck-hdp-{rule_id}"),
+                                                    "+H",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-rlm-{rule_id}"),
                                                         "-R",
@@ -7779,8 +8083,11 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                )
-                                                .child(
+                                                    format!("insp-duck-rlm-{rule_id}"),
+                                                    "-R",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
                                                     small_toggle(
                                                         format!("insp-duck-rlp-{rule_id}"),
                                                         "+R",
@@ -7801,7 +8108,10 @@ impl VoxidApp {
                                                         );
                                                         cx.notify();
                                                     })),
-                                                ),
+                                                    format!("insp-duck-rlp-{rule_id}"),
+                                                    "+R",
+                                                    cx,
+                                                )),
                                         ),
                                 ),
                         );
@@ -8877,205 +9187,237 @@ impl VoxidApp {
             }
         }
 
-        let band_controls =
-            if let Some(band) = eq.bands.get(selected_band).copied() {
-                let mut type_buttons = div().flex().items_center().gap_1();
-                for (id, label, ft) in [
-                    ("eq-type-hpf", "HPF", EqFilterType::HighPass),
-                    ("eq-type-low", "Low", EqFilterType::LowShelf),
-                    ("eq-type-peak", "Peak", EqFilterType::Peaking),
-                    ("eq-type-high", "High", EqFilterType::HighShelf),
-                    ("eq-type-lpf", "LPF", EqFilterType::LowPass),
-                ] {
-                    type_buttons = type_buttons.child(
-                        pill_button(id, label, band.filter_type == ft).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.set_active_eq_band_type(selected_band, ft);
-                                cx.notify();
-                            },
-                        )),
-                    );
-                }
-
-                let slope_controls = if eq_band_uses_q_vertical_axis(band.filter_type) {
-                    let active_slope = normalize_eq_slope(band.slope_db_oct);
-                    let mut slope_row = div().flex().items_center().gap_1();
-                    for (id, label, slope) in [
-                        ("eq-slope-12", "12dB", 12_u8),
-                        ("eq-slope-24", "24dB", 24_u8),
-                        ("eq-slope-48", "48dB", 48_u8),
-                    ] {
-                        slope_row = slope_row.child(
-                            pill_button(id, label, active_slope == slope).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.set_active_eq_band_slope(selected_band, slope);
-                                    cx.notify();
-                                },
-                            )),
-                        );
-                    }
-                    Some(slope_row)
-                } else {
-                    None
-                };
-
-                let freq_value_widget = if let Some((edit_idx, ref buf, ref focus_handle)) =
-                    self.eq_freq_input
-                    && edit_idx == selected_band
-                {
-                    div()
-                        .id("eq-freq-input")
-                        .px_2()
-                        .py(px(2.0))
-                        .rounded_sm()
-                        .bg(rgb(BG_TRACK))
-                        .border_1()
-                        .border_color(rgb(ACCENT_BLUE))
-                        .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .track_focus(focus_handle)
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                            this.handle_eq_freq_input_key_down(event, cx);
-                        }))
-                        .child(format!("{buf}|"))
-                        .into_any_element()
-                } else {
-                    div()
-                        .id("eq-freq-edit-btn")
-                        .px_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.begin_eq_freq_input(selected_band, band.freq_hz, window, cx);
-                            cx.notify();
-                        }))
-                        .child(format!("{:.0} Hz", band.freq_hz))
-                        .into_any_element()
-                };
-
-                let mut freq_presets = div().flex().items_center().gap_1();
-                for (id, label, preset_hz) in [
-                    ("eq-freq-preset-80", "80Hz", 80.0_f32),
-                    ("eq-freq-preset-120", "120Hz", 120.0_f32),
-                    ("eq-freq-preset-200", "200Hz", 200.0_f32),
-                ] {
-                    let active = (band.freq_hz - preset_hz).abs() < 0.5;
-                    freq_presets = freq_presets.child(pill_button(id, label, active).on_click(
+        let band_controls = if let Some(band) = eq.bands.get(selected_band).copied() {
+            let mut type_buttons = div().flex().items_center().gap_1();
+            for (id, label, ft) in [
+                ("eq-type-hpf", "HPF", EqFilterType::HighPass),
+                ("eq-type-low", "Low", EqFilterType::LowShelf),
+                ("eq-type-peak", "Peak", EqFilterType::Peaking),
+                ("eq-type-high", "High", EqFilterType::HighShelf),
+                ("eq-type-lpf", "LPF", EqFilterType::LowPass),
+            ] {
+                type_buttons =
+                    type_buttons.child(pill_button(id, label, band.filter_type == ft).on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.set_active_eq_band_freq(selected_band, preset_hz);
+                            this.set_active_eq_band_type(selected_band, ft);
                             cx.notify();
                         }),
                     ));
-                }
+            }
 
+            let slope_controls = if eq_band_uses_q_vertical_axis(band.filter_type) {
+                let active_slope = normalize_eq_slope(band.slope_db_oct);
+                let mut slope_row = div().flex().items_center().gap_1();
+                for (id, label, slope) in [
+                    ("eq-slope-12", "12dB", 12_u8),
+                    ("eq-slope-24", "24dB", 24_u8),
+                    ("eq-slope-48", "48dB", 48_u8),
+                ] {
+                    slope_row =
+                        slope_row.child(pill_button(id, label, active_slope == slope).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_active_eq_band_slope(selected_band, slope);
+                                cx.notify();
+                            }),
+                        ));
+                }
+                Some(slope_row)
+            } else {
+                None
+            };
+
+            let freq_value_widget = if let Some((edit_idx, ref buf, ref focus_handle)) =
+                self.eq_freq_input
+                && edit_idx == selected_band
+            {
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        small_toggle(
-                            "eq-band-en",
-                            if band.enabled { "On" } else { "Off" },
-                            band.enabled,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_active_eq_band(selected_band, |b| b.enabled = !b.enabled);
+                    .id("eq-freq-input")
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded_sm()
+                    .bg(rgb(BG_TRACK))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .track_focus(focus_handle)
+                    .on_scroll(cx.listener(|this, _, _, cx| {
+                        if this.dismiss_tooltip() {
                             cx.notify();
-                        })),
+                        }
+                    }))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        this.handle_eq_freq_input_key_down(event, cx);
+                    }))
+                    .child(format!("{buf}|"))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("eq-freq-edit-btn")
+                    .px_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.begin_eq_freq_input(selected_band, band.freq_hz, window, cx);
+                        cx.notify();
+                    }))
+                    .child(format!("{:.0} Hz", band.freq_hz))
+                    .into_any_element()
+            };
+
+            let mut freq_presets = div().flex().items_center().gap_1();
+            for (id, label, preset_hz) in [
+                ("eq-freq-preset-80", "80Hz", 80.0_f32),
+                ("eq-freq-preset-120", "120Hz", 120.0_f32),
+                ("eq-freq-preset-200", "200Hz", 200.0_f32),
+            ] {
+                let active = (band.freq_hz - preset_hz).abs() < 0.5;
+                freq_presets = freq_presets.child(pill_button(id, label, active).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_active_eq_band_freq(selected_band, preset_hz);
+                        cx.notify();
+                    }),
+                ));
+            }
+
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    small_toggle(
+                        "eq-band-en",
+                        if band.enabled { "On" } else { "Off" },
+                        band.enabled,
                     )
-                    .child(type_buttons)
-                    .children(slope_controls)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(small_toggle("eq-freq-dn", "Freq-", false).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_active_eq_band(selected_band, |b| b.enabled = !b.enabled);
+                        cx.notify();
+                    })),
+                )
+                .child(type_buttons)
+                .children(slope_controls)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(with_abbreviated_tooltip(
+                            small_toggle("eq-freq-dn", "Freq-", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.freq_hz = (b.freq_hz * 0.85)
                                             .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
                                     });
                                     cx.notify();
-                                }),
-                            ))
-                            .child(freq_value_widget)
-                            .child(small_toggle("eq-freq-up", "Freq+", false).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                                },
+                            )),
+                            "eq-freq-dn",
+                            "Freq-",
+                            cx,
+                        ))
+                        .child(freq_value_widget)
+                        .child(with_abbreviated_tooltip(
+                            small_toggle("eq-freq-up", "Freq+", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.freq_hz = (b.freq_hz * 1.18)
                                             .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
                                     });
                                     cx.notify();
-                                }),
-                            ))
-                            .child(freq_presets),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(small_toggle("eq-gain-dn", "Gain-", false).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                                },
+                            )),
+                            "eq-freq-up",
+                            "Freq+",
+                            cx,
+                        ))
+                        .child(freq_presets),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(with_abbreviated_tooltip(
+                            small_toggle("eq-gain-dn", "Gain-", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.gain_db =
                                             (b.gain_db - 1.5).clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
                                     });
                                     cx.notify();
-                                }),
-                            ))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(format!("{:+.1} dB", band.gain_db)),
-                            )
-                            .child(small_toggle("eq-gain-up", "Gain+", false).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                                },
+                            )),
+                            "eq-gain-dn",
+                            "Gain-",
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("{:+.1} dB", band.gain_db)),
+                        )
+                        .child(with_abbreviated_tooltip(
+                            small_toggle("eq-gain-up", "Gain+", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.gain_db =
                                             (b.gain_db + 1.5).clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
                                     });
                                     cx.notify();
-                                }),
+                                },
                             )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(small_toggle("eq-q-dn", "Q-", false).on_click(cx.listener(
+                            "eq-gain-up",
+                            "Gain+",
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(with_abbreviated_tooltip(
+                            small_toggle("eq-q-dn", "Q-", false).on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.q = (b.q * 0.8).clamp(EQ_MIN_Q, EQ_MAX_Q);
                                     });
                                     cx.notify();
                                 },
-                            )))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(format!("Q {:.2}", band.q)),
-                            )
-                            .child(small_toggle("eq-q-up", "Q+", false).on_click(cx.listener(
+                            )),
+                            "eq-q-dn",
+                            "Q-",
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("Q {:.2}", band.q)),
+                        )
+                        .child(with_abbreviated_tooltip(
+                            small_toggle("eq-q-up", "Q+", false).on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.q = (b.q * 1.25).clamp(EQ_MIN_Q, EQ_MAX_Q);
                                     });
                                     cx.notify();
                                 },
-                            ))),
-                    )
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            };
+                            )),
+                            "eq-q-up",
+                            "Q+",
+                            cx,
+                        )),
+                )
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
 
         let desired_h = clamp_eq_panel_height(self.eq_panel_height_px);
         let effective_h = match *self.center_pane_bounds.borrow() {
@@ -9293,31 +9635,33 @@ impl VoxidApp {
                             ),
                     );
                 } else {
-                    profiles_list =
-                        profiles_list.child(
-                            div()
-                                .p_2()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(rgb(if is_active {
-                                    ACCENT_BLUE
-                                } else {
-                                    BORDER_SUBTLE
-                                }))
-                                .bg(rgb(if is_active { 0x1c283d } else { BG_CARD }))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_1()
-                                .child(
+                    profiles_list = profiles_list.child(
+                        div()
+                            .p_2()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(if is_active {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .bg(rgb(if is_active { 0x1c283d } else { BG_CARD }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child({
+                                let prof_row_id = format!("prof-row-{}", prof.id);
+                                let prof_name_tooltip = prof.name.clone();
+                                with_truncated_tooltip(
                                     div()
-                                        .id(SharedString::from(format!("prof-row-{}", prof.id)))
+                                        .id(SharedString::from(prof_row_id.clone()))
                                         .debug_selector({
-                                            let dbg_id = format!("prof-row-{}", prof.id);
+                                            let dbg_id = prof_row_id.clone();
                                             move || dbg_id.clone()
                                         })
                                         .flex_1()
-                                        .overflow_hidden()
+                                        .min_w(px(0.0))
                                         .cursor_pointer()
                                         .text_xs()
                                         .text_color(rgb(TEXT_PRIMARY))
@@ -9336,39 +9680,42 @@ impl VoxidApp {
                                                 cx.notify();
                                             },
                                         ))
-                                        .child(prof.name),
+                                        .child(div().truncate().child(prof.name)),
+                                    prof_row_id,
+                                    prof_name_tooltip,
+                                    12.0,
+                                    Rc::clone(&self.tooltip_text_bounds_map),
+                                    cx,
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            small_toggle(
-                                                format!("prof-ren-{}", prof.id),
-                                                "Rename",
-                                                false,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.begin_profile_rename(
-                                                        pid_ren.clone(),
-                                                        pname_ren.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                }),
-                                            ),
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        small_toggle(
+                                            format!("prof-ren-{}", prof.id),
+                                            "Rename",
+                                            false,
                                         )
-                                        .when(!is_active, |d| {
-                                            let dbg_del = format!("prof-del-{}", prof.id);
-                                            d.child(
-                                                small_toggle(
-                                                    format!("prof-del-{}", prof.id),
-                                                    "Del",
-                                                    false,
-                                                )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.begin_profile_rename(
+                                                    pid_ren.clone(),
+                                                    pname_ren.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .when(!is_active, |d| {
+                                        let del_id = format!("prof-del-{}", prof.id);
+                                        let dbg_del = del_id.clone();
+                                        d.child(with_abbreviated_tooltip(
+                                            small_toggle(del_id.clone(), "Del", false)
                                                 .debug_selector(move || dbg_del.clone())
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if let Some(b) = &mut this.bridge {
@@ -9376,10 +9723,13 @@ impl VoxidApp {
                                                     }
                                                     cx.notify();
                                                 })),
-                                            )
-                                        }),
-                                ),
-                        );
+                                            del_id,
+                                            "Del",
+                                            cx,
+                                        ))
+                                    }),
+                            ),
+                    );
                 }
             }
         }
@@ -9553,7 +9903,7 @@ impl Render for VoxidApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    let mut changed = false;
+                    let mut changed = this.dismiss_tooltip();
                     if this.active_picker.is_some() {
                         this.active_picker = None;
                         this.picker_search_query.clear();
@@ -9572,6 +9922,11 @@ impl Render for VoxidApp {
                     }
                 }),
             )
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.dismiss_tooltip() {
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if is_settings_shortcut(&event.keystroke) {
                     this.toggle_settings_panel();
@@ -9598,7 +9953,7 @@ impl Render for VoxidApp {
                     return;
                 }
                 if key == "escape" {
-                    let mut changed = false;
+                    let mut changed = this.dismiss_tooltip();
                     if this.active_picker.is_some() {
                         this.active_picker = None;
                         this.picker_search_query.clear();
@@ -9768,6 +10123,10 @@ impl Render for VoxidApp {
             && let Some(prompt) = &self.state.consent_prompt
         {
             root = root.child(self.render_consent_modal(prompt, cx));
+        }
+
+        if let Some(tooltip_overlay) = self.render_tooltip_overlay(window) {
+            root = root.child(tooltip_overlay);
         }
 
         root
@@ -11233,6 +11592,7 @@ impl VoxidApp {
                         return;
                     }
                     if let Some(&(left_x, width)) = bounds_map_down.borrow().get(&bar_id_down) {
+                        this.dismiss_tooltip();
                         let pos_x: f32 = event.position.x.into();
                         let db = gain_db_from_bar_x(pos_x - left_x, width);
                         this.dragging_fader = Some((cid, left_x, width));
