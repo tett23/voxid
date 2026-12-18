@@ -1,6 +1,6 @@
 # ADR 0086: 下部 BGM/SE デッキのモック準拠左右 2 カラムカードレイアウト
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
