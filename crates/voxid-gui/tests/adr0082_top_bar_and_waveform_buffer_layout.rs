@@ -286,8 +286,8 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
         );
     }
 
-    // NodeEditor mode: waveform-toolbar and buffer presets are hidden
-    click_selector(&mut vcx, "mode-ne");
+    // NodeEditor mode (toggle Waveform off from Split): waveform-toolbar and buffer presets are hidden
+    click_selector(&mut vcx, "mode-wf");
     window
         .update(&mut vcx, |app, _window, _cx| {
             assert_eq!(app.state.center_pane_mode, CenterPaneMode::NodeEditor);
@@ -299,8 +299,10 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
         assert!(vcx.debug_bounds(sel).is_none());
     }
 
-    // BrowserDemo mode in Waveform2D: waveform-toolbar is shown, but buffer presets are hidden
+    // BrowserDemo mode in Waveform2D (toggle Waveform on to Split, then Node Editor off to Waveform2D):
+    // waveform-toolbar is shown, but buffer presets are hidden
     click_selector(&mut vcx, "mode-wf");
+    click_selector(&mut vcx, "mode-ne");
     window
         .update(&mut vcx, |app, _window, cx| {
             app.trial_banner.target = RuntimeTarget::BrowserDemo;

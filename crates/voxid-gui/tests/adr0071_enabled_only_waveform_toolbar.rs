@@ -203,8 +203,8 @@ fn adr0071_i1_i2_i3_a1_a2_a3_waveform_enabled_only_placement_and_toggle(
         split_scroll_bounds.top()
     );
 
-    // Switch to NodeEditor mode -> waveform-toolbar is hidden
-    click_selector(&mut vcx, "mode-ne");
+    // Switch to NodeEditor mode by toggling Waveform off from Split -> waveform-toolbar is hidden
+    click_selector(&mut vcx, "mode-wf");
     window
         .update(&mut vcx, |app, _window, _cx| {
             assert_eq!(app.state.center_pane_mode, CenterPaneMode::NodeEditor);
