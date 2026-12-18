@@ -138,7 +138,7 @@ const EDGE_CONTEXT_MENU_HEIGHT: f32 = 44.0;
 const NODE_CONTEXT_MENU_WIDTH: f32 = 156.0;
 const NODE_CONTEXT_MENU_HEIGHT: f32 = 216.0;
 const GROUP_CONTEXT_MENU_WIDTH: f32 = 156.0;
-const GROUP_CONTEXT_MENU_HEIGHT: f32 = 112.0;
+const GROUP_CONTEXT_MENU_HEIGHT: f32 = 148.0;
 
 pub const DSP_SLIDER_HEIGHT_PX: f32 = WCAG_TARGET_MIN_PX; // 24.0 px
 pub const DSP_SLIDER_TRACK_HEIGHT_PX: f32 = 6.0;
@@ -1928,25 +1928,73 @@ impl VoxidApp {
         if !is_group {
             header = header.border_b_1().border_color(rgb(BORDER_SUBTLE));
         }
-        header
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(layout.header_gap))
-            .child(with_truncated_tooltip(
-                div()
-                    .id(SharedString::from(title_id.clone()))
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(layout.title_font_size))
-                    .text_color(rgb(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
-                    .child(div().truncate().child(title.clone())),
+        let title_dbg = title_id.clone();
+        let title_el = if is_group
+            && let Some((ren_id, buf, focus_handle)) = &self.group_rename_input
+            && ren_id == &id
+        {
+            div()
+                .id(SharedString::from(title_id.clone()))
+                .debug_selector(move || title_dbg.clone())
+                .flex_1()
+                .min_w(px(0.0))
+                .px_1()
+                .rounded_sm()
+                .bg(rgb(BG_TRACK))
+                .border_1()
+                .border_color(rgb(ACCENT_BLUE))
+                .text_size(px(layout.title_font_size))
+                .text_color(rgb(TEXT_PRIMARY))
+                .track_focus(focus_handle)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    this.handle_group_rename_key_down(event, cx);
+                }))
+                .child(format!("{buf}|"))
+        } else {
+            let mut title_div = div()
+                .id(SharedString::from(title_id.clone()))
+                .debug_selector(move || title_dbg.clone())
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(layout.title_font_size))
+                .text_color(rgb(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
+                .child(div().truncate().child(title.clone()));
+            if is_group {
+                let id_title = id.clone();
+                title_div = title_div.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        if ev.click_count >= 2 {
+                            cx.stop_propagation();
+                            this.dismiss_tooltip();
+                            this.node_context_menu = None;
+                            this.edge_context_menu = None;
+                            this.group_context_menu = None;
+                            this.select_graph_group_on_left_click(&id_title);
+                            this.begin_group_rename(&id_title, window, cx);
+                            cx.notify();
+                        }
+                    }),
+                );
+            }
+            with_truncated_tooltip(
+                title_div,
                 title_id,
                 title,
                 layout.title_font_size,
                 Rc::clone(&self.tooltip_text_bounds_map),
                 cx,
-            ))
+            )
+        };
+        header
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(layout.header_gap))
+            .child(title_el)
             .child(controls)
     }
 
@@ -3408,7 +3456,7 @@ impl VoxidApp {
                     .bg(gpui::rgba(0x1f263344))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                             if this.pane_height_drag.is_some() {
                                 return;
                             }
@@ -3417,6 +3465,12 @@ impl VoxidApp {
                             this.node_context_menu = None;
                             this.edge_context_menu = None;
                             this.group_context_menu = None;
+                            if ev.click_count >= 2 {
+                                this.select_graph_group_on_left_click(&gid_sel);
+                                this.begin_group_rename(&gid_sel, window, cx);
+                                cx.notify();
+                                return;
+                            }
                             let px_x: f32 = ev.position.x.into();
                             let px_y: f32 = ev.position.y.into();
                             this.drag_start_graph_snapshot = this.current_graph_snapshot();
@@ -3871,6 +3925,7 @@ impl VoxidApp {
         {
             let cur_enabled = group.enabled;
             let id_edit = ctx_group_id.clone();
+            let id_rename = ctx_group_id.clone();
             let id_en = ctx_group_id.clone();
             let id_ungroup = ctx_group_id;
             canvas_area = canvas_area.child(
@@ -3900,6 +3955,15 @@ impl VoxidApp {
                                 this.state.right_pane_collapsed = false;
                                 this.group_context_menu = None;
                                 this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("ctx-group-rename", "Rename Group", false)
+                            .debug_selector(|| "ctx-group-rename".to_string())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.group_context_menu = None;
+                                this.begin_group_rename(&id_rename, window, cx);
                                 cx.notify();
                             })),
                     )
@@ -8281,7 +8345,7 @@ mod tests {
         let dir = adr0119_temp_dir("i1-right-click");
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
-        let window = cx.open_window(gpui::size(px(1280.0), px(800.0)), |_, cx| {
+        let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
             VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -8372,7 +8436,7 @@ mod tests {
         let dir = adr0119_temp_dir("i2-actions");
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
-        let window = cx.open_window(gpui::size(px(1280.0), px(800.0)), |_, cx| {
+        let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
             VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -8437,7 +8501,7 @@ mod tests {
         let dir = adr0119_temp_dir("i3-clears");
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
-        let window = cx.open_window(gpui::size(px(1280.0), px(800.0)), |_, cx| {
+        let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
             VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -8741,5 +8805,316 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.from.node_id == "grp-1" && e.from.port == "out" && e.to.node_id == "out2"));
+    }
+
+    fn adr0136_setup_node_editor(
+        cx: &mut gpui::TestAppContext,
+        label: &str,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        gpui::WindowHandle<VoxidApp>,
+        gpui::VisualTestContext,
+    ) {
+        let dir = adr0119_temp_dir(label);
+        let cfg_path = dir.join("config.toml");
+        let mut cfg = adr0119_test_app_config();
+        if let Some(graph) = cfg.graph.as_mut() {
+            for node in &mut graph.nodes {
+                node.position.y = 120.0;
+            }
+            for grp in &mut graph.node_groups {
+                grp.position.y = 54.0;
+            }
+        }
+        voxid::fs::save_config(&cfg_path, &cfg).unwrap();
+        let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+                this.state.right_pane_collapsed = true;
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        (dir, cfg_path, window, vcx)
+    }
+
+    fn adr0136_double_click_pos(
+        vcx: &mut gpui::VisualTestContext,
+        pos: gpui::Point<gpui::Pixels>,
+    ) {
+        vcx.simulate_mouse_move(pos, None, gpui::Modifiers::default());
+        vcx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: pos,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: pos,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+        });
+        vcx.run_until_parked();
+    }
+
+    fn adr0136_type_text(vcx: &mut gpui::VisualTestContext, text: &str) {
+        for ch in text.chars() {
+            if ch == ' ' {
+                vcx.simulate_keystrokes("space");
+            } else {
+                let s = ch.to_string();
+                vcx.simulate_keystrokes(&s);
+            }
+        }
+        vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn adr0136_i1_a1_double_click_group_frame_starts_inline_rename(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-dbl");
+
+        // Double-click group-title-grp-1 first
+        let title_pos = vcx
+            .debug_bounds("group-title-grp-1")
+            .expect("missing debug_bounds for `group-title-grp-1`")
+            .center();
+        adr0136_double_click_pos(&mut vcx, title_pos);
+
+        window
+            .read_with(&vcx, |this, _| {
+                let (gid, buf, _) = this
+                    .group_rename_input
+                    .as_ref()
+                    .expect("group_rename_input should be Some after title double-click");
+                assert_eq!(gid, "grp-1");
+                assert_eq!(buf, "Group 1");
+                assert!(this.is_text_input_focused());
+            })
+            .unwrap();
+
+        // Cancel with Escape, then double-click group frame
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_rename_input.is_none());
+            })
+            .unwrap();
+
+        let frame_pos = adr0119_group_frame_safe_pos(&mut vcx);
+        adr0136_double_click_pos(&mut vcx, frame_pos);
+
+        window
+            .read_with(&vcx, |this, _| {
+                let (gid, buf, _) = this
+                    .group_rename_input
+                    .as_ref()
+                    .expect("group_rename_input should be Some after frame double-click");
+                assert_eq!(gid, "grp-1");
+                assert_eq!(buf, "Group 1");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0136_i1_a1_context_menu_rename_group_closes_menu_and_starts_rename(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-ctx");
+
+        adr0119_right_click_group(&mut vcx);
+        assert!(vcx.debug_bounds("group-context-menu").is_some());
+        assert!(vcx.debug_bounds("ctx-group-rename").is_some());
+
+        adr0119_left_click_selector(&mut vcx, "ctx-group-rename");
+
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_context_menu.is_none());
+                let (gid, buf, _) = this
+                    .group_rename_input
+                    .as_ref()
+                    .expect("group_rename_input should be Some after ctx-group-rename click");
+                assert_eq!(gid, "grp-1");
+                assert_eq!(buf, "Group 1");
+                assert!(this.is_text_input_focused());
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0136_i3_a1_enter_commits_trimmed_name_persists_and_supports_undo_redo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-cmt");
+
+        let frame_pos = adr0119_group_frame_safe_pos(&mut vcx);
+        adr0136_double_click_pos(&mut vcx, frame_pos);
+
+        // Clear "Group 1" (7 chars) and type "  Vocals  "
+        for _ in 0..7 {
+            vcx.simulate_keystrokes("backspace");
+        }
+        adr0136_type_text(&mut vcx, "  Vocals  ");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_rename_input.is_none());
+                assert!(this.last_error.is_none());
+                assert_eq!(this.graph_undo_stack.len(), 1);
+                let g = this.current_graph_snapshot().unwrap();
+                let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                assert_eq!(grp.name, "Vocals");
+            })
+            .unwrap();
+
+        let persisted = voxid::fs::load_config(&cfg_path).unwrap().unwrap();
+        let persisted_grp = persisted
+            .graph
+            .as_ref()
+            .unwrap()
+            .node_groups
+            .iter()
+            .find(|g| g.id == "grp-1")
+            .unwrap();
+        assert_eq!(persisted_grp.name, "Vocals");
+
+        // Single-step Undo
+        window
+            .update(&mut vcx, |this, _, cx| {
+                assert!(this.undo_graph());
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        window
+            .read_with(&vcx, |this, _| {
+                let g = this.current_graph_snapshot().unwrap();
+                let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                assert_eq!(grp.name, "Group 1");
+            })
+            .unwrap();
+
+        // Single-step Redo
+        window
+            .update(&mut vcx, |this, _, cx| {
+                assert!(this.redo_graph());
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        window
+            .read_with(&vcx, |this, _| {
+                let g = this.current_graph_snapshot().unwrap();
+                let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                assert_eq!(grp.name, "Vocals");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0136_i2_a1_enter_rejects_empty_and_whitespace_name_with_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-emp");
+
+        let frame_pos = adr0119_group_frame_safe_pos(&mut vcx);
+        adr0136_double_click_pos(&mut vcx, frame_pos);
+
+        // Clear "Group 1" -> empty string
+        for _ in 0..7 {
+            vcx.simulate_keystrokes("backspace");
+        }
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.last_error.is_some());
+                assert!(this.group_rename_input.is_some());
+                assert_eq!(this.graph_undo_stack.len(), 0);
+                let g = this.current_graph_snapshot().unwrap();
+                let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                assert_eq!(grp.name, "Group 1");
+            })
+            .unwrap();
+
+        // Whitespace-only
+        adr0136_type_text(&mut vcx, "   ");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.last_error.is_some());
+                assert!(this.group_rename_input.is_some());
+                assert_eq!(this.graph_undo_stack.len(), 0);
+                let g = this.current_graph_snapshot().unwrap();
+                let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                assert_eq!(grp.name, "Group 1");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0136_i4_i5_a1_escape_cancels_and_unchanged_enter_skips_undo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-esc");
+
+        let frame_pos = adr0119_group_frame_safe_pos(&mut vcx);
+        adr0136_double_click_pos(&mut vcx, frame_pos);
+
+        // Edit and press Escape -> cancelled
+        adr0136_type_text(&mut vcx, "X");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_rename_input.is_none());
+                assert_eq!(this.graph_undo_stack.len(), 0);
+                let g = this.current_graph_snapshot().unwrap();
+                let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                assert_eq!(grp.name, "Group 1");
+            })
+            .unwrap();
+
+        // Start again and press Enter without changing -> skips undo
+        adr0136_double_click_pos(&mut vcx, frame_pos);
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+
+        window
+            .read_with(&vcx, |this, _| {
+                assert!(this.group_rename_input.is_none());
+                assert_eq!(this.graph_undo_stack.len(), 0);
+                let g = this.current_graph_snapshot().unwrap();
+                let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                assert_eq!(grp.name, "Group 1");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
