@@ -1271,8 +1271,12 @@ impl VoxidApp {
         let mut last_error = None;
         #[cfg(not(target_family = "wasm"))]
         let mut bridge = match GuiEngineBridge::startup(config_path, runtime_dir) {
-            Ok(b) => {
+            Ok(mut b) => {
                 b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
+                let warnings = b.take_warnings();
+                if !warnings.is_empty() {
+                    last_error = Some(warnings.join(" | "));
+                }
                 Some(b)
             }
             Err(err) => {
@@ -1579,6 +1583,7 @@ impl VoxidApp {
                     }
                 }
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             ConfigReloadOutcome::Rejected(err) => {
@@ -1635,6 +1640,7 @@ impl VoxidApp {
         dirty |= self.poll_voice_calibration();
         dirty |= self.poll_recording_folder_picker();
         dirty |= self.poll_monitor_device_switch();
+        dirty |= self.drain_bridge_warnings();
         #[cfg(target_family = "wasm")]
         {
             self.loading_tick_ms = self.loading_tick_ms.saturating_add(UI_TICK_INTERVAL_MS);
@@ -2469,7 +2475,7 @@ impl VoxidApp {
             )
     }
 
-    fn add_picked_input(
+    pub fn add_picked_input(
         &mut self,
         name: &str,
         source_kind: InputSourceKind,
@@ -2492,13 +2498,14 @@ impl VoxidApp {
             if let Some(cid) = bridge
                 .config()
                 .inputs
-                .len()
-                .checked_sub(1)
+                .iter()
+                .position(|d| d.id == str_id)
                 .map(|idx| ChannelId(idx as u32))
             {
                 self.state.selected_target = Some(SelectionTarget::Channel(cid));
             }
             self.last_error = None;
+            self.drain_bridge_warnings();
             self.active_picker = None;
             return;
         }
@@ -2528,13 +2535,14 @@ impl VoxidApp {
             if let Some(cid) = bridge
                 .config()
                 .inputs
-                .len()
-                .checked_sub(1)
+                .iter()
+                .position(|d| d.id == str_id)
                 .map(|idx| ChannelId(idx as u32))
             {
                 self.state.selected_target = Some(SelectionTarget::Channel(cid));
             }
             self.last_error = None;
+            self.drain_bridge_warnings();
             self.active_picker = None;
             return;
         }
@@ -3134,19 +3142,39 @@ impl VoxidApp {
         self.active_picker = None;
     }
 
-    fn poll_monitor_device_switch(&mut self) -> bool {
+    fn drain_bridge_warnings(&mut self) -> bool {
         let Some(bridge) = &mut self.bridge else {
             return false;
         };
-        let completed = bridge.poll_monitor_device_switch();
-        let still_running = bridge.is_monitor_device_switch_in_progress();
-        if (completed || !still_running)
-            && let Some(op_id) = self.monitor_device_switch_op_id.take()
-        {
-            self.state.loading_tracker.finish(op_id);
-            return true;
+        let warnings = bridge.take_warnings();
+        if warnings.is_empty() {
+            return false;
         }
-        completed
+        self.last_error = Some(warnings.join(" | "));
+        true
+    }
+
+    fn poll_monitor_device_switch(&mut self) -> bool {
+        let mut dirty = {
+            let Some(bridge) = &mut self.bridge else {
+                return false;
+            };
+            let completed = bridge.poll_monitor_device_switch();
+            if completed {
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+            }
+            let still_running = bridge.is_monitor_device_switch_in_progress();
+            let mut finished_op = false;
+            if (completed || !still_running)
+                && let Some(op_id) = self.monitor_device_switch_op_id.take()
+            {
+                self.state.loading_tracker.finish(op_id);
+                finished_op = true;
+            }
+            completed || finished_op
+        };
+        dirty |= self.drain_bridge_warnings();
+        dirty
     }
 
     fn add_new_channel(&mut self, direction: IoDirection) {
@@ -3762,6 +3790,7 @@ impl VoxidApp {
                 }
                 self.graph_redo_stack.push_back(current);
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             Err(err) => {
@@ -3792,6 +3821,7 @@ impl VoxidApp {
                 }
                 self.graph_undo_stack.push_back(current);
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             Err(err) => {
@@ -3814,6 +3844,7 @@ impl VoxidApp {
                     self.push_graph_undo(prev);
                 }
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             Err(err) => {
@@ -3834,6 +3865,7 @@ impl VoxidApp {
                     self.push_graph_undo(prev);
                 }
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             Err(err) => {
@@ -3856,6 +3888,7 @@ impl VoxidApp {
         match bridge.set_graph_node_param(node_id, key, value) {
             Ok(()) => {
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             Err(err) => {
@@ -3907,6 +3940,7 @@ impl VoxidApp {
                     self.push_graph_undo(prev);
                 }
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             Err(err) => {
@@ -3942,6 +3976,7 @@ impl VoxidApp {
             Ok(()) => {
                 self.push_graph_undo(prev);
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             Err(err) => {
@@ -4430,6 +4465,7 @@ impl VoxidApp {
                 self.buffer_switch_target_frames = None;
                 self.state.audio_status = status;
                 self.last_error = None;
+                self.drain_bridge_warnings();
                 true
             }
             Some(crate::bridge::BufferSwitchPoll::FailedRecovered { status, error }) => {
@@ -4751,9 +4787,21 @@ impl VoxidApp {
         let bypass_active = self.state.master_bypass;
         let status = &self.state.audio_status;
         let lm = status.latency_metrics;
+        let is_degraded = self
+            .bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_audio_degraded)
+            || (status.running && self.last_error.is_some());
+        let status_state_label = if !status.running {
+            "STOPPED"
+        } else if is_degraded {
+            "DEGRADED"
+        } else {
+            "ACTIVE"
+        };
         let status_label = format!(
             "{} | {} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{} in_dev:{} asrc:{})",
-            if status.running { "ACTIVE" } else { "STOPPED" },
+            status_state_label,
             status.sample_rate_hz,
             status.block_size_frames,
             status.estimated_latency_ms,
@@ -5102,7 +5150,7 @@ impl VoxidApp {
                             .id("audio-status-label")
                             .debug_selector(|| "audio-status-label".to_string())
                             .text_xs()
-                            .text_color(rgb(if status.running {
+                            .text_color(rgb(if status.running && !is_degraded {
                                 ACCENT_GREEN
                             } else {
                                 ACCENT_AMBER

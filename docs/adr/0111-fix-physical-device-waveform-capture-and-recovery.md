@@ -1,6 +1,6 @@
 # ADR 0111: 物理デバイスの波形キャプチャ失敗時の回復と AUHAL 接続および選択チャンネル整合の修正
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

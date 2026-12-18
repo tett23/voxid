@@ -605,34 +605,55 @@ fn open_macos_capture_stream(
     inp: &crate::config::InputDevice,
     producer: CaptureProducer,
     requested_frames: u32,
-) -> Option<crate::io_macos::MacOsCaptureStream> {
+) -> Result<Option<crate::io_macos::MacOsCaptureStream>, EngineError> {
     match inp.source_kind {
         InputSourceKind::PhysicalDevice => {
             let uid_opt = inp.driver_device.as_deref().filter(|s| !s.is_empty());
             crate::io_macos::MacOsInputStream::open(uid_opt, producer, Some(requested_frames))
-                .ok()
-                .map(crate::io_macos::MacOsCaptureStream::AuHal)
+                .map(|s| Some(crate::io_macos::MacOsCaptureStream::AuHal(s)))
         }
         InputSourceKind::SystemAudio => crate::io_macos::MacOsProcessTapStream::open_system_audio(
             producer,
             Some(requested_frames),
         )
-        .ok()
-        .map(crate::io_macos::MacOsCaptureStream::ProcessTap),
-        InputSourceKind::Application => inp.app_selector.as_ref().and_then(|selector| {
+        .map(|s| Some(crate::io_macos::MacOsCaptureStream::ProcessTap(s))),
+        InputSourceKind::Application => {
+            let Some(selector) = inp.app_selector.as_ref() else {
+                return Err(EngineError::InvalidConfig(format!(
+                    "application input `{}` is missing app_selector",
+                    inp.id
+                )));
+            };
             crate::io_macos::MacOsProcessTapStream::open_application(
                 selector,
                 producer,
                 Some(requested_frames),
             )
-            .ok()
-            .map(crate::io_macos::MacOsCaptureStream::ProcessTap)
-        }),
+            .map(|s| Some(crate::io_macos::MacOsCaptureStream::ProcessTap(s)))
+        }
         InputSourceKind::Virtual
         | InputSourceKind::LoopAudio
         | InputSourceKind::OneShotAudio
-        | InputSourceKind::SeQueue => None,
+        | InputSourceKind::SeQueue => Ok(None),
     }
+}
+
+/// Test-only wrapper exposing `open_macos_capture_stream` `Result` without leaking internal types (ADR 0111).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn open_macos_capture_stream_for_test(
+    inp: &crate::config::InputDevice,
+    requested_frames: u32,
+) -> Result<bool, EngineError> {
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(inp.clone());
+    let n = requested_frames as usize;
+    let slot_configs = build_asrc_slot_configs(&cfg, n);
+    let pool = CaptureBridgePool::new(&slot_configs, n);
+    let producer = pool.producer(0).ok_or_else(|| {
+        EngineError::InvalidConfig("missing capture producer for slot 0".to_string())
+    })?;
+    open_macos_capture_stream(inp, producer, requested_frames).map(|opt| opt.is_some())
 }
 
 /// Native audio I/O driver selecting direct hardware callbacks (`OutputCallbackDirect`,
@@ -646,6 +667,7 @@ pub struct PlatformAudioIoDriver {
     clock_mode: IoClockMode,
     latency_metrics: DeviceLatencyMetrics,
     backend: IoDriverBackend,
+    warnings: Vec<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -668,7 +690,25 @@ impl PlatformAudioIoDriver {
                 ..Default::default()
             },
             backend: IoDriverBackend::Idle,
+            warnings: Vec::new(),
         }
+    }
+
+    /// Drains non-fatal driver/capture warnings accumulated since the last call (ADR 0111).
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.warnings)
+    }
+
+    /// Returns `true` when the driver backend is active (not `Idle`).
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        !matches!(self.backend, IoDriverBackend::Idle)
+    }
+
+    /// Returns the number of faulted capture slots detected during the last start.
+    #[must_use]
+    pub const fn faulted_slots(&self) -> u32 {
+        self.faulted_slots
     }
 
     /// Returns the configured block size in frames.
@@ -838,14 +878,24 @@ impl PlatformAudioIoDriver {
                             && !processor.is_direct_input_slot(idx)
                             && let Some(producer) = processor.input_producer(idx)
                         {
-                            if let Some(stream) = open_macos_capture_stream(inp, producer, n as u32)
-                            {
-                                keep_inputs.push(stream);
-                            } else {
-                                if let Some(p) = processor.input_producer(idx) {
-                                    p.mark_faulted();
+                            match open_macos_capture_stream(inp, producer, n as u32) {
+                                Ok(Some(stream)) => keep_inputs.push(stream),
+                                Ok(None) => {}
+                                Err(err) => {
+                                    if let Some(p) = processor.input_producer(idx) {
+                                        p.mark_faulted();
+                                    }
+                                    self.faulted_slots = self.faulted_slots.saturating_add(1);
+                                    let dev_label = inp
+                                        .driver_device
+                                        .as_deref()
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(inp.name.as_str());
+                                    self.warnings.push(format!(
+                                        "capture stream open failed for input `{}` ({dev_label}): {err}",
+                                        inp.id
+                                    ));
                                 }
-                                self.faulted_slots = self.faulted_slots.saturating_add(1);
                             }
                         }
                     }
@@ -961,13 +1011,24 @@ impl PlatformAudioIoDriver {
                 )
                 && let Some(producer) = pool.producer(idx)
             {
-                if let Some(stream) = open_macos_capture_stream(inp, producer, n as u32) {
-                    input_streams.push(stream);
-                } else {
-                    if let Some(p) = pool.producer(idx) {
-                        p.mark_faulted();
+                match open_macos_capture_stream(inp, producer, n as u32) {
+                    Ok(Some(stream)) => input_streams.push(stream),
+                    Ok(None) => {}
+                    Err(err) => {
+                        if let Some(p) = pool.producer(idx) {
+                            p.mark_faulted();
+                        }
+                        self.faulted_slots = self.faulted_slots.saturating_add(1);
+                        let dev_label = inp
+                            .driver_device
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(inp.name.as_str());
+                        self.warnings.push(format!(
+                            "capture stream open failed for input `{}` ({dev_label}): {err}",
+                            inp.id
+                        ));
                     }
-                    self.faulted_slots = self.faulted_slots.saturating_add(1);
                 }
             }
         }
