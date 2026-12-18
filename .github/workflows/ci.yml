@@ -91,7 +91,7 @@ jobs:
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins
           pulseaudio --start --exit-idle-time=-1 --daemonize=yes
           pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
@@ -120,7 +120,7 @@ jobs:
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins
           pulseaudio --start --exit-idle-time=-1 --daemonize=yes
           pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource

@@ -237,7 +237,11 @@ fn adr0058_i2_a2_se_pads_and_shortcuts_disabled_when_no_matching_se_queue(
         assert!(!this.trigger_se_button("btn-1"));
         assert!(!this.handle_se_shortcut("F1"));
         this.clear_se_queue("se-1");
-        assert!(this.last_error.is_none());
+        assert!(
+            this.last_error.is_none(),
+            "unexpected last_error: {:?}",
+            this.last_error
+        );
     });
 
     // 2. Partial SeQueue config: se-1 enabled, se-2 disabled.
@@ -266,6 +270,10 @@ fn adr0058_i2_a2_se_pads_and_shortcuts_disabled_when_no_matching_se_queue(
         assert!(!this.trigger_se_button("btn-2"));
         assert!(!this.handle_se_shortcut("F2"));
         this.clear_se_queue("se-2");
-        assert!(this.last_error.is_none());
+        assert!(
+            this.last_error.is_none(),
+            "unexpected last_error: {:?}",
+            this.last_error
+        );
     });
 }
