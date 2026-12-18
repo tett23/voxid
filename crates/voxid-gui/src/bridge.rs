@@ -3370,6 +3370,42 @@ impl GuiEngineBridge {
         Ok(())
     }
 
+    /// グループ座標と所属メンバーノード座標を音声エンジンを止めずにライブ更新する。
+    pub fn move_node_group(
+        &mut self,
+        group_id: &str,
+        position: NodePosition,
+    ) -> Result<(), EngineError> {
+        if !position.x.is_finite() || !position.y.is_finite() {
+            return Err(EngineError::InvalidConfig(
+                "node group position must be finite".to_string(),
+            ));
+        }
+        let mut next = self.config.clone();
+        let Some(graph) = next.graph.as_mut() else {
+            return Err(EngineError::InvalidConfig(
+                "no audio graph configured".to_string(),
+            ));
+        };
+        let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == group_id) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "node group `{group_id}` not found"
+            )));
+        };
+        group.position = position;
+        let group_cloned = group.clone();
+        crate::node_editor::layout_group_members(&group_cloned, &mut graph.nodes);
+        self.config = next;
+        self.mark_dirty();
+        Ok(())
+    }
+
+    /// 現在のグラフ位置変更を音声エンジンを止めずに検証して保存する。
+    pub fn persist_graph_positions(&mut self) -> Result<(), EngineError> {
+        let next = self.config.clone();
+        self.persist_metadata_only(next)
+    }
+
     /// Updates a graph node's display label without recompiling the audio engine.
     pub fn rename_graph_node(&mut self, node_id: &str, label: &str) -> Result<(), EngineError> {
         let trimmed = label.trim();

@@ -1,6 +1,6 @@
 # ADR 0098: ノードエディタのグループ枠ドラッグ移動とグループ枠レイアウト修正
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

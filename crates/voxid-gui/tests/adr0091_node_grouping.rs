@@ -95,9 +95,9 @@ fn adr0091_i4_a3_add_empty_group_toolbar_and_wire_ports_with_undo(cx: &mut gpui:
             let gid = snap.node_groups[0].id.clone();
             assert!(snap.node_groups[0].node_ids.is_empty());
 
-            // Empty group bounds must return default size (212.0 x 110.0)
+            // Empty group bounds must return default size (260.0 x 110.0)
             let bounds = compute_group_bounds(&snap.node_groups[0], &snap.nodes).unwrap();
-            assert!((bounds.2 - 212.0).abs() < 0.01);
+            assert!((bounds.2 - 260.0).abs() < 0.01);
             assert!((bounds.3 - 110.0).abs() < 0.01);
 
             // Wire n-in.out -> grp.in and grp.out -> n-out.in

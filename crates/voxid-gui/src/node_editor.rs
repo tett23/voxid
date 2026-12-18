@@ -50,9 +50,10 @@ pub(crate) fn is_canvas_empty_click(start: (f32, f32), end: (f32, f32)) -> bool 
 }
 
 const GROUP_PAD_X: f32 = 18.0;
-const GROUP_PAD_TOP: f32 = 38.0;
+const GROUP_PAD_TOP: f32 = 66.0;
 const GROUP_PAD_BOTTOM: f32 = 16.0;
-const GROUP_EMPTY_WIDTH: f32 = NODE_WIDTH + GROUP_PAD_X * 2.0;
+const GROUP_MIN_WIDTH: f32 = 260.0;
+const GROUP_EMPTY_WIDTH: f32 = GROUP_MIN_WIDTH;
 const GROUP_EMPTY_HEIGHT: f32 = 110.0;
 const GROUP_STACK_GAP_Y: f32 = 14.0;
 
@@ -190,12 +191,12 @@ pub fn compute_group_bounds(
     Some((
         min_x - GROUP_PAD_X,
         min_y - GROUP_PAD_TOP,
-        (max_x - min_x) + GROUP_PAD_X * 2.0,
+        ((max_x - min_x) + GROUP_PAD_X * 2.0).max(GROUP_MIN_WIDTH),
         (max_y - min_y) + GROUP_PAD_TOP + GROUP_PAD_BOTTOM,
     ))
 }
 
-fn layout_group_members(group: &NodeGroupConfig, nodes: &mut [GraphNodeConfig]) {
+pub(crate) fn layout_group_members(group: &NodeGroupConfig, nodes: &mut [GraphNodeConfig]) {
     let mut cur_y = group.position.y + GROUP_PAD_TOP;
     for nid in &group.node_ids {
         if let Some(node) = nodes.iter_mut().find(|n| &n.id == nid) {
@@ -694,6 +695,73 @@ pub fn snap_node_position(
     )
 }
 
+/// グループ枠のワールド座標を非負クランプ、グリッドスナップ、および整列スナップする純粋関数。
+pub fn snap_group_position(
+    raw: (f32, f32),
+    moving_group_id: Option<&str>,
+    graph: &AudioGraphConfig,
+) -> ((f32, f32), Option<f32>, Option<f32>) {
+    let clamped_x = if raw.0.is_finite() {
+        raw.0.max(0.0)
+    } else {
+        0.0
+    };
+    let clamped_y = if raw.1.is_finite() {
+        raw.1.max(0.0)
+    } else {
+        0.0
+    };
+    let mut snap_x = (clamped_x / NODE_GRID_SNAP_PX).round() * NODE_GRID_SNAP_PX;
+    let mut snap_y = (clamped_y / NODE_GRID_SNAP_PX).round() * NODE_GRID_SNAP_PX;
+    let mut guide_x = None;
+    let mut guide_y = None;
+    let mut best_dx = NODE_ALIGN_THRESHOLD_PX;
+    let mut best_dy = NODE_ALIGN_THRESHOLD_PX;
+
+    let moving_members: BTreeSet<&str> = moving_group_id
+        .and_then(|gid| graph.node_groups.iter().find(|g| g.id == gid))
+        .map(|g| g.node_ids.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+
+    for other in &graph.nodes {
+        if moving_members.contains(other.id.as_str()) {
+            continue;
+        }
+        let dx = (clamped_x - other.position.x).abs();
+        if dx <= best_dx {
+            best_dx = dx;
+            snap_x = other.position.x.max(0.0);
+            guide_x = Some(snap_x);
+        }
+        let dy = (clamped_y - other.position.y).abs();
+        if dy <= best_dy {
+            best_dy = dy;
+            snap_y = other.position.y.max(0.0);
+            guide_y = Some(snap_y);
+        }
+    }
+
+    for other_group in &graph.node_groups {
+        if moving_group_id.is_some_and(|id| id == other_group.id) {
+            continue;
+        }
+        let dx = (clamped_x - other_group.position.x).abs();
+        if dx <= best_dx {
+            best_dx = dx;
+            snap_x = other_group.position.x.max(0.0);
+            guide_x = Some(snap_x);
+        }
+        let dy = (clamped_y - other_group.position.y).abs();
+        if dy <= best_dy {
+            best_dy = dy;
+            snap_y = other_group.position.y.max(0.0);
+            guide_y = Some(snap_y);
+        }
+    }
+
+    ((snap_x.max(0.0), snap_y.max(0.0)), guide_x, guide_y)
+}
+
 /// Returns `true` if `node_id` belongs to any group in `node_groups`.
 #[must_use]
 pub fn is_node_in_any_group(node_id: &str, node_groups: &[NodeGroupConfig]) -> bool {
@@ -917,6 +985,7 @@ impl VoxidApp {
             }
         }
         let dragged_id = self.dragging_node.as_ref().map(|(id, _, _)| id.clone());
+        let dragged_group_id = self.dragging_group.take().map(|(id, _, _)| id);
         if let Some(prev) = self.drag_start_graph_snapshot.take()
             && let Some(curr) = self.current_graph_snapshot()
         {
@@ -929,7 +998,30 @@ impl VoxidApp {
                             || (cn.position.y - pn.position.y).abs() > f32::EPSILON
                     })
             });
-            if let Some(ref nid) = dragged_id {
+            if let Some(ref gid) = dragged_group_id {
+                let group_moved = prev
+                    .node_groups
+                    .iter()
+                    .find(|pg| &pg.id == gid)
+                    .zip(curr.node_groups.iter().find(|cg| &cg.id == gid))
+                    .is_some_and(|(pg, cg)| {
+                        (cg.position.x - pg.position.x).abs() > f32::EPSILON
+                            || (cg.position.y - pg.position.y).abs() > f32::EPSILON
+                    });
+                if group_moved {
+                    if let Some(bridge) = &mut self.bridge {
+                        match bridge.persist_graph_positions() {
+                            Ok(()) => {
+                                self.push_graph_undo(prev);
+                                self.last_error = None;
+                            }
+                            Err(err) => self.last_error = Some(err.to_string()),
+                        }
+                    } else {
+                        self.push_graph_undo(prev);
+                    }
+                }
+            } else if let Some(ref nid) = dragged_id {
                 let existing_group_id = curr
                     .node_groups
                     .iter()
@@ -1009,6 +1101,8 @@ impl VoxidApp {
         let was_panning = self.panning_canvas.take().is_some();
         self.dragging_node = None;
         self.dragging_node_raw = None;
+        self.dragging_group = None;
+        self.dragging_group_raw = None;
         self.active_snap_guides = (None, None);
         if was_panning {
             self.persist_ui_layout();
@@ -2025,6 +2119,34 @@ impl VoxidApp {
                     }
                     this.dragging_node = Some((node_id, cur_x, cur_y));
                     cx.notify();
+                } else if let Some((group_id, last_x, last_y)) = this.dragging_group.clone() {
+                    let dx = (cur_x - last_x) / this.graph_zoom;
+                    let dy = (cur_y - last_y) / this.graph_zoom;
+                    if let Some(bridge) = &mut this.bridge
+                        && let Some(graph) = bridge.config().graph.as_ref().cloned()
+                    {
+                        let base = this.dragging_group_raw.unwrap_or_else(|| {
+                            graph
+                                .node_groups
+                                .iter()
+                                .find(|g| g.id == group_id)
+                                .map(|g| (g.position.x, g.position.y))
+                                .unwrap_or((0.0, 0.0))
+                        });
+                        let raw = (base.0 + dx, base.1 + dy);
+                        this.dragging_group_raw = Some(raw);
+                        let (snapped, gx, gy) = snap_group_position(raw, Some(&group_id), &graph);
+                        this.active_snap_guides = (gx, gy);
+                        let _ = bridge.move_node_group(
+                            &group_id,
+                            NodePosition {
+                                x: snapped.0,
+                                y: snapped.1,
+                            },
+                        );
+                    }
+                    this.dragging_group = Some((group_id, cur_x, cur_y));
+                    cx.notify();
                 } else if let Some((start, _)) = this.marquee_select {
                     let (ox, oy) = this.graph_canvas_origin.get();
                     this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
@@ -2089,6 +2211,9 @@ impl VoxidApp {
                 port: "out".to_string(),
             };
             let is_group_out_pending = pending_from.as_ref() == Some(&group_out_ref);
+            let en_dbg = format!("group-en-{}", group.id);
+            let byp_dbg = format!("group-byp-{}", group.id);
+            let ungroup_dbg = format!("group-ungroup-{}", group.id);
             let port_in_dbg = format!("port-group-in-{}", group.id);
             let port_out_dbg = format!("port-group-out-{}", group.id);
             let frame_dbg = format!("node-group-frame-{}", group.id);
@@ -2108,8 +2233,23 @@ impl VoxidApp {
                     .bg(gpui::rgba(0x1f263344))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            if this.pane_height_drag.is_some() {
+                                return;
+                            }
                             cx.stop_propagation();
+                            this.dismiss_tooltip();
+                            this.node_context_menu = None;
+                            let px_x: f32 = ev.position.x.into();
+                            let px_y: f32 = ev.position.y.into();
+                            this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                            this.dragging_group = Some((gid_sel.clone(), px_x, px_y));
+                            this.dragging_group_raw = this
+                                .bridge
+                                .as_ref()
+                                .and_then(|b| b.config().graph.as_ref())
+                                .and_then(|g| g.node_groups.iter().find(|grp| grp.id == gid_sel))
+                                .map(|grp| (grp.position.x, grp.position.y));
                             this.selected_graph_group = Some(gid_sel.clone());
                             this.selected_graph_nodes.clear();
                             this.state.graph_selection = None;
@@ -2126,6 +2266,9 @@ impl VoxidApp {
                             .gap_1()
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
                                     .text_sm()
                                     .text_color(rgb(if g_enabled {
                                         TEXT_PRIMARY
@@ -2137,6 +2280,7 @@ impl VoxidApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_shrink_0()
                                     .items_center()
                                     .gap_1()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -2148,6 +2292,7 @@ impl VoxidApp {
                                             if g_enabled { "ON" } else { "OFF" },
                                             g_enabled,
                                         )
+                                        .debug_selector(move || en_dbg.clone())
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 this.set_node_group_enabled_with_undo(
@@ -2163,6 +2308,7 @@ impl VoxidApp {
                                             "BYP",
                                             g_bypass,
                                         )
+                                        .debug_selector(move || byp_dbg.clone())
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 this.set_node_group_bypass_with_undo(
@@ -2178,6 +2324,7 @@ impl VoxidApp {
                                             "Ungroup",
                                             false,
                                         )
+                                        .debug_selector(move || ungroup_dbg.clone())
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 this.ungroup_node_group_with_undo(&gid_ungroup);
@@ -5001,5 +5148,91 @@ mod tests {
             + node_card_height_for_group_state(&comp, true)
             + GROUP_PAD_BOTTOM;
         assert!((bounds.3 - expected_h).abs() < 0.01);
+    }
+
+    #[test]
+    fn adr0098_i1_group_drag_moves_group_and_all_members() {
+        let dir = std::env::temp_dir().join(format!("voxid-adr0098-i1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = voxid::config::VoxidConfig::default();
+        cfg.inputs
+            .push(voxid::config::InputDevice::new("in-1", "Mic 1"));
+        cfg.outputs
+            .push(voxid::config::OutputDevice::new("out-1", "Stream"));
+        let mut gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 278.0, 186.0);
+        gain.id = "n-gain".to_string();
+        let mut comp = test_node_with_kind("n-comp", GraphNodeKind::Compressor, 278.0, 260.0);
+        comp.id = "n-comp".to_string();
+        let other = test_node_with_kind("n-other", GraphNodeKind::Delay, 400.0, 200.0);
+        let group = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 260.0, y: 120.0 },
+        };
+        let other_group = NodeGroupConfig {
+            id: "grp-2".to_string(),
+            name: "Group 2".to_string(),
+            node_ids: Vec::new(),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 640.0, y: 300.0 },
+        };
+        cfg.graph = Some(AudioGraphConfig {
+            nodes: vec![gain, comp, other],
+            edges: Vec::new(),
+            node_groups: vec![group, other_group],
+        });
+        let cfg = cfg.normalized();
+        voxid::fs::save_config(&cfg_path, &cfg).unwrap();
+
+        let graph = cfg.graph.as_ref().unwrap();
+
+        // 1. Negative coordinates clamp to >= 0.0
+        let (clamped, _, _) = snap_group_position((-50.0, -30.0), Some("grp-1"), graph);
+        assert_eq!(clamped, (0.0, 0.0));
+
+        // 2. Grid snap (16px) when far from alignment guides
+        let (grid_snapped, gx, gy) = snap_group_position((323.0, 181.0), Some("grp-1"), graph);
+        assert_eq!(grid_snapped, (320.0, 176.0));
+        assert!(gx.is_none() && gy.is_none());
+
+        // 3. Alignment snap to another node (within 10px) and another group
+        let (aligned_node, gx_n, gy_n) = snap_group_position((405.0, 204.0), Some("grp-1"), graph);
+        assert_eq!(aligned_node, (400.0, 200.0));
+        assert_eq!(gx_n, Some(400.0));
+        assert_eq!(gy_n, Some(200.0));
+
+        let (aligned_grp, gx_g, gy_g) = snap_group_position((635.0, 295.0), Some("grp-1"), graph);
+        assert_eq!(aligned_grp, (640.0, 300.0));
+        assert_eq!(gx_g, Some(640.0));
+        assert_eq!(gy_g, Some(300.0));
+
+        // 4. move_node_group updates group.position and moves all member nodes without stopping audio
+        let mut bridge = GuiEngineBridge::startup(cfg_path, dir.clone()).unwrap();
+        bridge
+            .move_node_group("grp-1", NodePosition { x: 320.0, y: 176.0 })
+            .unwrap();
+        let updated = bridge.config().graph.as_ref().unwrap();
+        let moved_grp = updated
+            .node_groups
+            .iter()
+            .find(|g| g.id == "grp-1")
+            .unwrap();
+        assert_eq!(moved_grp.position, NodePosition { x: 320.0, y: 176.0 });
+
+        let n_gain = updated.nodes.iter().find(|n| n.id == "n-gain").unwrap();
+        let n_comp = updated.nodes.iter().find(|n| n.id == "n-comp").unwrap();
+        assert!((n_gain.position.x - (320.0 + GROUP_PAD_X)).abs() < 0.01);
+        assert!((n_gain.position.y - (176.0 + GROUP_PAD_TOP)).abs() < 0.01);
+        assert!((n_comp.position.x - (320.0 + GROUP_PAD_X)).abs() < 0.01);
+        assert!(n_comp.position.y > n_gain.position.y);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
