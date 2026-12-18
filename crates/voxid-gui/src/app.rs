@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::icons::{ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent,
@@ -430,6 +431,7 @@ pub(crate) const BG_TRACK: u32 = 0x14171d;
 pub(crate) const BORDER_SUBTLE: u32 = 0x2c3240;
 pub(crate) const TEXT_PRIMARY: u32 = 0xe6eaf2;
 pub const TEXT_MUTED: u32 = 0xa0a8bc;
+pub const TEXT_ON_ACCENT: u32 = 0xffffff;
 
 /// WCAG 2.2 SC 2.5.8 minimum pointer target dimension in CSS px (ADR 0056).
 pub const WCAG_TARGET_MIN_PX: f32 = 24.0;
@@ -587,9 +589,10 @@ pub enum RecordingToggleStyle {
     BrowserDemoDisabled,
 }
 
-/// Pure presentation model for the top-bar recording toggle button (ADR 0047).
+/// Pure presentation model for the top-bar recording toggle button (ADR 0047, ADR 0075).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingTogglePresentation {
+    pub icon: Option<IconKind>,
     pub label: String,
     pub style: RecordingToggleStyle,
     pub bg_color: u32,
@@ -599,7 +602,7 @@ pub struct RecordingTogglePresentation {
     pub hover_border_color: u32,
 }
 
-/// Computes label and colors for `recording-toggle` from runtime mode and recording state (ADR 0047).
+/// Computes icon, label, and colors for `recording-toggle` from runtime mode and recording state (ADR 0047, ADR 0075).
 #[must_use]
 pub fn recording_toggle_presentation(
     is_browser_demo: bool,
@@ -608,6 +611,7 @@ pub fn recording_toggle_presentation(
 ) -> RecordingTogglePresentation {
     if is_browser_demo {
         return RecordingTogglePresentation {
+            icon: None,
             label: "REC (Desktop Only)".to_string(),
             style: RecordingToggleStyle::BrowserDemoDisabled,
             bg_color: BG_CARD,
@@ -619,26 +623,35 @@ pub fn recording_toggle_presentation(
     }
     if recording_active {
         return RecordingTogglePresentation {
-            label: format!(
-                "■ Stop ({})",
-                VoxidApp::format_recording_elapsed(elapsed_ms)
-            ),
+            icon: Some(IconKind::StopSquare),
+            label: format!("Stop ({})", VoxidApp::format_recording_elapsed(elapsed_ms)),
             style: RecordingToggleStyle::RecordingFilled,
             bg_color: ACCENT_RED,
             border_color: 0xf87171,
-            text_color: 0xffffff,
+            text_color: TEXT_ON_ACCENT,
             hover_bg_color: 0xdc2626,
             hover_border_color: 0xfca5a5,
         };
     }
     RecordingTogglePresentation {
-        label: "● REC".to_string(),
+        icon: Some(IconKind::RecordDot),
+        label: "REC".to_string(),
         style: RecordingToggleStyle::IdleOutlined,
         bg_color: BG_CARD,
         border_color: ACCENT_RED,
         text_color: 0xfca5a5,
         hover_bg_color: 0x3b1820,
         hover_border_color: 0xf87171,
+    }
+}
+
+/// Computes icon and label for the right-pane toggle button in the top bar (ADR 0048, ADR 0075).
+#[must_use]
+pub const fn right_pane_toggle_presentation(collapsed: bool) -> (IconKind, &'static str) {
+    if collapsed {
+        (IconKind::ChevronRight, "Show Voice")
+    } else {
+        (IconKind::ChevronLeft, "Hide Voice")
     }
 }
 
@@ -1686,14 +1699,10 @@ impl VoxidApp {
         warn_box
     }
 
-    /// Returns the label for the right-pane toggle button in the top bar (ADR 0048).
+    /// Returns the label for the right-pane toggle button in the top bar (ADR 0048, ADR 0075).
     #[must_use]
     pub fn right_pane_toggle_label(&self) -> &'static str {
-        if self.state.right_pane_collapsed {
-            "Show Voice >"
-        } else {
-            "< Hide Voice"
-        }
+        right_pane_toggle_presentation(self.state.right_pane_collapsed).1
     }
 
     /// Returns a mutable reference to the engine bridge, if initialized.
@@ -1918,9 +1927,10 @@ impl VoxidApp {
             .items_center()
             .gap_2()
             .child(
-                pill_button(
+                pill_button_with_icon(
                     format!("{id_prefix}-add-in"),
-                    "+ Input",
+                    render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    "Input",
                     self.active_picker == Some(PickerKind::InputSource),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1933,9 +1943,10 @@ impl VoxidApp {
                 })),
             )
             .child(
-                pill_button(
+                pill_button_with_icon(
                     format!("{id_prefix}-add-out"),
-                    "+ Output",
+                    render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    "Output",
                     self.active_picker == Some(PickerKind::OutputTarget),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -3725,7 +3736,8 @@ impl VoxidApp {
             lm.safety_offset_frames,
             lm.graph_latency_frames,
         );
-        let right_label = self.right_pane_toggle_label();
+        let (right_icon, right_label) =
+            right_pane_toggle_presentation(self.state.right_pane_collapsed);
 
         let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
         let source_label = match &self.trial_banner.active_source {
@@ -3813,12 +3825,17 @@ impl VoxidApp {
                 )
             })
             .child(
-                pill_button("settings-toggle", "Settings", self.show_settings_panel).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.toggle_settings_panel();
-                        cx.notify();
-                    }),
-                ),
+                pill_button_with_icon(
+                    "settings-toggle",
+                    render_svg_icon(IconKind::Settings, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    "Settings",
+                    self.show_settings_panel,
+                )
+                .debug_selector(|| "settings-toggle".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_settings_panel();
+                    cx.notify();
+                })),
             );
 
         if is_browser_demo {
@@ -3903,6 +3920,9 @@ impl VoxidApp {
                     .border_1()
                     .border_color(rgb(rec_presentation.border_color))
                     .bg(rgb(rec_presentation.bg_color))
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(rec_presentation.text_color))
@@ -3910,6 +3930,13 @@ impl VoxidApp {
                         style
                             .bg(rgb(rec_presentation.hover_bg_color))
                             .border_color(rgb(rec_presentation.hover_border_color))
+                    })
+                    .when_some(rec_presentation.icon, |btn, icon| {
+                        btn.child(render_svg_icon(
+                            icon,
+                            ICON_SIZE_SM_PX,
+                            rec_presentation.text_color,
+                        ))
                     })
                     .child(rec_presentation.label)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -4022,12 +4049,17 @@ impl VoxidApp {
                             .child(status_label),
                     )
                     .child(
-                        pill_button("toggle-right-pane", right_label, false)
-                            .debug_selector(|| "toggle-right-pane".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.toggle_right_pane();
-                                cx.notify();
-                            })),
+                        pill_button_with_icon(
+                            "toggle-right-pane",
+                            render_svg_icon(right_icon, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            right_label,
+                            false,
+                        )
+                        .debug_selector(|| "toggle-right-pane".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.toggle_right_pane();
+                            cx.notify();
+                        })),
                     ),
             )
     }
@@ -4454,9 +4486,10 @@ impl VoxidApp {
                     .items_center()
                     .gap_1()
                     .child(
-                        pill_button(
+                        pill_button_with_icon(
                             "add-in",
-                            "+ Input",
+                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "Input",
                             self.active_picker == Some(PickerKind::InputSource),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -4471,9 +4504,10 @@ impl VoxidApp {
                         })),
                     )
                     .child(
-                        pill_button(
+                        pill_button_with_icon(
                             "add-out",
-                            "+ Output",
+                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "Output",
                             self.active_picker == Some(PickerKind::OutputTarget),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -4488,12 +4522,16 @@ impl VoxidApp {
                         })),
                     )
                     .child(
-                        pill_button("add-grp", "+ Group", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.add_new_group();
-                                cx.notify();
-                            },
-                        )),
+                        pill_button_with_icon(
+                            "add-grp",
+                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "Group",
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.add_new_group();
+                            cx.notify();
+                        })),
                     ),
             )
         } else {
@@ -4666,12 +4704,20 @@ impl VoxidApp {
                         } else {
                             BORDER_SUBTLE
                         }))
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .text_xs()
                         .text_color(rgb(if self.asset_filter.query.is_empty() {
                             TEXT_MUTED
                         } else {
                             TEXT_PRIMARY
                         }))
+                        .child(render_svg_icon(
+                            IconKind::Search,
+                            ICON_SIZE_SM_PX,
+                            TEXT_MUTED,
+                        ))
                         .child(search_display)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.active_asset_text_field = Some(AssetTextField::SearchQuery);
@@ -4688,9 +4734,10 @@ impl VoxidApp {
                     )),
                 )
                 .child(
-                    pill_button(
+                    pill_button_with_icon(
                         "asset-toggle-manual",
-                        "+ Register",
+                        render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                        "Register",
                         self.show_manual_asset_form,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -4927,12 +4974,16 @@ impl VoxidApp {
                             .flex()
                             .gap_1()
                             .child(
-                                pill_button("empty-reg-asset", "+ Register Asset", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.show_manual_asset_form = true;
-                                        cx.notify();
-                                    }),
-                                ),
+                                pill_button_with_icon(
+                                    "empty-reg-asset",
+                                    render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                                    "Register Asset",
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_manual_asset_form = true;
+                                    cx.notify();
+                                })),
                             )
                             .child(
                                 pill_button("empty-rescan-asset", "Rescan", false).on_click(
@@ -5070,11 +5121,21 @@ impl VoxidApp {
                                         ),
                                     )
                                     .child(
-                                        small_toggle(format!("asset-add-{}", entry.id), "+", false)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                        small_icon_toggle(
+                                            format!("asset-add-{}", entry.id),
+                                            render_svg_icon(
+                                                IconKind::Plus,
+                                                ICON_SIZE_XS_PX,
+                                                TEXT_PRIMARY,
+                                            ),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
                                                 this.add_asset_to_input(&entry_add, None);
                                                 cx.notify();
-                                            })),
+                                            }),
+                                        ),
                                     ),
                             ),
                     );
@@ -5141,6 +5202,11 @@ impl VoxidApp {
                     window.focus(&this.picker_focus, cx);
                 }),
             )
+            .child(render_svg_icon(
+                IconKind::Search,
+                ICON_SIZE_SM_PX,
+                TEXT_MUTED,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -6363,9 +6429,14 @@ impl VoxidApp {
                                             .child("No virtual or physical output targets yet."),
                                     )
                                     .child(
-                                        pill_button(
+                                        pill_button_with_icon(
                                             "insp-sends-add-out",
-                                            "+ Output",
+                                            render_svg_icon(
+                                                IconKind::Plus,
+                                                ICON_SIZE_SM_PX,
+                                                TEXT_PRIMARY,
+                                            ),
+                                            "Output",
                                             self.active_picker == Some(PickerKind::OutputTarget),
                                         )
                                         .on_click(
@@ -6534,9 +6605,14 @@ impl VoxidApp {
                                             .child("No inputs connected to this output yet."),
                                     )
                                     .child(
-                                        pill_button(
+                                        pill_button_with_icon(
                                             "insp-routing-add-in",
-                                            "+ Input",
+                                            render_svg_icon(
+                                                IconKind::Plus,
+                                                ICON_SIZE_SM_PX,
+                                                TEXT_PRIMARY,
+                                            ),
+                                            "Input",
                                             self.active_picker == Some(PickerKind::InputSource),
                                         )
                                         .on_click(
@@ -6649,9 +6725,14 @@ impl VoxidApp {
                             )
                             .when(has_eligible_trigger, |row| {
                                 row.child(
-                                    small_toggle(
+                                    small_toggle_with_icon(
                                         format!("insp-duck-add-{}", cid.0),
-                                        "+ Duck",
+                                        render_svg_icon(
+                                            IconKind::Plus,
+                                            ICON_SIZE_XS_PX,
+                                            TEXT_PRIMARY,
+                                        ),
+                                        "Duck",
                                         false,
                                     )
                                     .on_click(cx.listener(
@@ -6733,9 +6814,13 @@ impl VoxidApp {
                                                     })),
                                                 )
                                                 .child(
-                                                    small_toggle(
+                                                    small_icon_toggle(
                                                         format!("insp-duck-rm-{rule_id}"),
-                                                        "×",
+                                                        render_svg_icon(
+                                                            IconKind::Close,
+                                                            ICON_SIZE_XS_PX,
+                                                            TEXT_PRIMARY,
+                                                        ),
                                                         false,
                                                     )
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -7834,48 +7919,57 @@ impl VoxidApp {
         let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
         let selected_band = self.eq_selected_band.min(eq.bands.len().saturating_sub(1));
 
-        let header =
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div().flex().items_center().gap_1().child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Master EQ"),
-                    ),
-                )
-                .child(
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div().flex().items_center().gap_1().child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(small_toggle("eq-bypass", "Bypass", eq.bypass).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Master EQ"),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        small_toggle("eq-bypass", "Bypass", eq.bypass).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.toggle_active_eq_bypass();
                                 cx.notify();
-                            }),
-                        ))
-                        .child(
-                            small_toggle("eq-add-band", "+ Band", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.add_active_eq_band();
-                                    cx.notify();
-                                },
-                            )),
+                            },
+                        )),
+                    )
+                    .child(
+                        small_toggle_with_icon(
+                            "eq-add-band",
+                            render_svg_icon(IconKind::Plus, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                            "Band",
+                            false,
                         )
-                        .child(
-                            small_toggle("eq-rem-band", "- Band", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.remove_active_eq_band(selected_band);
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                );
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.add_active_eq_band();
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_toggle_with_icon(
+                            "eq-rem-band",
+                            render_svg_icon(IconKind::Minus, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                            "Band",
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_active_eq_band(selected_band);
+                            cx.notify();
+                        })),
+                    ),
+            );
 
         let eq_for_canvas = eq.clone();
         let bounds_cell_paint = Rc::clone(&self.eq_curve_bounds);
@@ -8329,17 +8423,21 @@ impl VoxidApp {
             let preset_id = preset.id();
             let exists = profiles.iter().any(|p| p.id == preset_id);
             let is_active = active_profile_id.as_deref() == Some(preset_id);
-            let label = if exists {
-                preset.display_name().to_string()
-            } else {
-                format!("+ {}", preset.display_name())
-            };
             let btn_id = format!("prof-preset-{preset_id}");
             let dbg_id = btn_id.clone();
-            presets_row = presets_row.child(
-                small_toggle(btn_id, label, exists && is_active)
-                    .debug_selector(move || dbg_id.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            let preset_btn = if exists {
+                small_toggle(btn_id, preset.display_name(), is_active)
+            } else {
+                small_toggle_with_icon(
+                    btn_id,
+                    render_svg_icon(IconKind::Plus, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                    preset.display_name(),
+                    false,
+                )
+            };
+            presets_row =
+                presets_row.child(preset_btn.debug_selector(move || dbg_id.clone()).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         if let Some(b) = &mut this.bridge {
                             if exists {
                                 let _ = b.switch_profile(preset_id);
@@ -8348,8 +8446,8 @@ impl VoxidApp {
                             }
                         }
                         cx.notify();
-                    })),
-            );
+                    }),
+                ));
         }
 
         let mut profiles_list = div().flex().flex_col().gap_1();
@@ -8574,12 +8672,17 @@ impl VoxidApp {
                             .child("No Voice Conversion node in graph."),
                     )
                     .child(
-                        pill_button("vc-add-btn", "+ Add Voice Conversion", false)
-                            .debug_selector(|| "vc-add-btn".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.add_intermediate_node(GraphNodeKind::VoiceConversion);
-                                cx.notify();
-                            })),
+                        pill_button_with_icon(
+                            "vc-add-btn",
+                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "Add Voice Conversion",
+                            false,
+                        )
+                        .debug_selector(|| "vc-add-btn".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.add_intermediate_node(GraphNodeKind::VoiceConversion);
+                            cx.notify();
+                        })),
                     )
                     .into_any_element(),
             });
@@ -8610,12 +8713,17 @@ impl VoxidApp {
                             .child("Voice Profiles"),
                     )
                     .child(
-                        small_toggle("prof-add-btn", "+ New", false)
-                            .debug_selector(|| "prof-add-btn".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.create_next_voice_profile();
-                                cx.notify();
-                            })),
+                        small_toggle_with_icon(
+                            "prof-add-btn",
+                            render_svg_icon(IconKind::Plus, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                            "New",
+                            false,
+                        )
+                        .debug_selector(|| "prof-add-btn".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.create_next_voice_profile();
+                            cx.notify();
+                        })),
                     ),
             )
             .child(presets_row)
@@ -9426,14 +9534,27 @@ impl VoxidApp {
                 format!("Search: {}", self.se_search_query)
             };
             right_control_region = right_control_region.child(
-                small_toggle("se-search-box", search_label, self.se_search_focused)
-                    .min_w(px(SE_SEARCH_BOX_MIN_WIDTH_PX))
-                    .flex_shrink_0()
-                    .justify_start()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.se_search_focused = !this.se_search_focused;
-                        cx.notify();
-                    })),
+                small_toggle_with_icon(
+                    "se-search-box",
+                    render_svg_icon(
+                        IconKind::Search,
+                        ICON_SIZE_SM_PX,
+                        if self.se_search_focused {
+                            TEXT_ON_ACCENT
+                        } else {
+                            TEXT_MUTED
+                        },
+                    ),
+                    search_label,
+                    self.se_search_focused,
+                )
+                .min_w(px(SE_SEARCH_BOX_MIN_WIDTH_PX))
+                .flex_shrink_0()
+                .justify_start()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.se_search_focused = !this.se_search_focused;
+                    cx.notify();
+                })),
             );
             if !self.se_search_query.is_empty() {
                 right_control_region = right_control_region.child(
@@ -9447,12 +9568,15 @@ impl VoxidApp {
             }
             right_control_region = right_control_region
                 .child(
-                    small_toggle("se-page-prev", "<", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.se_page_index = this.se_page_index.saturating_sub(1);
-                            cx.notify();
-                        },
-                    )),
+                    small_icon_toggle(
+                        "se-page-prev",
+                        render_svg_icon(IconKind::ChevronLeft, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.se_page_index = this.se_page_index.saturating_sub(1);
+                        cx.notify();
+                    })),
                 )
                 .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child(format!(
                     "{}/{}",
@@ -9460,14 +9584,17 @@ impl VoxidApp {
                     total_pages
                 )))
                 .child(
-                    small_toggle("se-page-next", ">", false).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if this.se_page_index + 1 < total_pages {
-                                this.se_page_index += 1;
-                            }
-                            cx.notify();
-                        },
-                    )),
+                    small_icon_toggle(
+                        "se-page-next",
+                        render_svg_icon(IconKind::ChevronRight, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.se_page_index + 1 < total_pages {
+                            this.se_page_index += 1;
+                        }
+                        cx.notify();
+                    })),
                 );
         }
 
@@ -9661,12 +9788,19 @@ impl VoxidApp {
                                     .text_color(rgb(TEXT_PRIMARY))
                                     .child("Settings - Audio Recording"),
                             )
-                            .child(small_toggle("settings-close", "x", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.toggle_settings_panel();
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(
+                                small_icon_toggle(
+                                    "settings-close",
+                                    render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.toggle_settings_panel();
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                     )
                     .child(
                         div()
@@ -9712,11 +9846,22 @@ impl VoxidApp {
                                     })),
                             )
                             .child(
-                                pill_button("recording-choose-folder", "Choose Folder...", false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                pill_button_with_icon(
+                                    "recording-choose-folder",
+                                    render_svg_icon(
+                                        IconKind::Folder,
+                                        ICON_SIZE_SM_PX,
+                                        TEXT_PRIMARY,
+                                    ),
+                                    "Choose Folder...",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.choose_recording_folder();
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                     .child(
@@ -9898,12 +10043,15 @@ impl VoxidApp {
                 .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(label))
                 .when_some(cancel_id, |row, op_id| {
                     row.child(
-                        small_toggle("loading-cancel-btn", "×", false).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.state.loading_tracker.finish(op_id);
-                                cx.notify();
-                            },
-                        )),
+                        small_icon_toggle(
+                            "loading-cancel-btn",
+                            render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.loading_tracker.finish(op_id);
+                            cx.notify();
+                        })),
                     )
                 }),
         )
@@ -10127,9 +10275,8 @@ fn render_vox_monogram_icon(size_px: f32) -> impl IntoElement {
         )
 }
 
-fn pill_button_base(
+fn pill_button_container(
     id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
     border_color: u32,
     bg_color: u32,
     text_color: u32,
@@ -10148,9 +10295,16 @@ fn pill_button_base(
         .flex()
         .items_center()
         .justify_center()
+        .gap_1()
         .text_sm()
         .text_color(rgb(text_color))
-        .child(label.into())
+}
+
+fn pill_button_colors(active: bool) -> (u32, u32) {
+    (
+        if active { ACCENT_BLUE } else { BORDER_SUBTLE },
+        if active { 0x1d4ed8 } else { BG_CARD },
+    )
 }
 
 pub(crate) fn pill_button(
@@ -10158,20 +10312,41 @@ pub(crate) fn pill_button(
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    pill_button_base(
-        id,
-        label,
-        if active { ACCENT_BLUE } else { BORDER_SUBTLE },
-        if active { 0x1d4ed8 } else { BG_CARD },
-        TEXT_PRIMARY,
-    )
+    let (border_color, bg_color) = pill_button_colors(active);
+    pill_button_container(id, border_color, bg_color, TEXT_PRIMARY).child(label.into())
+}
+
+pub(crate) fn pill_icon_button(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let (border_color, bg_color) = pill_button_colors(active);
+    pill_button_container(id, border_color, bg_color, TEXT_PRIMARY)
+        .px_2()
+        .flex_shrink_0()
+        .child(icon)
+}
+
+pub(crate) fn pill_button_with_icon(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let (border_color, bg_color) = pill_button_colors(active);
+    pill_button_container(id, border_color, bg_color, TEXT_PRIMARY)
+        .child(icon)
+        .child(label.into())
 }
 
 pub(crate) fn pill_button_disabled(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
-    pill_button_base(id, label, BORDER_SUBTLE, BG_CARD, TEXT_MUTED).opacity(0.5)
+    pill_button_container(id, BORDER_SUBTLE, BG_CARD, TEXT_MUTED)
+        .opacity(0.5)
+        .child(label.into())
 }
 
 pub(crate) fn small_icon_toggle(
@@ -10196,62 +10371,19 @@ pub(crate) fn small_icon_toggle(
 }
 
 pub(crate) fn render_close_icon(color: u32) -> impl IntoElement {
-    div().size(px(10.0)).flex_shrink_0().child(
-        canvas(
-            |_bounds, _window, _cx| {},
-            move |bounds, _, window, _cx| {
-                let x0: f32 = bounds.origin.x.into();
-                let y0: f32 = bounds.origin.y.into();
-                let w: f32 = bounds.size.width.into();
-                let h: f32 = bounds.size.height.into();
-                let pad = (w.min(h)) * 0.22;
-                let mut pb = gpui::PathBuilder::stroke(px(1.5));
-                pb.move_to(point(px(x0 + pad), px(y0 + pad)));
-                pb.line_to(point(px(x0 + w - pad), px(y0 + h - pad)));
-                pb.move_to(point(px(x0 + w - pad), px(y0 + pad)));
-                pb.line_to(point(px(x0 + pad), px(y0 + h - pad)));
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, rgb(color));
-                }
-            },
-        )
-        .size_full(),
-    )
+    render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, color)
 }
 
 pub(crate) fn render_chevron_icon(collapsed: bool, color: u32) -> impl IntoElement {
-    div().size(px(10.0)).flex_shrink_0().child(
-        canvas(
-            |_bounds, _window, _cx| {},
-            move |bounds, _, window, _cx| {
-                let x0: f32 = bounds.origin.x.into();
-                let y0: f32 = bounds.origin.y.into();
-                let w: f32 = bounds.size.width.into();
-                let h: f32 = bounds.size.height.into();
-                let mut pb = gpui::PathBuilder::stroke(px(1.5));
-                if collapsed {
-                    pb.move_to(point(px(x0 + w * 0.32), px(y0 + h * 0.2)));
-                    pb.line_to(point(px(x0 + w * 0.72), px(y0 + h * 0.5)));
-                    pb.line_to(point(px(x0 + w * 0.32), px(y0 + h * 0.8)));
-                } else {
-                    pb.move_to(point(px(x0 + w * 0.2), px(y0 + h * 0.32)));
-                    pb.line_to(point(px(x0 + w * 0.5), px(y0 + h * 0.72)));
-                    pb.line_to(point(px(x0 + w * 0.8), px(y0 + h * 0.32)));
-                }
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, rgb(color));
-                }
-            },
-        )
-        .size_full(),
-    )
+    let kind = if collapsed {
+        IconKind::ChevronRight
+    } else {
+        IconKind::ChevronDown
+    };
+    render_svg_icon(kind, ICON_SIZE_XS_PX, color)
 }
 
-pub(crate) fn small_toggle(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    active: bool,
-) -> gpui::Stateful<gpui::Div> {
+fn small_toggle_container(id: impl Into<SharedString>, active: bool) -> gpui::Stateful<gpui::Div> {
     let spec = button_target_spec(InteractiveButtonKind::SmallToggle);
     div()
         .id(id.into())
@@ -10266,10 +10398,29 @@ pub(crate) fn small_toggle(
         .flex()
         .items_center()
         .justify_center()
+        .gap_1()
         .text_sm()
-        .text_color(rgb(if active { 0xffffff } else { TEXT_PRIMARY }))
+        .text_color(rgb(if active { TEXT_ON_ACCENT } else { TEXT_PRIMARY }))
         .cursor_pointer()
         .hover(|s| s.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x2d3544)))
+}
+
+pub(crate) fn small_toggle(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    small_toggle_container(id, active).child(label.into())
+}
+
+pub(crate) fn small_toggle_with_icon(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    small_toggle_container(id, active)
+        .child(icon)
         .child(label.into())
 }
 

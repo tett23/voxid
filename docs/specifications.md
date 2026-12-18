@@ -309,6 +309,8 @@ macOS CoreAudio では、有効な物理入力とマスター物理出力が同�
 UI の入力遮断理由を `UiBlockingReason::UserConsentRequired` のみに限定し、チャンネル削除やグループ削除など利用者の同意を確実に取る操作でのみ `ConsentPromptState` による確認モーダルを表示する（[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)）。
 読み込み、デバイススキャン、状態同期などのバックグラウンド処理は他の UI 操作をブロックせず、`LoadingTracker`（`LOADING_THRESHOLD_MS = 500`）で経過時間が 500 ms 以上の進行中操作があるあいだだけ 16 ms tick に連動して上部バーへ非ブロッキングな回転スピナーを描画し、完了またはキャンセル時に直ちに消去する。
 
+GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`"+"`・`"-"` などの ASCII 文字や Unicode 記号で代替せず、すべて単色 SVG ベクターアイコンとして描画する（[ADR 0075](adr/0075-design-principle-svg-icons-no-text-fallback.md)）。アイコンアセットは `assets/icons/*.svg` に配置し、`crates/voxid-gui/src/icons.rs` の `IconKind` と `render_svg_icon`（`include_bytes!` と `gpui::svg().data(...)`）へ集約して定義済みサイズ・色トークンで描画する。一方で、単語・略語の操作ラベル（`ON`, `OFF`, `Pre`, `Post`, `Play`, `Stop` 等）、数値ステップボタンや符号・物理記号（`"-3"`, `"+3"`, `"-"` / `"+"`, `Phase φ` 等）、入力プレースホルダ、多色ロゴ（`render_vox_monogram_icon`）、連続回転スピナー（`render_loading_spinner`）、および CLI 出力は文字・記号代替アイコンの禁止対象から区別して維持する。
+
 実ウィンドウの起動は `gpui_platform` 依存を `native-window` フィーチャーに分離しており、macOS 上で `native-window` を有効化してビルドするには `MetalToolchain` が必要である。
 
 ブラウザ試用版は `crates/voxid-gui` を `wasm32-unknown-unknown` 向けに `wasm-bindgen` と `trunk` でビルドして提供する（[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)）。
