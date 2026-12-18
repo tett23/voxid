@@ -610,7 +610,7 @@ pub struct RecordingTargetCandidate {
     pub label: String,
 }
 
-fn is_graph_endpoint_active(
+fn is_graph_endpoint_connected(
     graph: &AudioGraphConfig,
     kind: GraphNodeKind,
     device_id: &str,
@@ -618,7 +618,6 @@ fn is_graph_endpoint_active(
     graph.nodes.iter().any(|node| {
         node.kind == kind
             && node.device_id.as_deref() == Some(device_id)
-            && node.enabled
             && graph.edges.iter().any(|edge| {
                 edge.enabled
                     && match kind {
@@ -630,36 +629,29 @@ fn is_graph_endpoint_active(
     })
 }
 
-fn is_device_active(
+fn is_device_recording_selectable(
     config: &VoxidConfig,
     kind: GraphNodeKind,
     device_id: &str,
-    device_enabled: bool,
 ) -> bool {
-    if !device_enabled {
-        return false;
-    }
     config
         .graph
         .as_ref()
-        .is_none_or(|graph| is_graph_endpoint_active(graph, kind, device_id))
+        .is_none_or(|graph| is_graph_endpoint_connected(graph, kind, device_id))
 }
 
-/// 指定された `target` が現在の構成において有効かつアクティブかを判定する (ADR 0074)。
+/// 指定された `target` が現在の構成において選択可能（存在し、グラフ接続済み）かを判定する (ADR 0074, ADR 0090)。
+/// `OFF`（`enabled == false` および `node.enabled == false`）はミュート扱いであり除外しない。
 #[must_use]
 pub fn is_recording_target_active(config: &VoxidConfig, target: &RecordingTarget) -> bool {
     match target {
         RecordingTarget::MonitorOutput => true,
-        RecordingTarget::Input { id } => config
-            .inputs
-            .iter()
-            .find(|d| d.id == *id)
-            .is_some_and(|d| is_device_active(config, GraphNodeKind::Input, &d.id, d.enabled)),
-        RecordingTarget::OutputBus { id } => config
-            .outputs
-            .iter()
-            .find(|d| d.id == *id)
-            .is_some_and(|d| is_device_active(config, GraphNodeKind::Output, &d.id, d.enabled)),
+        RecordingTarget::Input { id } => config.inputs.iter().any(|d| {
+            d.id == *id && is_device_recording_selectable(config, GraphNodeKind::Input, &d.id)
+        }),
+        RecordingTarget::OutputBus { id } => config.outputs.iter().any(|d| {
+            d.id == *id && is_device_recording_selectable(config, GraphNodeKind::Output, &d.id)
+        }),
     }
 }
 
@@ -708,30 +700,31 @@ where
         .collect()
 }
 
-/// 現在の構成で選択可能な録音ターゲット候補一覧を、表示ラベル付きで構築する (ADR 0074)。
+/// 現在の構成で選択可能な録音ターゲット候補一覧を、表示ラベル付きで構築する (ADR 0074, ADR 0090)。
+/// `OFF`（`enabled == false` および `node.enabled == false`）はミュート扱いであり候補へ含める。
 #[must_use]
 pub fn eligible_recording_targets(config: &VoxidConfig) -> Vec<RecordingTargetCandidate> {
     let mut candidates = vec![RecordingTargetCandidate {
         target: RecordingTarget::MonitorOutput,
         label: "Monitor Output".to_string(),
     }];
-    let active_inputs: Vec<(&str, &str)> = config
+    let selectable_inputs: Vec<(&str, &str)> = config
         .inputs
         .iter()
-        .filter(|d| is_device_active(config, GraphNodeKind::Input, &d.id, d.enabled))
+        .filter(|d| is_device_recording_selectable(config, GraphNodeKind::Input, &d.id))
         .map(|d| (d.id.as_str(), d.name.as_str()))
         .collect();
-    candidates.extend(build_device_candidates(&active_inputs, "Input", |id| {
+    candidates.extend(build_device_candidates(&selectable_inputs, "Input", |id| {
         RecordingTarget::Input { id }
     }));
 
-    let active_outputs: Vec<(&str, &str)> = config
+    let selectable_outputs: Vec<(&str, &str)> = config
         .outputs
         .iter()
-        .filter(|d| is_device_active(config, GraphNodeKind::Output, &d.id, d.enabled))
+        .filter(|d| is_device_recording_selectable(config, GraphNodeKind::Output, &d.id))
         .map(|d| (d.id.as_str(), d.name.as_str()))
         .collect();
-    candidates.extend(build_device_candidates(&active_outputs, "Bus", |id| {
+    candidates.extend(build_device_candidates(&selectable_outputs, "Bus", |id| {
         RecordingTarget::OutputBus { id }
     }));
 

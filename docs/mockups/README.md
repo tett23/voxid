@@ -42,3 +42,8 @@ UI 上のアイコン（閉じる、矢印、折りたたみ、録音ドット�
 
 アイコンアセットは `assets/icons/*.svg` に配置し、`crates/voxid-gui/src/icons.rs` の `IconKind` および `render_svg_icon`（`gpui::svg().data(...)`）へ集約して、定義済みのサイズ・色トークンと最小ターゲットサイズ（24×24 px 以上）を保つ。
 一方で、単語や略語の操作ラベル（`ON`, `OFF`, `MON`, `BYP`, `Play`, `Stop` 等）、純粋な数値増減や単位・物理記号（`"-3"`, `"+3"`, `"-"` / `"+"`, `Phase φ` 等）、入力プレースホルダ、多色ロゴおよび回転スピナー、ならびに `voxid-cli` の CLI 出力はアイコン代替と区別し、正当な文字表現としてそのまま用いる。
+
+### デバイス OFF（enabled = false）は削除ではなくミュート
+
+入出力デバイスおよびグラフノードの `OFF`（`enabled = false`）はデバイスの削除や切断ではなく一時的なミュート（無音化）として扱う（[ADR 0090](../adr/0090-off-device-mutes-only-not-removed.md)）。
+`OFF` にしたデバイスも左サイドバー、ミキサー、ノードエディタ、および配線済みである限り `Settings - Audio Recording` の `Recording Target` 候補から除外せず、通常表示ラベルのまま保持して選択・保存・録音でき、実際に削除または配線切断されたデバイスだけを除外および `Monitor Output` へフォールバックする。

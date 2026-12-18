@@ -64,7 +64,7 @@ fn edge_cfg(from: &str, to: &str, enabled: bool) -> GraphEdgeConfig {
 }
 
 #[gpui::test]
-async fn adr0074_i1_i2_i3_a1_a2_gui_settings_panel_filters_and_falls_back(
+async fn adr0074_i1_i2_i3_adr0090_i2_i3_gui_settings_panel_retains_off_and_falls_back_unconnected(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = temp_dir("s");
@@ -138,12 +138,14 @@ async fn adr0074_i1_i2_i3_a1_a2_gui_settings_panel_filters_and_falls_back(
     vcx.run_until_parked();
 
     let candidates = eligible_recording_targets(&cfg);
-    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates.len(), 4);
     assert_eq!(candidates[1].label, "Input: Mic 1");
-    assert_eq!(candidates[2].label, "Bus: Main");
+    assert_eq!(candidates[2].label, "Input: Disabled Mic");
+    assert_eq!(candidates[3].label, "Bus: Main");
 
-    // Open Settings panel: only Monitor Output, 1 active input (in-3 -> "Input: Mic 1"),
-    // and 1 active output (out-2 -> "Bus: Main") should be rendered.
+    // Open Settings panel: Monitor Output, 2 connected inputs (in-3 -> "Input: Mic 1" and
+    // OFF in-2 -> "Input: Disabled Mic"), and 1 connected output (out-2 -> "Bus: Main")
+    // should be rendered. Unconnected out-9 must be excluded.
     window
         .update(&mut vcx, |this, _window, cx| {
             assert_eq!(this.last_error, None, "bridge startup must succeed");
@@ -155,7 +157,8 @@ async fn adr0074_i1_i2_i3_a1_a2_gui_settings_panel_filters_and_falls_back(
 
     assert!(vcx.debug_bounds("rec-target-monitor").is_some());
     assert!(vcx.debug_bounds("rec-target-in-0").is_some());
-    assert!(vcx.debug_bounds("rec-target-in-1").is_none());
+    assert!(vcx.debug_bounds("rec-target-in-1").is_some());
+    assert!(vcx.debug_bounds("rec-target-in-2").is_none());
     assert!(vcx.debug_bounds("rec-target-bus-0").is_some());
     assert!(vcx.debug_bounds("rec-target-bus-1").is_none());
 
@@ -184,7 +187,8 @@ async fn adr0074_i1_i2_i3_a1_a2_gui_settings_panel_filters_and_falls_back(
     vcx.run_until_parked();
 
     assert!(vcx.debug_bounds("rec-target-monitor").is_some());
-    assert!(vcx.debug_bounds("rec-target-in-0").is_none());
+    assert!(vcx.debug_bounds("rec-target-in-0").is_some());
+    assert!(vcx.debug_bounds("rec-target-in-1").is_none());
     assert!(vcx.debug_bounds("rec-target-bus-0").is_some());
 
     let disk = load_config(&cfg_path).unwrap().unwrap();
