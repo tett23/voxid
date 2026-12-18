@@ -103,8 +103,8 @@ jobs:
           pw-cli info 0
           pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
-          pactl set-default-sink voxid_ci_sink
-          pactl set-default-source voxid_ci_source
+          pactl set-default-sink voxid_ci_sink || true
+          pactl set-default-source voxid_ci_source || true
           pactl info
           pactl list short sinks
           pactl list short sources
@@ -140,8 +140,8 @@ jobs:
           pw-cli info 0
           pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
-          pactl set-default-sink voxid_ci_sink
-          pactl set-default-source voxid_ci_source
+          pactl set-default-sink voxid_ci_sink || true
+          pactl set-default-source voxid_ci_source || true
       - run: cargo test -p voxid-gui -- --test-threads=1
 
   wasm-web:
