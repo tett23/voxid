@@ -1,6 +1,6 @@
-# ADR 0095: 旧 ADR 0061 形式の Input 所属グループと直接エッジの読み込み時マイグレーション
+# ADR 0095: 旧 [ADR 0061](0061-node-editor-node-grouping-and-arity.md) 形式の Input 所属グループと直接エッジの読み込み時マイグレーション
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
