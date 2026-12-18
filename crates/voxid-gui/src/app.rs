@@ -3994,6 +3994,33 @@ impl VoxidApp {
         }
     }
 
+    /// Applies `profile` to a `VoiceProfile` node via live `SetGraphNodeParam`
+    /// updates and records a single Undo step (ADR 0122).
+    pub fn set_voice_profile_node_with_undo(
+        &mut self,
+        node_id: &str,
+        profile: &voxid::config::VoiceProfileConfig,
+    ) -> bool {
+        let prev = self.current_graph_snapshot();
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.set_voice_profile_node(node_id, profile) {
+            Ok(()) => {
+                if let Some(prev) = prev {
+                    self.push_graph_undo(prev);
+                }
+                self.last_error = None;
+                self.drain_bridge_warnings();
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
     pub fn auto_align_graph(&mut self) -> bool {
         let Some(prev) = self.current_graph_snapshot() else {
             return false;

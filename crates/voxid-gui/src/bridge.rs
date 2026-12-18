@@ -3765,51 +3765,7 @@ impl GuiEngineBridge {
 
         for node_id in vc_node_ids {
             if let Some(node_index) = self.resolve_graph_node_index(&node_id) {
-                let mut params = Vec::with_capacity(9);
-                params.push((
-                    voxid::engine::GraphNodeParamKey::VoiceTuningMode,
-                    profile.mode.to_param_f32(),
-                ));
-                params.push((
-                    voxid::engine::GraphNodeParamKey::PitchSemitones,
-                    profile.params.pitch_semitones,
-                ));
-                params.push((
-                    voxid::engine::GraphNodeParamKey::FormantShiftSt,
-                    profile.params.formant_shift_st,
-                ));
-                params.push((
-                    voxid::engine::GraphNodeParamKey::StereoWidthPct,
-                    profile.params.stereo_width_pct,
-                ));
-                params.push((
-                    voxid::engine::GraphNodeParamKey::MixPct,
-                    profile.params.mix_pct,
-                ));
-                params.push((
-                    voxid::engine::GraphNodeParamKey::BreathinessPct,
-                    profile.params.breathiness_pct,
-                ));
-                params.push((
-                    voxid::engine::GraphNodeParamKey::SpectralTiltDb,
-                    profile.params.spectral_tilt_db,
-                ));
-                if let Some(target_f0) = profile.target_f0_hz {
-                    params.push((voxid::engine::GraphNodeParamKey::TargetF0Hz, target_f0));
-                }
-                if let Some(baseline) = profile.baseline {
-                    params.push((
-                        voxid::engine::GraphNodeParamKey::BaselineF0Hz,
-                        baseline.f0_median_hz,
-                    ));
-                }
-                for (key, value) in params {
-                    self.dispatch_command(EngineCommand::SetGraphNodeParam {
-                        node_index,
-                        key,
-                        value,
-                    })?;
-                }
+                self.dispatch_voice_profile_params(node_index, &profile)?;
             }
         }
 
@@ -3821,6 +3777,76 @@ impl GuiEngineBridge {
         }
         self.mark_dirty();
         Ok(profile)
+    }
+
+    fn dispatch_voice_profile_params(
+        &mut self,
+        node_index: usize,
+        profile: &VoiceProfileConfig,
+    ) -> Result<(), EngineError> {
+        let mut params = Vec::with_capacity(9);
+        params.push((
+            voxid::engine::GraphNodeParamKey::VoiceTuningMode,
+            profile.mode.to_param_f32(),
+        ));
+        params.push((
+            voxid::engine::GraphNodeParamKey::PitchSemitones,
+            profile.params.pitch_semitones,
+        ));
+        params.push((
+            voxid::engine::GraphNodeParamKey::FormantShiftSt,
+            profile.params.formant_shift_st,
+        ));
+        params.push((
+            voxid::engine::GraphNodeParamKey::StereoWidthPct,
+            profile.params.stereo_width_pct,
+        ));
+        params.push((
+            voxid::engine::GraphNodeParamKey::MixPct,
+            profile.params.mix_pct,
+        ));
+        params.push((
+            voxid::engine::GraphNodeParamKey::BreathinessPct,
+            profile.params.breathiness_pct,
+        ));
+        params.push((
+            voxid::engine::GraphNodeParamKey::SpectralTiltDb,
+            profile.params.spectral_tilt_db,
+        ));
+        if let Some(target_f0) = profile.target_f0_hz {
+            params.push((voxid::engine::GraphNodeParamKey::TargetF0Hz, target_f0));
+        }
+        if let Some(baseline) = profile.baseline {
+            params.push((
+                voxid::engine::GraphNodeParamKey::BaselineF0Hz,
+                baseline.f0_median_hz,
+            ));
+        }
+        for (key, value) in params {
+            self.dispatch_command(EngineCommand::SetGraphNodeParam {
+                node_index,
+                key,
+                value,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Applies `profile` to a single `VoiceProfile` node and dispatches live
+    /// `SetGraphNodeParam` commands without restarting audio I/O (ADR 0122).
+    pub fn set_voice_profile_node(
+        &mut self,
+        node_id: &str,
+        profile: &VoiceProfileConfig,
+    ) -> Result<(), EngineError> {
+        let next = edit::apply_voice_profile_to_node(&self.config, node_id, profile)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.config = next.normalized();
+        self.mark_dirty();
+        if let Some(node_index) = self.resolve_graph_node_index(node_id) {
+            self.dispatch_voice_profile_params(node_index, profile)?;
+        }
+        Ok(())
     }
 
     fn resolve_graph_node_index(&self, node_id: &str) -> Option<usize> {
@@ -4194,6 +4220,7 @@ impl GuiEngineBridge {
                 | GraphNodeKind::Equalizer
                 | GraphNodeKind::NoiseSuppressor
                 | GraphNodeKind::VoiceConversion
+                | GraphNodeKind::VoiceProfile
                 | GraphNodeKind::BinauralPanner => {
                     if let (Some(key), Some(value)) = (param_key, param_val) {
                         self.dispatch_command(EngineCommand::SetGraphNodeParam {

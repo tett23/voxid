@@ -14,9 +14,10 @@ use gpui::{
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioGraphConfig, BINAURAL_MAX_DISTANCE_M, BINAURAL_MAX_ELEVATION_DEG, BINAURAL_MIN_DISTANCE_M,
-    BINAURAL_MIN_ELEVATION_DEG, BinauralDirectionPreset, BinauralMode, GraphEdgeConfig,
-    GraphNodeConfig, GraphNodeKind, GraphPortRef, NodeGroupConfig, NodePosition, VoiceTuningMode,
-    binaural_preset_target_azimuth, effective_binaural_azimuth_deg, wrap_azimuth_deg,
+    BINAURAL_MIN_ELEVATION_DEG, BUILT_IN_VOICE_PRESETS, BinauralDirectionPreset, BinauralMode,
+    BuiltInVoicePreset, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
+    NodeGroupConfig, NodePosition, VoiceTuningMode, binaural_preset_target_azimuth,
+    effective_binaural_azimuth_deg, wrap_azimuth_deg,
 };
 use voxid::engine::EngineError;
 use voxid::ui_state::{
@@ -626,7 +627,7 @@ pub fn clamp_context_menu_position(
 
 /// Single-input/single-output intermediate node kinds that can be inserted
 /// directly onto an existing edge via the edge context menu (ADR 0051).
-pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 8] = [
+pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 9] = [
     GraphNodeKind::GainPan,
     GraphNodeKind::Delay,
     GraphNodeKind::NoiseGate,
@@ -635,6 +636,7 @@ pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 8] = [
     GraphNodeKind::Compressor,
     GraphNodeKind::Limiter,
     GraphNodeKind::VoiceConversion,
+    GraphNodeKind::VoiceProfile,
 ];
 
 /// Result of computing an edge node insertion without mutating engine state.
@@ -1786,7 +1788,7 @@ impl VoxidApp {
         let seq = self.next_node_seq;
         self.next_node_seq = self.next_node_seq.saturating_add(1);
         let offset = (seq as f32 % 5.0) * 32.0;
-        let node = make_intermediate_node(
+        let mut node = make_intermediate_node(
             kind,
             seq,
             NodePosition {
@@ -1794,6 +1796,13 @@ impl VoxidApp {
                 y: 120.0 + offset,
             },
         );
+        if kind == GraphNodeKind::VoiceProfile
+            && let Some(bridge) = &self.bridge
+            && let Some(active_id) = bridge.active_profile_id()
+            && let Some(profile) = bridge.profiles().iter().find(|p| p.id == active_id)
+        {
+            voxid::edit::populate_voice_profile_node_params(&mut node.params, profile);
+        }
         let id = node.id.clone();
         let prev = self.current_graph_snapshot();
         if let Some(bridge) = &mut self.bridge {
@@ -2297,6 +2306,7 @@ impl VoxidApp {
             GraphNodeKind::Compressor,
             GraphNodeKind::Limiter,
             GraphNodeKind::VoiceConversion,
+            GraphNodeKind::VoiceProfile,
             GraphNodeKind::BinauralPanner,
             GraphNodeKind::Splitter,
             GraphNodeKind::Mixer,
@@ -3718,6 +3728,9 @@ impl VoxidApp {
                     cx,
                 ));
             }
+            GraphNodeKind::VoiceProfile => {
+                box_el = box_el.child(self.render_voice_profile_controls(node, id_prefix, cx));
+            }
             GraphNodeKind::Input => {
                 if let Some(dev_id) = node.device_id.as_deref()
                     && let Some(bridge) = self.bridge.as_ref()
@@ -3748,6 +3761,90 @@ impl VoxidApp {
             _ => {}
         }
         box_el
+    }
+
+    fn render_voice_profile_controls(
+        &self,
+        node: &GraphNodeConfig,
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected_id = node
+            .params
+            .get("profile_id")
+            .and_then(toml::Value::as_str)
+            .map(ToString::to_string);
+        let summary = dsp_node_param_summary(node).unwrap_or_else(|| "(none)".to_string());
+        let profiles = self
+            .bridge
+            .as_ref()
+            .map(|b| b.profiles().to_vec())
+            .unwrap_or_default();
+
+        let mut presets_row = div().flex().flex_wrap().items_center().gap_1();
+        for &preset in BUILT_IN_VOICE_PRESETS {
+            let preset_id = preset.id();
+            let active = selected_id.as_deref() == Some(preset_id);
+            let btn_id = format!("{id_prefix}vp-preset-{}-{preset_id}", node.id);
+            let dbg_id = btn_id.clone();
+            let nid = node.id.clone();
+            presets_row = presets_row.child(
+                small_toggle(btn_id, preset.display_name(), active)
+                    .debug_selector(move || dbg_id.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let profile = this.bridge.as_mut().and_then(|b| {
+                            b.profiles()
+                                .iter()
+                                .find(|p| p.id == preset_id)
+                                .cloned()
+                                .or_else(|| b.ensure_preset_profile(preset).ok())
+                        });
+                        if let Some(profile) = profile {
+                            let _ = this.set_voice_profile_node_with_undo(&nid, &profile);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let custom_profiles: Vec<_> = profiles
+            .into_iter()
+            .filter(|p| !BUILT_IN_VOICE_PRESETS.iter().any(|b| b.id() == p.id))
+            .collect();
+
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(format!("Profile: {summary}")),
+            )
+            .child(presets_row);
+
+        if !custom_profiles.is_empty() {
+            let mut custom_row = div().flex().flex_wrap().items_center().gap_1();
+            for prof in custom_profiles {
+                let active = selected_id.as_deref() == Some(prof.id.as_str());
+                let btn_id = format!("{id_prefix}vp-profile-{}-{}", node.id, prof.id);
+                let dbg_id = btn_id.clone();
+                let nid = node.id.clone();
+                let label = prof.name.clone();
+                custom_row = custom_row.child(
+                    small_toggle(btn_id, label, active)
+                        .debug_selector(move || dbg_id.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.set_voice_profile_node_with_undo(&nid, &prof);
+                            cx.notify();
+                        })),
+                );
+            }
+            col = col.child(custom_row);
+        }
+
+        col
     }
 
     pub(crate) fn render_voice_conversion_controls(
@@ -4874,6 +4971,26 @@ pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
             let pitch = node_param_f64(node, "pitch_semitones", 0.0);
             Some(format!("{mode} {pitch:+.1}st"))
         }
+        GraphNodeKind::VoiceProfile => {
+            let summary = node
+                .params
+                .get("profile_name")
+                .and_then(toml::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    node.params
+                        .get("profile_id")
+                        .and_then(toml::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(|id| {
+                            BuiltInVoicePreset::parse(id)
+                                .map_or_else(|| id.to_string(), |p| p.display_name().to_string())
+                        })
+                })
+                .unwrap_or_else(|| "(none)".to_string());
+            Some(summary)
+        }
         GraphNodeKind::BinauralPanner => {
             let mode_tag = match node_binaural_mode(node) {
                 BinauralMode::ItdIld => "ITD",
@@ -4897,6 +5014,7 @@ fn kind_slug(kind: GraphNodeKind) -> &'static str {
         GraphNodeKind::GainPan => "gain",
         GraphNodeKind::Delay => "delay",
         GraphNodeKind::VoiceConversion => "vc",
+        GraphNodeKind::VoiceProfile => "vp",
         GraphNodeKind::BinauralPanner => "binaural",
         GraphNodeKind::NoiseGate => "gate",
         GraphNodeKind::NoiseSuppressor => "ns",
