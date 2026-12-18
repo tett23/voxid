@@ -484,6 +484,17 @@ pub const DECK_HEIGHT_MAX_PX: f32 = 320.0;
 /// Default height of the bottom BGM/SE deck in logical pixels (ADR 0060).
 pub const DECK_HEIGHT_DEFAULT_PX: f32 = 148.0;
 
+/// Minimum height of the left sidebar inspector in logical pixels (ADR 0084).
+pub const INSPECTOR_HEIGHT_MIN_PX: f32 = 280.0;
+/// Maximum height of the left sidebar inspector in logical pixels (ADR 0084).
+pub const INSPECTOR_HEIGHT_MAX_PX: f32 = 720.0;
+/// Default height of the left sidebar inspector in logical pixels (ADR 0084).
+pub const INSPECTOR_HEIGHT_DEFAULT_PX: f32 = 280.0;
+
+const fn default_inspector_height_px() -> f32 {
+    INSPECTOR_HEIGHT_DEFAULT_PX
+}
+
 fn clamp_finite(value: f32, min: f32, max: f32, default: f32) -> f32 {
     if !value.is_finite() {
         default
@@ -492,13 +503,15 @@ fn clamp_finite(value: f32, min: f32, max: f32, default: f32) -> f32 {
     }
 }
 
-/// Persistent GUI pane split ratios and panel heights in logical pixels (ADR 0060).
+/// Persistent GUI pane split ratios and panel heights in logical pixels (ADR 0060, ADR 0084).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiLayoutConfig {
     pub split_ratio: f32,
     pub eq_panel_height_px: f32,
     pub deck_height_px: f32,
+    #[serde(default = "default_inspector_height_px")]
+    pub inspector_height_px: f32,
 }
 
 impl Default for UiLayoutConfig {
@@ -507,6 +520,7 @@ impl Default for UiLayoutConfig {
             split_ratio: SPLIT_RATIO_DEFAULT,
             eq_panel_height_px: EQ_PANEL_HEIGHT_DEFAULT_PX,
             deck_height_px: DECK_HEIGHT_DEFAULT_PX,
+            inspector_height_px: INSPECTOR_HEIGHT_DEFAULT_PX,
         }
     }
 }
@@ -540,6 +554,17 @@ impl UiLayoutConfig {
         )
     }
 
+    /// Clamps `inspector_height_px` into `[INSPECTOR_HEIGHT_MIN_PX, INSPECTOR_HEIGHT_MAX_PX]` (ADR 0084).
+    #[must_use]
+    pub fn clamp_inspector_height_px(height_px: f32) -> f32 {
+        clamp_finite(
+            height_px,
+            INSPECTOR_HEIGHT_MIN_PX,
+            INSPECTOR_HEIGHT_MAX_PX,
+            INSPECTOR_HEIGHT_DEFAULT_PX,
+        )
+    }
+
     /// Returns a copy with all fields clamped to their valid ranges.
     #[must_use]
     pub fn clamped(self) -> Self {
@@ -547,6 +572,7 @@ impl UiLayoutConfig {
             split_ratio: Self::clamp_split_ratio(self.split_ratio),
             eq_panel_height_px: Self::clamp_eq_panel_height_px(self.eq_panel_height_px),
             deck_height_px: Self::clamp_deck_height_px(self.deck_height_px),
+            inspector_height_px: Self::clamp_inspector_height_px(self.inspector_height_px),
         }
     }
 }

@@ -165,6 +165,7 @@ buffer_frames = 256
             split_ratio: 5.0,
             eq_panel_height_px: 40.0,
             deck_height_px: 999.0,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -189,6 +190,7 @@ buffer_frames = 256
         split_ratio: 0.68,
         eq_panel_height_px: 310.0,
         deck_height_px: 204.0,
+        ..Default::default()
     });
     assert!(bridge.has_pending_save());
     assert_eq!(bridge.config().ui_layout.split_ratio, 0.68);
