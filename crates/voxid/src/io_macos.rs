@@ -371,6 +371,7 @@ pub fn configure_device_buffer_and_query_metrics(
             device_latency_frames: 0,
             safety_offset_frames: 0,
             graph_latency_frames: 0,
+            ..Default::default()
         };
     }
     let actual_buffer_frames = set_device_buffer_frame_size(dev_id, requested);
@@ -404,6 +405,7 @@ pub fn configure_device_buffer_and_query_metrics(
         device_latency_frames,
         safety_offset_frames,
         graph_latency_frames: 0,
+        ..Default::default()
     }
 }
 
@@ -611,6 +613,7 @@ unsafe extern "C" fn input_callback(
 pub struct MacOsInputStream {
     unit: AudioUnit,
     state: Box<InputCallbackState>,
+    device_latency_frames: u32,
 }
 
 // AudioUnit handle is owned exclusively and stopped/disposed on drop.
@@ -629,9 +632,16 @@ impl MacOsInputStream {
                 uid.unwrap_or("default")
             ))
         })?;
-        if let Some(frames) = requested_buffer_frames {
-            let _ = configure_device_buffer_and_query_metrics(dev_id, frames, true);
-        }
+        let device_latency_frames = if let Some(frames) = requested_buffer_frames {
+            configure_device_buffer_and_query_metrics(dev_id, frames, true).device_latency_frames
+        } else {
+            get_u32_property(
+                dev_id,
+                K_AUDIO_DEVICE_PROPERTY_LATENCY,
+                K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT,
+            )
+            .unwrap_or(0)
+        };
         let dev_rate = device_sample_rate(dev_id);
         producer.set_source_sample_rate_hz(dev_rate);
 
@@ -711,7 +721,11 @@ impl MacOsInputStream {
             }
         }
 
-        Ok(Self { unit, state })
+        Ok(Self {
+            unit,
+            state,
+            device_latency_frames,
+        })
     }
 }
 
@@ -1025,8 +1039,11 @@ impl MacOsDirectOutputDriver {
                 )),
             ));
         };
-        let latency_metrics =
+        let mut latency_metrics =
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
+        let in_metrics =
+            configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, true);
+        latency_metrics.input_device_latency_frames = in_metrics.device_latency_frames;
         let unit = match new_hal_unit() {
             Ok(u) => u,
             Err(err) => return Err((processor, err)),
@@ -1193,8 +1210,11 @@ impl MacOsFullDuplexStream {
                 )),
             ));
         };
-        let latency_metrics =
+        let mut latency_metrics =
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
+        let in_metrics =
+            configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, true);
+        latency_metrics.input_device_latency_frames = in_metrics.device_latency_frames;
         let unit = match new_hal_unit() {
             Ok(u) => u,
             Err(err) => return Err((processor, err)),
@@ -1810,4 +1830,15 @@ impl Drop for MacOsProcessTapStream {
 pub enum MacOsCaptureStream {
     AuHal(MacOsInputStream),
     ProcessTap(MacOsProcessTapStream),
+}
+
+impl MacOsCaptureStream {
+    /// Returns the measured input device latency in frames (ADR 0108).
+    #[must_use]
+    pub const fn device_latency_frames(&self) -> u32 {
+        match self {
+            Self::AuHal(s) => s.device_latency_frames,
+            Self::ProcessTap(_) => 0,
+        }
+    }
 }

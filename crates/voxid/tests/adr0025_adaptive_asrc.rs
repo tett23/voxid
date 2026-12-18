@@ -48,7 +48,8 @@ fn make_test_runtime(input_id: &str) -> AudioEngineRuntime {
 fn adr0025_i1_rate_adjust_clamped_within_bounds() {
     let block_frames = 128;
     let ring_capacity = 1024;
-    let asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
+    let mut asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
+    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 2;
     let slot_cfg = CaptureSlotConfig {
         id: "mic-1".to_string(),
         source_sample_rate_hz: 48_000,
@@ -65,17 +66,20 @@ fn adr0025_i1_rate_adjust_clamped_within_bounds() {
 
     // Initialize consumer state, then maintain fill at target_fill_frames + block_frames (<= high_watermark_frames)
     // so positive error accumulates to +max_rate_adjust without triggering high-watermark reset or xrun.
-    producer.push_stereo_frames(&vec![[0.1_f32, 0.1_f32]; asrc.target_fill_frames]);
+    producer.push_stereo_frames(&vec![
+        [0.1_f32, 0.1_f32];
+        asrc.target_fill_frames + block_frames
+    ]);
     pool.process_runtime_block(
         &mut runtime,
         &mut [&mut out_main],
         &mut out_mon,
         block_frames,
     );
-    producer.push_stereo_frames(&vec![[0.1_f32, 0.1_f32]; asrc.target_fill_frames]);
+    producer.push_stereo_frames(&vec![[0.1_f32, 0.1_f32]; block_frames]);
 
     let chunk = vec![[0.1_f32, 0.1_f32]; block_frames];
-    for _ in 0..400 {
+    for _ in 0..1000 {
         producer.push_stereo_frames(&chunk);
         pool.process_runtime_block(
             &mut runtime,
@@ -96,7 +100,7 @@ fn adr0025_i1_rate_adjust_clamped_within_bounds() {
         producer.current_rate_adjust()
     );
 
-    // Drain the ring to `block_frames` (below target_fill_frames = 2 * block_frames)
+    // Drain the ring below `target_fill_frames` (to `block_frames / 2`)
     // and maintain low fill without underrunning so integral saturates negatively.
     while pool.slot_available_frames(0).unwrap() > block_frames {
         pool.process_runtime_block(
@@ -106,15 +110,22 @@ fn adr0025_i1_rate_adjust_clamped_within_bounds() {
             block_frames,
         );
     }
+    producer.push_stereo_frames(&vec![[0.1_f32, 0.1_f32]; block_frames / 2]);
+    pool.process_runtime_block(
+        &mut runtime,
+        &mut [&mut out_main],
+        &mut out_mon,
+        block_frames,
+    );
 
-    for _ in 0..400 {
+    for _ in 0..1000 {
+        producer.push_stereo_frames(&chunk);
         pool.process_runtime_block(
             &mut runtime,
             &mut [&mut out_main],
             &mut out_mon,
             block_frames,
         );
-        producer.push_stereo_frames(&chunk);
         let adj = producer.current_rate_adjust();
         assert!(
             adj >= -asrc.max_rate_adjust && adj <= asrc.max_rate_adjust,
@@ -132,7 +143,8 @@ fn adr0025_i1_rate_adjust_clamped_within_bounds() {
 fn run_drift_simulation(source_sample_rate_hz: u32, drift_ppm: f64) {
     let block_frames = 128;
     let ring_capacity = 2048;
-    let asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
+    let mut asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
+    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 2;
     let slot_cfg = CaptureSlotConfig {
         id: "mic-1".to_string(),
         source_sample_rate_hz,
@@ -235,7 +247,8 @@ fn adr0025_i1_i3_a1_negative_100ppm_drift_converges_within_one_block() {
 fn adr0025_i4_initial_overfill_and_overrun_reset_to_target_fill() {
     let block_frames = 128;
     let ring_capacity = 2048;
-    let asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
+    let mut asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
+    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 2;
     let slot_cfg = CaptureSlotConfig {
         id: "mic-1".to_string(),
         source_sample_rate_hz: 48_000,

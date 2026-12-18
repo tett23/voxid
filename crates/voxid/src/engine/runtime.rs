@@ -19,9 +19,7 @@ use crate::mixer::{
     OutputBusConfig, SendTap, SoloMode, StereoFrame,
 };
 use crate::profile_scope;
-use crate::profiler::span::{
-    SPAN_ENGINE_PROCESS_BLOCK, SPAN_GRAPH_PROCESS_BLOCK, pop_global_sample,
-};
+use crate::profiler::span::SPAN_ENGINE_PROCESS_BLOCK;
 use crate::profiler::{
     ProfilerAggregator, ProfilerReport, reset_global_profiler, set_enabled as set_profiler_flag,
 };
@@ -299,8 +297,10 @@ impl AudioEngineRuntime {
     pub fn status(&self) -> AudioEngineStatus {
         let sr = self.config.audio.sample_rate.max(1);
         let frames = self.config.audio.buffer_frames;
+        let graph_latency_frames = self.graph.as_ref().map_or(0, AudioGraph::latency_frames);
         let latency_metrics = crate::ui_state::DeviceLatencyMetrics {
             actual_buffer_frames: frames,
+            graph_latency_frames,
             ..Default::default()
         };
         #[cfg(feature = "fs")]
@@ -516,15 +516,7 @@ impl AudioEngineRuntime {
 
     /// Drains pending profiler samples into the runtime aggregator.
     pub fn drain_profiler_samples(&mut self) {
-        while let Some(sample) = pop_global_sample() {
-            if sample.span_id == SPAN_GRAPH_PROCESS_BLOCK
-                || sample.span_id == SPAN_ENGINE_PROCESS_BLOCK
-            {
-                self.profiler_aggregator
-                    .record_block_duration(sample.duration_ns);
-            }
-            self.profiler_aggregator.record_sample(sample);
-        }
+        crate::profiler::drain_global_samples(&mut self.profiler_aggregator);
     }
 
     /// Enables or disables runtime profiler sampling.

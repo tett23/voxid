@@ -549,6 +549,9 @@ fn push_json_escaped(out: &mut String, s: &str) {
 /// Drains all pending samples from the global static ring into `agg`.
 pub fn drain_global_samples(agg: &mut ProfilerAggregator) {
     while let Some(sample) = pop_global_sample() {
+        if sample.span_id == crate::profiler::span::SPAN_ENGINE_PROCESS_BLOCK {
+            agg.record_block_duration(sample.duration_ns);
+        }
         agg.record_sample(sample);
     }
 }

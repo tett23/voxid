@@ -100,6 +100,15 @@ pub struct BinauralPannerProcessor {
 }
 
 impl BinauralPannerProcessor {
+    /// Returns the maximum ITD delay in samples for latency accounting (ADR 0108).
+    #[must_use]
+    pub fn latency_samples(&self) -> usize {
+        self.target_delay_l
+            .max(self.target_delay_r)
+            .round()
+            .max(0.0) as usize
+    }
+
     /// Creates a new processor from node config parameters (called during graph compilation).
     #[must_use]
     pub fn from_params(params: &BTreeMap<String, toml::Value>, sample_rate_hz: u32) -> Self {

@@ -63,6 +63,7 @@ fn adr0023_i3_a3_device_latency_metrics_clamps_and_handles_invalid_device() {
         device_latency_frames: 0,
         safety_offset_frames: 0,
         graph_latency_frames: 0,
+        ..Default::default()
     };
     assert_eq!(clamped_metrics.actual_buffer_frames, 128);
 
@@ -88,6 +89,7 @@ fn adr0023_i4_a3_estimated_latency_ms_sums_device_safety_and_graph_frames() {
         device_latency_frames: 48,
         safety_offset_frames: 16,
         graph_latency_frames: 0,
+        ..Default::default()
     };
     let ms = metrics.total_latency_ms(48_000);
     let expected = (128.0_f64 * 1000.0 / 48_000.0) as f32;
