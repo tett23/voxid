@@ -249,6 +249,11 @@ enum DevicesCommand {
         #[arg(long, value_enum, help = "Show only devices of this kind")]
         kind: Option<Kind>,
     },
+    #[command(about = "Discover OS physical audio devices and virtual backend status")]
+    Discover {
+        #[arg(long, help = "Emit discovered devices as JSON")]
+        json: bool,
+    },
     #[command(about = "Add an input or output device")]
     Add {
         #[arg(long, value_enum, help = "Device or input source kind")]
@@ -647,6 +652,7 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             print!("{}", render_devices(&config, kind.map(DeviceKind::from)));
             Ok(())
         }
+        DevicesCommand::Discover { json } => discover_devices(json),
         DevicesCommand::Add {
             kind,
             id,
@@ -885,6 +891,144 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             })
         }
     }
+}
+
+fn discover_devices(json: bool) -> CliResult<()> {
+    use serde::Serialize;
+    use voxid::backend::{AudioBackend, DeviceDirection, VirtualDeviceSpec};
+    use voxid::catalog::{AudioSourceCatalog, CatalogSnapshot, NativeAudioSourceCatalog};
+
+    #[derive(Debug, Serialize)]
+    struct VirtualDeviceSpecReport {
+        id: u32,
+        name: String,
+        direction: &'static str,
+        enabled: bool,
+        sample_rate_hz: u32,
+        channels: u16,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct VirtualBackendReport {
+        backend: &'static str,
+        driver_attached: bool,
+        warning: Option<String>,
+        devices: Vec<VirtualDeviceSpecReport>,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct DiscoverReport {
+        catalog: CatalogSnapshot,
+        virtual_backend: VirtualBackendReport,
+    }
+
+    fn map_specs(specs: Vec<VirtualDeviceSpec>) -> Vec<VirtualDeviceSpecReport> {
+        specs
+            .into_iter()
+            .map(|d| VirtualDeviceSpecReport {
+                id: d.id.0,
+                name: d.name,
+                direction: match d.direction {
+                    DeviceDirection::Input => "input",
+                    DeviceDirection::Output => "output",
+                },
+                enabled: d.enabled,
+                sample_rate_hz: d.format.sample_rate_hz,
+                channels: d.format.channels,
+            })
+            .collect()
+    }
+
+    let catalog = NativeAudioSourceCatalog::new().snapshot()?;
+
+    #[cfg(target_os = "windows")]
+    let virtual_backend = {
+        let (backend, warning) = voxid::backend::WindowsVirtualAudioBackend::open_default();
+        VirtualBackendReport {
+            backend: "windows-shm",
+            driver_attached: backend.is_driver_attached(),
+            warning,
+            devices: map_specs(backend.list_devices()),
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let virtual_backend = {
+        let (backend, warning) = voxid_pipewire::linux::PipeWireBackend::open_default();
+        VirtualBackendReport {
+            backend: "pipewire",
+            driver_attached: backend.is_driver_attached(),
+            warning,
+            devices: map_specs(backend.list_devices()),
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let virtual_backend = match voxid::backend::MacOsShmAudioBackend::open_default() {
+        Ok(backend) => VirtualBackendReport {
+            backend: "macos-shm",
+            driver_attached: true,
+            warning: None,
+            devices: map_specs(backend.list_devices()),
+        },
+        Err(err) => VirtualBackendReport {
+            backend: "macos-shm",
+            driver_attached: false,
+            warning: Some(err.to_string()),
+            devices: Vec::new(),
+        },
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    let virtual_backend = VirtualBackendReport {
+        backend: "memory",
+        driver_attached: false,
+        warning: None,
+        devices: Vec::new(),
+    };
+
+    let report = DiscoverReport {
+        catalog,
+        virtual_backend,
+    };
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!(
+        "capabilities\tinputs={}\toutputs={}\tapps={}\tsystem_audio={}",
+        report.catalog.capabilities.supports_physical_inputs,
+        report.catalog.capabilities.supports_physical_outputs,
+        report.catalog.capabilities.supports_application_audio,
+        report.catalog.capabilities.supports_system_audio
+    );
+    for dev in &report.catalog.physical_inputs {
+        println!(
+            "physical_input\t{}\t{}ch\t{}Hz\tdefault={}\t{}",
+            dev.uid, dev.channels, dev.sample_rate_hz, dev.is_default, dev.name
+        );
+    }
+    for dev in &report.catalog.physical_outputs {
+        println!(
+            "physical_output\t{}\t{}ch\t{}Hz\tdefault={}\t{}",
+            dev.uid, dev.channels, dev.sample_rate_hz, dev.is_default, dev.name
+        );
+    }
+    println!(
+        "virtual_backend\t{}\tattached={}\tdevices={}",
+        report.virtual_backend.backend,
+        report.virtual_backend.driver_attached,
+        report.virtual_backend.devices.len()
+    );
+    if let Some(warning) = &report.virtual_backend.warning {
+        println!("virtual_backend_warning\t{warning}");
+    }
+    for dev in &report.virtual_backend.devices {
+        println!(
+            "virtual_{}\t{}\tenabled={}\t{}ch\t{}Hz\t{}",
+            dev.direction, dev.id, dev.enabled, dev.channels, dev.sample_rate_hz, dev.name
+        );
+    }
+    Ok(())
 }
 
 fn load_or_default(path: &Path) -> CliResult<(VoxidConfig, bool)> {

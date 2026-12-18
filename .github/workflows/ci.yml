@@ -70,6 +70,18 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown, wasm32-wasip2
+      - name: Start headless audio daemon and virtual devices (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1 --daemonize=yes
+          pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
+          pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
+          pactl set-default-sink voxid_ci_sink
+          pactl set-default-source voxid_ci_source
+          pactl info
+          pactl list short sinks
+          pactl list short sources
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -130,7 +142,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

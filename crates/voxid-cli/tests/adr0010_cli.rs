@@ -156,22 +156,24 @@ Manage input and output devices
 Usage: voxid devices <COMMAND>
 
 Commands:
-  list     List configured input and output devices
-  add      Add an input or output device
-  remove   Remove a configured device
-  enable   Enable a configured device
-  disable  Disable a configured device
-  gain     Set device volume gain in dB
-  pan      Set input stereo pan (-1.0 to 1.0)
-  mute     Mute a configured device
-  unmute   Unmute a configured device
-  solo     Set input solo monitor mode
-  phase    Toggle input phase inversion
-  delay    Set input delay compensation in milliseconds
-  bypass   Toggle input voice conversion bypass
-  trigger  Trigger playback from the beginning of a file audio source
-  stop     Stop playback of a file audio source
-  play     Start or stop a loop audio source
+  list      List configured input and output devices
+  discover  Discover OS physical audio devices and virtual backend status
+  add       Add an input or output device
+  remove    Remove a configured device
+  rename    Rename a configured device
+  enable    Enable a configured device
+  disable   Disable a configured device
+  gain      Set device volume gain in dB
+  pan       Set input stereo pan (-1.0 to 1.0)
+  mute      Mute a configured device
+  unmute    Unmute a configured device
+  solo      Set input solo monitor mode
+  phase     Toggle input phase inversion
+  delay     Set input delay compensation in milliseconds
+  bypass    Toggle input voice conversion bypass
+  trigger   Trigger playback from the beginning of a file audio source
+  stop      Stop playback of a file audio source
+  play      Start or stop a loop audio source
 
 Options:
   -h, --help  Print help

@@ -217,7 +217,8 @@ pub fn add_output_from_catalog(
     Ok(next)
 }
 
-/// Native OS [`AudioSourceCatalog`] implementation (macOS CoreAudio, Linux PipeWire, WASM demo).
+/// Native OS [`AudioSourceCatalog`] implementation (macOS CoreAudio, Linux PipeWire/PulseAudio,
+/// Windows WASAPI, WASM demo).
 #[derive(Debug, Default)]
 pub struct NativeAudioSourceCatalog;
 
@@ -239,11 +240,20 @@ impl AudioSourceCatalog for NativeAudioSourceCatalog {
         {
             Ok(linux::enumerate_catalog())
         }
+        #[cfg(target_os = "windows")]
+        {
+            Ok(windows::enumerate_catalog())
+        }
         #[cfg(target_family = "wasm")]
         {
             Ok(CatalogSnapshot::wasm_browser_demo())
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux", target_family = "wasm")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_family = "wasm"
+        )))]
         {
             Ok(CatalogSnapshot::default())
         }
@@ -647,26 +657,1016 @@ mod macos {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+mod linux_parse {
+    use super::CatalogDeviceEntry;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum JsonVal {
+        Null,
+        Bool(bool),
+        Num(f64),
+        Str(String),
+        Arr(Vec<JsonVal>),
+        Obj(Vec<(String, JsonVal)>),
+    }
+
+    impl JsonVal {
+        fn get(&self, key: &str) -> Option<&JsonVal> {
+            match self {
+                Self::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+                _ => None,
+            }
+        }
+
+        fn as_str(&self) -> Option<&str> {
+            match self {
+                Self::Str(s) => Some(s.as_str()),
+                _ => None,
+            }
+        }
+
+        fn as_u64(&self) -> Option<u64> {
+            match self {
+                Self::Num(n) if *n >= 0.0 && n.is_finite() => Some(*n as u64),
+                Self::Str(s) => s.trim().parse::<u64>().ok(),
+                _ => None,
+            }
+        }
+
+        fn as_array(&self) -> Option<&[JsonVal]> {
+            match self {
+                Self::Arr(a) => Some(a.as_slice()),
+                _ => None,
+            }
+        }
+    }
+
+    struct JsonParser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+
+    impl<'a> JsonParser<'a> {
+        fn new(input: &'a str) -> Self {
+            Self {
+                bytes: input.as_bytes(),
+                pos: 0,
+            }
+        }
+
+        fn skip_ws(&mut self) {
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+        }
+
+        fn peek(&mut self) -> Option<u8> {
+            self.skip_ws();
+            self.bytes.get(self.pos).copied()
+        }
+
+        fn next_byte(&mut self) -> Option<u8> {
+            let b = self.bytes.get(self.pos).copied()?;
+            self.pos += 1;
+            Some(b)
+        }
+
+        fn parse_value(&mut self) -> Option<JsonVal> {
+            match self.peek()? {
+                b'n' => self.parse_lit(b"null", JsonVal::Null),
+                b't' => self.parse_lit(b"true", JsonVal::Bool(true)),
+                b'f' => self.parse_lit(b"false", JsonVal::Bool(false)),
+                b'"' => self.parse_string().map(JsonVal::Str),
+                b'[' => self.parse_array(),
+                b'{' => self.parse_object(),
+                b'-' | b'0'..=b'9' => self.parse_number(),
+                _ => None,
+            }
+        }
+
+        fn parse_lit(&mut self, lit: &[u8], val: JsonVal) -> Option<JsonVal> {
+            if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+                self.pos += lit.len();
+                Some(val)
+            } else {
+                None
+            }
+        }
+
+        fn parse_string(&mut self) -> Option<String> {
+            if self.next_byte()? != b'"' {
+                return None;
+            }
+            let mut out = String::new();
+            while let Some(b) = self.next_byte() {
+                match b {
+                    b'"' => return Some(out),
+                    b'\\' => {
+                        let esc = self.next_byte()?;
+                        match esc {
+                            b'"' => out.push('"'),
+                            b'\\' => out.push('\\'),
+                            b'/' => out.push('/'),
+                            b'b' => out.push('\x08'),
+                            b'f' => out.push('\x0c'),
+                            b'n' => out.push('\n'),
+                            b'r' => out.push('\r'),
+                            b't' => out.push('\t'),
+                            b'u' => {
+                                let hex = self.bytes.get(self.pos..self.pos + 4)?;
+                                self.pos += 4;
+                                let s = std::str::from_utf8(hex).ok()?;
+                                let code = u32::from_str_radix(s, 16).ok()?;
+                                if let Some(ch) = char::from_u32(code) {
+                                    out.push(ch);
+                                }
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => {
+                        if b < 0x80 {
+                            out.push(b as char);
+                        } else {
+                            // Reconstruct UTF-8 char from remaining slice.
+                            self.pos -= 1;
+                            let rest = std::str::from_utf8(&self.bytes[self.pos..]).ok()?;
+                            let ch = rest.chars().next()?;
+                            out.push(ch);
+                            self.pos += ch.len_utf8();
+                        }
+                    }
+                }
+            }
+            None
+        }
+
+        fn parse_number(&mut self) -> Option<JsonVal> {
+            let start = self.pos;
+            if self.bytes.get(self.pos) == Some(&b'-') {
+                self.pos += 1;
+            }
+            while self.pos < self.bytes.len()
+                && matches!(
+                    self.bytes[self.pos],
+                    b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
+                )
+            {
+                self.pos += 1;
+            }
+            let s = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
+            s.parse::<f64>().ok().map(JsonVal::Num)
+        }
+
+        fn parse_array(&mut self) -> Option<JsonVal> {
+            self.next_byte()?; // '['
+            let mut items = Vec::new();
+            if self.peek() == Some(b']') {
+                self.next_byte();
+                return Some(JsonVal::Arr(items));
+            }
+            loop {
+                items.push(self.parse_value()?);
+                match self.peek()? {
+                    b',' => {
+                        self.next_byte();
+                    }
+                    b']' => {
+                        self.next_byte();
+                        return Some(JsonVal::Arr(items));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+
+        fn parse_object(&mut self) -> Option<JsonVal> {
+            self.next_byte()?; // '{'
+            let mut entries = Vec::new();
+            if self.peek() == Some(b'}') {
+                self.next_byte();
+                return Some(JsonVal::Obj(entries));
+            }
+            loop {
+                self.skip_ws();
+                let key = self.parse_string()?;
+                if self.peek()? != b':' {
+                    return None;
+                }
+                self.next_byte();
+                let val = self.parse_value()?;
+                entries.push((key, val));
+                match self.peek()? {
+                    b',' => {
+                        self.next_byte();
+                    }
+                    b'}' => {
+                        self.next_byte();
+                        return Some(JsonVal::Obj(entries));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+
+    fn extract_default_node_name(val: &JsonVal) -> Option<String> {
+        if let Some(name) = val.get("name").and_then(JsonVal::as_str) {
+            return Some(name.to_string());
+        }
+        val.as_str().map(ToString::to_string)
+    }
+
+    /// Parses `pw-dump` JSON output into `(physical_inputs, physical_outputs)`.
+    pub fn parse_pw_dump_devices(
+        raw: &str,
+    ) -> Option<(Vec<CatalogDeviceEntry>, Vec<CatalogDeviceEntry>)> {
+        let mut parser = JsonParser::new(raw);
+        let root = parser.parse_value()?;
+        let items = root.as_array()?;
+
+        let mut default_source: Option<String> = None;
+        let mut default_sink: Option<String> = None;
+
+        for item in items {
+            if item.get("type").and_then(JsonVal::as_str) == Some("PipeWire:Interface:Metadata")
+                && let Some(entries) = item.get("metadata").and_then(JsonVal::as_array)
+            {
+                for entry in entries {
+                    let key = entry.get("key").and_then(JsonVal::as_str);
+                    if key == Some("default.audio.source") {
+                        default_source = entry.get("value").and_then(extract_default_node_name);
+                    } else if key == Some("default.audio.sink") {
+                        default_sink = entry.get("value").and_then(extract_default_node_name);
+                    }
+                }
+            }
+        }
+
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+
+        for item in items {
+            if item.get("type").and_then(JsonVal::as_str) != Some("PipeWire:Interface:Node") {
+                continue;
+            }
+            let Some(props) = item.get("info").and_then(|i| i.get("props")) else {
+                continue;
+            };
+            let Some(media_class) = props.get("media.class").and_then(JsonVal::as_str) else {
+                continue;
+            };
+            if media_class != "Audio/Source" && media_class != "Audio/Sink" {
+                continue;
+            }
+            let Some(uid) = props.get("node.name").and_then(JsonVal::as_str) else {
+                continue;
+            };
+            let name = props
+                .get("node.description")
+                .or_else(|| props.get("node.nick"))
+                .and_then(JsonVal::as_str)
+                .unwrap_or(uid);
+            let channels = props
+                .get("audio.channels")
+                .and_then(JsonVal::as_u64)
+                .and_then(|c| u16::try_from(c).ok())
+                .filter(|&c| c > 0)
+                .unwrap_or(2);
+            let sample_rate_hz = props
+                .get("audio.rate")
+                .and_then(JsonVal::as_u64)
+                .and_then(|r| u32::try_from(r).ok())
+                .filter(|&r| r > 0)
+                .unwrap_or(48_000);
+
+            if media_class == "Audio/Source" {
+                inputs.push(CatalogDeviceEntry {
+                    uid: uid.to_string(),
+                    name: name.to_string(),
+                    channels,
+                    sample_rate_hz,
+                    is_default: default_source.as_deref() == Some(uid),
+                });
+            } else {
+                outputs.push(CatalogDeviceEntry {
+                    uid: uid.to_string(),
+                    name: name.to_string(),
+                    channels,
+                    sample_rate_hz,
+                    is_default: default_sink.as_deref() == Some(uid),
+                });
+            }
+        }
+
+        Some((inputs, outputs))
+    }
+
+    /// Parses `pactl info` output into `(default_source, default_sink)`.
+    pub fn parse_pactl_info_defaults(raw: &str) -> (Option<String>, Option<String>) {
+        let mut default_source = None;
+        let mut default_sink = None;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Default Source:") {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    default_source = Some(val.to_string());
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("Default Sink:") {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    default_sink = Some(val.to_string());
+                }
+            }
+        }
+        (default_source, default_sink)
+    }
+
+    fn parse_sample_spec(spec: &str) -> (u16, u32) {
+        let mut channels = 2u16;
+        let mut rate = 48_000u32;
+        for token in spec.split_whitespace() {
+            if let Some(ch_str) = token.strip_suffix("ch")
+                && let Ok(ch) = ch_str.parse::<u16>()
+                && ch > 0
+            {
+                channels = ch;
+            } else if let Some(hz_str) = token.strip_suffix("Hz")
+                && let Ok(hz) = hz_str.parse::<u32>()
+                && hz > 0
+            {
+                rate = hz;
+            }
+        }
+        (channels, rate)
+    }
+
+    /// Parses `pactl list sources` or `pactl list sinks` output.
+    pub fn parse_pactl_devices(
+        raw: &str,
+        default_name: Option<&str>,
+        exclude_monitors: bool,
+    ) -> Vec<CatalogDeviceEntry> {
+        let mut devices = Vec::new();
+        let mut uid: Option<String> = None;
+        let mut name: Option<String> = None;
+        let mut channels = 2u16;
+        let mut sample_rate_hz = 48_000u32;
+
+        let flush = |uid: &mut Option<String>,
+                     name: &mut Option<String>,
+                     channels: &mut u16,
+                     sample_rate_hz: &mut u32,
+                     out: &mut Vec<CatalogDeviceEntry>| {
+            if let Some(u) = uid.take() {
+                let display = name.take().unwrap_or_else(|| u.clone());
+                if !(exclude_monitors && u.ends_with(".monitor")) {
+                    out.push(CatalogDeviceEntry {
+                        is_default: default_name == Some(u.as_str()),
+                        uid: u,
+                        name: display,
+                        channels: *channels,
+                        sample_rate_hz: *sample_rate_hz,
+                    });
+                }
+            } else {
+                *name = None;
+            }
+            *channels = 2;
+            *sample_rate_hz = 48_000;
+        };
+
+        for line in raw.lines() {
+            if !line.starts_with(char::is_whitespace)
+                && (line.starts_with("Source #") || line.starts_with("Sink #"))
+            {
+                flush(
+                    &mut uid,
+                    &mut name,
+                    &mut channels,
+                    &mut sample_rate_hz,
+                    &mut devices,
+                );
+                continue;
+            }
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Name:") {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    uid = Some(val.to_string());
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("Description:") {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    name = Some(val.to_string());
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("Sample Specification:") {
+                let (ch, hz) = parse_sample_spec(rest);
+                channels = ch;
+                sample_rate_hz = hz;
+            }
+        }
+        flush(
+            &mut uid,
+            &mut name,
+            &mut channels,
+            &mut sample_rate_hz,
+            &mut devices,
+        );
+        devices
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{CatalogCapabilities, CatalogSnapshot};
+    use std::process::Command;
+
+    use super::{CatalogCapabilities, CatalogSnapshot, linux_parse};
+
+    fn run_stdout(cmd: &str, args: &[&str]) -> Option<String> {
+        let out = Command::new(cmd).args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout).ok()
+    }
 
     pub fn enumerate_catalog() -> CatalogSnapshot {
-        // PipeWire registry enumeration (`Audio/Source`, `Audio/Sink`, `Stream/Output/Audio`).
-        // When `pw-cli` / `pw-dump` is unavailable in headless containers, return empty lists with
-        // PipeWire capabilities advertised.
-        let _ = std::process::Command::new("pw-dump").output();
+        let capabilities = CatalogCapabilities {
+            supports_physical_inputs: true,
+            supports_physical_outputs: true,
+            supports_application_audio: true,
+            supports_system_audio: true,
+        };
+
+        if let Some(pw_json) = run_stdout("pw-dump", &[])
+            && let Some((physical_inputs, physical_outputs)) =
+                linux_parse::parse_pw_dump_devices(&pw_json)
+            && (!physical_inputs.is_empty() || !physical_outputs.is_empty())
+        {
+            return CatalogSnapshot {
+                capabilities,
+                physical_inputs,
+                physical_outputs,
+                applications: Vec::new(),
+                system_audio_available: true,
+            };
+        }
+
+        let (default_source, default_sink) = run_stdout("pactl", &["info"])
+            .map(|s| linux_parse::parse_pactl_info_defaults(&s))
+            .unwrap_or((None, None));
+
+        let physical_inputs = run_stdout("pactl", &["list", "sources"])
+            .map(|s| linux_parse::parse_pactl_devices(&s, default_source.as_deref(), true))
+            .unwrap_or_default();
+
+        let physical_outputs = run_stdout("pactl", &["list", "sinks"])
+            .map(|s| linux_parse::parse_pactl_devices(&s, default_sink.as_deref(), false))
+            .unwrap_or_default();
+
         CatalogSnapshot {
-            capabilities: CatalogCapabilities {
-                supports_physical_inputs: true,
-                supports_physical_outputs: true,
-                supports_application_audio: true,
-                supports_system_audio: true,
-            },
-            physical_inputs: Vec::new(),
-            physical_outputs: Vec::new(),
+            capabilities,
+            physical_inputs,
+            physical_outputs,
             applications: Vec::new(),
             system_audio_available: true,
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use core::ffi::c_void;
+    use core::ptr::{null, null_mut};
+
+    use super::{CatalogCapabilities, CatalogDeviceEntry, CatalogSnapshot};
+
+    type HResult = i32;
+
+    const S_OK: HResult = 0;
+    const S_FALSE: HResult = 1;
+    const RPC_E_CHANGED_MODE: HResult = 0x8001_0106u32 as i32;
+    const COINIT_MULTITHREADED: u32 = 0x0;
+    const CLSCTX_ALL: u32 = 0x17;
+    const DEVICE_STATE_ACTIVE: u32 = 0x0000_0001;
+    const E_RENDER: u32 = 0;
+    const E_CAPTURE: u32 = 1;
+    const E_CONSOLE: u32 = 0;
+    const STGM_READ: u32 = 0;
+    const VT_LPWSTR: u16 = 31;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PropertyKey {
+        fmtid: Guid,
+        pid: u32,
+    }
+
+    #[repr(C)]
+    struct PropVariant {
+        vt: u16,
+        reserved1: u16,
+        reserved2: u16,
+        reserved3: u16,
+        val_ptr: *mut u16,
+        val_extra: usize,
+    }
+
+    #[repr(C)]
+    struct WaveFormatEx {
+        w_format_tag: u16,
+        n_channels: u16,
+        n_samples_per_sec: u32,
+        n_avg_bytes_per_sec: u32,
+        n_block_align: u16,
+        w_bits_per_sample: u16,
+        cb_size: u16,
+    }
+
+    const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid {
+        data1: 0xBCDE_0395,
+        data2: 0xE52F,
+        data3: 0x467C,
+        data4: [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+    };
+
+    const IID_IMM_DEVICE_ENUMERATOR: Guid = Guid {
+        data1: 0xA956_64D2,
+        data2: 0x9614,
+        data3: 0x4F35,
+        data4: [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+    };
+
+    const IID_IAUDIO_CLIENT: Guid = Guid {
+        data1: 0x1CB9_AD4C,
+        data2: 0xDBFA,
+        data3: 0x4C32,
+        data4: [0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2],
+    };
+
+    const PKEY_DEVICE_FRIENDLY_NAME: PropertyKey = PropertyKey {
+        fmtid: Guid {
+            data1: 0xA45C_254E,
+            data2: 0xDF1C,
+            data3: 0x4EFD,
+            data4: [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0],
+        },
+        pid: 14,
+    };
+
+    #[repr(C)]
+    struct IMMDeviceEnumeratorVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        enum_audio_endpoints: unsafe extern "system" fn(
+            *mut c_void,
+            u32,
+            u32,
+            *mut *mut IMMDeviceCollection,
+        ) -> HResult,
+        get_default_audio_endpoint:
+            unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut IMMDevice) -> HResult,
+    }
+
+    #[repr(C)]
+    struct IMMDeviceEnumerator {
+        vtbl: *const IMMDeviceEnumeratorVtbl,
+    }
+
+    #[repr(C)]
+    struct IMMDeviceCollectionVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> HResult,
+        item: unsafe extern "system" fn(*mut c_void, u32, *mut *mut IMMDevice) -> HResult,
+    }
+
+    #[repr(C)]
+    struct IMMDeviceCollection {
+        vtbl: *const IMMDeviceCollectionVtbl,
+    }
+
+    #[repr(C)]
+    struct IMMDeviceVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        activate: unsafe extern "system" fn(
+            *mut c_void,
+            *const Guid,
+            u32,
+            *mut c_void,
+            *mut *mut c_void,
+        ) -> HResult,
+        open_property_store:
+            unsafe extern "system" fn(*mut c_void, u32, *mut *mut IPropertyStore) -> HResult,
+        get_id: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> HResult,
+    }
+
+    #[repr(C)]
+    struct IMMDevice {
+        vtbl: *const IMMDeviceVtbl,
+    }
+
+    #[repr(C)]
+    struct IPropertyStoreVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> HResult,
+        get_at: unsafe extern "system" fn(*mut c_void, u32, *mut PropertyKey) -> HResult,
+        get_value:
+            unsafe extern "system" fn(*mut c_void, *const PropertyKey, *mut PropVariant) -> HResult,
+    }
+
+    #[repr(C)]
+    struct IPropertyStore {
+        vtbl: *const IPropertyStoreVtbl,
+    }
+
+    #[repr(C)]
+    struct IAudioClientVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        initialize: *const c_void,
+        get_buffer_size: *const c_void,
+        get_stream_latency: *const c_void,
+        get_current_padding: *const c_void,
+        is_format_supported: *const c_void,
+        get_mix_format: unsafe extern "system" fn(*mut c_void, *mut *mut WaveFormatEx) -> HResult,
+    }
+
+    #[repr(C)]
+    struct IAudioClient {
+        vtbl: *const IAudioClientVtbl,
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(pv_reserved: *const c_void, dw_co_init: u32) -> HResult;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            p_unk_outer: *mut c_void,
+            dw_cls_context: u32,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> HResult;
+        fn CoTaskMemFree(pv: *mut c_void);
+        fn PropVariantClear(pvar: *mut PropVariant) -> HResult;
+    }
+
+    struct ComGuard {
+        should_uninit: bool,
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                // SAFETY: Paired with successful `CoInitializeEx`.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    unsafe fn utf16_ptr_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        // SAFETY: `ptr` is a NUL-terminated UTF-16 string from COM.
+        while unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
+        // SAFETY: Slice covers `len` valid `u16` code units.
+        let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+        String::from_utf16_lossy(slice)
+    }
+
+    unsafe fn device_id(dev: *mut IMMDevice) -> Option<String> {
+        let mut id_ptr: *mut u16 = null_mut();
+        // SAFETY: Valid COM `IMMDevice` pointer.
+        let hr = unsafe { ((*(*dev).vtbl).get_id)(dev.cast(), &mut id_ptr) };
+        if hr < 0 || id_ptr.is_null() {
+            return None;
+        }
+        // SAFETY: `id_ptr` was allocated by COM and is NUL-terminated.
+        let uid = unsafe { utf16_ptr_to_string(id_ptr) };
+        // SAFETY: `id_ptr` must be freed with `CoTaskMemFree`.
+        unsafe { CoTaskMemFree(id_ptr.cast()) };
+        if uid.is_empty() { None } else { Some(uid) }
+    }
+
+    unsafe fn device_friendly_name(dev: *mut IMMDevice) -> Option<String> {
+        let mut store: *mut IPropertyStore = null_mut();
+        // SAFETY: Valid COM `IMMDevice` pointer.
+        let hr = unsafe { ((*(*dev).vtbl).open_property_store)(dev.cast(), STGM_READ, &mut store) };
+        if hr < 0 || store.is_null() {
+            return None;
+        }
+        let mut pv = PropVariant {
+            vt: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            val_ptr: null_mut(),
+            val_extra: 0,
+        };
+        // SAFETY: Valid COM `IPropertyStore` pointer.
+        let hr_val = unsafe {
+            ((*(*store).vtbl).get_value)(store.cast(), &PKEY_DEVICE_FRIENDLY_NAME, &mut pv)
+        };
+        let out = if hr_val >= 0 && pv.vt == VT_LPWSTR && !pv.val_ptr.is_null() {
+            // SAFETY: `VT_LPWSTR` stores a NUL-terminated UTF-16 pointer in `val_ptr`.
+            let s = unsafe { utf16_ptr_to_string(pv.val_ptr) };
+            if s.is_empty() { None } else { Some(s) }
+        } else {
+            None
+        };
+        // SAFETY: Clean up `PropVariant` and release `IPropertyStore`.
+        unsafe {
+            PropVariantClear(&mut pv);
+            ((*(*store).vtbl).release)(store.cast());
+        }
+        out
+    }
+
+    unsafe fn device_mix_format(dev: *mut IMMDevice) -> (u16, u32) {
+        let mut client: *mut IAudioClient = null_mut();
+        // SAFETY: Valid COM `IMMDevice` pointer.
+        let hr = unsafe {
+            ((*(*dev).vtbl).activate)(
+                dev.cast(),
+                &IID_IAUDIO_CLIENT,
+                CLSCTX_ALL,
+                null_mut(),
+                (&mut client as *mut *mut IAudioClient).cast(),
+            )
+        };
+        if hr < 0 || client.is_null() {
+            return (2, 48_000);
+        }
+        let mut fmt_ptr: *mut WaveFormatEx = null_mut();
+        // SAFETY: Valid COM `IAudioClient` pointer.
+        let hr_fmt = unsafe { ((*(*client).vtbl).get_mix_format)(client.cast(), &mut fmt_ptr) };
+        let res = if hr_fmt >= 0 && !fmt_ptr.is_null() {
+            // SAFETY: `fmt_ptr` points to a valid `WaveFormatEx`.
+            let fmt = unsafe { &*fmt_ptr };
+            let ch = if fmt.n_channels > 0 {
+                fmt.n_channels
+            } else {
+                2
+            };
+            let rate = if fmt.n_samples_per_sec > 0 {
+                fmt.n_samples_per_sec
+            } else {
+                48_000
+            };
+            // SAFETY: `fmt_ptr` must be freed with `CoTaskMemFree`.
+            unsafe { CoTaskMemFree(fmt_ptr.cast()) };
+            (ch, rate)
+        } else {
+            (2, 48_000)
+        };
+        // SAFETY: Release `IAudioClient`.
+        unsafe { ((*(*client).vtbl).release)(client.cast()) };
+        res
+    }
+
+    unsafe fn enumerate_flow(
+        enumerator: *mut IMMDeviceEnumerator,
+        data_flow: u32,
+    ) -> Vec<CatalogDeviceEntry> {
+        let mut default_dev: *mut IMMDevice = null_mut();
+        let default_id = if unsafe {
+            ((*(*enumerator).vtbl).get_default_audio_endpoint)(
+                enumerator.cast(),
+                data_flow,
+                E_CONSOLE,
+                &mut default_dev,
+            )
+        } >= 0
+            && !default_dev.is_null()
+        {
+            let id = unsafe { device_id(default_dev) };
+            unsafe { ((*(*default_dev).vtbl).release)(default_dev.cast()) };
+            id
+        } else {
+            None
+        };
+
+        let mut collection: *mut IMMDeviceCollection = null_mut();
+        let hr = unsafe {
+            ((*(*enumerator).vtbl).enum_audio_endpoints)(
+                enumerator.cast(),
+                data_flow,
+                DEVICE_STATE_ACTIVE,
+                &mut collection,
+            )
+        };
+        if hr < 0 || collection.is_null() {
+            return Vec::new();
+        }
+
+        let mut count: u32 = 0;
+        let hr_cnt = unsafe { ((*(*collection).vtbl).get_count)(collection.cast(), &mut count) };
+        let mut entries = Vec::new();
+        if hr_cnt >= 0 {
+            for idx in 0..count {
+                let mut dev: *mut IMMDevice = null_mut();
+                let hr_item =
+                    unsafe { ((*(*collection).vtbl).item)(collection.cast(), idx, &mut dev) };
+                if hr_item < 0 || dev.is_null() {
+                    continue;
+                }
+                if let Some(uid) = unsafe { device_id(dev) } {
+                    let name = unsafe { device_friendly_name(dev) }.unwrap_or_else(|| uid.clone());
+                    let (channels, sample_rate_hz) = unsafe { device_mix_format(dev) };
+                    entries.push(CatalogDeviceEntry {
+                        is_default: default_id.as_deref() == Some(uid.as_str()),
+                        uid,
+                        name,
+                        channels,
+                        sample_rate_hz,
+                    });
+                }
+                unsafe { ((*(*dev).vtbl).release)(dev.cast()) };
+            }
+        }
+        unsafe { ((*(*collection).vtbl).release)(collection.cast()) };
+        entries
+    }
+
+    pub fn enumerate_catalog() -> CatalogSnapshot {
+        let capabilities = CatalogCapabilities {
+            supports_physical_inputs: true,
+            supports_physical_outputs: true,
+            supports_application_audio: false,
+            supports_system_audio: false,
+        };
+
+        // SAFETY: `CoInitializeEx` initializes COM on the current thread.
+        let hr_init = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED) };
+        let should_uninit = hr_init == S_OK || hr_init == S_FALSE;
+        if hr_init < 0 && hr_init != RPC_E_CHANGED_MODE {
+            return CatalogSnapshot {
+                capabilities,
+                ..CatalogSnapshot::default()
+            };
+        }
+        let _guard = ComGuard { should_uninit };
+
+        let mut enumerator: *mut IMMDeviceEnumerator = null_mut();
+        // SAFETY: Creates the system `MMDeviceEnumerator` COM singleton.
+        let hr_create = unsafe {
+            CoCreateInstance(
+                &CLSID_MM_DEVICE_ENUMERATOR,
+                null_mut(),
+                CLSCTX_ALL,
+                &IID_IMM_DEVICE_ENUMERATOR,
+                (&mut enumerator as *mut *mut IMMDeviceEnumerator).cast(),
+            )
+        };
+        if hr_create < 0 || enumerator.is_null() {
+            return CatalogSnapshot {
+                capabilities,
+                ..CatalogSnapshot::default()
+            };
+        }
+
+        // SAFETY: `enumerator` is a valid `IMMDeviceEnumerator` COM pointer.
+        let physical_inputs = unsafe { enumerate_flow(enumerator, E_CAPTURE) };
+        let physical_outputs = unsafe { enumerate_flow(enumerator, E_RENDER) };
+        unsafe { ((*(*enumerator).vtbl).release)(enumerator.cast()) };
+
+        CatalogSnapshot {
+            capabilities,
+            physical_inputs,
+            physical_outputs,
+            applications: Vec::new(),
+            system_audio_available: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::linux_parse::{
+        parse_pactl_devices, parse_pactl_info_defaults, parse_pw_dump_devices,
+    };
+
+    #[test]
+    fn parse_pw_dump_extracts_sources_sinks_and_defaults() {
+        let json = r#"[
+          {
+            "id": 10,
+            "type": "PipeWire:Interface:Metadata",
+            "metadata": [
+              { "key": "default.audio.sink", "value": { "name": "voxid_ci_sink" } },
+              { "key": "default.audio.source", "value": { "name": "voxid_ci_source" } }
+            ]
+          },
+          {
+            "id": 20,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+              "props": {
+                "media.class": "Audio/Sink",
+                "node.name": "voxid_ci_sink",
+                "node.description": "Voxid CI Sink",
+                "audio.channels": 2,
+                "audio.rate": 48000
+              }
+            }
+          },
+          {
+            "id": 21,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+              "props": {
+                "media.class": "Audio/Source",
+                "node.name": "voxid_ci_source",
+                "node.description": "Voxid CI Source",
+                "audio.channels": 1,
+                "audio.rate": 44100
+              }
+            }
+          }
+        ]"#;
+
+        let (inputs, outputs) = parse_pw_dump_devices(json).expect("valid pw-dump JSON");
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].uid, "voxid_ci_source");
+        assert_eq!(inputs[0].name, "Voxid CI Source");
+        assert_eq!(inputs[0].channels, 1);
+        assert_eq!(inputs[0].sample_rate_hz, 44_100);
+        assert!(inputs[0].is_default);
+
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].uid, "voxid_ci_sink");
+        assert_eq!(outputs[0].name, "Voxid CI Sink");
+        assert_eq!(outputs[0].channels, 2);
+        assert_eq!(outputs[0].sample_rate_hz, 48_000);
+        assert!(outputs[0].is_default);
+    }
+
+    #[test]
+    fn parse_pactl_sources_and_sinks_filters_monitors_and_marks_defaults() {
+        let info = "Server Name: pulseaudio\nDefault Sink: voxid_ci_sink\nDefault Source: voxid_ci_source\n";
+        let (def_src, def_sink) = parse_pactl_info_defaults(info);
+        assert_eq!(def_src.as_deref(), Some("voxid_ci_source"));
+        assert_eq!(def_sink.as_deref(), Some("voxid_ci_sink"));
+
+        let sources_raw = "\
+Source #0
+\tState: IDLE
+\tName: voxid_ci_sink.monitor
+\tDescription: Monitor of VoxidCISink
+\tSample Specification: s16le 2ch 44100Hz
+Source #1
+\tState: IDLE
+\tName: voxid_ci_source
+\tDescription: Virtual Source VoxidCISource
+\tSample Specification: float32le 2ch 48000Hz
+";
+        let inputs = parse_pactl_devices(sources_raw, def_src.as_deref(), true);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].uid, "voxid_ci_source");
+        assert_eq!(inputs[0].name, "Virtual Source VoxidCISource");
+        assert_eq!(inputs[0].channels, 2);
+        assert_eq!(inputs[0].sample_rate_hz, 48_000);
+        assert!(inputs[0].is_default);
+
+        let sinks_raw = "\
+Sink #0
+\tState: IDLE
+\tName: voxid_ci_sink
+\tDescription: VoxidCISink
+\tSample Specification: s16le 2ch 48000Hz
+";
+        let outputs = parse_pactl_devices(sinks_raw, def_sink.as_deref(), false);
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].uid, "voxid_ci_sink");
+        assert!(outputs[0].is_default);
     }
 }
