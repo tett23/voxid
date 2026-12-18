@@ -1846,6 +1846,9 @@ impl VoxidApp {
             GuiDriverInstallOutcome::Installed(_) => {
                 self.preflight_status_message = None;
                 self.last_error = None;
+                if let Some(bridge) = &mut self.bridge {
+                    bridge.restart_io_driver_async();
+                }
             }
             GuiDriverInstallOutcome::Cancelled => {
                 self.preflight_status_message = Some("Driver installation cancelled.".to_string());

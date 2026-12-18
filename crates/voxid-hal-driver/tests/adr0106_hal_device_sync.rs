@@ -15,15 +15,16 @@ use voxid::backend::{
 };
 use voxid_hal_driver::macos::{
     AudioObjectID, AudioObjectPropertyAddress, AudioServerPlugInDriverInterface,
-    AudioServerPlugInHostInterface, AudioServerPlugInIOCycleInfo,
+    AudioServerPlugInHostInterface, AudioServerPlugInIOCycleInfo, CFUUIDBytes,
     K_AUDIO_DEVICE_PROPERTY_DEVICE_UID, K_AUDIO_HARDWARE_NO_ERROR, K_AUDIO_OBJECT_PLUGIN_OBJECT,
     K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN, K_AUDIO_OBJECT_PROPERTY_NAME,
     K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
     K_AUDIO_PLUGIN_PROPERTY_DEVICE_LIST, K_AUDIO_PLUGIN_PROPERTY_TRANSLATE_UID_TO_DEVICE,
     K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT, K_AUDIO_SERVER_PLUGIN_IO_OPERATION_WRITE_MIX,
-    K_AUDIO_STREAM_PROPERTY_DIRECTION, K_VOXID_INPUT_DEVICE_ID_BASE, K_VOXID_INPUT_STREAM_ID_BASE,
-    K_VOXID_OUTPUT_DEVICE_ID_BASE, K_VOXID_OUTPUT_STREAM_ID_BASE, OSStatus, UInt32,
-    attach_shm_monitor, poll_shm_names_once, set_monitored_shm_name, voxid_hal_plugin_factory,
+    K_AUDIO_SERVER_PLUGIN_TYPE_UUID, K_AUDIO_STREAM_PROPERTY_DIRECTION,
+    K_VOXID_INPUT_DEVICE_ID_BASE, K_VOXID_INPUT_STREAM_ID_BASE, K_VOXID_OUTPUT_DEVICE_ID_BASE,
+    K_VOXID_OUTPUT_STREAM_ID_BASE, OSStatus, UInt32, attach_shm_monitor, poll_shm_names_once,
+    set_monitored_shm_name, voxid_hal_plugin_factory,
 };
 
 struct CountingAlloc;
@@ -212,7 +213,10 @@ fn adr0106_i3_i4_i5_hal_plugin_exposes_distinct_ids_and_directions() {
     let _ = ShmArena::unlink(&shm_name);
     let mut backend = MacOsShmAudioBackend::open_named(&shm_name).unwrap();
 
-    let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), core::ptr::null()) };
+    let inst = unsafe {
+        let plugin_uuid = CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID);
+        voxid_hal_plugin_factory(core::ptr::null_mut(), &plugin_uuid)
+    };
     let vtable = unsafe {
         &*(inst
             .cast::<*const AudioServerPlugInDriverInterface>()
@@ -396,7 +400,10 @@ fn adr0106_a2_hal_monitor_auto_attaches_and_notifies_device_list() {
     let mut host = AudioServerPlugInHostInterface {
         properties_changed: Some(capture_properties_changed),
     };
-    let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), core::ptr::null()) };
+    let inst = unsafe {
+        let plugin_uuid = CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID);
+        voxid_hal_plugin_factory(core::ptr::null_mut(), &plugin_uuid)
+    };
     let vtable = unsafe {
         &*(inst
             .cast::<*const AudioServerPlugInDriverInterface>()
@@ -518,7 +525,10 @@ fn adr0106_i6_do_io_operation_zero_alloc_and_no_mutex() {
         })
         .unwrap();
 
-    let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), core::ptr::null()) };
+    let inst = unsafe {
+        let plugin_uuid = CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID);
+        voxid_hal_plugin_factory(core::ptr::null_mut(), &plugin_uuid)
+    };
     let vtable = unsafe {
         &*(inst
             .cast::<*const AudioServerPlugInDriverInterface>()

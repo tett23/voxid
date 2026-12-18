@@ -30,6 +30,9 @@ pub const SHM_DEVICE_NAME_MAX_BYTES: usize = 128;
 /// macOS `shm_open` の 31 バイト未満制限を満たす標準共有メモリ名 (ADR 0106)。
 pub const SHM_ARENA_NAME: &str = "/voxid-shm-v1";
 
+/// File-backed shared memory fallback path when POSIX `shm_open` is unavailable (ADR 0113).
+pub const SHM_FILE_FALLBACK_PATH: &str = "/tmp/voxid-shm-v1";
+
 /// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 code point.
 #[must_use]
 pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
@@ -273,6 +276,83 @@ unsafe impl Sync for ShmArena {}
 
 #[cfg(unix)]
 impl ShmArena {
+    /// Maps an open file descriptor to `ShmArenaLayout` and closes `fd`.
+    ///
+    /// # Safety
+    ///
+    /// `fd` must be a valid open file descriptor sized to at least `len` bytes.
+    unsafe fn map_and_close_fd(
+        fd: libc::c_int,
+        len: usize,
+        label: &str,
+    ) -> Result<Self, AudioBackendError> {
+        // SAFETY: caller guarantees `fd` is valid and sized to at least `len`.
+        unsafe {
+            let mapped = libc::mmap(
+                core::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            );
+            libc::close(fd);
+            if mapped == libc::MAP_FAILED {
+                return Err(AudioBackendError::IpcError(format!(
+                    "mmap({label}) failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            Ok(Self {
+                ptr: mapped.cast::<ShmArenaLayout>(),
+                len,
+            })
+        }
+    }
+
+    /// Applies `0o666` permissions and `len` size to a newly created/opened `fd`.
+    ///
+    /// # Safety
+    ///
+    /// `fd` must be a valid open file descriptor.
+    unsafe fn configure_rw_fd(
+        fd: libc::c_int,
+        len: usize,
+        label: &str,
+    ) -> Result<(), AudioBackendError> {
+        // SAFETY: caller guarantees `fd` is valid.
+        unsafe {
+            if libc::fchmod(fd, 0o666) != 0 {
+                let err = std::io::Error::last_os_error();
+                match err.raw_os_error() {
+                    Some(libc::EPERM) => {
+                        libc::close(fd);
+                        return Err(AudioBackendError::PermissionDenied(format!(
+                            "fchmod({label}, 0o666) failed: {err}"
+                        )));
+                    }
+                    // macOS XNU returns EINVAL for fchmod on POSIX shm descriptors, while
+                    // shm_open(..., 0o666) already creates the segment with 0o666 mode.
+                    Some(libc::EINVAL) => {}
+                    _ => {
+                        libc::close(fd);
+                        return Err(AudioBackendError::IpcError(format!(
+                            "fchmod({label}, 0o666) failed: {err}"
+                        )));
+                    }
+                }
+            }
+            if libc::ftruncate(fd, len as libc::off_t) != 0 {
+                let err = std::io::Error::last_os_error();
+                libc::close(fd);
+                return Err(AudioBackendError::IpcError(format!(
+                    "ftruncate({label}) failed: {err}"
+                )));
+            }
+            Ok(())
+        }
+    }
+
     /// Creates or opens `name`, sizes it to `ShmArenaLayout`, and `mmap`s it read-write.
     pub fn create_or_open(name: &str) -> Result<Self, AudioBackendError> {
         use std::ffi::CString;
@@ -290,52 +370,35 @@ impl ShmArena {
                     std::io::Error::last_os_error()
                 )));
             }
-            if libc::fchmod(fd, 0o666) != 0 {
-                let err = std::io::Error::last_os_error();
-                match err.raw_os_error() {
-                    Some(libc::EPERM) => {
-                        libc::close(fd);
-                        return Err(AudioBackendError::PermissionDenied(format!(
-                            "fchmod({name}, 0o666) failed: {err}"
-                        )));
-                    }
-                    // macOS XNU returns EINVAL for fchmod on POSIX shm descriptors, while
-                    // shm_open(..., 0o666) already creates the segment with 0o666 mode.
-                    Some(libc::EINVAL) => {}
-                    _ => {
-                        libc::close(fd);
-                        return Err(AudioBackendError::IpcError(format!(
-                            "fchmod({name}, 0o666) failed: {err}"
-                        )));
-                    }
-                }
-            }
-            if libc::ftruncate(fd, len as libc::off_t) != 0 {
-                let err = std::io::Error::last_os_error();
-                libc::close(fd);
+            Self::configure_rw_fd(fd, len, name)?;
+            Self::map_and_close_fd(fd, len, name)
+        }
+    }
+
+    /// Creates or opens a file-backed shared memory arena at `path` with `0o666` permissions.
+    pub fn create_or_open_file(
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Self, AudioBackendError> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = path.as_ref();
+        let label = path.display().to_string();
+        let c_path = CString::new(path.as_os_str().as_bytes())
+            .map_err(|e| AudioBackendError::IpcError(format!("invalid shm file path: {e}")))?;
+        let len = core::mem::size_of::<ShmArenaLayout>();
+
+        // SAFETY: POSIX `open`, `fchmod`, `ftruncate`, `mmap`, and `close` with validated `c_path` and `len`.
+        unsafe {
+            let fd = libc::open(c_path.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o666);
+            if fd < 0 {
                 return Err(AudioBackendError::IpcError(format!(
-                    "ftruncate({name}) failed: {err}"
-                )));
-            }
-            let mapped = libc::mmap(
-                core::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                fd,
-                0,
-            );
-            libc::close(fd);
-            if mapped == libc::MAP_FAILED {
-                return Err(AudioBackendError::IpcError(format!(
-                    "mmap({name}) failed: {}",
+                    "open({label}) failed: {}",
                     std::io::Error::last_os_error()
                 )));
             }
-            Ok(Self {
-                ptr: mapped.cast::<ShmArenaLayout>(),
-                len,
-            })
+            Self::configure_rw_fd(fd, len, &label)?;
+            Self::map_and_close_fd(fd, len, &label)
         }
     }
 
@@ -356,25 +419,48 @@ impl ShmArena {
                     std::io::Error::last_os_error()
                 )));
             }
-            let mapped = libc::mmap(
-                core::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                fd,
-                0,
-            );
-            libc::close(fd);
-            if mapped == libc::MAP_FAILED {
+            Self::map_and_close_fd(fd, len, name)
+        }
+    }
+
+    /// Opens an existing file-backed shared memory arena at `path` read-write and `mmap`s it.
+    pub fn open_existing_file(
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Self, AudioBackendError> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = path.as_ref();
+        let label = path.display().to_string();
+        let c_path = CString::new(path.as_os_str().as_bytes())
+            .map_err(|e| AudioBackendError::IpcError(format!("invalid shm file path: {e}")))?;
+        let len = core::mem::size_of::<ShmArenaLayout>();
+
+        // SAFETY: POSIX `open`, `fstat`, `mmap`, and `close` with validated `c_path` and `len`.
+        unsafe {
+            let fd = libc::open(c_path.as_ptr(), libc::O_RDWR, 0);
+            if fd < 0 {
                 return Err(AudioBackendError::IpcError(format!(
-                    "mmap({name}) failed: {}",
+                    "open({label}) failed: {}",
                     std::io::Error::last_os_error()
                 )));
             }
-            Ok(Self {
-                ptr: mapped.cast::<ShmArenaLayout>(),
-                len,
-            })
+            let mut st: libc::stat = core::mem::zeroed();
+            if libc::fstat(fd, &mut st) != 0 {
+                let err = std::io::Error::last_os_error();
+                libc::close(fd);
+                return Err(AudioBackendError::IpcError(format!(
+                    "fstat({label}) failed: {err}"
+                )));
+            }
+            if (st.st_size as usize) < len {
+                libc::close(fd);
+                return Err(AudioBackendError::IpcError(format!(
+                    "shm file {label} too small: {} < {len}",
+                    st.st_size
+                )));
+            }
+            Self::map_and_close_fd(fd, len, &label)
         }
     }
 
@@ -487,14 +573,25 @@ pub struct MacOsShmAudioBackend {
 
 #[cfg(unix)]
 impl MacOsShmAudioBackend {
-    /// Opens or creates the default cross-user shared memory arena (`SHM_ARENA_NAME`).
+    /// Opens or creates the default cross-user shared memory arena (`SHM_ARENA_NAME`),
+    /// falling back to `SHM_FILE_FALLBACK_PATH` if POSIX `shm_open` fails (ADR 0113).
     pub fn open_default() -> Result<Self, AudioBackendError> {
-        Self::open_named(SHM_ARENA_NAME)
+        Self::open_named(SHM_ARENA_NAME).or_else(|_| Self::open_file(SHM_FILE_FALLBACK_PATH))
     }
 
     /// Opens or creates a named shared memory arena and initializes it for the current process.
     pub fn open_named(name: &str) -> Result<Self, AudioBackendError> {
         let mut arena = ShmArena::create_or_open(name)?;
+        arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, std::process::id());
+        Ok(Self {
+            arena,
+            slots: core::array::from_fn(|_| None),
+        })
+    }
+
+    /// Opens or creates a file-backed shared memory arena at `path` and initializes it.
+    pub fn open_file(path: impl AsRef<std::path::Path>) -> Result<Self, AudioBackendError> {
+        let mut arena = ShmArena::create_or_open_file(path)?;
         arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, std::process::id());
         Ok(Self {
             arena,

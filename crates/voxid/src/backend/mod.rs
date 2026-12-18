@@ -20,9 +20,9 @@ pub use ring::{
 pub use shm::{MacOsShmAudioBackend, ShmArena};
 pub use shm::{
     SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_NAME, SHM_ARENA_OUTPUT_SLOTS,
-    SHM_ARENA_TOTAL_SLOTS, SHM_DEVICE_NAME_MAX_BYTES, SHM_SLOT_FRAMES, ShmArenaHeader,
-    ShmArenaLayout, ShmDeviceNameSlot, ShmSlotRegion, shm_name_for_uid, shm_slot_index,
-    truncate_utf8_bytes,
+    SHM_ARENA_TOTAL_SLOTS, SHM_DEVICE_NAME_MAX_BYTES, SHM_FILE_FALLBACK_PATH, SHM_SLOT_FRAMES,
+    ShmArenaHeader, ShmArenaLayout, ShmDeviceNameSlot, ShmSlotRegion, shm_name_for_uid,
+    shm_slot_index, truncate_utf8_bytes,
 };
 #[cfg(target_os = "windows")]
 pub use windows::{DEFAULT_WINDOWS_SHM_NAME, WindowsVirtualAudioBackend};

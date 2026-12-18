@@ -122,6 +122,9 @@ cat > "$STAGING_DIR/Contents/Info.plist" <<EOF
 EOF
 chmod 644 "$STAGING_DIR/Contents/Info.plist"
 
+codesign --force --deep --sign - "$STAGING_DIR"
+codesign --verify --deep --strict "$STAGING_DIR"
+
 rm -rf "$FINAL_DIR"
 mv "$STAGING_DIR" "$FINAL_DIR"
 trap - EXIT
