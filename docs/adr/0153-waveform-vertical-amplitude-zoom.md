@@ -1,6 +1,6 @@
 # ADR 0153: 波形ペインのズーム倍率を水平時間軸から垂直振幅ゲインへ変更する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
