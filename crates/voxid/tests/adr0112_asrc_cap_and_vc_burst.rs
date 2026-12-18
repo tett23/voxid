@@ -191,19 +191,20 @@ fn adr0112_i1_i2_a1_asrc_config_caps_target_fill_frames_at_256() {
 
     let c128 = AsrcConfig::for_block_frames(128, 2048);
     assert_eq!(c128.target_fill_frames, 128);
-    assert_eq!(c128.high_watermark_frames, 256);
+    // ADR 0123: high_watermark_frames >= (target_fill_frames + input_block_frames * 2).min(cap)
+    assert!(c128.high_watermark_frames >= 384);
 
     let c256 = AsrcConfig::for_block_frames(256, 4096);
     assert_eq!(c256.target_fill_frames, 256);
-    assert_eq!(c256.high_watermark_frames, 512);
+    assert!(c256.high_watermark_frames >= 768);
 
     let c512 = AsrcConfig::for_block_frames(512, 8192);
     assert_eq!(c512.target_fill_frames, 256);
-    assert_eq!(c512.high_watermark_frames, 768);
+    assert!(c512.high_watermark_frames >= 1280);
 
     let c1024 = AsrcConfig::for_block_frames(1024, 16384);
     assert_eq!(c1024.target_fill_frames, 256);
-    assert_eq!(c1024.high_watermark_frames, 1280);
+    assert!(c1024.high_watermark_frames >= 2304);
 
     let narrow = AsrcConfig::for_block_frames(512, 256);
     assert_eq!(narrow.target_fill_frames, 128);
@@ -218,7 +219,7 @@ fn adr0112_i1_i2_a1_asrc_config_caps_target_fill_frames_at_256() {
     assert_eq!(custom.target_fill_frames, 512);
     assert_eq!(custom.high_watermark_frames, 1024);
 
-    // PlatformAudioIoDriver non-direct input path reflects capped asrc_buffer_frames = 256 at 512 frames (A1)
+    // ADR 0123: PlatformAudioIoDriver non-direct input path decouples capture block to 128 frames at Buf = 512
     let cfg = make_non_direct_config(512);
     let (_tx, rx) = EngineCommandQueue::new(64);
     let (wf_tx, _wf_rx) = WaveformRing::new(16);
@@ -226,7 +227,7 @@ fn adr0112_i1_i2_a1_asrc_config_caps_target_fill_frames_at_256() {
     let mut driver = PlatformAudioIoDriver::new(512);
     driver.start_with_config(graph, &cfg).expect("start driver");
     let metrics = driver.stats().latency_metrics;
-    assert_eq!(metrics.asrc_buffer_frames, 256);
+    assert_eq!(metrics.asrc_buffer_frames, 128);
     let _ = driver.stop();
 }
 

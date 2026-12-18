@@ -15,7 +15,16 @@ pub use crate::ui_state::{DeviceLatencyMetrics, IoClockMode};
 /// Maximum input or output buses handled without dynamic slice-table allocation.
 const MAX_IO_SLOTS: usize = 32;
 
+/// Default upper bound on non-direct capture callback block size in frames (ADR 0123).
+pub const DEFAULT_CAPTURE_BLOCK_FRAMES: usize = 128;
+
+#[inline]
+fn capture_block_frames(block_frames: usize) -> usize {
+    block_frames.clamp(1, DEFAULT_CAPTURE_BLOCK_FRAMES)
+}
+
 fn build_asrc_slot_configs(config: &VoxidConfig, block_frames: usize) -> Vec<CaptureSlotConfig> {
+    let input_block_frames = capture_block_frames(block_frames);
     let ring_capacity = block_frames * 16;
     config
         .inputs
@@ -25,7 +34,11 @@ fn build_asrc_slot_configs(config: &VoxidConfig, block_frames: usize) -> Vec<Cap
                 inp.id.clone(),
                 crate::backend::SAMPLE_RATE_HZ,
                 ring_capacity,
-                crate::capture::AsrcConfig::for_block_frames(block_frames, ring_capacity),
+                crate::capture::AsrcConfig::for_io_block_frames(
+                    input_block_frames,
+                    block_frames,
+                    ring_capacity,
+                ),
             )
         })
         .collect()
@@ -878,7 +891,8 @@ impl PlatformAudioIoDriver {
                             && !processor.is_direct_input_slot(idx)
                             && let Some(producer) = processor.input_producer(idx)
                         {
-                            match open_macos_capture_stream(inp, producer, n as u32) {
+                            let capture_frames = capture_block_frames(n) as u32;
+                            match open_macos_capture_stream(inp, producer, capture_frames) {
                                 Ok(Some(stream)) => keep_inputs.push(stream),
                                 Ok(None) => {}
                                 Err(err) => {
@@ -1011,7 +1025,8 @@ impl PlatformAudioIoDriver {
                 )
                 && let Some(producer) = pool.producer(idx)
             {
-                match open_macos_capture_stream(inp, producer, n as u32) {
+                let capture_frames = capture_block_frames(n) as u32;
+                match open_macos_capture_stream(inp, producer, capture_frames) {
                     Ok(Some(stream)) => input_streams.push(stream),
                     Ok(None) => {}
                     Err(err) => {

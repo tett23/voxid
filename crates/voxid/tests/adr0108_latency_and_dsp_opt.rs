@@ -160,7 +160,8 @@ fn make_vc_graph_config(sample_rate: u32, buffer_frames: u32, delay_ms: f32) -> 
 fn adr0108_i1_asrc_config_defaults_target_fill_frames_to_block_frames() {
     let normal = AsrcConfig::for_block_frames(256, 4096);
     assert_eq!(normal.target_fill_frames, 256);
-    assert_eq!(normal.high_watermark_frames, 512);
+    // ADR 0123: high_watermark_frames >= (target_fill_frames + input_block_frames * 2).min(cap)
+    assert!(normal.high_watermark_frames >= 768);
     assert!(normal.target_fill_frames >= 1);
     assert!(normal.target_fill_frames <= normal.high_watermark_frames);
     assert!(normal.high_watermark_frames <= 4096);
@@ -354,7 +355,8 @@ fn adr0108_a3_audio_graph_latency_and_asrc_buffer_frames_reflected() {
         .expect("start driver");
     let metrics = driver.stats().latency_metrics;
     assert!(metrics.graph_latency_frames >= 512);
-    assert_eq!(metrics.asrc_buffer_frames, 256);
+    // ADR 0123: non-direct capture block is decoupled to 128 frames.
+    assert_eq!(metrics.asrc_buffer_frames, 128);
     let _ = driver.stop();
 }
 
