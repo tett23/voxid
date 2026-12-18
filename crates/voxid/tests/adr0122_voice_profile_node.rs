@@ -322,7 +322,7 @@ fn adr0122_i6_compiled_graph_latency_and_live_param() {
     let proc = compiled
         .voice_conversion_processor(vp_idx)
         .expect("VoiceProfile node should preallocate VoiceConversionProcessor");
-    assert!((proc.params().pitch_semitones - 5.0).abs() < 1e-4);
+    assert!((proc.params().pitch_semitones - 8.5).abs() < 1e-4);
 
     // Zero allocations during process_block and set_node_param.
     let input = [[0.1_f32, 0.1_f32]; 128];

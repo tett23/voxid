@@ -65,7 +65,7 @@ fn measure_continuity(samples: &[StereoFrame]) -> (f32, f32) {
 fn adr0133_a1_voice_conversion_and_profile_enable_bypass_click_free() {
     for (label, pitch_st, formant_st) in [
         ("voice_conversion", 3.0_f32, 1.5_f32),
-        ("voice_profile_moe", 5.0_f32, 3.5_f32),
+        ("voice_profile_moe", 8.5_f32, 5.5_f32),
     ] {
         let mut vc = VoiceConversionProcessor::new(SAMPLE_RATE);
         vc.set_param(GraphNodeParamKey::PitchSemitones, pitch_st);

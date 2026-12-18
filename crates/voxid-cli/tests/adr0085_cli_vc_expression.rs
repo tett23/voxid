@@ -78,8 +78,8 @@ fn adr0085_i3_a4_cli_profile_set_breathiness_and_tilt() {
     assert_success(&presets_out);
     let presets_stdout = String::from_utf8_lossy(&presets_out.stdout);
     assert!(presets_stdout.contains("moe-voice"));
-    assert!(presets_stdout.contains("breath=10%"));
-    assert!(presets_stdout.contains("tilt=+1.5dB"));
+    assert!(presets_stdout.contains("breath=18%"));
+    assert!(presets_stdout.contains("tilt=+3.0dB"));
 
     // 3. Create profile from preset and update with --breathiness and --tilt (including negative value)
     let create_out = voxid_cmd(&cfg_path, &rt_dir)
@@ -108,7 +108,7 @@ fn adr0085_i3_a4_cli_profile_set_breathiness_and_tilt() {
     let loaded = vfs::load_profile(&cfg_path, "my-moe").unwrap();
     assert_eq!(loaded.params.breathiness_pct, 12.0);
     assert_eq!(loaded.params.spectral_tilt_db, -2.5);
-    assert_eq!(loaded.params.pitch_semitones, 5.0);
+    assert_eq!(loaded.params.pitch_semitones, 8.5);
 
     // 4. Out-of-range values fail without mutating the saved profile
     let bad_breath = voxid_cmd(&cfg_path, &rt_dir)

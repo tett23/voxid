@@ -278,12 +278,12 @@ mix_pct = 90.0
 
     // 3. BuiltInVoicePreset::MoeVoice defaults and apply_voice_profile_to_config
     let moe = BuiltInVoicePreset::MoeVoice.to_profile_config();
-    assert_eq!(moe.params.pitch_semitones, 5.0);
-    assert_eq!(moe.params.formant_shift_st, 3.5);
+    assert_eq!(moe.params.pitch_semitones, 8.5);
+    assert_eq!(moe.params.formant_shift_st, 5.5);
     assert_eq!(moe.params.stereo_width_pct, 100.0);
     assert_eq!(moe.params.mix_pct, 100.0);
-    assert_eq!(moe.params.breathiness_pct, 10.0);
-    assert_eq!(moe.params.spectral_tilt_db, 1.5);
+    assert_eq!(moe.params.breathiness_pct, 18.0);
+    assert_eq!(moe.params.spectral_tilt_db, 3.0);
 
     let applied =
         edit::apply_voice_profile_to_config(&vc_graph_config(48_000, BTreeMap::new()), &moe)
@@ -298,10 +298,10 @@ mix_pct = 90.0
         .unwrap();
     let proc = VoiceConversionProcessor::from_params(&vc_node.params, 48_000);
     let eff = proc.effective_params();
-    assert_eq!(eff.pitch_semitones, 5.0);
-    assert_eq!(eff.formant_shift_st, 3.5);
-    assert_eq!(eff.breathiness_pct, 10.0);
-    assert_eq!(eff.spectral_tilt_db, 1.5);
+    assert_eq!(eff.pitch_semitones, 8.5);
+    assert_eq!(eff.formant_shift_st, 5.5);
+    assert_eq!(eff.breathiness_pct, 18.0);
+    assert_eq!(eff.spectral_tilt_db, 3.0);
 
     // 4. update_voice_profile_params_extended preserves and updates new fields
     let updated = edit::update_voice_profile_params_extended(
@@ -317,7 +317,7 @@ mix_pct = 90.0
     .unwrap();
     assert_eq!(updated.params.breathiness_pct, 22.5);
     assert_eq!(updated.params.spectral_tilt_db, -2.0);
-    assert_eq!(updated.params.pitch_semitones, 5.0);
+    assert_eq!(updated.params.pitch_semitones, 8.5);
 }
 
 #[test]

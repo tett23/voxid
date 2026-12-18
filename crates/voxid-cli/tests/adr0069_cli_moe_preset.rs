@@ -68,8 +68,8 @@ fn adr0069_i1_i3_a3_cli_profile_presets_and_create_from_preset() {
     assert!(presets_stdout.contains("moe-voice"));
     assert!(presets_stdout.contains("萌え声"));
     assert!(presets_stdout.contains("manual"));
-    assert!(presets_stdout.contains("+5.0"));
-    assert!(presets_stdout.contains("+3.5"));
+    assert!(presets_stdout.contains("+8.5"));
+    assert!(presets_stdout.contains("+5.5"));
 
     // 2. `voxid profile create --preset moe-voice` (id omitted -> "moe-voice")
     let create_default = voxid_cmd(&cfg_path, &rt_dir)
@@ -81,8 +81,8 @@ fn adr0069_i1_i3_a3_cli_profile_presets_and_create_from_preset() {
     assert_eq!(created.id, "moe-voice");
     assert_eq!(created.name, "萌え声");
     assert_eq!(created.mode, VoiceTuningMode::Manual);
-    assert_eq!(created.params.pitch_semitones, 5.0);
-    assert_eq!(created.params.formant_shift_st, 3.5);
+    assert_eq!(created.params.pitch_semitones, 8.5);
+    assert_eq!(created.params.formant_shift_st, 5.5);
 
     // 3. Duplicate creation must fail without overwriting
     let dup = voxid_cmd(&cfg_path, &rt_dir)
@@ -108,8 +108,8 @@ fn adr0069_i1_i3_a3_cli_profile_presets_and_create_from_preset() {
     let custom = vfs::load_profile(&cfg_path, "custom-moe").unwrap();
     assert_eq!(custom.id, "custom-moe");
     assert_eq!(custom.name, "My Moe");
-    assert_eq!(custom.params.pitch_semitones, 5.0);
-    assert_eq!(custom.params.formant_shift_st, 3.5);
+    assert_eq!(custom.params.pitch_semitones, 8.5);
+    assert_eq!(custom.params.formant_shift_st, 5.5);
 
     // 5. Invalid id with --preset must fail and not write any file
     let bad_id = voxid_cmd(&cfg_path, &rt_dir)
