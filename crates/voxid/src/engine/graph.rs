@@ -321,6 +321,12 @@ pub struct AudioGraph {
 }
 
 impl AudioGraph {
+    /// Returns the active legacy-mixer ducking rules slice.
+    #[must_use]
+    pub fn ducking_rules(&self) -> &[CompiledDuckingRule] {
+        &self.ducking_rules
+    }
+
     /// Builds a preallocated [`AudioGraph`] from a validated [`VoxidConfig`].
     pub fn from_config(
         config: &VoxidConfig,
@@ -1368,6 +1374,14 @@ impl AudioGraph {
                         && self.ducking_rules.len() < self.ducking_rules.capacity()
                     {
                         self.ducking_rules.push(rule);
+                    }
+                }
+                EngineCommand::SetDuckingRuleEnabled { index, enabled } => {
+                    if let Some(rule) = self.ducking_rules.get_mut(index) {
+                        rule.set_enabled(enabled);
+                    }
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_ducking_rule_enabled(index, enabled);
                     }
                 }
                 EngineCommand::SetInputEq { id, eq } => {

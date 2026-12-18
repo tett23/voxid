@@ -232,6 +232,10 @@ pub enum EngineCommand {
         index: usize,
         rule: CompiledDuckingRule,
     },
+    SetDuckingRuleEnabled {
+        index: usize,
+        enabled: bool,
+    },
     SetInputEq {
         id: InputId,
         eq: compiled_graph::ParametricEqSnapshot,
