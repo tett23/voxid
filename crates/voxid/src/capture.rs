@@ -12,6 +12,9 @@ use std::sync::atomic::Ordering;
 use crate::backend::ring::OwnedSharedRing;
 use crate::backend::{DeviceLifecycleState, SAMPLE_RATE_HZ};
 use crate::engine::AudioEngineRuntime;
+use crate::engine::smoothing::{
+    SmoothedParam, smoothing_samples_for_rate, startup_fade_samples_for_rate,
+};
 use crate::mixer::StereoFrame;
 
 /// Maximum number of input slots supported without dynamic slice-table allocation.
@@ -22,6 +25,12 @@ pub const MAX_CAPTURE_FRAMES: usize = 4096;
 
 /// Default upper cap for `AsrcConfig::for_block_frames` target fill (5.33 ms at 48 kHz).
 pub const DEFAULT_MAX_TARGET_FILL_FRAMES: usize = 256;
+
+/// Maximum expected CoreAudio capture burst size in frames (ADR 0134).
+pub const DEFAULT_MAX_CAPTURE_BURST: usize = 512;
+
+/// Maximum frames to wait for initial capture ring priming before timing out (100 ms at 48 kHz).
+const MAX_PRIME_WAIT_FRAMES: usize = 4800;
 
 /// Adaptive sample rate conversion (ASRC) control parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,9 +75,11 @@ impl AsrcConfig {
         let cap = ring_capacity_frames.max(2);
         let max_target = (cap / 2).max(1);
         let target_fill_frames = in_block.min(DEFAULT_MAX_TARGET_FILL_FRAMES).clamp(1, max_target);
+        let burst_margin = DEFAULT_MAX_CAPTURE_BURST.saturating_mul(2).saturating_add(1);
         let min_high_watermark = target_fill_frames
             .saturating_add(out_block)
-            .saturating_add(in_block.saturating_mul(2));
+            .saturating_add(in_block.saturating_mul(2))
+            .max(target_fill_frames.saturating_add(burst_margin));
         let high_watermark_frames = min_high_watermark.clamp(target_fill_frames, cap);
         let sawtooth_offset_frames = out_block.saturating_sub(in_block) / 2;
         Self {
@@ -190,6 +201,7 @@ pub struct CaptureProducer {
     integral: Cell<f64>,
     rate_adjust: Cell<f64>,
     last_xrun_count: Cell<u64>,
+    startup_fade: Cell<SmoothedParam>,
 }
 
 impl CaptureProducer {
@@ -248,6 +260,7 @@ impl CaptureProducer {
         view.header().active.store(true, Ordering::Release);
 
         let nominal_step = f64::from(self.source_sample_rate_hz) / f64::from(SAMPLE_RATE_HZ);
+        let mut fade = self.startup_fade.get();
         let step = if self.asrc.enabled {
             let rate_adjust = self.update_rate_adjust(&view);
             nominal_step * (1.0 + rate_adjust)
@@ -257,11 +270,19 @@ impl CaptureProducer {
                 let mut chunk_buf = [0.0_f32; 512];
                 for chunk in frames.chunks(256) {
                     for (i, &[l, r]) in chunk.iter().enumerate() {
-                        chunk_buf[i * 2] = if l.is_finite() { l } else { 0.0 };
-                        chunk_buf[i * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+                        let gain = if fade.is_settled() {
+                            1.0
+                        } else {
+                            let g = fade.current;
+                            let _ = fade.next_sample();
+                            g
+                        };
+                        chunk_buf[i * 2] = if l.is_finite() { l * gain } else { 0.0 };
+                        chunk_buf[i * 2 + 1] = if r.is_finite() { r * gain } else { 0.0 };
                     }
                     total += view.write_frames(&chunk_buf[..chunk.len() * 2]);
                 }
+                self.startup_fade.set(fade);
                 return total;
             }
             nominal_step
@@ -286,8 +307,15 @@ impl CaptureProducer {
             let b = frames[idx];
             let l = a[0] + (b[0] - a[0]) * frac;
             let r = a[1] + (b[1] - a[1]) * frac;
-            out_buf[out_frames * 2] = if l.is_finite() { l } else { 0.0 };
-            out_buf[out_frames * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+            let gain = if fade.is_settled() {
+                1.0
+            } else {
+                let g = fade.current;
+                let _ = fade.next_sample();
+                g
+            };
+            out_buf[out_frames * 2] = if l.is_finite() { l * gain } else { 0.0 };
+            out_buf[out_frames * 2 + 1] = if r.is_finite() { r * gain } else { 0.0 };
             out_frames += 1;
 
             if out_frames == 256 {
@@ -306,6 +334,7 @@ impl CaptureProducer {
         }
         self.phase.set(phase - (frames.len() as f64));
         self.prev_frame.set(prev);
+        self.startup_fade.set(fade);
         total_written
     }
 
@@ -355,6 +384,8 @@ struct CaptureSlot {
     stereo_scratch: Vec<StereoFrame>,
     state: DeviceLifecycleState,
     initialized: bool,
+    primed_frames_waited: usize,
+    prime_fade: SmoothedParam,
 }
 
 /// Preallocated pool of SPSC capture bridges consumed on the audio thread.
@@ -383,6 +414,8 @@ impl CaptureBridgePool {
                     stereo_scratch: vec![[0.0, 0.0]; cap_frames],
                     state: DeviceLifecycleState::Enabled,
                     initialized: false,
+                    primed_frames_waited: 0,
+                    prime_fade: SmoothedParam::new(0.0),
                 }
             })
             .collect();
@@ -396,17 +429,22 @@ impl CaptureBridgePool {
     /// Returns a producer handle for slot `index`.
     #[must_use]
     pub fn producer(&self, index: usize) -> Option<CaptureProducer> {
-        self.slots.get(index).map(|slot| CaptureProducer {
-            ring: Arc::clone(&slot.ring),
-            source_sample_rate_hz: slot.source_sample_rate_hz,
-            asrc: slot.asrc,
-            phase: Cell::new(0.0),
-            prev_frame: Cell::new([0.0, 0.0]),
-            has_prev: Cell::new(false),
-            smoothed_error: Cell::new(0.0),
-            integral: Cell::new(0.0),
-            rate_adjust: Cell::new(0.0),
-            last_xrun_count: Cell::new(0),
+        self.slots.get(index).map(|slot| {
+            let mut startup_fade = SmoothedParam::new(0.0);
+            startup_fade.set_target(1.0, startup_fade_samples_for_rate(SAMPLE_RATE_HZ));
+            CaptureProducer {
+                ring: Arc::clone(&slot.ring),
+                source_sample_rate_hz: slot.source_sample_rate_hz,
+                asrc: slot.asrc,
+                phase: Cell::new(0.0),
+                prev_frame: Cell::new([0.0, 0.0]),
+                has_prev: Cell::new(false),
+                smoothed_error: Cell::new(0.0),
+                integral: Cell::new(0.0),
+                rate_adjust: Cell::new(0.0),
+                last_xrun_count: Cell::new(0),
+                startup_fade: Cell::new(startup_fade),
+            }
         })
     }
 
@@ -476,19 +514,49 @@ impl CaptureBridgePool {
                 slot.stereo_scratch[..n].fill([0.0, 0.0]);
                 continue;
             }
-            if slot.asrc.enabled {
+            if !slot.initialized {
+                let target_before_read = if slot.asrc.enabled {
+                    slot.asrc.target_fill_frames.saturating_add(n)
+                } else {
+                    n
+                };
                 let avail = view.available_frames();
-                let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
-                let should_reset = !slot.initialized || avail > slot.asrc.high_watermark_frames;
-                if should_reset && avail > target_before_read {
-                    let excess = avail - target_before_read;
-                    view.discard_frames(excess);
+                if avail < target_before_read && slot.primed_frames_waited < MAX_PRIME_WAIT_FRAMES {
+                    slot.primed_frames_waited = slot.primed_frames_waited.saturating_add(n);
+                    slot.stereo_scratch[..n].fill([0.0, 0.0]);
+                    slot.state = DeviceLifecycleState::Enabled;
+                    continue;
+                }
+                if slot.asrc.enabled
+                    && avail > slot.asrc.high_watermark_frames
+                    && avail > target_before_read
+                {
+                    view.discard_frames(avail - target_before_read);
                 }
                 slot.initialized = true;
+                slot.prime_fade = SmoothedParam::new(0.0);
+                slot.prime_fade
+                    .set_target(1.0, smoothing_samples_for_rate(SAMPLE_RATE_HZ));
+            } else if slot.asrc.enabled {
+                let avail = view.available_frames();
+                let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
+                if avail > slot.asrc.high_watermark_frames && avail > target_before_read {
+                    view.discard_frames(avail - target_before_read);
+                }
             }
             let _read = view.read_frames(&mut slot.read_scratch[..sample_len]);
             for f in 0..n {
-                slot.stereo_scratch[f] = [slot.read_scratch[f * 2], slot.read_scratch[f * 2 + 1]];
+                let gain = if slot.prime_fade.is_settled() {
+                    1.0
+                } else {
+                    let g = slot.prime_fade.current;
+                    let _ = slot.prime_fade.next_sample();
+                    g
+                };
+                slot.stereo_scratch[f] = [
+                    slot.read_scratch[f * 2] * gain,
+                    slot.read_scratch[f * 2 + 1] * gain,
+                ];
             }
             slot.state = DeviceLifecycleState::Enabled;
         }

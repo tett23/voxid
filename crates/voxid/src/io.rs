@@ -7,8 +7,13 @@ use std::time::{Duration, Instant};
 
 use crate::backend::DeviceLifecycleState;
 use crate::backend::ring::OwnedSharedRing;
-use crate::capture::{CaptureBridgePool, CaptureProducer, CaptureSlotConfig};
+use crate::capture::{
+    CaptureBridgePool, CaptureProducer, CaptureSlotConfig, DEFAULT_MAX_CAPTURE_BURST,
+};
 use crate::config::{InputSourceKind, OutputTargetKind, VoxidConfig};
+use crate::engine::smoothing::{
+    SmoothedParam, smoothing_samples_for_rate, startup_fade_samples_for_rate,
+};
 use crate::engine::{AudioGraph, EngineError};
 use crate::mixer::StereoFrame;
 pub use crate::ui_state::{DeviceLatencyMetrics, IoClockMode};
@@ -111,7 +116,8 @@ fn capture_block_frames(block_frames: usize) -> usize {
 
 fn build_asrc_slot_configs(config: &VoxidConfig, block_frames: usize) -> Vec<CaptureSlotConfig> {
     let input_block_frames = capture_block_frames(block_frames);
-    let ring_capacity = block_frames * 16;
+    let actual_in_block = input_block_frames.max(DEFAULT_MAX_CAPTURE_BURST);
+    let ring_capacity = (block_frames * 16).max(actual_in_block * 8).max(4096);
     config
         .inputs
         .iter()
@@ -248,6 +254,7 @@ pub fn select_clock_mode(config: &VoxidConfig) -> IoClockMode {
 struct VirtualShmRoute {
     bus_idx: usize,
     shm_slot_idx: usize,
+    producer: Option<CaptureProducer>,
 }
 
 #[cfg(unix)]
@@ -269,6 +276,7 @@ impl VirtualShmIo {
                     inputs.push(VirtualShmRoute {
                         bus_idx,
                         shm_slot_idx: in_slot,
+                        producer: None,
                     });
                 }
                 in_slot += 1;
@@ -283,6 +291,7 @@ impl VirtualShmIo {
                     outputs.push(VirtualShmRoute {
                         bus_idx,
                         shm_slot_idx: crate::backend::SHM_ARENA_INPUT_SLOTS + out_slot,
+                        producer: None,
                     });
                 }
                 out_slot += 1;
@@ -303,9 +312,12 @@ impl VirtualShmIo {
             return;
         }
         let sample_len = chunk_frames * 2;
-        for route in &self.inputs {
+        for route in &mut self.inputs {
+            if route.producer.is_none() {
+                route.producer = pool.producer(route.bus_idx);
+            }
             if let Some(slot) = self.arena.slot(route.shm_slot_idx)
-                && let Some(producer) = pool.producer(route.bus_idx)
+                && let Some(ref producer) = route.producer
             {
                 let _ = slot.read_frames_or_silence(&mut self.scratch[..sample_len]);
                 let _ = producer.push_interleaved_frames(&self.scratch[..sample_len], 2);
@@ -382,6 +394,9 @@ pub struct DirectCallbackProcessor {
     max_block_frames: usize,
     clock_mode: IoClockMode,
     callbacks_processed: Arc<AtomicU64>,
+    startup_fade: SmoothedParam,
+    stop_fade: SmoothedParam,
+    stop_fade_started: bool,
     #[cfg(unix)]
     virtual_shm: Option<VirtualShmIo>,
 }
@@ -425,13 +440,19 @@ impl DirectCallbackProcessor {
             if out.target_kind == OutputTargetKind::PhysicalDevice
                 && plan.master_output_bus != Some(idx)
             {
-                let ring = Arc::new(OwnedSharedRing::new(n * 16));
+                let ring = Arc::new(OwnedSharedRing::new((n * 16).max(4096)));
                 ring.reset(true);
                 extra_output_rings.push(Some(ring));
             } else {
                 extra_output_rings.push(None);
             }
         }
+
+        let mut startup_fade = SmoothedParam::new(0.0);
+        startup_fade.set_target(
+            1.0,
+            startup_fade_samples_for_rate(crate::backend::SAMPLE_RATE_HZ),
+        );
 
         Self {
             graph,
@@ -446,6 +467,9 @@ impl DirectCallbackProcessor {
             max_block_frames: n,
             clock_mode,
             callbacks_processed,
+            startup_fade,
+            stop_fade: SmoothedParam::new(1.0),
+            stop_fade_started: false,
             #[cfg(unix)]
             virtual_shm: open_default_virtual_shm(config)
                 .map(|arena| VirtualShmIo::new(arena, config, n)),
@@ -522,6 +546,25 @@ impl DirectCallbackProcessor {
         self.pool.asrc_buffer_frames(&self.direct_input_slots)
     }
 
+    /// Begins a 10 ms fade-out on the callback processor before stopping the hardware stream.
+    pub fn begin_fade_out(&mut self) {
+        if !self.stop_fade_started {
+            self.stop_fade_started = true;
+            self.stop_fade.set_target(
+                0.0,
+                smoothing_samples_for_rate(crate::backend::SAMPLE_RATE_HZ),
+            );
+        }
+    }
+
+    /// Returns `true` once the stop fade-out has settled at `0.0`.
+    #[must_use]
+    pub fn is_fade_out_settled(&self) -> bool {
+        self.stop_fade_started
+            && self.stop_fade.is_settled()
+            && self.stop_fade.current <= f32::EPSILON
+    }
+
     /// Processes a single block of `frames` (up to `max_block_frames`) without allocating or locking.
     pub fn process_single_chunk(
         &mut self,
@@ -551,6 +594,33 @@ impl DirectCallbackProcessor {
             &mut self.monitor_buf[..frames],
             frames,
         );
+
+        if !self.startup_fade.is_settled() || !self.stop_fade.is_settled() || self.stop_fade_started {
+            for f in 0..frames {
+                let start_gain = if self.startup_fade.is_settled() {
+                    1.0
+                } else {
+                    let g = self.startup_fade.current;
+                    let _ = self.startup_fade.next_sample();
+                    g
+                };
+                let stop_gain = if !self.stop_fade_started {
+                    1.0
+                } else if self.stop_fade.is_settled() {
+                    self.stop_fade.current
+                } else {
+                    let _ = self.stop_fade.next_sample();
+                    self.stop_fade.current
+                };
+                let gain = start_gain * stop_gain;
+                for bus in &mut self.out_bufs[..self.out_count] {
+                    bus[f][0] *= gain;
+                    bus[f][1] *= gain;
+                }
+                self.monitor_buf[f][0] *= gain;
+                self.monitor_buf[f][1] *= gain;
+            }
+        }
 
         #[cfg(unix)]
         if let Some(ref mut vshm) = self.virtual_shm {
@@ -1633,7 +1703,7 @@ mod tests {
             .expect("start_with_config_recoverable");
 
         let mut timer_nonzero = false;
-        for _ in 0..12 {
+        for _ in 0..50 {
             let _ = in_slot.write_frames(&in_samples);
             std::thread::sleep(std::time::Duration::from_millis(5));
             let _ = out_slot.read_frames_or_silence(&mut out_samples);
