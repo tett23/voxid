@@ -1,6 +1,6 @@
 # ADR 0076: インプット追加欄へのフォーリーと SE キュー導線および下部 SE デッキの常時表示とパッド生成
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
