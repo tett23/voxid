@@ -299,13 +299,13 @@ fn adr0091_i3_a2_empty_group_passthrough_and_disabled_silence() {
         assert_eq!(out_buf, in_buf);
     }
 
-    // Disabled empty group silences output
+    // Disabled empty group passes signal through unchanged (updated per ADR 0104)
     cfg.graph.as_mut().unwrap().node_groups[0].enabled = false;
     let mut compiled = CompiledAudioGraph::compile(&cfg, 64).expect("compile");
-    out_buf.fill([1.0, 1.0]);
+    out_buf.fill([0.0, 0.0]);
     let mut outputs: [&mut [[f32; 2]]; 1] = [&mut out_buf];
     compiled.process_block(&inputs, &mut outputs, 64);
-    assert!(out_buf.iter().all(|f| f[0] == 0.0 && f[1] == 0.0));
+    assert_eq!(out_buf, in_buf);
 
     // Disconnected enabled empty group outputs silence
     cfg.graph.as_mut().unwrap().node_groups[0].enabled = true;
@@ -372,12 +372,15 @@ fn adr0091_i3_a2_vertical_serial_order_and_preceding_empty_group_index() {
         assert!((f[1] - in_buf[i][1]).abs() < 1e-6);
     }
 
-    // When grp-fx is disabled, output is silenced
+    // When grp-fx is disabled, signal passes straight through unchanged (updated per ADR 0104)
     cfg.graph.as_mut().unwrap().node_groups[1].bypass = false;
     cfg.graph.as_mut().unwrap().node_groups[1].enabled = false;
     let mut compiled_off = CompiledAudioGraph::compile(&cfg, 64).expect("compile off");
-    out_buf.fill([1.0, 1.0]);
+    out_buf.fill([0.0, 0.0]);
     let mut outputs: [&mut [[f32; 2]]; 1] = [&mut out_buf];
     compiled_off.process_block(&inputs, &mut outputs, 64);
-    assert!(out_buf.iter().all(|f| f[0] == 0.0 && f[1] == 0.0));
+    for (i, f) in out_buf.iter().enumerate() {
+        assert!((f[0] - in_buf[i][0]).abs() < 1e-6);
+        assert!((f[1] - in_buf[i][1]).abs() < 1e-6);
+    }
 }

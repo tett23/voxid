@@ -1014,6 +1014,7 @@ impl VoxidApp {
         title: String,
         enabled: bool,
         bypass: bool,
+        show_bypass: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let is_group = matches!(target, EndpointDragTarget::Group(_));
@@ -1033,9 +1034,7 @@ impl VoxidApp {
         };
         let en_label = if enabled { "ON" } else { "OFF" };
         let id_en = id.clone();
-        let id_byp = id.clone();
         let en_dbg = en_id.clone();
-        let byp_dbg = byp_id.clone();
 
         let en_btn = small_toggle(en_id.clone(), en_label, enabled)
             .debug_selector(move || en_dbg.clone())
@@ -1051,27 +1050,31 @@ impl VoxidApp {
                 cx.notify();
             }));
 
-        let byp_btn = small_toggle(byp_id.clone(), "BYP", bypass)
-            .debug_selector(move || byp_dbg.clone())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if is_group {
-                    this.set_node_group_bypass_with_undo(&id_byp, !bypass);
-                } else {
-                    this.set_graph_node_bypass_with_undo(&id_byp, !bypass);
-                }
-                cx.notify();
-            }));
-
         let mut controls = div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap_1()
-            .child(with_abbreviated_tooltip(en_btn, en_id, en_label, cx))
-            .child(with_abbreviated_tooltip(byp_btn, byp_id, "BYP", cx));
+            .child(with_abbreviated_tooltip(en_btn, en_id, en_label, cx));
+
+        if show_bypass {
+            let id_byp = id.clone();
+            let byp_dbg = byp_id.clone();
+            let byp_btn = small_toggle(byp_id.clone(), "BYP", bypass)
+                .debug_selector(move || byp_dbg.clone())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if is_group {
+                        this.set_node_group_bypass_with_undo(&id_byp, !bypass);
+                    } else {
+                        this.set_graph_node_bypass_with_undo(&id_byp, !bypass);
+                    }
+                    cx.notify();
+                }));
+            controls = controls.child(with_abbreviated_tooltip(byp_btn, byp_id, "BYP", cx));
+        }
 
         if is_group {
             let id_ungroup = id.clone();
@@ -2430,6 +2433,7 @@ impl VoxidApp {
                         group.name.clone(),
                         g_enabled,
                         g_bypass,
+                        false,
                         cx,
                     ))
                     .child(
@@ -2604,6 +2608,7 @@ impl VoxidApp {
                     title,
                     node.enabled,
                     node.bypass,
+                    !in_group,
                     cx,
                 ))
                 .when_some(param_badge, |d, badge| {
@@ -2771,22 +2776,27 @@ impl VoxidApp {
                             cx.notify();
                         })),
                     )
-                    .child(
-                        pill_button(
-                            "ctx-node-bypass",
-                            if cur_bypass {
-                                "Unbypass Node"
-                            } else {
-                                "Bypass Node"
-                            },
-                            false,
+                    .when(member_group_id.is_none(), |d| {
+                        d.child(
+                            pill_button(
+                                "ctx-node-bypass",
+                                if cur_bypass {
+                                    "Unbypass Node"
+                                } else {
+                                    "Bypass Node"
+                                },
+                                false,
+                            )
+                            .debug_selector(|| "ctx-node-bypass".to_string())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.set_graph_node_bypass_with_undo(&id_byp, !cur_bypass);
+                                    this.node_context_menu = None;
+                                    cx.notify();
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_graph_node_bypass_with_undo(&id_byp, !cur_bypass);
-                            this.node_context_menu = None;
-                            cx.notify();
-                        })),
-                    )
+                    })
                     .when(can_group_sel, |d| {
                         d.child(
                             pill_button("ctx-node-group-sel", "Group Selected", false).on_click(
@@ -2872,12 +2882,12 @@ impl VoxidApp {
         node_id: &str,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let node = self
+        let graph = self
             .bridge
             .as_ref()
-            .and_then(|b| b.config().graph.as_ref())
-            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id))
-            .cloned()?;
+            .and_then(|b| b.config().graph.as_ref())?;
+        let node = graph.nodes.iter().find(|n| n.id == node_id).cloned()?;
+        let in_group = is_node_in_any_group(&node.id, &graph.node_groups);
         let nid_en = node.id.clone();
         let nid_byp = node.id.clone();
         let enabled = node.enabled;
@@ -2953,17 +2963,21 @@ impl VoxidApp {
                                     "EN",
                                     cx,
                                 ))
-                                .child(with_abbreviated_tooltip(
-                                    small_toggle("inline-node-byp", "BYP", bypass).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.set_graph_node_bypass_with_undo(&nid_byp, !bypass);
-                                            cx.notify();
-                                        }),
-                                    ),
-                                    "inline-node-byp",
-                                    "BYP",
-                                    cx,
-                                ))
+                                .when(!in_group, |d| {
+                                    d.child(with_abbreviated_tooltip(
+                                        small_toggle("inline-node-byp", "BYP", bypass)
+                                            .debug_selector(|| "inline-node-byp".to_string())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_graph_node_bypass_with_undo(
+                                                    &nid_byp, !bypass,
+                                                );
+                                                cx.notify();
+                                            })),
+                                        "inline-node-byp",
+                                        "BYP",
+                                        cx,
+                                    ))
+                                })
                                 .child(
                                     div()
                                         .id("inline-graph-param-close")
@@ -3011,13 +3025,13 @@ impl VoxidApp {
         let mut content = div().flex().flex_col().gap_2();
         match target {
             GraphSelectionTarget::GraphNode(node_id) => {
-                let node = self
-                    .bridge
-                    .as_ref()
-                    .and_then(|b| b.config().graph.as_ref())
+                let graph = self.bridge.as_ref().and_then(|b| b.config().graph.as_ref());
+                let node = graph
                     .and_then(|g| g.nodes.iter().find(|n| &n.id == node_id))
                     .cloned();
                 if let Some(node) = node {
+                    let in_group =
+                        graph.is_some_and(|g| is_node_in_any_group(&node.id, &g.node_groups));
                     let nid_en = node.id.clone();
                     let nid_byp = node.id.clone();
                     let enabled = node.enabled;
@@ -3050,19 +3064,23 @@ impl VoxidApp {
                                                 "EN",
                                                 cx,
                                             ))
-                                            .child(with_abbreviated_tooltip(
-                                                small_toggle("node-byp", "BYP", bypass).on_click(
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        this.set_graph_node_bypass_with_undo(
-                                                            &nid_byp, !bypass,
-                                                        );
-                                                        cx.notify();
-                                                    }),
-                                                ),
+                                            .when(!in_group, |d| {
+                                                d.child(with_abbreviated_tooltip(
+                                                small_toggle("node-byp", "BYP", bypass)
+                                                    .debug_selector(|| "node-byp".to_string())
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.set_graph_node_bypass_with_undo(
+                                                                &nid_byp, !bypass,
+                                                            );
+                                                            cx.notify();
+                                                        },
+                                                    )),
                                                 "node-byp",
                                                 "BYP",
                                                 cx,
-                                            )),
+                                            ))
+                                            }),
                                     ),
                             )
                             .child(self.render_node_params_controls(&node, "", cx))

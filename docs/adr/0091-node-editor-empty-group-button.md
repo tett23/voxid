@@ -1,6 +1,6 @@
 # ADR 0091: ノードエディタの空グループ作成ボタンと縦積み直列実行およびグループ IN/OUT ポート
 
-Status: accepted
+Status: superseded [{"part":"空グループ・非空グループ・グループ内ノードのenabled == false時の無音化","by":["docs/adr/0104-node-group-off-bypasses-remove-byp-button.md"]}]
 
 ## 文脈
 
