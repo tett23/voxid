@@ -1,6 +1,6 @@
 # ADR 0152: HAL ドライバの BlackHole および libASPL 準拠プロパティとエラーコード整合
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
