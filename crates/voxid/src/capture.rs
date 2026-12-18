@@ -74,8 +74,12 @@ impl AsrcConfig {
         let out_block = output_block_frames.max(in_block);
         let cap = ring_capacity_frames.max(2);
         let max_target = (cap / 2).max(1);
-        let target_fill_frames = in_block.min(DEFAULT_MAX_TARGET_FILL_FRAMES).clamp(1, max_target);
-        let burst_margin = DEFAULT_MAX_CAPTURE_BURST.saturating_mul(2).saturating_add(1);
+        let target_fill_frames = in_block
+            .min(DEFAULT_MAX_TARGET_FILL_FRAMES)
+            .clamp(1, max_target);
+        let burst_margin = DEFAULT_MAX_CAPTURE_BURST
+            .saturating_mul(2)
+            .saturating_add(1);
         let min_high_watermark = target_fill_frames
             .saturating_add(out_block)
             .saturating_add(in_block.saturating_mul(2))

@@ -324,8 +324,7 @@ fn spawn_cli_io_restart(
                     warnings.push(format!(
                         "audio driver recovery failed ({err}); falling back to timer mode"
                     ));
-                    if let Err((unrecovered, fb_err)) =
-                        driver.start_timer_fallback(graph, &config)
+                    if let Err((unrecovered, fb_err)) = driver.start_timer_fallback(graph, &config)
                     {
                         warnings.push(format!("audio timer fallback failed ({fb_err})"));
                         restored_graph = Some(unrecovered);

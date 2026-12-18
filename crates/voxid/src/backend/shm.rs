@@ -4,10 +4,12 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 use super::ring::{SHARED_RING_MAGIC, SHARED_RING_VERSION, SharedRingHeader};
+#[cfg(unix)]
 use super::{
-    AudioBackend, AudioBackendError, AudioFormat, BackendCapabilities, CHANNELS, DeviceDirection,
-    DeviceId, DeviceLifecycleState, SAMPLE_RATE_HZ, VirtualDeviceSpec,
+    AudioBackend, AudioBackendError, AudioFormat, BackendCapabilities, DeviceLifecycleState,
+    VirtualDeviceSpec,
 };
+use super::{CHANNELS, DeviceDirection, DeviceId, SAMPLE_RATE_HZ};
 
 /// Magic tag (`"VOXA"`) stored in [`ShmArenaHeader::magic`].
 pub const SHM_ARENA_MAGIC: u32 = 0x564F_5841;
@@ -516,7 +518,13 @@ impl ShmArena {
             Self::create_or_open_world_rw(
                 "open",
                 &label,
-                || libc::open(c_path.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o666),
+                || {
+                    libc::open(
+                        c_path.as_ptr(),
+                        libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                        0o666,
+                    )
+                },
                 || libc::open(c_path.as_ptr(), libc::O_RDWR, 0),
                 || libc::unlink(c_path.as_ptr()),
             )
@@ -1032,7 +1040,11 @@ mod tests {
                 libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
                 0o644,
             );
-            assert!(fd >= 0, "stale shm_open failed: {}", std::io::Error::last_os_error());
+            assert!(
+                fd >= 0,
+                "stale shm_open failed: {}",
+                std::io::Error::last_os_error()
+            );
             ShmArena::configure_rw_fd(fd, len, &shm_name).expect("configure stale fd");
             let mut arena = ShmArena::map_and_close_fd(fd, len, &shm_name).expect("map stale fd");
             arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, 99999);

@@ -962,19 +962,26 @@ fn discover_devices(json: bool) -> CliResult<()> {
         }
     };
     #[cfg(target_os = "macos")]
-    let virtual_backend = match voxid::backend::MacOsShmAudioBackend::open_default() {
-        Ok(backend) => VirtualBackendReport {
-            backend: "macos-shm",
-            driver_attached: true,
-            warning: None,
-            devices: map_specs(backend.list_devices()),
-        },
-        Err(err) => VirtualBackendReport {
-            backend: "macos-shm",
-            driver_attached: false,
-            warning: Some(err.to_string()),
-            devices: Vec::new(),
-        },
+    let virtual_backend = {
+        let shm_res = if let Some(path) = std::env::var_os("VOXID_TEST_SHM_FILE") {
+            voxid::backend::MacOsShmAudioBackend::open_file(path)
+        } else {
+            voxid::backend::MacOsShmAudioBackend::open_default()
+        };
+        match shm_res {
+            Ok(backend) => VirtualBackendReport {
+                backend: "macos-shm",
+                driver_attached: true,
+                warning: None,
+                devices: map_specs(backend.list_devices()),
+            },
+            Err(err) => VirtualBackendReport {
+                backend: "macos-shm",
+                driver_attached: false,
+                warning: Some(err.to_string()),
+                devices: Vec::new(),
+            },
+        }
     };
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     let virtual_backend = VirtualBackendReport {

@@ -15,7 +15,7 @@
        - **主因（実機 AUHAL プローブで確定）**: `config.toml:4` が `monitor_device = "System Default"` であるため、AirPods Pro 切断時や macOS 既定出力が `Steinberg UR22mkII` に切り替わった際（`coreaudiod` ログ `19:45:35` で実測）、`select_clock_plan_with_resolver`（`io.rs:209-237`）が `IoClockMode::FullDuplexCallback` を選択する。`MacOsFullDuplexStream::open_recoverable`（`io_macos.rs:1842-1851, 1976`）は Bus 1（入力側）を `44,100 Hz`、Bus 0（出力側）を `48,000 Hz` で初期化する（初期化自体は成功 `0`）が、`full_duplex_render_callback`（`io_macos.rs:1754-1766`）内の **`AudioUnitRender(..., bus=1, ...)` が全コールバックで `OSStatus = -10863`（`kAudioUnitErr_CannotDoInCurrentContext`）を返して失敗**し、1764–1766 行目がエラーを握りつぶして `input_scratch` を `[0.0, 0.0]` で埋める [P8][P9]。これにより `AudioGraph::process_block` は `in-3` / `in-5` → `out-5` を動かし続けたまま、`in-4` のみ完全な無音となる。
        - **`OutputCallbackDirect` 経路の確認**: `FOSTEX` または `AirPods Pro` が既定出力のときの `MacOsInputStream`（`44,100 Hz`）単体では、`AudioUnitRender` は正常動作し（実機 `maxL = 0.0457` = `-26.8 dBFS`、Ch 2 `-88.2 dBFS`）、`CaptureBridgePool` の 44.1→48 kHz リサンプラ経由で `ChannelId(1)` に非ゼロ波形バケット（`0.0354`）が出ることを実測確認した [P7][P9]。
   3. **`AirPods Pro`（`in-7`）切断で `DEGRADED ... capture stream open failed for input 'in-7' (30-A7-F5-2A-AD-E3:input)` になる理由**:
-     - `PlatformAudioIoDriver::start_with_config_recoverable`（`crates/voxid/src/io.rs:1211-1240`）および `start_timer_fallback_inner`（`io.rs:1344-1372`）が `inp.enabled` を検査せず、`config.toml:119` で `enabled = false` の `in-7` に対しても `open_macos_capture_stream` を呼ぶためである（ADR 0129 による事前オープン設計の副作用）[P8][P10]。
+     - `PlatformAudioIoDriver::start_with_config_recoverable`（`crates/voxid/src/io.rs:1211-1240`）および `start_timer_fallback_inner`（`io.rs:1344-1372`）が `inp.enabled` を検査せず、`config.toml:119` で `enabled = false` の `in-7` に対しても `open_macos_capture_stream` を呼ぶためである（[ADR 0129](../adr/0129-fix-device-mute-mon-audio-and-waveform-drop.md) による事前オープン設計の副作用）[P8][P10]。
      - 切断状態で `MacOsInputStream::open`（`io_macos.rs:1143-1148`）が失敗すると、`io.rs:1225-1237` が `mark_faulted()`・`self.faulted_slots += 1`・`self.warnings.push(...)` を実行し、`GuiEngineBridge::is_audio_degraded()`（`bridge.rs:3698`）および `VoxidApp::is_top_bar_degraded()`（`app.rs:2807-2812, 5384-5385`）がトップバーを `DEGRADED` 表示にする [P8][P11]。さらに接続中であっても `in-7` を無条件に開くため、`coreaudiod` 上で `BluetoothHALPlugIn_StartIO` が発火（`19:35:18.343` 実測）して AirPods Pro が 24 kHz HFP/SCO モードへ落ち、`in_dev:240`（`5.0 ms`）が遅延表示へ混入する要因にもなっていた [P9]。
 
 ## 測定経路・因果フロー
@@ -136,7 +136,7 @@ flowchart LR
 | 段階 | 処理位置 | `out-2` (`enabled = false`) での挙動 | 結果 |
 | --- | --- | --- | --- |
 | 1. UI 表示フィルタ | `ui_state/mod.rs:794-799, 936-943`, `app.rs:9718-9728` | `config.toml:714` が `waveform_scope = "enabled_only"`、`config.toml:146` が `out-2.enabled = false` | `visible_waveform_channels()` から除外され、トラック自体が非表示 |
-| 2. 事前リング確保 | `io.rs:439-449` (`extra_output_rings`) | ADR 0129 により `enabled` を見ず `extra_output_rings[0]` を確保 | リング自体は存在 |
+| 2. 事前リング確保 | `io.rs:439-449` (`extra_output_rings`) | [ADR 0129](../adr/0129-fix-device-mute-mon-audio-and-waveform-drop.md) により `enabled` を見ず `extra_output_rings[0]` を確保 | リング自体は存在 |
 | 3. グラフ出力ノード | `compiled_graph.rs:1948-1957` | `config.toml:466` の `out-out-2.enabled = false` により `if node.enabled` が偽 | `outputs[0]` へ一切書き込まない（`[0.0, 0.0]`） |
 | 4. バスマスタ／ミュート | `runtime.rs:100`, `graph.rs:947-950` | `muted: o.mute \|\| !o.enabled` により `master_gain = 0.0` を乗算 | `out_buf` は完全な `0.0` |
 | 5. メータリングタップ | `graph.rs:956-962` (`Bs1770MeteringTap`) | `outputs` 全バスに対して無条件に `process_channel` を呼ぶ（`skip_silent_frames` で 480 フレーム毎に発行） | `waveform_scope = "all"` にしても **`ChannelId(10000)` は `peak = 0.0` 固定**（`bench_probe` 実測 `32` バケット全 `0.0`） |
@@ -170,7 +170,7 @@ flowchart LR
 2. **副次影響（接続中の帯域・遅延劣化）**:
    - `AirPods Pro` 接続中でも `enabled = false` の `in-7` を無条件に開くため、`voxid-gui` 起動時に `BluetoothHALPlugIn_StartIO` が発火（`coreaudiod` ログ `19:35:18.343` [P9]）して AirPods Pro が `24,000 Hz` HFP/SCO 通話モードへ遷移し、`in_dev:240`（`5.000 ms`）が総遅延へ加算される。
    - 同様に `select_clock_plan_with_resolver`（`io.rs:211`）も `inp.enabled` を確認していないほか、`keep_extra_outputs`（`io.rs:1243-1254`）も `out.enabled` を確認せず、かつ `MacOsOutputStream::open`（`io_macos.rs:1377`）が `resolve_audio_object_id` を呼ぶため、切断中の追加物理出力（`out-5` 等）があると OS 既定出力へ重複ストリームを開いてしまう。
-3. **推奨される扱い（ADR 0129 との両立）**:
+3. **推奨される扱い（[ADR 0129](../adr/0129-fix-device-mute-mon-audio-and-waveform-drop.md) との両立）**:
    - **無効入力のスキップ**: `io.rs:211`、`io.rs:1211-1240`、`io.rs:1344-1372`、`capture.rs:464`（`asrc_buffer_frames`）では `inp.enabled == false`（および `LoopAudio`/`OneShotAudio`/`SeQueue` 等の非キャプチャ入力）を除外し、無効デバイス未接続で `faulted_slots` や `warnings` を増やさない。
    - **動的有効化・切断耐性**: 無効だった物理入力がライブで `SetInputEnabled { enabled: true }` された場合のみオンデマンドで `MacOsCaptureStream` を開く（既存の `CaptureSlot` と `OwnedSharedRing` は事前確保済みのまま無音維持するため他ストリームを止めない）。また有効中の Bluetooth／ホットプラグ入力が未接続で開けない場合でも、他チャネルが正常なら全体 `DEGRADED` にせずスロット単位の `DeviceUnavailable` 表示に留め、`kAudioHardwarePropertyDevices` リスナーで再接続を検知する。
 
@@ -180,7 +180,7 @@ flowchart LR
   1. `cargo test -p voxid --test adr0123_buf512_crackling_and_low_latency --test adr0129_device_mute_mon_waveform --test adr0111_physical_device_capture_and_recovery`
      - `adr0111_physical_device_capture_and_recovery`: 2 passed, 0 failed
      - `adr0123_buf512_crackling_and_low_latency`: 4 passed, 0 failed
-     - `adr0129_device_mute_mon_waveform`: 2 passed, 1 failed（`adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor` が `compiled_graph.rs` / ADR 0134 `graph_swap_fade` との干渉で `expected 0.5, got 0.26614714` となり失敗）
+     - `adr0129_device_mute_mon_waveform`: 2 passed, 1 failed（`adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor` が `compiled_graph.rs` / [ADR 0134](../adr/0134-startup-master-and-bus-fade-in-ramp.md) `graph_swap_fade` との干渉で `expected 0.5, got 0.26614714` となり失敗）
   2. `./target/release/voxid perf bench --blocks 10000 --sample-rate 48000 --frames {64,128,256,512} --format text`（`--features voxid/profiling` ビルド済みバイナリで全4ケース完了）
   3. スクラッチバイナリ `bench_probe` および CoreAudio 実機プローブ `probe_ca.swift` / `probe_steinberg.swift` / `probe_steinberg_lr.swift` / `probe_fullduplex_48.swift` 実行完了。
 - **残る問い・未確認事項**:

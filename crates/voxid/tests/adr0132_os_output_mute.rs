@@ -112,8 +112,14 @@ mod macos_tests {
         set_mute_with(&d_glob, 42, true).unwrap();
         assert!(get_mute_with(&d_glob, 42).unwrap());
         let calls = d_glob.calls.borrow();
-        assert_eq!(calls[0], ("is_settable".to_string(), MUTE_SELECTOR, SCOPE_OUTPUT));
-        assert_eq!(calls[1], ("is_settable".to_string(), MUTE_SELECTOR, SCOPE_GLOBAL));
+        assert_eq!(
+            calls[0],
+            ("is_settable".to_string(), MUTE_SELECTOR, SCOPE_OUTPUT)
+        );
+        assert_eq!(
+            calls[1],
+            ("is_settable".to_string(), MUTE_SELECTOR, SCOPE_GLOBAL)
+        );
 
         // 3. Neither supported -> returns Err.
         let d_none = MockCoreAudioDispatch::new(false, false, false);
@@ -136,9 +142,11 @@ mod macos_tests {
         assert_eq!(CaTapMuteBehavior::Muted as isize, 1);
 
         // mute_system_output == true and unsupported: returns explicit Err (I5).
-        let err = apply_tap_mute_behavior_with(true, || false, |_| {
-            panic!("must not call setMuteBehavior: when unsupported")
-        })
+        let err = apply_tap_mute_behavior_with(
+            true,
+            || false,
+            |_| panic!("must not call setMuteBehavior: when unsupported"),
+        )
         .unwrap_err();
         assert!(err.to_string().contains("setMuteBehavior:"));
     }

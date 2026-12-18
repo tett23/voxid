@@ -183,8 +183,9 @@ pub struct AudioServerPlugInHostInterface {
             *const c_void,
         ) -> OSStatus,
     >,
-    pub delete_from_storage:
-        Option<unsafe extern "C" fn(*mut AudioServerPlugInHostInterface, *const c_void) -> OSStatus>,
+    pub delete_from_storage: Option<
+        unsafe extern "C" fn(*mut AudioServerPlugInHostInterface, *const c_void) -> OSStatus,
+    >,
     pub request_device_configuration_change: Option<
         unsafe extern "C" fn(
             *mut AudioServerPlugInHostInterface,
@@ -1625,7 +1626,8 @@ unsafe extern "C" fn get_property_data_size(
                             &[K_AUDIO_OBJECT_CLASS_ID, K_AUDIO_STREAM_CLASS_ID],
                         )
                     };
-                    let count = usize::from(allowed && device_has_stream_in_scope(slot, addr.scope));
+                    let count =
+                        usize::from(allowed && device_has_stream_in_scope(slot, addr.scope));
                     unsafe { *out_data_size = (count * size_of::<AudioObjectID>()) as UInt32 };
                     K_AUDIO_HARDWARE_NO_ERROR
                 }
@@ -1762,12 +1764,9 @@ unsafe extern "C" fn get_property_data(
                 K_AUDIO_PLUGIN_PROPERTY_RESOURCE_BUNDLE => {
                     write_cf_string("", in_data_size, out_data_size, out_data)
                 }
-                K_AUDIO_PLUGIN_PROPERTY_BUNDLE_ID => write_cf_string(
-                    DRIVER_BUNDLE_ID,
-                    in_data_size,
-                    out_data_size,
-                    out_data,
-                ),
+                K_AUDIO_PLUGIN_PROPERTY_BUNDLE_ID => {
+                    write_cf_string(DRIVER_BUNDLE_ID, in_data_size, out_data_size, out_data)
+                }
                 K_AUDIO_PLUGIN_PROPERTY_DEVICE_LIST => {
                     let ids = if this.is_null() {
                         Vec::new()
@@ -2206,11 +2205,9 @@ unsafe extern "C" fn stop_io(
         classify_object_id(device_id)
     {
         let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
-        if inst.io_running_counts[slot]
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
-                (c > 0).then_some(c - 1)
-            })
-            == Ok(1)
+        if inst.io_running_counts[slot].try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+            (c > 0).then_some(c - 1)
+        }) == Ok(1)
         {
             let host = inst.host.load(Ordering::Acquire);
             notify_property_selector_changed(
@@ -2537,10 +2534,20 @@ mod tests {
         let mut host_time: UInt64 = 0;
         let mut seed: UInt64 = 0;
         let rc_ts = unsafe {
-            (vtable.get_zero_time_stamp)(inst, dev_id, 0, &mut sample_time, &mut host_time, &mut seed)
+            (vtable.get_zero_time_stamp)(
+                inst,
+                dev_id,
+                0,
+                &mut sample_time,
+                &mut host_time,
+                &mut seed,
+            )
         };
         assert_eq!(rc_ts, K_AUDIO_HARDWARE_NO_ERROR);
-        assert_eq!((sample_time as u64) % u64::from(HAL_ZERO_TIME_STAMP_PERIOD), 0);
+        assert_eq!(
+            (sample_time as u64) % u64::from(HAL_ZERO_TIME_STAMP_PERIOD),
+            0
+        );
 
         drop(drv);
         teardown_shm(&shm_name);
@@ -2583,13 +2590,25 @@ mod tests {
         assert_eq!(get_running(), 0);
         NOTIFIED_CHANGES.lock().unwrap().clear();
 
-        assert_eq!(unsafe { (vtable.start_io)(inst, dev_id, 1) }, K_AUDIO_HARDWARE_NO_ERROR);
+        assert_eq!(
+            unsafe { (vtable.start_io)(inst, dev_id, 1) },
+            K_AUDIO_HARDWARE_NO_ERROR
+        );
         assert_eq!(get_running(), 1);
-        assert_eq!(unsafe { (vtable.start_io)(inst, dev_id, 2) }, K_AUDIO_HARDWARE_NO_ERROR);
+        assert_eq!(
+            unsafe { (vtable.start_io)(inst, dev_id, 2) },
+            K_AUDIO_HARDWARE_NO_ERROR
+        );
         assert_eq!(get_running(), 1);
-        assert_eq!(unsafe { (vtable.stop_io)(inst, dev_id, 1) }, K_AUDIO_HARDWARE_NO_ERROR);
+        assert_eq!(
+            unsafe { (vtable.stop_io)(inst, dev_id, 1) },
+            K_AUDIO_HARDWARE_NO_ERROR
+        );
         assert_eq!(get_running(), 1);
-        assert_eq!(unsafe { (vtable.stop_io)(inst, dev_id, 2) }, K_AUDIO_HARDWARE_NO_ERROR);
+        assert_eq!(
+            unsafe { (vtable.stop_io)(inst, dev_id, 2) },
+            K_AUDIO_HARDWARE_NO_ERROR
+        );
         assert_eq!(get_running(), 0);
 
         let changes: Vec<_> = NOTIFIED_CHANGES

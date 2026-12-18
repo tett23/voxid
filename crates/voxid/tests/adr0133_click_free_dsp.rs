@@ -314,7 +314,10 @@ fn adr0133_a2_compiled_nodes_and_binaural_enable_bypass_click_free() {
 
         let (peak, max_diff) = measure_continuity(&recorded);
         assert!(peak <= 0.6, "{name}: peak {peak} exceeded 0.6");
-        assert!(max_diff <= 0.08, "{name}: step diff {max_diff} exceeded 0.08");
+        assert!(
+            max_diff <= 0.08,
+            "{name}: step diff {max_diff} exceeded 0.08"
+        );
     }
 
     // Direct BinauralPannerProcessor check

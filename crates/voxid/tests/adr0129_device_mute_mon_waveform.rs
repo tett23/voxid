@@ -183,12 +183,8 @@ fn adr0129_a2_disabled_channels_preallocate_slots_and_resume_waveform() {
         false,
     ));
     // Virtual input initially disabled
-    cfg.inputs.push(input_dev(
-        "virt-in",
-        InputSourceKind::Virtual,
-        None,
-        false,
-    ));
+    cfg.inputs
+        .push(input_dev("virt-in", InputSourceKind::Virtual, None, false));
     // Physical master output initially disabled
     cfg.outputs.push(output_dev(
         "phys-out-main",
@@ -416,12 +412,7 @@ fn adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor() {
         })
         .unwrap();
     for _ in 0..8 {
-        graph.process_block(
-            &[&in0_buf, &in1_buf],
-            &mut [&mut out_buf],
-            &mut mon_buf,
-            n,
-        );
+        graph.process_block(&[&in0_buf, &in1_buf], &mut [&mut out_buf], &mut mon_buf, n);
     }
     let pfl_peak = mon_buf
         .iter()
@@ -440,12 +431,7 @@ fn adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor() {
         })
         .unwrap();
     for _ in 0..8 {
-        graph.process_block(
-            &[&in0_buf, &in1_buf],
-            &mut [&mut out_buf],
-            &mut mon_buf,
-            n,
-        );
+        graph.process_block(&[&in0_buf, &in1_buf], &mut [&mut out_buf], &mut mon_buf, n);
     }
     let afl_peak = mon_buf
         .iter()
@@ -465,12 +451,7 @@ fn adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor() {
         })
         .unwrap();
     for _ in 0..8 {
-        graph.process_block(
-            &[&in0_buf, &in1_buf],
-            &mut [&mut out_buf],
-            &mut mon_buf,
-            n,
-        );
+        graph.process_block(&[&in0_buf, &in1_buf], &mut [&mut out_buf], &mut mon_buf, n);
     }
     let bus_mon_peak = mon_buf
         .iter()

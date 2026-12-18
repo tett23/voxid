@@ -165,7 +165,10 @@ fn adr0022_i2_a1_virtual_only_uses_timer_fallback() {
     assert_eq!(driver.stats().clock_mode, IoClockMode::TimerFallback);
     assert!(driver.uses_timer_thread());
 
-    std::thread::sleep(std::time::Duration::from_millis(25));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < deadline && driver.stats().callbacks_processed < 1 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let stats = driver.stats();
     assert!(
         stats.callbacks_processed >= 1,

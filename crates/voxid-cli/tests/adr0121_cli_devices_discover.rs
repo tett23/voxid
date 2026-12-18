@@ -19,7 +19,10 @@ fn adr0121_a3_cli_devices_discover_reports_os_and_virtual_devices() {
     assert!(help_stdout.contains("Usage: voxid devices discover [OPTIONS]"));
     assert!(help_stdout.contains("--json"));
 
+    let shm_file =
+        std::env::temp_dir().join(format!("voxid-adr0121-discover-{}.shm", std::process::id()));
     let plain_out = Command::new(BIN)
+        .env("VOXID_TEST_SHM_FILE", &shm_file)
         .args(["devices", "discover"])
         .output()
         .expect("voxid devices discover must execute");
@@ -33,6 +36,7 @@ fn adr0121_a3_cli_devices_discover_reports_os_and_virtual_devices() {
     assert!(plain_stdout.contains("virtual_backend\t"));
 
     let json_out = Command::new(BIN)
+        .env("VOXID_TEST_SHM_FILE", &shm_file)
         .args(["devices", "discover", "--json"])
         .output()
         .expect("voxid devices discover --json must execute");
@@ -48,6 +52,7 @@ fn adr0121_a3_cli_devices_discover_reports_os_and_virtual_devices() {
     assert!(parsed["catalog"].get("physical_inputs").is_some());
     assert!(parsed["catalog"].get("physical_outputs").is_some());
     assert!(parsed.get("virtual_backend").is_some());
+    let _ = std::fs::remove_file(&shm_file);
     assert!(parsed["virtual_backend"].get("backend").is_some());
     assert!(parsed["virtual_backend"].get("driver_attached").is_some());
     assert!(parsed["virtual_backend"].get("devices").is_some());

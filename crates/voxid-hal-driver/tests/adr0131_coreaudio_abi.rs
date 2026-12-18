@@ -599,16 +599,8 @@ mod macos_tests {
                 u32::from_be_bytes(*b"noop"),
                 0,
             ),
-            (
-                9999,
-                K_AUDIO_SERVER_PLUGIN_IO_OPERATION_WRITE_MIX,
-                0,
-            ),
-            (
-                9999,
-                K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT,
-                0,
-            ),
+            (9999, K_AUDIO_SERVER_PLUGIN_IO_OPERATION_WRITE_MIX, 0),
+            (9999, K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT, 0),
         ];
 
         for (dev_id, op, expected) in cases {

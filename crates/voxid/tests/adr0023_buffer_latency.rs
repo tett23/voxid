@@ -130,7 +130,10 @@ fn adr0023_i5_a2_buffer_size_change_reinitializes_outside_rt_thread() {
 
     let mut driver = PlatformAudioIoDriver::new(256);
     driver.start_with_config(graph, &cfg).expect("start 256");
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    let deadline_256 = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < deadline_256 && driver.stats().callbacks_processed == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 
     let mut recovered = driver
         .stop()
@@ -145,7 +148,10 @@ fn adr0023_i5_a2_buffer_size_change_reinitializes_outside_rt_thread() {
         .expect("start 64");
     assert_eq!(next_driver.block_frames(), 64);
     assert_eq!(next_driver.stats().latency_metrics.actual_buffer_frames, 64);
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    let deadline_64 = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < deadline_64 && next_driver.stats().callbacks_processed == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(next_driver.stats().callbacks_processed > 0);
     let _ = next_driver.stop().expect("stop 64");
 }

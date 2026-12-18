@@ -452,7 +452,10 @@ fn adr0013_system_audio_slot_wiring_in_platform_driver() {
     driver
         .start_with_config(graph, &cfg)
         .expect("driver should wire SystemAudio slot without panicking");
-    std::thread::sleep(std::time::Duration::from_millis(25));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < deadline && driver.stats().callbacks_processed == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(driver.stats().callbacks_processed > 0);
     let stopped = driver.stop().expect("driver stop");
     assert!(stopped.is_some());

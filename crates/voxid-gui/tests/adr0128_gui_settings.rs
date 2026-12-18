@@ -176,7 +176,8 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
 
     // Open settings -> switch to Assets -> add via text input & picker channel -> verify persistence + rescan
     let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
-    tx.send(Some(format!("{}/", bgm_extra_b.display()))).unwrap();
+    tx.send(Some(format!("{}/", bgm_extra_b.display())))
+        .unwrap();
 
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();

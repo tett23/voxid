@@ -141,7 +141,8 @@ fn run_drift_simulation(source_sample_rate_hz: u32, drift_ppm: f64) {
     let ring_capacity = 2048;
     let mut asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
     asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 3;
-    let slot_cfg = CaptureSlotConfig::with_asrc("mic-1", source_sample_rate_hz, ring_capacity, asrc);
+    let slot_cfg =
+        CaptureSlotConfig::with_asrc("mic-1", source_sample_rate_hz, ring_capacity, asrc);
 
     let cfg = make_test_config("mic-1");
     let (_cmd_tx, cmd_rx) =

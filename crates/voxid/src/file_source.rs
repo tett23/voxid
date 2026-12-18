@@ -248,7 +248,9 @@ impl SymphoniaAudioDecoder {
                 &FormatOptions::default(),
                 &MetadataOptions::default(),
             )
-            .map_err(|e| EngineError::InvalidConfig(format!("failed to probe audio format: {e}")))?;
+            .map_err(|e| {
+                EngineError::InvalidConfig(format!("failed to probe audio format: {e}"))
+            })?;
 
         let mut format = probed.format;
         let track = format
@@ -303,7 +305,8 @@ impl SymphoniaAudioDecoder {
                             "audio stream has 0 channels".to_string(),
                         ));
                     }
-                    let mut sample_buf = SampleBuffer::<f32>::new(audio_buf.capacity() as u64, spec);
+                    let mut sample_buf =
+                        SampleBuffer::<f32>::new(audio_buf.capacity() as u64, spec);
                     sample_buf.copy_interleaved_ref(audio_buf);
                     let samples = sample_buf.samples();
                     raw_stereo.reserve(samples.len() / ch);

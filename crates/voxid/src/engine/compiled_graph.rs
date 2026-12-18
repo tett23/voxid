@@ -1828,8 +1828,7 @@ impl CompiledAudioGraph {
                             n,
                             apply_input_routing,
                         );
-                        self.scratch[..n]
-                            .copy_from_slice(&self.nodes[m_idx].output_buffer[..n]);
+                        self.scratch[..n].copy_from_slice(&self.nodes[m_idx].output_buffer[..n]);
                     }
 
                     for i in 0..n {
@@ -1946,8 +1945,14 @@ fn process_compiled_node(
                 let gain = db_to_linear(node.gain_db);
                 let (pl, pr) = pan_gains(node.pan * 100.0);
                 for i in 0..n {
-                    let dry = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
-                    let wet = [sanitize_sample(dry[0] * gain * pl), sanitize_sample(dry[1] * gain * pr)];
+                    let dry = [
+                        sanitize_sample(scratch[i][0]),
+                        sanitize_sample(scratch[i][1]),
+                    ];
+                    let wet = [
+                        sanitize_sample(dry[0] * gain * pl),
+                        sanitize_sample(dry[1] * gain * pr),
+                    ];
                     let g = node.enable_gain.next_sample();
                     let w = node.wet_mix.next_sample();
                     let out = crossfade_wet_dry(dry, wet, w, g);
@@ -1961,7 +1966,10 @@ fn process_compiled_node(
             if !try_output_settled_node(node, scratch, n) {
                 if node.delay_ring.is_empty() || node.delay_samples == 0 {
                     for i in 0..n {
-                        let dry = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+                        let dry = [
+                            sanitize_sample(scratch[i][0]),
+                            sanitize_sample(scratch[i][1]),
+                        ];
                         let g = node.enable_gain.next_sample();
                         let w = node.wet_mix.next_sample();
                         let out = crossfade_wet_dry(dry, dry, w, g);
@@ -2143,7 +2151,10 @@ fn process_compiled_node(
                 );
             } else if !try_output_settled_node(node, scratch, n) {
                 for i in 0..n {
-                    let dry = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+                    let dry = [
+                        sanitize_sample(scratch[i][0]),
+                        sanitize_sample(scratch[i][1]),
+                    ];
                     let g = node.enable_gain.next_sample();
                     let w = node.wet_mix.next_sample();
                     let out = crossfade_wet_dry(dry, dry, w, g);
@@ -2167,7 +2178,10 @@ fn process_compiled_node(
                 );
             } else if !try_output_settled_node(node, scratch, n) {
                 for i in 0..n {
-                    let dry = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+                    let dry = [
+                        sanitize_sample(scratch[i][0]),
+                        sanitize_sample(scratch[i][1]),
+                    ];
                     let g = node.enable_gain.next_sample();
                     let w = node.wet_mix.next_sample();
                     let out = crossfade_wet_dry(dry, dry, w, g);
@@ -2217,9 +2231,7 @@ fn maybe_reset_settled_node_state(node: &mut CompiledNode) {
         (node.enabled, node.bypass)
     };
     if node.needs_state_reset
-        && ((!eff_enabled
-            && node.enable_gain.is_settled()
-            && node.enable_gain.current <= 0.0)
+        && ((!eff_enabled && node.enable_gain.is_settled() && node.enable_gain.current <= 0.0)
             || (eff_bypass && node.wet_mix.is_settled() && node.wet_mix.current <= 0.0))
     {
         reset_compiled_node_state(node);
@@ -2251,7 +2263,10 @@ fn try_output_settled_node(node: &mut CompiledNode, scratch: &[StereoFrame], n: 
             node.needs_state_reset = false;
         }
         for i in 0..n {
-            node.output_buffer[i] = [sanitize_sample(scratch[i][0]), sanitize_sample(scratch[i][1])];
+            node.output_buffer[i] = [
+                sanitize_sample(scratch[i][0]),
+                sanitize_sample(scratch[i][1]),
+            ];
         }
         return true;
     }

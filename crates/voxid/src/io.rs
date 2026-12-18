@@ -366,13 +366,12 @@ fn open_default_virtual_shm(config: &VoxidConfig) -> Option<Arc<crate::backend::
         return None;
     }
     #[cfg(target_os = "macos")]
-    let opened = crate::backend::ShmArena::open_existing_file(
-        crate::backend::SHM_FILE_FALLBACK_PATH,
-    )
-    .or_else(|_| crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME));
+    let opened =
+        crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
+            .or_else(|_| crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME));
     #[cfg(not(target_os = "macos"))]
-    let opened = crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME)
-        .or_else(|_| {
+    let opened =
+        crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME).or_else(|_| {
             crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
         });
 
@@ -628,7 +627,8 @@ impl DirectCallbackProcessor {
             frames,
         );
 
-        if !self.startup_fade.is_settled() || !self.stop_fade.is_settled() || self.stop_fade_started {
+        if !self.startup_fade.is_settled() || !self.stop_fade.is_settled() || self.stop_fade_started
+        {
             for f in 0..frames {
                 let start_gain = if self.startup_fade.is_settled() {
                     1.0
@@ -1146,10 +1146,7 @@ impl PlatformAudioIoDriver {
                 .get(input_idx)
                 .copied()
                 .unwrap_or(false);
-            let producer_opt = self
-                .input_producers
-                .get(input_idx)
-                .and_then(Clone::clone);
+            let producer_opt = self.input_producers.get(input_idx).and_then(Clone::clone);
             let capture_frames = capture_block_frames(self.block_frames) as u32;
 
             let slots = match &mut self.backend {
@@ -1211,11 +1208,7 @@ impl PlatformAudioIoDriver {
     }
 
     /// Dynamically opens or closes the extra OS output stream for `bus_idx` (ADR 0140).
-    pub fn set_output_enabled(
-        &mut self,
-        bus_idx: usize,
-        enabled: bool,
-    ) -> Result<(), EngineError> {
+    pub fn set_output_enabled(&mut self, bus_idx: usize, enabled: bool) -> Result<(), EngineError> {
         #[cfg(target_os = "macos")]
         {
             if let Some(out) = self.output_configs.get_mut(bus_idx) {
@@ -1224,10 +1217,7 @@ impl PlatformAudioIoDriver {
                 return Ok(());
             }
             let out = self.output_configs[bus_idx].clone();
-            let ring_opt = self
-                .extra_output_rings
-                .get(bus_idx)
-                .and_then(Clone::clone);
+            let ring_opt = self.extra_output_rings.get(bus_idx).and_then(Clone::clone);
             let n = self.block_frames as u32;
             let outputs = match &mut self.backend {
                 IoDriverBackend::MacOsDirect {
@@ -1247,8 +1237,7 @@ impl PlatformAudioIoDriver {
                 && let Some(ring) = ring_opt
             {
                 let uid_opt = out.driver_device.as_deref().filter(|s| !s.is_empty());
-                if let Ok(stream) =
-                    crate::io_macos::MacOsOutputStream::open(uid_opt, ring, Some(n))
+                if let Ok(stream) = crate::io_macos::MacOsOutputStream::open(uid_opt, ring, Some(n))
                 {
                     outputs[bus_idx] = Some(stream);
                 }
@@ -1391,17 +1380,14 @@ impl PlatformAudioIoDriver {
         }
 
         #[cfg(target_os = "macos")]
-        let mut plan =
-            select_clock_plan_with_resolver(config, crate::io_macos::default_device_uid);
+        let mut plan = select_clock_plan_with_resolver(config, crate::io_macos::default_device_uid);
         #[cfg(not(target_os = "macos"))]
         let plan = select_clock_plan_with_resolver(config, |_| None);
 
         #[cfg(target_os = "macos")]
         if plan.mode == IoClockMode::FullDuplexCallback
-            && crate::io_macos::full_duplex_device_sample_rate_hz(
-                plan.master_output_uid.as_deref(),
-            )
-            .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
+            && crate::io_macos::full_duplex_device_sample_rate_hz(plan.master_output_uid.as_deref())
+                .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
         {
             plan.mode = IoClockMode::OutputCallbackDirect;
             plan.direct_input_slots = [false; MAX_IO_SLOTS];
@@ -1432,7 +1418,8 @@ impl PlatformAudioIoDriver {
                     self.input_producers = (0..config.inputs.len())
                         .map(|idx| processor.input_producer(idx))
                         .collect();
-                    self.output_configs = config.outputs.iter().take(MAX_IO_SLOTS).cloned().collect();
+                    self.output_configs =
+                        config.outputs.iter().take(MAX_IO_SLOTS).cloned().collect();
                     self.extra_output_rings = (0..self.output_configs.len())
                         .map(|idx| processor.extra_output_ring(idx))
                         .collect();
@@ -1816,11 +1803,7 @@ pub struct IoStallMonitor {
 impl IoStallMonitor {
     /// Creates a new monitor anchored at `now`.
     #[must_use]
-    pub const fn new(
-        initial_generation: u64,
-        initial_callbacks: u64,
-        now: Instant,
-    ) -> Self {
+    pub const fn new(initial_generation: u64, initial_callbacks: u64, now: Instant) -> Self {
         Self {
             last_generation: initial_generation,
             last_callbacks_processed: initial_callbacks,

@@ -252,13 +252,7 @@ async fn adr0132_a4_gui_system_audio_mute_direct_inspector_toggle(cx: &mut gpui:
             assert!(!this.is_system_audio_mute_direct(ChannelId(0)));
             this.toggle_system_audio_mute_direct(ChannelId(0));
             assert!(this.is_system_audio_mute_direct(ChannelId(0)));
-            assert!(
-                this.bridge()
-                    .unwrap()
-                    .config()
-                    .inputs[0]
-                    .mute_system_output
-            );
+            assert!(this.bridge().unwrap().config().inputs[0].mute_system_output);
             cx.notify();
         })
         .unwrap();

@@ -509,7 +509,8 @@ pub enum CaTapMuteBehavior {
 
 /// CoreAudio プロパティ読み書きのディスパッチ抽象化 (ADR 0132 テスト用モック対応)。
 pub trait CoreAudioPropertyDispatch {
-    fn is_property_settable(&self, object_id: u32, selector: u32, scope: u32, element: u32) -> bool;
+    fn is_property_settable(&self, object_id: u32, selector: u32, scope: u32, element: u32)
+    -> bool;
     fn get_u32_property(
         &self,
         object_id: u32,
@@ -530,7 +531,13 @@ pub trait CoreAudioPropertyDispatch {
 struct RealCoreAudioPropertyDispatch;
 
 impl CoreAudioPropertyDispatch for RealCoreAudioPropertyDispatch {
-    fn is_property_settable(&self, object_id: u32, selector: u32, scope: u32, element: u32) -> bool {
+    fn is_property_settable(
+        &self,
+        object_id: u32,
+        selector: u32,
+        scope: u32,
+        element: u32,
+    ) -> bool {
         let addr = AudioObjectPropertyAddress {
             selector,
             scope,
@@ -565,11 +572,7 @@ impl CoreAudioPropertyDispatch for RealCoreAudioPropertyDispatch {
                 (&raw mut val).cast::<c_void>(),
             )
         };
-        if status == 0 {
-            Ok(val)
-        } else {
-            Err(status)
-        }
+        if status == 0 { Ok(val) } else { Err(status) }
     }
 
     fn set_u32_property(
@@ -719,8 +722,7 @@ where
     }
     if !responds_to_set_mute_behavior() {
         return Err(EngineError::Ipc(
-            "CATapDescription does not support setMuteBehavior: on this macOS version"
-                .to_string(),
+            "CATapDescription does not support setMuteBehavior: on this macOS version".to_string(),
         ));
     }
     set_mute_behavior(CaTapMuteBehavior::Muted);

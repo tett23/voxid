@@ -103,7 +103,10 @@ fn adr0141_a4_tick_ui_samples_cpu_usage_at_one_hz(cx: &mut gpui::TestAppContext)
 
         this.set_now_ms_override_for_test(Some(1_000));
         let dirty = this.tick_ui();
-        assert!(dirty, "tick_ui must request redraw when cpu_usage_pct appears");
+        assert!(
+            dirty,
+            "tick_ui must request redraw when cpu_usage_pct appears"
+        );
         let pct = this
             .state
             .cpu_usage_pct
