@@ -89,6 +89,7 @@ pub struct IoGroup {
     pub direction: IoDirection,
     pub collapsed: bool,
     pub enabled: bool,
+    pub mute: bool,
     pub solo: bool,
     pub monitor: bool,
     /// Allowed range: -60.0 to 12.0 dB.
@@ -731,6 +732,25 @@ impl VoxidShellState {
         }
     }
 
+    pub fn set_group_muted(&mut self, id: GroupId, muted: bool) {
+        if let Some(group) = self.group_mut(id) {
+            group.mute = muted;
+        }
+    }
+
+    #[must_use]
+    pub fn is_group_effectively_enabled(&self, id: GroupId) -> bool {
+        self.group(id).is_none_or(|g| g.enabled && !g.mute)
+    }
+
+    #[must_use]
+    pub fn is_channel_effectively_enabled(&self, channel: &ChannelMixerState) -> bool {
+        channel.enabled
+            && channel
+                .group_id
+                .is_none_or(|gid| self.is_group_effectively_enabled(gid))
+    }
+
     pub fn set_group_solo(&mut self, id: GroupId, solo: bool) {
         if let Some(group) = self.group_mut(id) {
             group.solo = solo;
@@ -853,8 +873,7 @@ impl VoxidShellState {
                     .is_some_and(|g| g.solo);
                 let group_enabled = ch
                     .group_id
-                    .and_then(|gid| self.group(gid))
-                    .is_none_or(|g| g.enabled);
+                    .is_none_or(|gid| self.is_group_effectively_enabled(gid));
                 if any_solo {
                     ch.solo || group_solo
                 } else {
@@ -865,12 +884,16 @@ impl VoxidShellState {
             .collect()
     }
 
-    /// Returns channels to display in the 2D waveform view (ADR 0004 I7).
+    /// Returns channels to display in the 2D waveform view (ADR 0004 I7, ADR 0100 I1).
     #[must_use]
     pub fn visible_waveform_channels(&self) -> Vec<&ChannelMixerState> {
         match self.waveform_scope {
             WaveformScope::All => self.channels.iter().collect(),
-            WaveformScope::EnabledOnly => self.channels.iter().filter(|c| c.enabled).collect(),
+            WaveformScope::EnabledOnly => self
+                .channels
+                .iter()
+                .filter(|c| self.is_channel_effectively_enabled(c))
+                .collect(),
             WaveformScope::SelectedOnly => match self.selected_target {
                 Some(SelectionTarget::Channel(cid)) => {
                     self.channels.iter().filter(|c| c.id == cid).collect()
@@ -1357,5 +1380,164 @@ mod tests {
         );
         // Sidebar still shows both disabled channels
         assert_eq!(shell.filtered_channels().len(), 2);
+    }
+
+    fn make_group(
+        id: u32,
+        name: &str,
+        enabled: bool,
+        mute: bool,
+        member_ids: Vec<ChannelId>,
+    ) -> IoGroup {
+        IoGroup {
+            id: GroupId(id),
+            name: name.to_string(),
+            direction: IoDirection::Input,
+            collapsed: false,
+            enabled,
+            mute,
+            solo: false,
+            monitor: false,
+            gain_db: 0.0,
+            member_ids,
+        }
+    }
+
+    #[test]
+    fn adr0100_i1_i2_enabled_only_excludes_disabled_or_muted_group_and_restores() {
+        let mut shell = empty_shell();
+        let gid = GroupId(10);
+        shell.add_group(make_group(
+            10,
+            "Voices",
+            true,
+            false,
+            vec![ChannelId(1), ChannelId(2)],
+        ));
+
+        let mut ch1 = make_channel(1, "Mic 1", true);
+        ch1.group_id = Some(gid);
+        let mut ch2 = make_channel(2, "Mic 2", false);
+        ch2.group_id = Some(gid);
+        let ch3 = make_channel(3, "Solo Mic", true);
+
+        shell.add_channel(ch1);
+        shell.add_channel(ch2);
+        shell.add_channel(ch3);
+        shell.waveform_scope = WaveformScope::EnabledOnly;
+
+        // Initially: ch1 (enabled, group enabled & unmuted) and ch3 (ungrouped, enabled)
+        let visible_ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(visible_ids, vec![ChannelId(1), ChannelId(3)]);
+
+        // Disable group -> ch1 excluded, ch3 remains, channel enabled flags preserved
+        shell.set_group_enabled(gid, false);
+        let visible_ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(visible_ids, vec![ChannelId(3)]);
+        assert!(shell.channel(ChannelId(1)).unwrap().enabled);
+        assert!(!shell.channel(ChannelId(2)).unwrap().enabled);
+        assert_eq!(shell.monitored_channel_ids(), vec![ChannelId(3)]);
+
+        // Re-enable group -> ch1 restored, ch2 still excluded
+        shell.set_group_enabled(gid, true);
+        let visible_ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(visible_ids, vec![ChannelId(1), ChannelId(3)]);
+
+        // Mute group -> ch1 excluded, ch3 remains, channel enabled flags preserved
+        shell.set_group_muted(gid, true);
+        let visible_ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(visible_ids, vec![ChannelId(3)]);
+        assert!(shell.channel(ChannelId(1)).unwrap().enabled);
+        assert!(!shell.channel(ChannelId(2)).unwrap().enabled);
+        assert_eq!(shell.monitored_channel_ids(), vec![ChannelId(3)]);
+
+        // Unmute group -> ch1 restored, ch2 still excluded
+        shell.set_group_muted(gid, false);
+        let visible_ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(visible_ids, vec![ChannelId(1), ChannelId(3)]);
+    }
+
+    #[test]
+    fn adr0100_i3_all_and_selected_only_ignore_group_enabled_and_mute() {
+        let mut shell = empty_shell();
+        let gid = GroupId(10);
+        shell.add_group(make_group(10, "Voices", false, true, vec![ChannelId(1)]));
+
+        let mut ch1 = make_channel(1, "Mic 1", true);
+        ch1.group_id = Some(gid);
+        shell.add_channel(ch1);
+
+        // EnabledOnly hides ch1
+        shell.waveform_scope = WaveformScope::EnabledOnly;
+        assert!(shell.visible_waveform_channels().is_empty());
+
+        // All ignores group enabled and mute
+        shell.waveform_scope = WaveformScope::All;
+        assert_eq!(shell.visible_waveform_channels().len(), 1);
+        assert_eq!(shell.visible_waveform_channels()[0].id, ChannelId(1));
+
+        // SelectedOnly ignores group enabled and mute
+        shell.waveform_scope = WaveformScope::SelectedOnly;
+        shell.selected_target = Some(SelectionTarget::Group(gid));
+        assert_eq!(shell.visible_waveform_channels().len(), 1);
+        assert_eq!(shell.visible_waveform_channels()[0].id, ChannelId(1));
+
+        shell.selected_target = Some(SelectionTarget::Channel(ChannelId(1)));
+        assert_eq!(shell.visible_waveform_channels().len(), 1);
+        assert_eq!(shell.visible_waveform_channels()[0].id, ChannelId(1));
+    }
+
+    #[test]
+    fn adr0100_i4_empty_state_no_enabled_channels_when_all_groups_disabled() {
+        let mut shell = empty_shell();
+        shell.waveform_scope = WaveformScope::EnabledOnly;
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoDevicesConfigured
+        );
+
+        let gid = GroupId(10);
+        shell.add_group(make_group(10, "Voices", true, false, vec![ChannelId(1)]));
+        let mut ch1 = make_channel(1, "Mic 1", true);
+        ch1.group_id = Some(gid);
+        shell.add_channel(ch1);
+        assert_eq!(shell.waveform_empty_state(), WaveformEmptyState::None);
+
+        // Disable group -> NoEnabledChannels
+        shell.set_group_enabled(gid, false);
+        assert!(shell.visible_waveform_channels().is_empty());
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoEnabledChannels
+        );
+
+        // Re-enable but mute group -> NoEnabledChannels
+        shell.set_group_enabled(gid, true);
+        shell.set_group_muted(gid, true);
+        assert!(shell.visible_waveform_channels().is_empty());
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoEnabledChannels
+        );
     }
 }
