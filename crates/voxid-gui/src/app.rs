@@ -5257,14 +5257,15 @@ impl VoxidApp {
                         .items_center()
                         .gap_1()
                         .child(with_abbreviated_tooltip(
-                            small_toggle(format!("grp-en-{}", gid.0), "ON", group.enabled)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            on_off_toggle(format!("grp-en-{}", gid.0), group.enabled).on_click(
+                                cx.listener(move |this, _, _, cx| {
                                     let cur = this.state.group(gid).is_some_and(|g| g.enabled);
                                     this.apply_group_enabled(gid, !cur);
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                             format!("grp-en-{}", gid.0),
-                            "ON",
+                            on_off_toggle_label(group.enabled),
                             cx,
                         ))
                         .child(match group_dir {
@@ -7085,7 +7086,7 @@ impl VoxidApp {
                         .gap_2()
                         .min_w_0()
                         .child(with_abbreviated_tooltip(
-                            small_toggle(format!("ch-en-{}", cid.0), "ON", ch.enabled).on_click(
+                            on_off_toggle(format!("ch-en-{}", cid.0), ch.enabled).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
                                     this.apply_channel_enabled(cid, !cur);
@@ -7093,7 +7094,7 @@ impl VoxidApp {
                                 }),
                             ),
                             format!("ch-en-{}", cid.0),
-                            "ON",
+                            on_off_toggle_label(ch.enabled),
                             cx,
                         ))
                         .child(
@@ -8749,13 +8750,20 @@ impl VoxidApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(small_toggle("insp-grp-en", "ON", grp.enabled).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            let cur =
-                                                this.state.group(gid).is_some_and(|g| g.enabled);
-                                            this.apply_group_enabled(gid, !cur);
-                                            cx.notify();
-                                        }),
+                                    .child(with_abbreviated_tooltip(
+                                        on_off_toggle("insp-grp-en", grp.enabled).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                let cur = this
+                                                    .state
+                                                    .group(gid)
+                                                    .is_some_and(|g| g.enabled);
+                                                this.apply_group_enabled(gid, !cur);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                        "insp-grp-en",
+                                        on_off_toggle_label(grp.enabled),
+                                        cx,
                                     ))
                                     .child(
                                         small_toggle("insp-grp-mon", "Monitor", grp.monitor)
@@ -12705,8 +12713,54 @@ pub(crate) fn render_chevron_icon(collapsed: bool, color: u32) -> impl IntoEleme
     render_svg_icon(kind, ICON_SIZE_XS_PX, color)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnOffTogglePresentation {
+    pub label: &'static str,
+    pub active: bool,
+    pub bg_color: u32,
+    pub hover_bg_color: u32,
+    pub border_color: u32,
+    pub text_color: u32,
+}
+
+pub(crate) fn on_off_toggle_label(enabled: bool) -> &'static str {
+    if enabled { "ON" } else { "OFF" }
+}
+
+pub(crate) fn on_off_toggle_presentation(enabled: bool) -> OnOffTogglePresentation {
+    if enabled {
+        OnOffTogglePresentation {
+            label: "ON",
+            active: true,
+            bg_color: ACCENT_BLUE,
+            hover_bg_color: ACCENT_BLUE,
+            border_color: ACCENT_BLUE,
+            text_color: TEXT_ON_ACCENT,
+        }
+    } else {
+        OnOffTogglePresentation {
+            label: "OFF",
+            active: false,
+            bg_color: 0x262c38,
+            hover_bg_color: 0x2d3544,
+            border_color: BORDER_SUBTLE,
+            text_color: TEXT_PRIMARY,
+        }
+    }
+}
+
+pub(crate) fn on_off_toggle(
+    id: impl Into<SharedString>,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let dbg_id = id.to_string();
+    small_toggle(id, on_off_toggle_label(enabled), enabled).debug_selector(move || dbg_id.clone())
+}
+
 fn small_toggle_container(id: impl Into<SharedString>, active: bool) -> gpui::Stateful<gpui::Div> {
     let spec = button_target_spec(InteractiveButtonKind::SmallToggle);
+    let pres = on_off_toggle_presentation(active);
     div()
         .id(id.into())
         .min_w(px(spec.min_width_px))
@@ -12715,16 +12769,19 @@ fn small_toggle_container(id: impl Into<SharedString>, active: bool) -> gpui::St
         .py(px(3.0))
         .rounded_sm()
         .border_1()
-        .border_color(rgb(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
-        .bg(rgb(if active { ACCENT_BLUE } else { 0x262c38 }))
+        .border_color(rgb(pres.border_color))
+        .bg(rgb(pres.bg_color))
         .flex()
         .items_center()
         .justify_center()
         .gap_1()
         .text_sm()
-        .text_color(rgb(if active { TEXT_ON_ACCENT } else { TEXT_PRIMARY }))
+        .text_color(rgb(pres.text_color))
         .cursor_pointer()
-        .hover(|s| s.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x2d3544)))
+        .hover(move |s| {
+            s.border_color(rgb(ACCENT_BLUE))
+                .bg(rgb(pres.hover_bg_color))
+        })
 }
 
 pub(crate) fn small_toggle(
@@ -14062,5 +14119,35 @@ mod tests {
         assert!(!disabled.is_active);
         assert_eq!(disabled.badge_label, "Stream Deck Bridge: OFF");
         assert_eq!(disabled.endpoint_label, None);
+    }
+
+    #[test]
+    fn adr0110_i1_i2_on_off_toggle_presentation_matches_enabled_state() {
+        let on = super::on_off_toggle_presentation(true);
+        assert_eq!(on.label, "ON");
+        assert!(on.active);
+        assert_eq!(on.bg_color, super::ACCENT_BLUE);
+        assert_eq!(on.hover_bg_color, super::ACCENT_BLUE);
+        assert_eq!(on.border_color, super::ACCENT_BLUE);
+        assert_eq!(on.text_color, super::TEXT_ON_ACCENT);
+        assert_eq!(super::on_off_toggle_label(true), "ON");
+
+        let off = super::on_off_toggle_presentation(false);
+        assert_eq!(off.label, "OFF");
+        assert!(!off.active);
+        assert_eq!(off.bg_color, 0x262c38);
+        assert_eq!(off.hover_bg_color, 0x2d3544);
+        assert_eq!(off.border_color, super::BORDER_SUBTLE);
+        assert_eq!(off.text_color, super::TEXT_PRIMARY);
+        assert_eq!(super::on_off_toggle_label(false), "OFF");
+    }
+
+    #[test]
+    fn adr0110_i3_active_toggle_hover_preserves_accent_blue() {
+        let on = super::on_off_toggle_presentation(true);
+        assert_eq!(on.hover_bg_color, super::ACCENT_BLUE);
+
+        let off = super::on_off_toggle_presentation(false);
+        assert_eq!(off.hover_bg_color, 0x2d3544);
     }
 }

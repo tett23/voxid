@@ -26,9 +26,9 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_PRIMARY,
-    VoxidApp, WCAG_TARGET_MIN_PX, empty_state_card, pill_button, pill_button_disabled,
-    pill_button_with_icon, pill_icon_button, render_close_icon, small_toggle,
-    with_abbreviated_tooltip, with_truncated_tooltip,
+    VoxidApp, WCAG_TARGET_MIN_PX, empty_state_card, on_off_toggle, on_off_toggle_label,
+    pill_button, pill_button_disabled, pill_button_with_icon, pill_icon_button, render_close_icon,
+    small_toggle, with_abbreviated_tooltip, with_truncated_tooltip,
 };
 use crate::bridge::GuiEngineBridge;
 use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
@@ -1122,12 +1122,10 @@ impl VoxidApp {
                 format!("group-byp-{id}"),
             ),
         };
-        let en_label = if enabled { "ON" } else { "OFF" };
+        let en_label = on_off_toggle_label(enabled);
         let id_en = id.clone();
-        let en_dbg = en_id.clone();
 
-        let en_btn = small_toggle(en_id.clone(), en_label, enabled)
-            .debug_selector(move || en_dbg.clone())
+        let en_btn = on_off_toggle(en_id.clone(), enabled)
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -3069,16 +3067,16 @@ impl VoxidApp {
                                 .items_center()
                                 .gap_1()
                                 .child(with_abbreviated_tooltip(
-                                    small_toggle("inline-node-en", "EN", enabled).on_click(
-                                        cx.listener(move |this, _, _, cx| {
+                                    on_off_toggle("inline-node-en", enabled).on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.set_graph_node_enabled_with_undo(
                                                 &nid_en, !enabled,
                                             );
                                             cx.notify();
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                     "inline-node-en",
-                                    "EN",
+                                    on_off_toggle_label(enabled),
                                     cx,
                                 ))
                                 .when(!in_group, |d| {
@@ -3170,7 +3168,7 @@ impl VoxidApp {
                                             .flex()
                                             .gap_1()
                                             .child(with_abbreviated_tooltip(
-                                                small_toggle("node-en", "EN", enabled).on_click(
+                                                on_off_toggle("node-en", enabled).on_click(
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.set_graph_node_enabled_with_undo(
                                                             &nid_en, !enabled,
@@ -3179,7 +3177,7 @@ impl VoxidApp {
                                                     }),
                                                 ),
                                                 "node-en",
-                                                "EN",
+                                                on_off_toggle_label(enabled),
                                                 cx,
                                             ))
                                             .when(!in_group, |d| {

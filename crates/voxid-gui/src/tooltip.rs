@@ -280,13 +280,22 @@ pub fn context_abbreviated_tooltip(element_id: &str, label: &str) -> Option<Tool
                 "Enable or disable this channel",
             ));
         }
-        if element_id.starts_with("grp-en-") {
+        if element_id.starts_with("grp-en-") || element_id == "insp-grp-en" {
             return Some(TooltipContent::new(
                 "Group Active",
                 "Enable or disable this channel group",
             ));
         }
-        if element_id.starts_with("card-en-") {
+        if element_id.starts_with("group-en-") {
+            return Some(TooltipContent::new(
+                "Node Group Active",
+                "Enable or disable this node group",
+            ));
+        }
+        if element_id.starts_with("card-en-")
+            || element_id == "inline-node-en"
+            || element_id == "node-en"
+        {
             return Some(TooltipContent::new(
                 "Node Enable",
                 "Enable or disable this processing node",
