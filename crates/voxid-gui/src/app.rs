@@ -176,13 +176,6 @@ pub const MAX_EQ_CURVE_COLUMNS: usize = 256;
 /// Horizontal pixel step between adjacent EQ curve columns (ADR 0040).
 pub const EQ_CURVE_STEP_PX: f32 = 4.0;
 
-/// Target EQ selector tab in the main-screen EQ panel (ADR 0040).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EqTargetTab {
-    SelectedDevice,
-    Master,
-}
-
 /// Single sampled point along the logarithmic EQ magnitude curve (ADR 0040).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EqCurveSample {
@@ -874,7 +867,6 @@ pub struct VoxidApp {
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pub dragging_dsp_param: Option<DspParamDragState>,
     pub(crate) dsp_slider_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
-    pub eq_target_tab: EqTargetTab,
     pub eq_selected_band: usize,
     pub eq_dragging_band: Option<usize>,
     pub eq_freq_input: Option<(usize, String, gpui::FocusHandle)>,
@@ -1184,7 +1176,6 @@ impl VoxidApp {
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             dragging_dsp_param: None,
             dsp_slider_bounds_map: Rc::new(RefCell::new(HashMap::new())),
-            eq_target_tab: EqTargetTab::SelectedDevice,
             eq_selected_band: 0,
             eq_dragging_band: None,
             eq_freq_input: None,
@@ -7683,54 +7674,19 @@ impl VoxidApp {
         }
     }
 
-    /// Switches the active EQ panel target between Selected Device EQ and Master EQ (ADR 0040).
-    pub fn set_eq_target_tab(&mut self, tab: EqTargetTab) {
-        self.eq_target_tab = tab;
-        self.eq_selected_band = 0;
-    }
-
-    fn resolved_eq_target(&self) -> Option<ChannelId> {
-        if self.eq_target_tab == EqTargetTab::Master {
-            return None;
-        }
-        match self.state.selected_target {
-            Some(SelectionTarget::Channel(cid)) => Some(cid),
-            _ => None,
-        }
-    }
-
-    /// Returns the active [`ParametricEqConfig`] for the currently selected EQ tab (ADR 0040).
+    /// Returns the [`ParametricEqConfig`] for the Master EQ panel (ADR 0040, ADR 0073).
     #[must_use]
     pub fn active_eq_config(&self) -> ParametricEqConfig {
-        let cfg = self.config_snapshot();
-        if let Some(cid) = self.resolved_eq_target() {
-            if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
-                let idx = (cid.0 - crate::bridge::OUTPUT_CHANNEL_ID_OFFSET) as usize;
-                if let Some(out) = cfg.outputs.get(idx) {
-                    return out.eq.clone();
-                }
-            } else if let Some(inp) = cfg.inputs.get(cid.0 as usize) {
-                return inp.eq.clone();
-            }
-        }
-        cfg.master_eq
+        self.config_snapshot().master_eq
     }
 
-    /// Applies an updated [`ParametricEqConfig`] to the active target (device or master) and engine (ADR 0040).
+    /// Applies an updated [`ParametricEqConfig`] to Master EQ and the engine (ADR 0040, ADR 0073).
     pub fn apply_active_eq_config(&mut self, eq: ParametricEqConfig) {
         let norm_eq = eq.normalized();
-        let target = self.resolved_eq_target();
-        if let Some(bridge) = &mut self.bridge {
-            let res = match target {
-                Some(cid) if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET => {
-                    bridge.set_bus_eq(cid, norm_eq)
-                }
-                Some(cid) => bridge.set_input_eq(cid, norm_eq),
-                None => bridge.set_master_eq(norm_eq),
-            };
-            if let Err(err) = res {
-                self.last_error = Some(err.to_string());
-            }
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.set_master_eq(norm_eq)
+        {
+            self.last_error = Some(err.to_string());
         }
     }
 
@@ -7808,14 +7764,6 @@ impl VoxidApp {
         let eq = self.active_eq_config();
         let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
         let selected_band = self.eq_selected_band.min(eq.bands.len().saturating_sub(1));
-        let target_label = match self.resolved_eq_target() {
-            Some(cid) => self
-                .state
-                .channel(cid)
-                .map(|c| format!("Device EQ: {}", c.name))
-                .unwrap_or_else(|| "Device EQ".to_string()),
-            None => "Master EQ".to_string(),
-        };
 
         let header =
             div()
@@ -7824,38 +7772,12 @@ impl VoxidApp {
                 .justify_between()
                 .gap_2()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(target_label),
-                        )
-                        .child(
-                            pill_button(
-                                "eq-tab-device",
-                                "Device EQ",
-                                self.eq_target_tab == EqTargetTab::SelectedDevice,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_eq_target_tab(EqTargetTab::SelectedDevice);
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            pill_button(
-                                "eq-tab-master",
-                                "Master EQ",
-                                self.eq_target_tab == EqTargetTab::Master,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_eq_target_tab(EqTargetTab::Master);
-                                cx.notify();
-                            })),
-                        ),
+                    div().flex().items_center().gap_1().child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Master EQ"),
+                    ),
                 )
                 .child(
                     div()

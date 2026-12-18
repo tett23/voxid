@@ -12,9 +12,7 @@ use voxid::config::{
 };
 use voxid::fs::save_config;
 use voxid::ui_state::{ChannelId, SelectionTarget};
-use voxid_gui::app::{
-    EqCurveSample, EqTargetTab, MAX_EQ_CURVE_COLUMNS, VoxidApp, sample_eq_curve_columns,
-};
+use voxid_gui::app::{EqCurveSample, MAX_EQ_CURVE_COLUMNS, VoxidApp, sample_eq_curve_columns};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -94,19 +92,8 @@ fn adr0040_i3_a3_gui_device_master_eq_switch_and_pipeline_reorder(cx: &mut gpui:
 
     let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
+        // Selecting an input channel still routes bottom EQ edits to Master EQ (ADR 0073).
         this.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
-        this.set_eq_target_tab(EqTargetTab::SelectedDevice);
-        this.update_active_eq_band(0, |b| {
-            b.enabled = true;
-            b.filter_type = EqFilterType::LowShelf;
-            b.freq_hz = 120.0;
-            b.gain_db = 4.5;
-            b.q = 0.8;
-        });
-        assert_eq!(this.config_snapshot().inputs[0].eq.bands[0].gain_db, 4.5);
-
-        // Switch to Master EQ tab and modify band 0
-        this.set_eq_target_tab(EqTargetTab::Master);
         this.update_active_eq_band(0, |b| {
             b.enabled = true;
             b.filter_type = EqFilterType::Peaking;
@@ -115,7 +102,7 @@ fn adr0040_i3_a3_gui_device_master_eq_switch_and_pipeline_reorder(cx: &mut gpui:
             b.q = 1.5;
         });
         assert_eq!(this.config_snapshot().master_eq.bands[0].gain_db, -3.0);
-        assert_eq!(this.config_snapshot().inputs[0].eq.bands[0].gain_db, 4.5);
+        assert!(this.config_snapshot().inputs[0].eq.is_default());
 
         // Node graph stage management via bridge API: add nodes, move position, toggle bypass
         let bridge = this.bridge_mut().expect("bridge must be initialized");
