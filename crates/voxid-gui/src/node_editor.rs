@@ -27,9 +27,10 @@ use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_PRIMARY,
     VoxidApp, WCAG_TARGET_MIN_PX, empty_state_card, pill_button, pill_button_disabled,
-    render_close_icon, small_toggle,
+    pill_button_with_icon, pill_icon_button, render_close_icon, small_toggle,
 };
 use crate::bridge::GuiEngineBridge;
+use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
 
 const NODE_WIDTH: f32 = 176.0;
 const NODE_HEADER_HEIGHT: f32 = 30.0;
@@ -1116,12 +1117,17 @@ impl VoxidApp {
             let btn_id = format!("add-node-{}", kind_slug(kind));
             let dbg_id = btn_id.clone();
             add_bar = add_bar.child(
-                pill_button(btn_id, format!("+ {}", kind.display_name()), false)
-                    .debug_selector(move || dbg_id.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.add_intermediate_node(kind);
-                        cx.notify();
-                    })),
+                pill_button_with_icon(
+                    btn_id,
+                    render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    kind.display_name(),
+                    false,
+                )
+                .debug_selector(move || dbg_id.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_intermediate_node(kind);
+                    cx.notify();
+                })),
             );
         }
 
@@ -1201,12 +1207,17 @@ impl VoxidApp {
                             },
                         )),
                     )
-                    .child(pill_button("zoom-out", "-", false).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(
+                        pill_icon_button(
+                            "zoom-out",
+                            render_svg_icon(IconKind::ZoomOut, ICON_SIZE_MD_PX, TEXT_PRIMARY),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
                             cx.notify();
-                        },
-                    )))
+                        })),
+                    )
                     .child(
                         pill_button("zoom-reset", format!("{:.0}%", zoom * 100.0), false).on_click(
                             cx.listener(|this, _, _, cx| {
@@ -1216,12 +1227,17 @@ impl VoxidApp {
                             }),
                         ),
                     )
-                    .child(pill_button("zoom-in", "+", false).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(
+                        pill_icon_button(
+                            "zoom-in",
+                            render_svg_icon(IconKind::ZoomIn, ICON_SIZE_MD_PX, TEXT_PRIMARY),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
                             cx.notify();
-                        },
-                    ))),
+                        })),
+                    ),
             );
 
         // Precompute node screen rects for edge rendering.
@@ -1728,9 +1744,15 @@ impl VoxidApp {
                         .bg(rgb(if can_connect { ACCENT_GREEN } else { BG_TRACK }))
                         .flex()
                         .items_center()
+                        .gap_1()
                         .text_sm()
                         .text_color(rgb(TEXT_PRIMARY))
-                        .child(format!("o {port_name}"))
+                        .child(render_svg_icon(
+                            IconKind::PortPin,
+                            ICON_SIZE_XS_PX,
+                            TEXT_PRIMARY,
+                        ))
+                        .child(port_name)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.complete_wire_to(target_ref.clone());
                             cx.notify();
@@ -1755,9 +1777,15 @@ impl VoxidApp {
                         .bg(rgb(if is_pending { ACCENT_AMBER } else { BG_TRACK }))
                         .flex()
                         .items_center()
+                        .gap_1()
                         .text_sm()
                         .text_color(rgb(TEXT_PRIMARY))
-                        .child(format!("{port_name} o"))
+                        .child(port_name)
+                        .child(render_svg_icon(
+                            IconKind::PortPin,
+                            ICON_SIZE_XS_PX,
+                            TEXT_PRIMARY,
+                        ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.pending_wire_from = Some(src_ref.clone());
                             cx.notify();

@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui::{Modifiers, VisualTestContext};
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
-use voxid_gui::app::VoxidApp;
+use voxid_gui::app::{VoxidApp, right_pane_toggle_presentation};
+use voxid_gui::icons::IconKind;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -96,11 +97,15 @@ fn adr0048_i1_i2_a1_a2_right_pane_and_toggle_button(cx: &mut gpui::TestAppContex
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
-    // Initially right_pane_collapsed == true: toggle label is "Show Voice >" and right pane is hidden.
+    // Initially right_pane_collapsed == true: toggle label is "Show Voice" with ChevronRight and right pane is hidden.
     window
         .update(&mut vcx, |app, _window, _cx| {
             assert!(app.state.right_pane_collapsed);
-            assert_eq!(app.right_pane_toggle_label(), "Show Voice >");
+            assert_eq!(app.right_pane_toggle_label(), "Show Voice");
+            assert_eq!(
+                right_pane_toggle_presentation(app.state.right_pane_collapsed),
+                (IconKind::ChevronRight, "Show Voice")
+            );
         })
         .unwrap();
     assert!(
@@ -112,7 +117,7 @@ fn adr0048_i1_i2_a1_a2_right_pane_and_toggle_button(cx: &mut gpui::TestAppContex
         "voice-conversion-panel must be hidden when collapsed"
     );
 
-    // Click toggle-right-pane -> expands right pane and updates label to "< Hide Voice".
+    // Click toggle-right-pane -> expands right pane and updates label to "Hide Voice" with ChevronLeft.
     // Voice Profiles and Voice Conversion are rendered; Conversion Pipeline / pipe-add-* / pipeline-stages are absent.
     let toggle_pos = vcx
         .debug_bounds("toggle-right-pane")
@@ -124,7 +129,11 @@ fn adr0048_i1_i2_a1_a2_right_pane_and_toggle_button(cx: &mut gpui::TestAppContex
     window
         .update(&mut vcx, |app, _window, _cx| {
             assert!(!app.state.right_pane_collapsed);
-            assert_eq!(app.right_pane_toggle_label(), "< Hide Voice");
+            assert_eq!(app.right_pane_toggle_label(), "Hide Voice");
+            assert_eq!(
+                right_pane_toggle_presentation(app.state.right_pane_collapsed),
+                (IconKind::ChevronLeft, "Hide Voice")
+            );
         })
         .unwrap();
 
@@ -155,7 +164,7 @@ fn adr0048_i1_i2_a1_a2_right_pane_and_toggle_button(cx: &mut gpui::TestAppContex
         );
     }
 
-    // Click toggle-right-pane again -> collapses right pane and restores "Show Voice >".
+    // Click toggle-right-pane again -> collapses right pane and restores "Show Voice".
     let toggle_pos = vcx
         .debug_bounds("toggle-right-pane")
         .expect("toggle-right-pane must be rendered")
@@ -166,7 +175,11 @@ fn adr0048_i1_i2_a1_a2_right_pane_and_toggle_button(cx: &mut gpui::TestAppContex
     window
         .update(&mut vcx, |app, _window, _cx| {
             assert!(app.state.right_pane_collapsed);
-            assert_eq!(app.right_pane_toggle_label(), "Show Voice >");
+            assert_eq!(app.right_pane_toggle_label(), "Show Voice");
+            assert_eq!(
+                right_pane_toggle_presentation(app.state.right_pane_collapsed),
+                (IconKind::ChevronRight, "Show Voice")
+            );
         })
         .unwrap();
     assert!(

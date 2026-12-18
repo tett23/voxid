@@ -13,6 +13,7 @@ use voxid_gui::app::{
     ACCENT_RED, RecordingToggleStyle, SidebarTab, VoxidApp, recording_target_summary,
     recording_toggle_presentation,
 };
+use voxid_gui::icons::IconKind;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -112,18 +113,21 @@ async fn adr0047_i1_a1_recorded_category_labels_unified(cx: &mut gpui::TestAppCo
 
 #[gpui::test]
 async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::TestAppContext) {
-    // 1. Presentation state & style checks (I2)
+    // 1. Presentation state & style checks (I2, ADR 0075)
     let idle = recording_toggle_presentation(false, false, 0);
-    assert_eq!(idle.label, "● REC");
+    assert_eq!(idle.icon, Some(IconKind::RecordDot));
+    assert_eq!(idle.label, "REC");
     assert_eq!(idle.style, RecordingToggleStyle::IdleOutlined);
     assert_eq!(idle.border_color, ACCENT_RED);
 
     let active = recording_toggle_presentation(false, true, 65_000);
-    assert_eq!(active.label, "■ Stop (01:05)");
+    assert_eq!(active.icon, Some(IconKind::StopSquare));
+    assert_eq!(active.label, "Stop (01:05)");
     assert_eq!(active.style, RecordingToggleStyle::RecordingFilled);
     assert_eq!(active.bg_color, ACCENT_RED);
 
     let demo = recording_toggle_presentation(true, false, 0);
+    assert_eq!(demo.icon, None);
     assert_eq!(demo.label, "REC (Desktop Only)");
     assert_eq!(demo.style, RecordingToggleStyle::BrowserDemoDisabled);
 
