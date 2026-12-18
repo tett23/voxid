@@ -1,6 +1,6 @@
 # ADR 0141: OBS 方式のプロセス CPU 使用率の計測とステータスバー表示
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
