@@ -1269,7 +1269,7 @@ impl VoxidApp {
         let trial_banner = BrowserTrialBannerState::new(target);
 
         let mut last_error = None;
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         let mut bridge = match GuiEngineBridge::startup(config_path, runtime_dir) {
             Ok(b) => {
                 b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
@@ -1280,7 +1280,7 @@ impl VoxidApp {
                 None
             }
         };
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         let mut bridge = {
             let _ = (config_path, runtime_dir);
             match GuiEngineBridge::new_wasm(VoxidConfig::default()) {

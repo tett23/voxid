@@ -7,6 +7,8 @@ pub mod shm;
 
 #[cfg(all(target_arch = "wasm32", feature = "web-audio"))]
 pub mod web_audio;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 use std::fmt;
 
@@ -21,6 +23,8 @@ pub use shm::{
     SHM_DEVICE_NAME_MAX_BYTES, SHM_SLOT_FRAMES, ShmArenaHeader, ShmArenaLayout, ShmDeviceNameSlot,
     ShmSlotRegion, shm_name_for_uid, shm_slot_index, truncate_utf8_bytes,
 };
+#[cfg(target_os = "windows")]
+pub use windows::{DEFAULT_WINDOWS_SHM_NAME, WindowsVirtualAudioBackend};
 
 /// Required sample rate in Hz (48 kHz).
 pub const SAMPLE_RATE_HZ: u32 = 48_000;

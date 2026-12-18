@@ -1,6 +1,6 @@
 # ADR 0107: Linux および Windows 向け仮想入出力デバイスの同期統合および CI 検査
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

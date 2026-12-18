@@ -53,6 +53,7 @@ pub const EXIT_NOPERM: u8 = 77;
 pub enum Platform {
     MacOs,
     Linux,
+    Windows,
     /// Wasm, WASI, or other platforms where no system driver is installed.
     Other,
 }
@@ -69,7 +70,11 @@ impl Platform {
         {
             Self::Linux
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "windows")]
+        {
+            Self::Windows
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             Self::Other
         }
@@ -81,6 +86,7 @@ impl Platform {
         match self {
             Self::MacOs => "macos",
             Self::Linux => "linux",
+            Self::Windows => "windows",
             Self::Other => "other",
         }
     }

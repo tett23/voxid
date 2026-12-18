@@ -4,12 +4,15 @@ use std::thread;
 
 use voxid::backend::{
     AudioBackend, AudioBackendError, AudioFormat, BackendCapabilities, DeviceDirection, DeviceId,
-    DeviceLifecycleState, MemoryAudioBackend, RealtimeAudioSlice, SHM_ARENA_INPUT_SLOTS,
-    SHM_DEVICE_NAME_MAX_BYTES, ShmArena, VirtualDeviceSpec,
+    DeviceLifecycleState, MemoryAudioBackend, RealtimeAudioSlice, SHM_DEVICE_NAME_MAX_BYTES,
+    VirtualDeviceSpec,
 };
+#[cfg(unix)]
+use voxid::backend::{SHM_ARENA_INPUT_SLOTS, ShmArena};
 use voxid::config::{
     InputDevice, InputSoloMode, InputSourceKind, OutputDevice, OutputTargetKind, VoxidConfig,
 };
+#[cfg(unix)]
 use voxid::driver::SHM_PROTOCOL_VERSION;
 use voxid::edit::{self, DeviceKind, EditError};
 use voxid::engine::{AudioEngineRuntime, RuntimeMode};

@@ -3,26 +3,30 @@
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::fs;
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(any(unix, target_os = "windows"))]
 use std::io::Write;
 use std::path::Path;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::path::PathBuf;
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(any(unix, target_os = "windows"))]
 use std::sync::Arc;
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(any(unix, target_os = "windows"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(unix, target_os = "windows"))]
+use std::time::Duration;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use clap::{Subcommand, ValueEnum};
 use voxid::config::{InputSoloMode, VoxidConfig};
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::IpcRequest;
+#[cfg(any(unix, target_os = "windows"))]
+use voxid::engine::{AudioEngineRuntime, RuntimeMode};
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use voxid::engine::{
-    AudioEngineRuntime, EngineCommand, EngineError, IpcResponse, RuntimeLock, RuntimeMode,
-    default_runtime_dir, send_ipc_request, socket_file_path,
+    EngineCommand, EngineError, IpcResponse, RuntimeLock, default_runtime_dir, send_ipc_request,
+    socket_file_path,
 };
 use voxid::file_source::WavFileDecoder;
 use voxid::fs as vfs;
@@ -127,6 +131,18 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     };
 
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
+    #[cfg(target_os = "linux")]
+    {
+        let (backend, warning) = voxid_pipewire::linux::PipeWireBackend::open_default();
+        if let Some(w) = warning {
+            eprintln!("voxid: warning: {w}");
+            runtime.push_backend_warning(w);
+        }
+        runtime.attach_virtual_backend(Box::new(backend));
+        for w in runtime.take_backend_warnings() {
+            eprintln!("voxid: warning: {w}");
+        }
+    }
     for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
         eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
     }
@@ -721,8 +737,57 @@ pub fn send_live_command(_request: IpcRequest) -> CliResult<()> {
     Err("live IPC is not supported on this target".into())
 }
 
+/// Runs the headless audio engine daemon (`voxid run [--foreground]`) on Windows
+/// using [`voxid::backend::WindowsVirtualAudioBackend`].
+#[cfg(target_os = "windows")]
+pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
+    let config = vfs::load_config(path)?
+        .ok_or_else(|| format!("config file {} does not exist", path.display()))?;
+
+    let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
+    let (backend, warning) = voxid::backend::WindowsVirtualAudioBackend::open_default();
+    if let Some(w) = warning {
+        eprintln!("voxid: warning: {w}");
+        runtime.push_backend_warning(w);
+    }
+    runtime.attach_virtual_backend(Box::new(backend));
+    for w in runtime.take_backend_warnings() {
+        eprintln!("voxid: warning: {w}");
+    }
+    for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
+        eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
+    }
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let signal_flag = Arc::clone(&stop_flag);
+    ctrlc::set_handler(move || {
+        signal_flag.store(true, Ordering::SeqCst);
+    })?;
+
+    {
+        let mut out = std::io::stdout().lock();
+        writeln!(
+            out,
+            "voxid: running headless with {} inputs and {} outputs at {} Hz (press Ctrl-C to stop)",
+            runtime.config().inputs.len(),
+            runtime.config().outputs.len(),
+            runtime.config().audio.sample_rate
+        )?;
+        out.flush()?;
+    }
+
+    while !stop_flag.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let _ = runtime.drain_returned_clips();
+    runtime.stop();
+    println!("voxid: stopped");
+    Ok(())
+}
+
 /// Runs the headless audio engine daemon (`voxid run [--foreground]`).
-#[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+#[cfg(not(any(all(unix, not(target_arch = "wasm32")), target_os = "windows")))]
 pub fn run_daemon(_path: &Path, _foreground: bool) -> CliResult<()> {
     Err("headless daemon (`voxid run`) is not supported on this target".into())
 }

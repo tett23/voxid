@@ -177,16 +177,20 @@ pub fn collect_status(
 ) -> DriverStatus {
     let install = match platform {
         Platform::MacOs => inspect_installed_bundle(hal_dir),
-        Platform::Linux | Platform::Other => DriverInstallState::NotApplicable,
+        Platform::Linux | Platform::Windows | Platform::Other => DriverInstallState::NotApplicable,
     };
     let compatibility = compatibility_for(&install, SHM_PROTOCOL_VERSION);
     let microphone = match platform {
         Platform::MacOs => mic_provider.authorization_status(),
-        Platform::Linux | Platform::Other => MicrophonePermission::NotApplicable,
+        Platform::Linux | Platform::Windows | Platform::Other => {
+            MicrophonePermission::NotApplicable
+        }
     };
     let system_audio = match platform {
         Platform::MacOs => sys_audio_provider.authorization_status(),
-        Platform::Linux | Platform::Other => SystemAudioPermission::NotApplicable,
+        Platform::Linux | Platform::Windows | Platform::Other => {
+            SystemAudioPermission::NotApplicable
+        }
     };
     DriverStatus {
         platform,

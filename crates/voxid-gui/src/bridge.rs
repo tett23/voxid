@@ -51,7 +51,7 @@ use voxid::engine::{
 use voxid::file_source::DecodedAudioClip;
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::file_source::{AudioFileDecoder, WavFileDecoder};
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 use voxid::fs as vfs;
 use voxid::mixer::{BusId as EngineBusId, GroupId as EngineGroupId, InputId, SendTap, SoloMode};
 use voxid::ui_state::{
@@ -377,7 +377,7 @@ impl GuiEngineBridge {
         };
 
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
-        Ok(Self {
+        let mut bridge = Self {
             mode: RuntimeMode::EmbeddedInGui,
             config_path,
             config,
@@ -411,7 +411,52 @@ impl GuiEngineBridge {
             profiles,
             backend_warnings: Vec::new(),
             ipc_recording_dirty: false,
-        })
+        };
+        bridge.attach_default_virtual_backend();
+        Ok(bridge)
+    }
+
+    /// Starts `voxid-gui` on Windows in `EmbeddedInGui` mode, loading `config.toml`
+    /// and attaching [`voxid::backend::WindowsVirtualAudioBackend`].
+    #[cfg(target_os = "windows")]
+    pub fn startup(config_path: PathBuf, _runtime_dir: PathBuf) -> Result<Self, EngineError> {
+        let loaded = vfs::load_config(&config_path)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let config = loaded.unwrap_or_default().normalized();
+        config
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        let profiles = vfs::list_profiles(&config_path).unwrap_or_default();
+        let runtime =
+            AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::EmbeddedInGui)?;
+        let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
+        let mut bridge = Self {
+            mode: RuntimeMode::EmbeddedInGui,
+            config_path,
+            config,
+            pending_save: false,
+            config_save_count: 0,
+            last_written_toml: None,
+            config_watcher,
+            config_watch_rx,
+            pending_config_reload_at: None,
+            shut_down: false,
+            runtime: Some(runtime),
+            catalog: Box::new(NativeAudioSourceCatalog::new()),
+            last_catalog: None,
+            platform: Platform::current(),
+            hal_dir: PathBuf::from(HAL_PLUGIN_DIR),
+            mic_provider: Box::new(WasmNoopMicProvider),
+            sys_audio_provider: Box::new(WasmNoopSysAudioProvider),
+            driver_installer: Box::new(WasmNoopDriverInstaller),
+            settings_opener: Box::new(WasmNoopSettingsOpener),
+            profiles,
+            backend_warnings: Vec::new(),
+            ipc_recording_dirty: false,
+        };
+        bridge.attach_default_virtual_backend();
+        Ok(bridge)
     }
 
     /// Creates an in-process bridge for `wasm32` targets without filesystem or IPC.
@@ -3035,6 +3080,27 @@ impl GuiEngineBridge {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         self.apply_structural_config(next)
+    }
+
+    /// Attaches the platform default OS virtual audio device backend when running
+    /// on Linux (PipeWire) or Windows (`WindowsVirtualAudioBackend`).
+    pub fn attach_default_virtual_backend(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            let (backend, warning) = voxid_pipewire::linux::PipeWireBackend::open_default();
+            if let Some(w) = warning {
+                self.backend_warnings.push(w);
+            }
+            self.attach_virtual_backend(Box::new(backend));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let (backend, warning) = voxid::backend::WindowsVirtualAudioBackend::open_default();
+            if let Some(w) = warning {
+                self.backend_warnings.push(w);
+            }
+            self.attach_virtual_backend(Box::new(backend));
+        }
     }
 
     /// Attaches an OS virtual audio device backend to the embedded runtime (non-audio thread).
