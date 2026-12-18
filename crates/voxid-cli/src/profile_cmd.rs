@@ -36,12 +36,18 @@ impl From<ModeArg> for VoiceTuningMode {
 pub enum PresetArg {
     #[value(name = "moe-voice")]
     MoeVoice,
+    #[value(name = "ikemen-voice")]
+    IkemenVoice,
+    #[value(name = "ikemen-sampled")]
+    IkemenSampled,
 }
 
 impl From<PresetArg> for BuiltInVoicePreset {
     fn from(value: PresetArg) -> Self {
         match value {
             PresetArg::MoeVoice => Self::MoeVoice,
+            PresetArg::IkemenVoice => Self::IkemenVoice,
+            PresetArg::IkemenSampled => Self::IkemenSampled,
         }
     }
 }
@@ -149,8 +155,12 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
         ProfileCommand::Presets => {
             for &preset in BUILT_IN_VOICE_PRESETS {
                 let p = preset.default_params();
+                let target_suffix = preset
+                    .default_target_f0_hz()
+                    .map(|f0| format!("\ttarget_f0={f0:.1}Hz"))
+                    .unwrap_or_default();
                 println!(
-                    "{}\t{}\tmode={}\tpitch={:+.1}st\tformant={:+.1}st\twidth={:.0}%\tmix={:.0}%\tbreath={:.0}%\ttilt={:+.1}dB",
+                    "{}\t{}\tmode={}\tpitch={:+.1}st\tformant={:+.1}st\twidth={:.0}%\tmix={:.0}%\tbreath={:.0}%\ttilt={:+.1}dB{target_suffix}",
                     preset.id(),
                     preset.display_name(),
                     preset.default_mode(),
