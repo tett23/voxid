@@ -1103,6 +1103,13 @@ pub struct VoiceCalibrationOutcome {
     pub result: Result<voxid::config::SpeakerBaseline, String>,
 }
 
+/// ハードウェアミュート非対応時に `OS Mute` から有効化した `Mute OS Direct` の復元ガード。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OsMuteTapFallbackGuard {
+    pub active: bool,
+    pub previous_states: Vec<(ChannelId, bool)>,
+}
+
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
 pub struct VoxidApp {
     pub state: VoxidShellState,
@@ -1252,6 +1259,7 @@ pub struct VoxidApp {
     loading_tick_ms: u64,
     pub os_output_muted: bool,
     pub os_output_mute_guard: OsOutputMuteGuard,
+    pub os_mute_tap_fallback: OsMuteTapFallbackGuard,
     pub os_output_mute_supported: bool,
     os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
 }
@@ -1603,6 +1611,7 @@ impl VoxidApp {
             loading_tick_ms: 0,
             os_output_muted,
             os_output_mute_guard: OsOutputMuteGuard::default(),
+            os_mute_tap_fallback: OsMuteTapFallbackGuard::default(),
             os_output_mute_supported,
             os_output_mute_backend,
         };
@@ -2783,17 +2792,102 @@ impl VoxidApp {
         self.os_output_mute_guard.clear();
     }
 
+    /// Returns the label and active state for the top-bar `OS Mute` toggle (ADR 0132, ADR 0135).
+    pub fn os_output_mute_presentation(&self) -> (&'static str, bool) {
+        if self.os_mute_tap_fallback.active {
+            ("OS Mute (Tap)", true)
+        } else if self.os_output_muted {
+            ("OS Mute: ON", true)
+        } else {
+            ("OS Mute", false)
+        }
+    }
+
+    /// Returns whether the top-bar status indicator is in the `DEGRADED` state.
+    pub fn is_top_bar_degraded(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_audio_degraded)
+            || (self.state.audio_status.running && self.last_error.is_some())
+    }
+
+    fn restore_os_mute_tap_fallback(&mut self) {
+        if !self.os_mute_tap_fallback.active {
+            return;
+        }
+        let previous_states = std::mem::take(&mut self.os_mute_tap_fallback.previous_states);
+        self.os_mute_tap_fallback.active = false;
+        let mut first_err = None;
+        if let Some(bridge) = &mut self.bridge {
+            for (cid, prev_muted) in previous_states {
+                if let Err(err) = bridge.set_system_audio_mute_direct(cid, prev_muted)
+                    && first_err.is_none()
+                {
+                    first_err = Some(err.to_string());
+                }
+            }
+        }
+        self.last_error = first_err;
+    }
+
+    fn try_enable_os_mute_tap_fallback(&mut self, unsupported_msg: String) {
+        let sys_channels: Vec<(ChannelId, bool)> = self
+            .bridge
+            .as_ref()
+            .map(|b| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, dev)| dev.source_kind == InputSourceKind::SystemAudio)
+                    .map(|(idx, dev)| (ChannelId(idx as u32), dev.mute_system_output))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if sys_channels.is_empty() {
+            self.last_error = Some(unsupported_msg);
+            return;
+        }
+        let Some(bridge) = &mut self.bridge else {
+            self.last_error = Some(unsupported_msg);
+            return;
+        };
+        let mut applied: Vec<(ChannelId, bool)> = Vec::with_capacity(sys_channels.len());
+        for &(cid, prev_muted) in &sys_channels {
+            if let Err(err) = bridge.set_system_audio_mute_direct(cid, true) {
+                for &(rev_cid, rev_prev) in applied.iter().rev() {
+                    let _ = bridge.set_system_audio_mute_direct(rev_cid, rev_prev);
+                }
+                self.last_error = Some(err.to_string());
+                return;
+            }
+            applied.push((cid, prev_muted));
+        }
+        self.os_mute_tap_fallback = OsMuteTapFallbackGuard {
+            active: true,
+            previous_states: sys_channels,
+        };
+        self.last_error = None;
+    }
+
     /// Toggles the OS default output device mute state (`kAudioDevicePropertyMute`),
-    /// recording the prior state in `os_output_mute_guard` when `voxid` applies mute (ADR 0132).
+    /// falling back to `Mute OS Direct` (`CATapMuted`) on `SystemAudio` inputs when
+    /// the OS default output device does not support hardware mute (ADR 0132, ADR 0135).
     pub fn toggle_os_output_mute(&mut self) {
+        if self.os_mute_tap_fallback.active {
+            self.restore_os_mute_tap_fallback();
+            return;
+        }
         let Some(uid) = self.os_output_mute_backend.default_output_uid() else {
             self.os_output_mute_supported = false;
-            self.last_error = Some("No OS default output device available".to_string());
+            self.try_enable_os_mute_tap_fallback(
+                "No OS default output device available".to_string(),
+            );
             return;
         };
         if !self.os_output_mute_backend.is_mute_settable(&uid) {
             self.os_output_mute_supported = false;
-            self.last_error = Some(format!(
+            self.try_enable_os_mute_tap_fallback(format!(
                 "OS default output device `{uid}` does not support mute control (use Mute OS Direct on System Audio instead)"
             ));
             return;
@@ -2823,10 +2917,11 @@ impl VoxidApp {
         }
     }
 
-    /// Restores the OS default output mute state if `voxid` applied it during this session.
+    /// Restores the OS default output mute state (and any active tap fallback) on clean exit.
     pub fn restore_os_output_mute_on_exit(&mut self) {
         self.os_output_mute_guard
             .restore(self.os_output_mute_backend.as_ref());
+        self.restore_os_mute_tap_fallback();
     }
 
     /// Returns whether `mute_system_output` (`CATapMuted`) is enabled for the given input channel.
@@ -5188,11 +5283,8 @@ impl VoxidApp {
         let bypass_active = self.state.master_bypass;
         let status = &self.state.audio_status;
         let lm = status.latency_metrics;
-        let is_degraded = self
-            .bridge
-            .as_ref()
-            .is_some_and(GuiEngineBridge::is_audio_degraded)
-            || (status.running && self.last_error.is_some());
+        let is_degraded = self.is_top_bar_degraded();
+        let (os_mute_label, os_mute_active) = self.os_output_mute_presentation();
         let status_state_label = if !status.running {
             "STOPPED"
         } else if is_degraded {
@@ -5286,15 +5378,7 @@ impl VoxidApp {
                 })),
             )
             .child(
-                pill_button(
-                    "os-output-mute-toggle",
-                    if self.os_output_muted {
-                        "OS Mute: ON"
-                    } else {
-                        "OS Mute"
-                    },
-                    self.os_output_muted,
-                )
+                pill_button("os-output-mute-toggle", os_mute_label, os_mute_active)
                 .flex_shrink_0()
                 .debug_selector(|| "os-output-mute-toggle".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
