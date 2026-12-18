@@ -1,6 +1,6 @@
 # ADR 0109: 左サイドバーとノードエディタの入出力デバイス ON/OFF 状態の双方向同期
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
