@@ -170,6 +170,11 @@ pub fn add_device(
     match kind {
         DeviceKind::Input => {
             next.inputs.push(InputDevice::new(id, name));
+            if !next.input_order.is_empty()
+                && !next.input_order.iter().any(|existing| existing == id)
+            {
+                next.input_order.push(id.to_string());
+            }
             if let Some(ref mut g) = next.graph {
                 let node_id = format!("in-{id}");
                 if !g.nodes.iter().any(|n| n.id == node_id) {
@@ -227,6 +232,9 @@ pub fn add_file_audio_input(
         auto_play,
     });
     next.inputs.push(dev);
+    if !next.input_order.is_empty() && !next.input_order.iter().any(|existing| existing == id) {
+        next.input_order.push(id.to_string());
+    }
     if let Some(ref mut g) = next.graph {
         let node_id = format!("in-{id}");
         if !g.nodes.iter().any(|n| n.id == node_id) {
@@ -257,6 +265,7 @@ pub fn remove_device(
     match kind {
         DeviceKind::Input => {
             next.inputs.retain(|d| d.id != id);
+            next.input_order.retain(|existing| existing != id);
             next.sends.retain(|s| s.input_id != id);
             next.ducking.retain(|r| {
                 r.trigger_source_id != id && r.target_id != DuckingTarget::Input(id.to_string())
@@ -540,6 +549,97 @@ pub fn assign_device_group(
     {
         group.member_ids.push(device_id.to_string());
     }
+    validated(next)
+}
+
+/// Target placement when reordering an input channel in the sidebar display list (ADR 0078).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputReorderTarget {
+    /// Move to the very top of all inputs (display index 0).
+    Top,
+    /// Move to the end of all inputs.
+    Bottom,
+    /// Insert immediately before the input with the given `InputDevice::id`.
+    Before(String),
+    /// Insert immediately after the input with the given `InputDevice::id`.
+    After(String),
+}
+
+fn ensure_input_device(config: &VoxidConfig, id: &str) -> Result<(), EditError> {
+    if config.inputs.iter().any(|d| d.id == id) {
+        return Ok(());
+    }
+    if config.outputs.iter().any(|d| d.id == id) {
+        return Err(EditError::InputOnlyOperation { id: id.to_string() });
+    }
+    Err(EditError::DeviceNotFound {
+        kind: Some(DeviceKind::Input),
+        id: id.to_string(),
+    })
+}
+
+/// Reorders an input channel's UI display position (`input_order`) and optionally
+/// updates its group membership atomically (ADR 0078).
+pub fn reorder_input_and_group(
+    config: &VoxidConfig,
+    source_id: &str,
+    target: &InputReorderTarget,
+    target_group_id: Option<Option<&str>>,
+) -> Result<VoxidConfig, EditError> {
+    ensure_input_device(config, source_id)?;
+    if let InputReorderTarget::Before(anchor_id) | InputReorderTarget::After(anchor_id) = target {
+        ensure_input_device(config, anchor_id)?;
+    }
+    if let Some(Some(gid)) = target_group_id
+        && !config.groups.iter().any(|g| g.id == gid)
+    {
+        return Err(EditError::GroupNotFound {
+            id: gid.to_string(),
+        });
+    }
+
+    let prev_order = config.effective_input_order();
+    let mut order = prev_order.clone();
+    let is_self_anchor = matches!(
+        target,
+        InputReorderTarget::Before(anchor_id) | InputReorderTarget::After(anchor_id)
+            if anchor_id == source_id
+    );
+    if !is_self_anchor {
+        order.retain(|id| id != source_id);
+        match target {
+            InputReorderTarget::Top => order.insert(0, source_id.to_string()),
+            InputReorderTarget::Bottom => order.push(source_id.to_string()),
+            InputReorderTarget::Before(anchor_id) => {
+                let pos = order.iter().position(|id| id == anchor_id).unwrap_or(0);
+                order.insert(pos, source_id.to_string());
+            }
+            InputReorderTarget::After(anchor_id) => {
+                let pos = order
+                    .iter()
+                    .position(|id| id == anchor_id)
+                    .map_or(order.len(), |i| i + 1);
+                order.insert(pos, source_id.to_string());
+            }
+        }
+    }
+
+    let mut next = config.clone();
+    if order != prev_order || !config.input_order.is_empty() {
+        next.input_order = order;
+    }
+
+    if let Some(group_opt) = target_group_id {
+        for group in &mut next.groups {
+            group.member_ids.retain(|m| m != source_id);
+        }
+        if let Some(gid) = group_opt
+            && let Some(group) = next.groups.iter_mut().find(|g| g.id == gid)
+        {
+            group.member_ids.push(source_id.to_string());
+        }
+    }
+
     validated(next)
 }
 
