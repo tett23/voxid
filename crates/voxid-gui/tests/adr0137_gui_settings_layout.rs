@@ -51,7 +51,7 @@ async fn adr0137_i1_a1_empty_asset_dir_disables_add_button_without_error(
     save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -104,7 +104,7 @@ async fn adr0137_i2_a3_empty_asset_dir_enter_key_is_noop(cx: &mut gpui::TestAppC
     save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -167,7 +167,7 @@ async fn adr0137_i3_a2_non_empty_valid_and_invalid_asset_dir_still_works(
     save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -246,7 +246,7 @@ async fn adr0137_i4_a4_long_path_and_error_do_not_overflow_settings_modal(
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

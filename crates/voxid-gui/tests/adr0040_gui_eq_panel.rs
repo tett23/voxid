@@ -90,7 +90,7 @@ fn adr0040_i3_a3_gui_device_master_eq_switch_and_pipeline_reorder(cx: &mut gpui:
     cfg.outputs.push(OutputDevice::new("out-1", "Main"));
     save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
         // Selecting an input channel still routes bottom EQ edits to Master EQ (ADR 0073).
         this.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));

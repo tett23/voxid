@@ -45,7 +45,7 @@ fn adr0100_i1_sync_into_shell_state_propagates_group_mute() {
 
     save_config(&cfg_path, &cfg).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     let mut state = VoxidShellState::new(
         SnapshotId("snap-0".to_string()),
         Vec::new(),
@@ -94,8 +94,9 @@ fn adr0100_i1_i2_i3_a1_a2_a3_group_toggle_updates_enabled_only_waveform_list(
 
     save_config(&cfg_path, &cfg).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 

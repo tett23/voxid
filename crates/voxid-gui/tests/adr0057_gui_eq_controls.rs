@@ -152,7 +152,7 @@ fn adr0057_i2_a3_gui_direct_type_slope_preset_and_ui_structure(cx: &mut gpui::Te
     cfg.outputs.push(OutputDevice::new("out-1", "Main"));
     save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
         this.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
 

@@ -114,7 +114,7 @@ fn adr0014_i3_i5_a2_gui_install_action_handles_success_and_cancel() {
     let install_calls = Rc::new(RefCell::new(0usize));
     let opened_panes = Rc::new(RefCell::new(Vec::new()));
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     bridge.set_preflight_environment(
         Platform::MacOs,
         hal_dir.clone(),
@@ -178,7 +178,7 @@ fn adr0014_i7_a2_permission_actions_and_refresh_clear_resolved_warnings() {
     let install_calls = Rc::new(RefCell::new(0usize));
     let opened_panes = Rc::new(RefCell::new(Vec::new()));
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     bridge.set_preflight_environment(
         Platform::MacOs,
         hal_dir.clone(),

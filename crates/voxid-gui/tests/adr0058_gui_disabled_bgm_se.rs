@@ -119,7 +119,7 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_loop_audio(cx: &mut gpui::Tes
     save_config(&cfg_path_empty, &make_empty_inputs_config()).unwrap();
 
     let app_empty = cx.new(|ctx| {
-        VoxidApp::new_with_config_and_runtime_dir(
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
             ctx,
             cfg_path_empty.clone(),
             dir_empty.join("run"),
@@ -163,7 +163,11 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_loop_audio(cx: &mut gpui::Tes
     save_config(&cfg_path_dis, &make_disabled_loop_audio_config()).unwrap();
 
     let app_dis = cx.new(|ctx| {
-        VoxidApp::new_with_config_and_runtime_dir(ctx, cfg_path_dis.clone(), dir_dis.join("run"))
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            ctx,
+            cfg_path_dis.clone(),
+            dir_dis.join("run"),
+        )
     });
 
     app_dis.update(cx, |this, _| {
@@ -184,7 +188,11 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_loop_audio(cx: &mut gpui::Tes
     save_config(&cfg_path_en, &make_enabled_loop_audio_config()).unwrap();
 
     let app_en = cx.new(|ctx| {
-        VoxidApp::new_with_config_and_runtime_dir(ctx, cfg_path_en.clone(), dir_en.join("run"))
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            ctx,
+            cfg_path_en.clone(),
+            dir_en.join("run"),
+        )
     });
 
     app_en.update(cx, |this, _| {
@@ -220,7 +228,7 @@ fn adr0058_i2_a2_se_pads_and_shortcuts_disabled_when_no_matching_se_queue(
     save_config(&cfg_path_empty, &make_empty_inputs_config()).unwrap();
 
     let app_empty = cx.new(|ctx| {
-        VoxidApp::new_with_config_and_runtime_dir(
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
             ctx,
             cfg_path_empty.clone(),
             dir_empty.join("run"),
@@ -250,7 +258,7 @@ fn adr0058_i2_a2_se_pads_and_shortcuts_disabled_when_no_matching_se_queue(
     save_config(&cfg_path_partial, &make_partial_se_config()).unwrap();
 
     let app_partial = cx.new(|ctx| {
-        VoxidApp::new_with_config_and_runtime_dir(
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
             ctx,
             cfg_path_partial.clone(),
             dir_partial.join("run"),

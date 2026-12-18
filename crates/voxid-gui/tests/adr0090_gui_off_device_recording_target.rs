@@ -101,7 +101,7 @@ async fn adr0090_i1_i2_i3_a1_a2_gui_off_device_remains_in_settings_and_persists(
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

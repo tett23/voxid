@@ -365,11 +365,6 @@ fn open_default_virtual_shm(config: &VoxidConfig) -> Option<Arc<crate::backend::
     if !needs_virtual {
         return None;
     }
-    #[cfg(target_os = "macos")]
-    let opened =
-        crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
-            .or_else(|_| crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME));
-    #[cfg(not(target_os = "macos"))]
     let opened =
         crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME).or_else(|_| {
             crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
@@ -1076,6 +1071,13 @@ impl PlatformAudioIoDriver {
     #[cfg(unix)]
     pub fn set_virtual_shm_arena(&mut self, arena: Arc<crate::backend::ShmArena>) {
         self.virtual_shm_arena = Some(arena);
+    }
+
+    /// Returns the attached virtual audio shared-memory arena, if any (ADR 0145).
+    #[cfg(unix)]
+    #[must_use]
+    pub fn virtual_shm_arena(&self) -> Option<&Arc<crate::backend::ShmArena>> {
+        self.virtual_shm_arena.as_ref()
     }
 
     /// Drains non-fatal driver/capture warnings accumulated since the last call (ADR 0111).
@@ -1979,5 +1981,28 @@ mod tests {
         drop(backend);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn adr0147_i2_a2_open_default_virtual_shm_prefers_posix_arena() {
+        let _backend = MacOsShmAudioBackend::open_named(crate::backend::SHM_ARENA_NAME)
+            .expect("open_named POSIX SHM_ARENA_NAME");
+
+        let mut cfg = VoxidConfig::default();
+        assert!(
+            open_default_virtual_shm(&cfg).is_none(),
+            "open_default_virtual_shm must return None when no virtual device is configured"
+        );
+
+        let mut inp = InputDevice::new("in-virt", "Virtual In");
+        inp.source_kind = InputSourceKind::Virtual;
+        inp.enabled = true;
+        cfg.inputs.push(inp);
+
+        let arena = open_default_virtual_shm(&cfg).expect("open_default_virtual_shm");
+        let hdr = arena.header();
+        assert_eq!(hdr.magic, crate::backend::SHM_ARENA_MAGIC);
+        assert_eq!(hdr.protocol_version, crate::driver::SHM_PROTOCOL_VERSION);
+        assert_eq!(hdr.engine_pid.load(Ordering::Acquire), std::process::id());
     }
 }

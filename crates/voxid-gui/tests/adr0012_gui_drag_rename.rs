@@ -86,7 +86,7 @@ fn adr0012_i5_bridge_persists_rename_and_group_assignment_and_reloads() {
     let rt_dir = dir.join("run");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let mut state = new_shell_state();
     let mut mon = HashMap::new();
     bridge.sync_into_shell_state(&mut state, &mut mon);

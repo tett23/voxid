@@ -54,7 +54,7 @@ fn adr0015_a4_cli_and_gui_bridge_control_loop_and_oneshot_sources() {
     write_test_wav(&bgm_wav);
     write_test_wav(&sfx_wav);
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir.clone()).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir.clone()).unwrap();
     bridge
         .add_file_audio_input(
             "bgm-main",

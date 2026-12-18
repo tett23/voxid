@@ -165,7 +165,8 @@ fn adr0094_i3_a3_invalid_or_missing_se_queue_falls_back_to_none(cx: &mut gpui::T
         cfg.ui_layout.se_selected_queue_id = raw_queue_id;
         save_config(&cfg_path, &cfg).unwrap();
 
-        let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+        let app =
+            cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
         app.update(cx, |this, _cx| {
             assert_eq!(this.se_selected_queue_id, None);
             if let Some(bridge) = this.bridge_mut() {
@@ -180,7 +181,8 @@ fn adr0094_i3_a3_invalid_or_missing_se_queue_falls_back_to_none(cx: &mut gpui::T
     cfg_ok.ui_layout.se_selected_queue_id = Some("se-q-1".to_string());
     save_config(&cfg_path_ok, &cfg_ok).unwrap();
 
-    let app_ok = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path_ok, dir_ok));
+    let app_ok =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path_ok, dir_ok));
     app_ok.update(cx, |this, _cx| {
         assert_eq!(this.se_selected_queue_id.as_deref(), Some("se-q-1"));
         if let Some(bridge) = this.bridge_mut() {
@@ -196,7 +198,7 @@ fn adr0094_i4_a5_ui_state_changes_use_debounced_save_without_reload() {
     let rt_dir = dir.join("run");
     save_config(&cfg_path, &sample_config_with_group_and_queue()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let saves_before = bridge.config_save_count();
     assert!(!bridge.has_pending_save());
 
@@ -234,8 +236,9 @@ fn adr0094_i5_a4_roundtrip_persists_and_restores_all_ui_state(cx: &mut gpui::Tes
     let rt_dir = dir.join("run");
     save_config(&cfg_path, &sample_config_with_group_and_queue()).unwrap();
 
-    let app1 = cx
-        .new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone()));
+    let app1 = cx.new(|cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
+    });
     app1.update(cx, |this, _cx| {
         this.state.center_pane_mode = CenterPaneMode::Split;
         this.state.right_pane_collapsed = false;
@@ -264,6 +267,7 @@ fn adr0094_i5_a4_roundtrip_persists_and_restores_all_ui_state(cx: &mut gpui::Tes
             graph_zoom: this.graph_zoom,
             graph_pan_x: this.graph_pan.0,
             graph_pan_y: this.graph_pan.1,
+            waveform_zoom: this.waveform_zoom,
         };
         let bridge = this.bridge_mut().expect("bridge must exist");
         bridge.set_ui_layout(layout);
@@ -271,7 +275,8 @@ fn adr0094_i5_a4_roundtrip_persists_and_restores_all_ui_state(cx: &mut gpui::Tes
         bridge.shutdown().unwrap();
     });
 
-    let app2 = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app2 =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app2.update(cx, |this, _cx| {
         assert_eq!(this.state.center_pane_mode, CenterPaneMode::Split);
         assert!(!this.state.right_pane_collapsed);
@@ -355,4 +360,70 @@ graph_pan_y = true
     assert_eq!(parsed.ui_layout.graph_zoom, GRAPH_ZOOM_DEFAULT);
     assert_eq!(parsed.ui_layout.graph_pan_x, 0.0);
     assert_eq!(parsed.ui_layout.graph_pan_y, 0.0);
+}
+
+#[gpui::test]
+fn adr0144_a3_ui_layout_persists_and_recovers_waveform_zoom(cx: &mut gpui::TestAppContext) {
+    use voxid::config::{WAVEFORM_ZOOM_DEFAULT, WAVEFORM_ZOOM_MAX, WAVEFORM_ZOOM_MIN};
+
+    let low = UiLayoutConfig {
+        waveform_zoom: 0.05,
+        ..UiLayoutConfig::default()
+    }
+    .clamped();
+    assert_eq!(low.waveform_zoom, WAVEFORM_ZOOM_MIN);
+
+    let high = UiLayoutConfig {
+        waveform_zoom: 8.0,
+        ..UiLayoutConfig::default()
+    }
+    .clamped();
+    assert_eq!(high.waveform_zoom, WAVEFORM_ZOOM_MAX);
+
+    let non_finite = UiLayoutConfig {
+        waveform_zoom: f32::NAN,
+        ..UiLayoutConfig::default()
+    }
+    .clamped();
+    assert_eq!(non_finite.waveform_zoom, WAVEFORM_ZOOM_DEFAULT);
+
+    let invalid_toml = r#"
+schema_version = 1
+
+[audio]
+sample_rate = 48000
+buffer_frames = 256
+
+[ui_layout]
+waveform_zoom = "not-a-float"
+"#;
+    let parsed =
+        VoxidConfig::from_toml_str(invalid_toml).expect("invalid waveform_zoom must recover");
+    assert_eq!(parsed.ui_layout.waveform_zoom, WAVEFORM_ZOOM_DEFAULT);
+
+    let dir = temp_dir("wfz");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    save_config(&cfg_path, &sample_config_with_group_and_queue()).unwrap();
+
+    let app1 = cx.new(|cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
+    });
+    app1.update(cx, |this, _cx| {
+        this.waveform_zoom = 2.25;
+        let bridge = this.bridge_mut().expect("bridge must exist");
+        let mut layout = bridge.config().ui_layout.clone();
+        layout.waveform_zoom = 2.25;
+        bridge.set_ui_layout(layout);
+        bridge.shutdown().unwrap();
+    });
+
+    let app2 =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app2.update(cx, |this, _cx| {
+        assert!((this.waveform_zoom - 2.25).abs() < 1e-4);
+        if let Some(bridge) = this.bridge_mut() {
+            let _ = bridge.shutdown();
+        }
+    });
 }

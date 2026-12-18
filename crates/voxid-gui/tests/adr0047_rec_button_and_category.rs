@@ -84,7 +84,7 @@ async fn adr0047_i1_a1_recorded_category_labels_unified(cx: &mut gpui::TestAppCo
     save_config(&cfg_path, &sample_config(&rec_dir)).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -155,7 +155,7 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
     save_config(&cfg_path, &sample_config(&rec_dir)).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

@@ -895,7 +895,9 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
 
 fn discover_devices(json: bool) -> CliResult<()> {
     use serde::Serialize;
-    use voxid::backend::{AudioBackend, DeviceDirection, VirtualDeviceSpec};
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    use voxid::backend::AudioBackend;
+    use voxid::backend::{DeviceDirection, VirtualDeviceSpec};
     use voxid::catalog::{AudioSourceCatalog, CatalogSnapshot, NativeAudioSourceCatalog};
 
     #[derive(Debug, Serialize)]
@@ -963,18 +965,59 @@ fn discover_devices(json: bool) -> CliResult<()> {
     };
     #[cfg(target_os = "macos")]
     let virtual_backend = {
-        let shm_res = if let Some(path) = std::env::var_os("VOXID_TEST_SHM_FILE") {
-            voxid::backend::MacOsShmAudioBackend::open_file(path)
-        } else {
-            voxid::backend::MacOsShmAudioBackend::open_default()
+        let hal_dir = match std::env::var_os("VOXID_HAL_DIR") {
+            Some(val) if !val.is_empty() => std::path::PathBuf::from(val),
+            _ => std::path::PathBuf::from(voxid::driver::HAL_PLUGIN_DIR),
         };
+        let bundle_warning = match voxid::driver::inspect::inspect_installed_bundle(&hal_dir) {
+            voxid::driver::DriverInstallState::Installed(bundle)
+                if bundle.protocol_version == voxid::driver::SHM_PROTOCOL_VERSION =>
+            {
+                None
+            }
+            voxid::driver::DriverInstallState::Installed(bundle) => Some(format!(
+                "Voxid.driver protocol version {} does not match engine protocol version {}",
+                bundle.protocol_version,
+                voxid::driver::SHM_PROTOCOL_VERSION
+            )),
+            voxid::driver::DriverInstallState::NotInstalled
+            | voxid::driver::DriverInstallState::NotApplicable => Some(format!(
+                "Voxid.driver is not installed at {}",
+                hal_dir.display()
+            )),
+        };
+
+        let shm_res = if let Some(path) = std::env::var_os("VOXID_TEST_SHM_FILE") {
+            voxid::backend::MacOsShmAudioBackend::inspect_file(path)
+        } else {
+            voxid::backend::MacOsShmAudioBackend::inspect_default()
+        };
+
         match shm_res {
-            Ok(backend) => VirtualBackendReport {
+            Ok(snapshot) if !snapshot.header_valid => VirtualBackendReport {
                 backend: "macos-shm",
-                driver_attached: true,
-                warning: None,
-                devices: map_specs(backend.list_devices()),
+                driver_attached: false,
+                warning: Some(format!(
+                    "SHM arena header is invalid (protocol_version={})",
+                    snapshot.protocol_version
+                )),
+                devices: Vec::new(),
             },
+            Ok(snapshot) if !snapshot.peer_alive => VirtualBackendReport {
+                backend: "macos-shm",
+                driver_attached: false,
+                warning: Some("SHM peer_alive is false (audio engine is not running)".to_string()),
+                devices: Vec::new(),
+            },
+            Ok(snapshot) => {
+                let driver_attached = bundle_warning.is_none();
+                VirtualBackendReport {
+                    backend: "macos-shm",
+                    driver_attached,
+                    warning: bundle_warning,
+                    devices: map_specs(snapshot.devices),
+                }
+            }
             Err(err) => VirtualBackendReport {
                 backend: "macos-shm",
                 driver_attached: false,

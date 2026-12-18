@@ -29,7 +29,7 @@ fn adr0023_gui_bridge_respects_config_and_reinitializes_buffer_frames() {
     std::fs::write(&config_path, cfg.to_toml_string().expect("toml")).expect("write config");
 
     let mut bridge =
-        GuiEngineBridge::startup(config_path.clone(), runtime_dir).expect("open bridge");
+        GuiEngineBridge::startup_for_test(config_path.clone(), runtime_dir).expect("open bridge");
     assert_eq!(bridge.io_block_frames(), Some(64));
     assert_eq!(bridge.status().block_size_frames, 64);
 

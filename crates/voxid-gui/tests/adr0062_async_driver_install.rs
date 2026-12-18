@@ -153,7 +153,7 @@ fn setup_app_with_installer(
     fs::create_dir_all(&hal_dir).unwrap();
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app.update(cx, |this, _cx| {
         this.bridge_mut().unwrap().set_preflight_environment(
             Platform::MacOs,
@@ -352,7 +352,7 @@ fn adr0062_i4_a3_sync_mock_installer_completes_synchronously(cx: &mut gpui::Test
     fs::create_dir_all(&hal_dir).unwrap();
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app.update(cx, |this, _cx| {
         this.bridge_mut().unwrap().set_preflight_environment(
             Platform::MacOs,

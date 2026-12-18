@@ -41,7 +41,7 @@ fn adr0026_gui_a1_start_stop_recording_updates_status_and_catalog() {
     cfg.recording.output_dir = Some(rec_dir.display().to_string());
     save_config(&cfg_path, &cfg).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     assert!(!bridge.status().recording_active);
 
     let started = bridge.start_recording().unwrap();
@@ -71,7 +71,7 @@ fn adr0026_gui_a2_settings_persistence_validation_and_reset() {
     let custom_dir = dir.join("my-takes");
 
     save_config(&cfg_path, &sample_config()).unwrap();
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
 
     // Invalid empty/whitespace and traversal paths must be rejected without mutating config.toml
     for bad in ["", "   ", "../escape"] {

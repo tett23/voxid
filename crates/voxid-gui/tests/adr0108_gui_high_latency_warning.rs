@@ -35,7 +35,7 @@ fn adr0108_a2_gui_displays_high_monitor_latency_warning_above_threshold(
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir)
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

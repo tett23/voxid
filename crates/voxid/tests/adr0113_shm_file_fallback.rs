@@ -6,14 +6,9 @@ fn adr0113_i5_shm_file_fallback_reads_writes_and_sets_permissions() {
     use std::os::unix::fs::PermissionsExt;
     use voxid::backend::{
         AudioBackend, AudioFormat, DeviceDirection, DeviceId, MacOsShmAudioBackend,
-        SHM_ARENA_MAGIC, SHM_FILE_FALLBACK_PATH, ShmArena, VirtualDeviceSpec,
+        SHM_ARENA_MAGIC, ShmArena, VirtualDeviceSpec,
     };
     use voxid::driver::SHM_PROTOCOL_VERSION;
-
-    assert_eq!(
-        SHM_FILE_FALLBACK_PATH,
-        "/Library/Preferences/Audio/Data/voxid-shm-v1"
-    );
 
     let path = std::env::temp_dir().join(format!(
         "voxid-adr0113-shm-fallback-{}.bin",

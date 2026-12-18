@@ -61,7 +61,7 @@ fn adr0019_i3_a3_drop_asset_maps_category_to_input_kind_and_group() {
     write_test_wav(&sfx_wav);
     write_test_wav(&rec_wav);
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     bridge.add_group("g1", "Soundboard").unwrap();
 
     let bgm_entry = AudioAssetEntry {
@@ -137,7 +137,7 @@ fn adr0019_i4_manual_asset_rejects_empty_path_and_invalid_wav_isolates_fault() {
     write_test_wav(&valid_wav);
     fs::write(&corrupt_wav, b"NOT_A_WAV").unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let valid_entry = AudioAssetEntry {
         id: "asset-valid".to_string(),
         name: "Valid BGM".to_string(),
@@ -208,7 +208,7 @@ fn adr0019_node_editor_drop_input_output_and_asset_places_node_at_coords() {
     cfg.outputs.push(OutputDevice::new("out-1", "Stream"));
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
 
     // Drop input channel onto node editor canvas at (240, 160)
     let in_node_id = place_or_move_channel_node_at(

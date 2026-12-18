@@ -70,8 +70,9 @@ fn adr0091_i4_a3_add_empty_group_toolbar_and_wire_ports_with_undo(cx: &mut gpui:
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &base_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     window
         .update(&mut vcx, |this, _, cx| {
@@ -164,8 +165,9 @@ fn adr0091_i4_a3_insert_nodes_into_empty_group_vertical_stack_and_undo(
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &base_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     window
         .update(&mut vcx, |this, _, cx| {
@@ -265,8 +267,9 @@ fn adr0091_a3_rewire_rejects_multi_input_member_edges_and_sets_last_error(
     });
     vfs::save_config(&cfg_path, &cfg.normalized()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     window
         .update(&mut vcx, |this, _, cx| {

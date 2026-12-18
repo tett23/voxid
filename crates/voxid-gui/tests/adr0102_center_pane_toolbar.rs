@@ -57,7 +57,7 @@ fn adr0102_i1_i2_i3_i4_a1_a2_a3_toolbar_order_toggle_and_persist(cx: &mut gpui::
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -224,7 +224,8 @@ fn adr0102_i1_i2_i3_i4_a1_a2_a3_toolbar_order_toggle_and_persist(cx: &mut gpui::
         .unwrap();
 
     // A3: Restart restores persisted mode and EQ panel state
-    let app2 = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app2 =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app2.update(cx, |app, _cx| {
         assert_eq!(app.state.center_pane_mode, CenterPaneMode::NodeEditor);
         assert!(!app.show_eq_panel);
