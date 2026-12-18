@@ -5600,6 +5600,24 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn adr0148_i1_runtime_dir_under_tmpdir_does_not_force_isolated_shm() {
+        let tmpdir = std::env::temp_dir().join("voxid-501");
+        let isolated_candidate = tmpdir.join("voxid-shm-v1");
+        let target = resolve_shm_open_target(&tmpdir, false, false, None);
+        assert_ne!(
+            target,
+            ShmOpenTarget::IsolatedFile(isolated_candidate),
+            "production build with $TMPDIR/voxid-501 must not force isolated SHM under runtime_dir"
+        );
+        assert_eq!(
+            target,
+            ShmOpenTarget::Default,
+            "production build with $TMPDIR/voxid-501 must route to canonical SHM"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn adr0145_i2_explicit_env_or_test_mode_uses_isolated_shm() {
         let rt_dir = PathBuf::from("/var/folders/xx/voxid-501");
         assert_eq!(
