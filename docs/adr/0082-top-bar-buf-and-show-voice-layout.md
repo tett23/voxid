@@ -1,6 +1,6 @@
 # ADR 0082: トップバーの Buf 切替の波形ツールバー移動と左寄せ配置への整理
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
