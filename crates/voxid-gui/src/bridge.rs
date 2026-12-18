@@ -3883,6 +3883,11 @@ impl GuiEngineBridge {
         next.active_snapshot = Some(snapshot_id.to_string());
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        if self.config.active_snapshot.as_deref() == Some(snapshot_id)
+            && next.normalized() == self.config
+        {
+            return Ok(());
+        }
         self.apply_structural_config(next)
     }
 
@@ -4602,22 +4607,66 @@ impl GuiEngineBridge {
         self.apply_structural_config_impl(next, true)
     }
 
+    fn can_swap_compiled_graph_in_place(current: &VoxidConfig, next: &VoxidConfig) -> bool {
+        current.schema_version == next.schema_version
+            && current.audio == next.audio
+            && current.active_snapshot == next.active_snapshot
+            && current.active_profile == next.active_profile
+            && current.monitor_device == next.monitor_device
+            && current.inputs == next.inputs
+            && current.input_order == next.input_order
+            && current.outputs == next.outputs
+            && current.output_order == next.output_order
+            && current.groups == next.groups
+            && current.sends == next.sends
+            && current.assets == next.assets
+            && current.howling_guard == next.howling_guard
+            && current.recording == next.recording
+            && current.master_eq == next.master_eq
+            && current.bgm_deck == next.bgm_deck
+            && current.se_queues == next.se_queues
+            && current.se_buttons == next.se_buttons
+            && current.local_bridge == next.local_bridge
+    }
+
     fn apply_structural_config_impl(
         &mut self,
         next: VoxidConfig,
         persist_to_disk: bool,
     ) -> Result<(), EngineError> {
-        #[cfg(test)]
-        {
-            self.structural_rebuilds = self.structural_rebuilds.saturating_add(1);
-        }
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = next.normalized();
+        let stream_preserving_swap = Self::can_swap_compiled_graph_in_place(&self.config, &norm);
+        #[cfg(test)]
+        if !stream_preserving_swap {
+            self.structural_rebuilds = self.structural_rebuilds.saturating_add(1);
+        }
 
         #[cfg(all(unix, not(target_family = "wasm")))]
         if persist_to_disk {
             self.save_config_and_record(&norm)?;
+        }
+
+        if stream_preserving_swap {
+            if let Some(rt) = &mut self.runtime {
+                rt.reload_config(norm.clone())?;
+                self.backend_warnings.extend(rt.take_backend_warnings());
+            } else {
+                #[cfg(all(unix, not(target_family = "wasm")))]
+                if self.mode == RuntimeMode::AttachedClient {
+                    match send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig)? {
+                        IpcResponse::Ok => {}
+                        IpcResponse::Error { message, .. } => {
+                            return Err(EngineError::Ipc(message));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            self.config = norm;
+            self.pending_save = false;
+            return Ok(());
         }
 
         #[cfg(all(unix, not(target_family = "wasm")))]
@@ -5277,6 +5326,102 @@ mod tests {
         assert!((updated.threshold_db - (-42.0)).abs() < 1e-6);
         assert!((updated.range_db - (-24.0)).abs() < 1e-6);
         assert!((updated.ratio - 10.0).abs() < 1e-6);
+
+        bridge.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0134_a6_switch_snapshot_noop_and_set_graph_stream_preserving_swap() {
+        let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "voxid-adr0134-a6-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("rt");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+
+        let mut cfg = VoxidConfig {
+            active_snapshot: Some("snap-1".to_string()),
+            ..VoxidConfig::default()
+        };
+        cfg.inputs.push(InputDevice::new("mic", "Mic"));
+        cfg.outputs.push(OutputDevice::new("stream", "Stream"));
+        vfs::save_config(&cfg_path, &cfg).unwrap();
+
+        let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+        assert_eq!(bridge.structural_rebuilds, 0);
+
+        // Same snapshot -> no-op.
+        bridge.switch_snapshot("snap-1").expect("same snapshot noop");
+        assert_eq!(
+            bridge.structural_rebuilds, 0,
+            "switching to active snapshot must be a no-op"
+        );
+
+        // Graph-only edit via set_graph -> stream-preserving swap (no structural rebuild).
+        let mut graph = AudioGraphConfig::default();
+        graph.nodes.push(GraphNodeConfig {
+            id: "n-in".to_string(),
+            kind: GraphNodeKind::Input,
+            label: Some("Mic".to_string()),
+            position: NodePosition { x: 0.0, y: 0.0 },
+            enabled: true,
+            bypass: false,
+            device_id: Some("mic".to_string()),
+            params: Default::default(),
+        });
+        graph.nodes.push(GraphNodeConfig {
+            id: "n-gain".to_string(),
+            kind: GraphNodeKind::GainPan,
+            label: Some("Gain".to_string()),
+            position: NodePosition { x: 150.0, y: 0.0 },
+            enabled: true,
+            bypass: false,
+            device_id: None,
+            params: Default::default(),
+        });
+        graph.nodes.push(GraphNodeConfig {
+            id: "n-out".to_string(),
+            kind: GraphNodeKind::Output,
+            label: Some("Stream".to_string()),
+            position: NodePosition { x: 300.0, y: 0.0 },
+            enabled: true,
+            bypass: false,
+            device_id: Some("stream".to_string()),
+            params: Default::default(),
+        });
+        graph.edges.push(GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: "n-in".to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: "n-gain".to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        });
+        graph.edges.push(GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: "n-gain".to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: "n-out".to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        });
+
+        bridge.set_graph(graph).expect("set_graph stream-preserving swap");
+        assert_eq!(
+            bridge.structural_rebuilds, 0,
+            "graph-only set_graph must not trigger structural rebuild"
+        );
 
         bridge.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

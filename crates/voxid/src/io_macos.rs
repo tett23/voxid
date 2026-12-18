@@ -5,6 +5,7 @@ use std::mem::size_of;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
 
 use crate::backend::SAMPLE_RATE_HZ;
 use crate::backend::ring::OwnedSharedRing;
@@ -1253,8 +1254,77 @@ impl Drop for MacOsInputStream {
     }
 }
 
-struct OutputCallbackState {
+const MAX_OUTPUT_PRIME_WAIT_FRAMES: usize = 4800;
+
+/// Primed ring-buffer reader used by [`MacOsOutputStream`] to wait for initial
+/// fill (`avail >= target_fill_frames + n`) and apply a 10 ms fade-in from `0.0`.
+pub struct PrimedOutputRingReader {
     ring: Arc<OwnedSharedRing>,
+    primed: bool,
+    prime_waited_frames: usize,
+    prime_fade: crate::engine::smoothing::SmoothedParam,
+}
+
+impl PrimedOutputRingReader {
+    /// Creates a new primed ring reader for `ring`.
+    #[must_use]
+    pub fn new(ring: Arc<OwnedSharedRing>) -> Self {
+        Self {
+            ring,
+            primed: false,
+            prime_waited_frames: 0,
+            prime_fade: crate::engine::smoothing::SmoothedParam::new(0.0),
+        }
+    }
+
+    /// Reads interleaved stereo frames into `dst`, waiting for initial priming
+    /// up to `MAX_OUTPUT_PRIME_WAIT_FRAMES` and fading in over 10 ms once primed.
+    pub fn read_interleaved(&mut self, dst: &mut [f32]) {
+        let frames = dst.len() / 2;
+        if frames == 0 {
+            dst.fill(0.0);
+            return;
+        }
+        if !self.primed {
+            let target_fill_frames = frames.min(128);
+            let required = target_fill_frames.saturating_add(frames);
+            let avail = self.ring.as_view().available_frames();
+            if avail < required && self.prime_waited_frames < MAX_OUTPUT_PRIME_WAIT_FRAMES {
+                self.prime_waited_frames = self.prime_waited_frames.saturating_add(frames);
+                dst.fill(0.0);
+                return;
+            }
+            self.primed = true;
+            self.prime_fade = crate::engine::smoothing::SmoothedParam::new(0.0);
+            self.prime_fade.set_target(
+                1.0,
+                crate::engine::smoothing::smoothing_samples_for_rate(SAMPLE_RATE_HZ),
+            );
+        }
+
+        let read_frames = self.ring.as_view().read_frames(dst);
+        let read_samples = (read_frames * 2).min(dst.len());
+        if read_samples < dst.len() {
+            dst[read_samples..].fill(0.0);
+        }
+        if !self.prime_fade.is_settled() {
+            for f in 0..frames {
+                let gain = if self.prime_fade.is_settled() {
+                    1.0
+                } else {
+                    let g = self.prime_fade.current;
+                    let _ = self.prime_fade.next_sample();
+                    g
+                };
+                dst[f * 2] *= gain;
+                dst[f * 2 + 1] *= gain;
+            }
+        }
+    }
+}
+
+struct OutputCallbackState {
+    reader: PrimedOutputRingReader,
     stop: Arc<AtomicBool>,
 }
 
@@ -1269,7 +1339,7 @@ unsafe extern "C" fn output_render_callback(
     if io_data.is_null() {
         return 0;
     }
-    let state = unsafe { &*(in_ref_con.cast::<OutputCallbackState>()) };
+    let state = unsafe { &mut *(in_ref_con.cast::<OutputCallbackState>()) };
     let abl = unsafe { &mut *io_data };
     if abl.number_buffers == 0 {
         return 0;
@@ -1285,11 +1355,7 @@ unsafe extern "C" fn output_render_callback(
         dst.fill(0.0);
         return 0;
     }
-    let read_frames = state.ring.as_view().read_frames(dst);
-    let read_samples = (read_frames * 2).min(total_samples);
-    if read_samples < total_samples {
-        dst[read_samples..].fill(0.0);
-    }
+    state.reader.read_interleaved(dst);
     0
 }
 
@@ -1363,7 +1429,7 @@ impl MacOsOutputStream {
         }
 
         let mut state = Box::new(OutputCallbackState {
-            ring,
+            reader: PrimedOutputRingReader::new(ring),
             stop: Arc::new(AtomicBool::new(false)),
         });
         let cb = AURenderCallbackStruct {
@@ -1408,6 +1474,16 @@ impl Drop for MacOsOutputStream {
 struct DirectOutputCallbackState {
     processor: DirectCallbackProcessor,
     stop: Arc<AtomicBool>,
+    fade_out_requested: Arc<AtomicBool>,
+    fade_out_done: Arc<AtomicBool>,
+}
+
+fn wait_for_fade_out_completion(fade_out_requested: &AtomicBool, fade_out_done: &AtomicBool) {
+    fade_out_requested.store(true, Ordering::Release);
+    let deadline = Instant::now() + Duration::from_millis(25);
+    while !fade_out_done.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 unsafe extern "C" fn direct_output_render_callback(
@@ -1437,7 +1513,13 @@ unsafe extern "C" fn direct_output_render_callback(
         dst.fill(0.0);
         return 0;
     }
+    if state.fade_out_requested.load(Ordering::Acquire) {
+        state.processor.begin_fade_out();
+    }
     state.processor.process_callback_interleaved(None, dst);
+    if state.processor.is_fade_out_settled() {
+        state.fade_out_done.store(true, Ordering::Release);
+    }
     0
 }
 
@@ -1578,6 +1660,8 @@ impl MacOsDirectOutputDriver {
         let mut state = Box::new(DirectOutputCallbackState {
             processor,
             stop: Arc::new(AtomicBool::new(false)),
+            fade_out_requested: Arc::new(AtomicBool::new(false)),
+            fade_out_done: Arc::new(AtomicBool::new(false)),
         });
         let ref_con = (&raw mut *state).cast::<c_void>();
         if let Err(err) = unsafe {
@@ -1605,6 +1689,7 @@ impl MacOsDirectOutputDriver {
         let Some(state) = self.state.take() else {
             return Ok(None);
         };
+        wait_for_fade_out_completion(&state.fade_out_requested, &state.fade_out_done);
         state.stop.store(true, Ordering::Release);
         unsafe {
             AudioOutputUnitStop(self.unit);
@@ -1625,6 +1710,8 @@ struct FullDuplexCallbackState {
     unit: AudioUnit,
     processor: DirectCallbackProcessor,
     stop: Arc<AtomicBool>,
+    fade_out_requested: Arc<AtomicBool>,
+    fade_out_done: Arc<AtomicBool>,
     input_scratch: [StereoFrame; MAX_CAPTURE_FRAMES],
 }
 
@@ -1677,9 +1764,15 @@ unsafe extern "C" fn full_duplex_render_callback(
     if status != 0 {
         state.input_scratch[..frames].fill([0.0, 0.0]);
     }
+    if state.fade_out_requested.load(Ordering::Acquire) {
+        state.processor.begin_fade_out();
+    }
     state
         .processor
         .process_callback_interleaved(Some(&state.input_scratch[..frames]), &mut dst[..frames * 2]);
+    if state.processor.is_fade_out_settled() {
+        state.fade_out_done.store(true, Ordering::Release);
+    }
     if frames * 2 < total_samples {
         dst[frames * 2..].fill(0.0);
     }
@@ -1890,6 +1983,8 @@ impl MacOsFullDuplexStream {
             unit,
             processor,
             stop: Arc::new(AtomicBool::new(false)),
+            fade_out_requested: Arc::new(AtomicBool::new(false)),
+            fade_out_done: Arc::new(AtomicBool::new(false)),
             input_scratch: [[0.0, 0.0]; MAX_CAPTURE_FRAMES],
         });
         let ref_con = (&raw mut *state).cast::<c_void>();
@@ -1924,6 +2019,7 @@ impl MacOsFullDuplexStream {
         let Some(state) = self.state.take() else {
             return Ok(None);
         };
+        wait_for_fade_out_completion(&state.fade_out_requested, &state.fade_out_done);
         state.stop.store(true, Ordering::Release);
         unsafe {
             AudioOutputUnitStop(self.unit);

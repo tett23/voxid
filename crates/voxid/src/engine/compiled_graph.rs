@@ -1032,6 +1032,10 @@ struct CompiledNodeGroup {
     input_sources: Vec<SignalSource>,
     member_indices: Vec<usize>,
     output_buffer: Vec<StereoFrame>,
+    enable_gain: SmoothedParam,
+    wet_mix: SmoothedParam,
+    ramp_samples: usize,
+    needs_state_reset: bool,
 }
 
 /// Preallocated, topologically sorted audio graph executed on the audio thread
@@ -1234,14 +1238,28 @@ impl CompiledAudioGraph {
                 .collect();
             for &m_idx in &member_indices {
                 nodes[m_idx].group_index = Some(g_idx);
+                let eff_bypass = !nodes[m_idx].enabled || nodes[m_idx].bypass;
+                nodes[m_idx].enable_gain = SmoothedParam::new(1.0);
+                nodes[m_idx].wet_mix = SmoothedParam::new(if eff_bypass { 0.0 } else { 1.0 });
+                if let Some(ref mut vc) = nodes[m_idx].voice_conversion {
+                    vc.sync_enable_bypass_state(true, eff_bypass);
+                }
+                if let Some(ref mut bin) = nodes[m_idx].binaural {
+                    bin.sync_enable_bypass_state(true, eff_bypass);
+                }
             }
             group_index_by_id.insert(group_cfg.id.as_str(), g_idx);
+            let group_ramp_samples = smoothing_samples_for_rate(sample_rate_hz);
             node_groups.push(CompiledNodeGroup {
                 enabled: group_cfg.enabled,
                 bypass: group_cfg.bypass,
                 input_sources: Vec::new(),
                 member_indices,
                 output_buffer: vec![[0.0, 0.0]; alloc_frames],
+                enable_gain: SmoothedParam::new(if group_cfg.enabled { 1.0 } else { 0.0 }),
+                wet_mix: SmoothedParam::new(if group_cfg.bypass { 0.0 } else { 1.0 }),
+                ramp_samples: group_ramp_samples,
+                needs_state_reset: false,
             });
         }
 
@@ -1467,12 +1485,20 @@ impl CompiledAudioGraph {
             && node.enabled != enabled
         {
             node.enabled = enabled;
-            node.enable_gain
-                .set_target(if enabled { 1.0 } else { 0.0 }, node.ramp_samples);
-            if !enabled {
-                node.needs_state_reset = true;
-            } else if !node.bypass {
-                node.needs_state_reset = false;
+            if node.group_index.is_some() {
+                let eff_bypass = !node.enabled || node.bypass;
+                node.enable_gain = SmoothedParam::new(1.0);
+                node.wet_mix
+                    .set_target(if eff_bypass { 0.0 } else { 1.0 }, node.ramp_samples);
+                node.needs_state_reset = eff_bypass;
+            } else {
+                node.enable_gain
+                    .set_target(if enabled { 1.0 } else { 0.0 }, node.ramp_samples);
+                if !enabled {
+                    node.needs_state_reset = true;
+                } else if !node.bypass {
+                    node.needs_state_reset = false;
+                }
             }
         }
     }
@@ -1483,12 +1509,54 @@ impl CompiledAudioGraph {
             && node.bypass != bypass
         {
             node.bypass = bypass;
-            node.wet_mix
-                .set_target(if bypass { 0.0 } else { 1.0 }, node.ramp_samples);
+            if node.group_index.is_some() {
+                let eff_bypass = !node.enabled || node.bypass;
+                node.enable_gain = SmoothedParam::new(1.0);
+                node.wet_mix
+                    .set_target(if eff_bypass { 0.0 } else { 1.0 }, node.ramp_samples);
+                node.needs_state_reset = eff_bypass;
+            } else {
+                node.wet_mix
+                    .set_target(if bypass { 0.0 } else { 1.0 }, node.ramp_samples);
+                if bypass {
+                    node.needs_state_reset = true;
+                } else if node.enabled {
+                    node.needs_state_reset = false;
+                }
+            }
+        }
+    }
+
+    /// Updates `enabled` on node group `group_index` without allocating.
+    pub fn set_node_group_enabled(&mut self, group_index: usize, enabled: bool) {
+        if let Some(group) = self.node_groups.get_mut(group_index)
+            && group.enabled != enabled
+        {
+            group.enabled = enabled;
+            group
+                .enable_gain
+                .set_target(if enabled { 1.0 } else { 0.0 }, group.ramp_samples);
+            if !enabled {
+                group.needs_state_reset = true;
+            } else if !group.bypass {
+                group.needs_state_reset = false;
+            }
+        }
+    }
+
+    /// Updates `bypass` on node group `group_index` without allocating.
+    pub fn set_node_group_bypass(&mut self, group_index: usize, bypass: bool) {
+        if let Some(group) = self.node_groups.get_mut(group_index)
+            && group.bypass != bypass
+        {
+            group.bypass = bypass;
+            group
+                .wet_mix
+                .set_target(if bypass { 0.0 } else { 1.0 }, group.ramp_samples);
             if bypass {
-                node.needs_state_reset = true;
-            } else if node.enabled {
-                node.needs_state_reset = false;
+                group.needs_state_reset = true;
+            } else if group.enabled {
+                group.needs_state_reset = false;
             }
         }
     }
@@ -1716,7 +1784,35 @@ impl CompiledAudioGraph {
                     let group_bypass = self.node_groups[g_idx].bypass;
                     let member_len = self.node_groups[g_idx].member_indices.len();
 
-                    if member_len == 0 {
+                    let settled_off = !group_enabled
+                        && self.node_groups[g_idx].enable_gain.is_settled()
+                        && self.node_groups[g_idx].enable_gain.current <= 0.0;
+                    if settled_off {
+                        if self.node_groups[g_idx].needs_state_reset {
+                            for m_pos in 0..member_len {
+                                let m_idx = self.node_groups[g_idx].member_indices[m_pos];
+                                reset_compiled_node_state(&mut self.nodes[m_idx]);
+                                self.nodes[m_idx].needs_state_reset = false;
+                            }
+                            self.node_groups[g_idx].needs_state_reset = false;
+                        }
+                        self.node_groups[g_idx].output_buffer[..n].fill([0.0, 0.0]);
+                        continue;
+                    }
+
+                    let settled_bypass = group_bypass
+                        && self.node_groups[g_idx].enable_gain.is_settled()
+                        && self.node_groups[g_idx].wet_mix.is_settled()
+                        && self.node_groups[g_idx].wet_mix.current <= 0.0;
+                    if settled_bypass {
+                        if self.node_groups[g_idx].needs_state_reset {
+                            for m_pos in 0..member_len {
+                                let m_idx = self.node_groups[g_idx].member_indices[m_pos];
+                                reset_compiled_node_state(&mut self.nodes[m_idx]);
+                                self.nodes[m_idx].needs_state_reset = false;
+                            }
+                            self.node_groups[g_idx].needs_state_reset = false;
+                        }
                         for i in 0..n {
                             self.node_groups[g_idx].output_buffer[i] = [
                                 sanitize_sample(self.scratch[i][0]),
@@ -1726,49 +1822,58 @@ impl CompiledAudioGraph {
                         continue;
                     }
 
-                    if !group_enabled || group_bypass {
-                        for m_pos in 0..member_len {
-                            let m_idx = self.node_groups[g_idx].member_indices[m_pos];
-                            self.nodes[m_idx].output_buffer[..n].fill([0.0, 0.0]);
-                        }
-                        for i in 0..n {
-                            self.node_groups[g_idx].output_buffer[i] = [
-                                sanitize_sample(self.scratch[i][0]),
-                                sanitize_sample(self.scratch[i][1]),
-                            ];
-                        }
-                        continue;
+                    for i in 0..n {
+                        self.node_groups[g_idx].output_buffer[i] = [
+                            sanitize_sample(self.scratch[i][0]),
+                            sanitize_sample(self.scratch[i][1]),
+                        ];
                     }
 
                     for m_pos in 0..member_len {
                         let m_idx = self.node_groups[g_idx].member_indices[m_pos];
-                        if !self.nodes[m_idx].enabled || self.nodes[m_idx].bypass {
-                            for i in 0..n {
-                                let s = [
-                                    sanitize_sample(self.scratch[i][0]),
-                                    sanitize_sample(self.scratch[i][1]),
-                                ];
-                                self.nodes[m_idx].output_buffer[i] = s;
-                                self.scratch[i] = s;
-                            }
-                        } else {
-                            process_compiled_node(
-                                &mut self.nodes[m_idx],
-                                &self.scratch,
-                                self.sample_rate_hz,
-                                inputs,
-                                outputs,
-                                &self.input_duck_gains,
-                                &mut self.input_eqs,
-                                n,
-                                apply_input_routing,
-                            );
-                            self.scratch[..n]
-                                .copy_from_slice(&self.nodes[m_idx].output_buffer[..n]);
-                        }
+                        process_compiled_node(
+                            &mut self.nodes[m_idx],
+                            &self.scratch,
+                            self.sample_rate_hz,
+                            inputs,
+                            outputs,
+                            &self.input_duck_gains,
+                            &mut self.input_eqs,
+                            n,
+                            apply_input_routing,
+                        );
+                        self.scratch[..n]
+                            .copy_from_slice(&self.nodes[m_idx].output_buffer[..n]);
                     }
 
-                    self.node_groups[g_idx].output_buffer[..n].copy_from_slice(&self.scratch[..n]);
+                    for i in 0..n {
+                        let dry = self.node_groups[g_idx].output_buffer[i];
+                        let wet = [
+                            sanitize_sample(self.scratch[i][0]),
+                            sanitize_sample(self.scratch[i][1]),
+                        ];
+                        let g = self.node_groups[g_idx].enable_gain.next_sample();
+                        let w = self.node_groups[g_idx].wet_mix.next_sample();
+                        let out = crossfade_wet_dry(dry, wet, w, g);
+                        self.node_groups[g_idx].output_buffer[i] =
+                            [sanitize_sample(out[0]), sanitize_sample(out[1])];
+                    }
+
+                    if self.node_groups[g_idx].needs_state_reset
+                        && ((!group_enabled
+                            && self.node_groups[g_idx].enable_gain.is_settled()
+                            && self.node_groups[g_idx].enable_gain.current <= 0.0)
+                            || (group_bypass
+                                && self.node_groups[g_idx].wet_mix.is_settled()
+                                && self.node_groups[g_idx].wet_mix.current <= 0.0))
+                    {
+                        for m_pos in 0..member_len {
+                            let m_idx = self.node_groups[g_idx].member_indices[m_pos];
+                            reset_compiled_node_state(&mut self.nodes[m_idx]);
+                            self.nodes[m_idx].needs_state_reset = false;
+                        }
+                        self.node_groups[g_idx].needs_state_reset = false;
+                    }
                 }
             }
         }
@@ -2041,12 +2146,17 @@ fn process_compiled_node(
         }
         GraphNodeKind::VoiceConversion | GraphNodeKind::VoiceProfile => {
             profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+            let (eff_enabled, eff_bypass) = if node.group_index.is_some() {
+                (true, !node.enabled || node.bypass)
+            } else {
+                (node.enabled, node.bypass)
+            };
             if let Some(ref mut vc) = node.voice_conversion {
                 vc.process_block(
                     &scratch[..n],
                     &mut node.output_buffer[..n],
-                    node.enabled,
-                    node.bypass,
+                    eff_enabled,
+                    eff_bypass,
                 );
             } else if !try_output_settled_node(node, scratch, n) {
                 for i in 0..n {
@@ -2060,12 +2170,17 @@ fn process_compiled_node(
         }
         GraphNodeKind::BinauralPanner => {
             profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+            let (eff_enabled, eff_bypass) = if node.group_index.is_some() {
+                (true, !node.enabled || node.bypass)
+            } else {
+                (node.enabled, node.bypass)
+            };
             if let Some(ref mut bin) = node.binaural {
                 bin.process_block(
                     &scratch[..n],
                     &mut node.output_buffer[..n],
-                    node.enabled,
-                    node.bypass,
+                    eff_enabled,
+                    eff_bypass,
                 );
             } else if !try_output_settled_node(node, scratch, n) {
                 for i in 0..n {
@@ -2107,14 +2222,22 @@ fn reset_compiled_node_state(node: &mut CompiledNode) {
     node.dsp.limiter_envelope = 0.0;
     node.dsp.gate_envelope = 0.0;
     node.dsp.noise_suppressor.reset_state();
+    if let Some(ref mut vc) = node.voice_conversion {
+        vc.reset_dsp_state();
+    }
 }
 
 fn maybe_reset_settled_node_state(node: &mut CompiledNode) {
+    let (eff_enabled, eff_bypass) = if node.group_index.is_some() {
+        (true, !node.enabled || node.bypass)
+    } else {
+        (node.enabled, node.bypass)
+    };
     if node.needs_state_reset
-        && ((!node.enabled
+        && ((!eff_enabled
             && node.enable_gain.is_settled()
             && node.enable_gain.current <= 0.0)
-            || (node.bypass && node.wet_mix.is_settled() && node.wet_mix.current <= 0.0))
+            || (eff_bypass && node.wet_mix.is_settled() && node.wet_mix.current <= 0.0))
     {
         reset_compiled_node_state(node);
         node.needs_state_reset = false;
@@ -2122,7 +2245,12 @@ fn maybe_reset_settled_node_state(node: &mut CompiledNode) {
 }
 
 fn try_output_settled_node(node: &mut CompiledNode, scratch: &[StereoFrame], n: usize) -> bool {
-    if !node.enabled && node.enable_gain.is_settled() && node.enable_gain.current <= 0.0 {
+    let (eff_enabled, eff_bypass) = if node.group_index.is_some() {
+        (true, !node.enabled || node.bypass)
+    } else {
+        (node.enabled, node.bypass)
+    };
+    if !eff_enabled && node.enable_gain.is_settled() && node.enable_gain.current <= 0.0 {
         if node.needs_state_reset {
             reset_compiled_node_state(node);
             node.needs_state_reset = false;
@@ -2130,7 +2258,7 @@ fn try_output_settled_node(node: &mut CompiledNode, scratch: &[StereoFrame], n: 
         node.output_buffer[..n].fill([0.0, 0.0]);
         return true;
     }
-    if node.bypass
+    if eff_bypass
         && node.enable_gain.is_settled()
         && node.wet_mix.is_settled()
         && node.wet_mix.current <= 0.0

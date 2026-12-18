@@ -180,6 +180,7 @@ pub struct AudioEngineRuntime {
     bus_id_map: BTreeMap<String, BusId>,
     group_id_map: BTreeMap<String, GroupId>,
     graph_node_index_map: BTreeMap<String, usize>,
+    graph_node_group_index_map: BTreeMap<String, usize>,
     bgm_track_index_map: BTreeMap<String, usize>,
     se_queue_index_map: BTreeMap<String, usize>,
     se_button_clip_map: BTreeMap<String, usize>,
@@ -230,6 +231,7 @@ impl AudioEngineRuntime {
         let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
             build_bgm_se_maps(&norm);
         let graph_node_index_map = build_graph_node_index_map(&norm);
+        let graph_node_group_index_map = build_graph_node_group_index_map(&norm);
         let profiler_aggregator = ProfilerAggregator::for_audio(
             norm.audio.sample_rate.max(1),
             norm.audio.buffer_frames.max(1) as usize,
@@ -243,6 +245,7 @@ impl AudioEngineRuntime {
             bus_id_map,
             group_id_map,
             graph_node_index_map,
+            graph_node_group_index_map,
             bgm_track_index_map,
             se_queue_index_map,
             se_button_clip_map,
@@ -402,6 +405,12 @@ impl AudioEngineRuntime {
     #[must_use]
     pub fn graph_node_index(&self, node_id: &str) -> Option<usize> {
         self.graph_node_index_map.get(node_id).copied()
+    }
+
+    /// Looks up the compiled node group index for a graph node group id.
+    #[must_use]
+    pub fn graph_node_group_index(&self, group_id: &str) -> Option<usize> {
+        self.graph_node_group_index_map.get(group_id).copied()
     }
 
     /// Looks up the compiled ducking rule index for a ducking rule id.
@@ -565,6 +574,7 @@ impl AudioEngineRuntime {
         let snapshot = config_to_snapshot(&next)?;
         let norm = next.normalized();
         let next_node_map = build_graph_node_index_map(&norm);
+        let next_node_group_map = build_graph_node_group_index_map(&norm);
         if let Some(ref mut g) = self.graph {
             g.rebuild_from_config(&norm)?;
             self.se_queue_telemetry = g.se_queue_telemetry().to_vec();
@@ -594,6 +604,7 @@ impl AudioEngineRuntime {
         self.se_queue_index_map = se_queue_index_map;
         self.se_button_clip_map = se_button_clip_map;
         self.graph_node_index_map = next_node_map;
+        self.graph_node_group_index_map = next_node_group_map;
         self.sync_virtual_device_names_to_backend(&norm);
         self.config = norm;
         Ok(())
@@ -938,6 +949,18 @@ fn build_graph_node_index_map(config: &VoxidConfig) -> BTreeMap<String, usize> {
         .into_iter()
         .enumerate()
         .map(|(idx, id)| (id, idx))
+        .collect()
+}
+
+fn build_graph_node_group_index_map(config: &VoxidConfig) -> BTreeMap<String, usize> {
+    let Some(ref graph) = config.graph else {
+        return BTreeMap::new();
+    };
+    graph
+        .node_groups
+        .iter()
+        .enumerate()
+        .map(|(idx, g)| (g.id.clone(), idx))
         .collect()
 }
 

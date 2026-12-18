@@ -207,6 +207,14 @@ pub enum EngineCommand {
         key: GraphNodeParamKey,
         value: f32,
     },
+    SetNodeGroupEnabled {
+        group_index: usize,
+        enabled: bool,
+    },
+    SetNodeGroupBypass {
+        group_index: usize,
+        bypass: bool,
+    },
     #[serde(skip)]
     LoadFileClip {
         id: InputId,

@@ -6,6 +6,12 @@ pub const DEFAULT_SMOOTHING_MS: f32 = 10.0;
 /// Default smoothing ramp length at 48 kHz (480 samples).
 pub const DEFAULT_SMOOTHING_SAMPLES: usize = 480;
 
+/// Startup fade-in ramp duration in milliseconds (20 ms).
+pub const STARTUP_FADE_MS: f32 = 20.0;
+
+/// Startup fade-in ramp length at 48 kHz (960 samples).
+pub const DEFAULT_STARTUP_FADE_SAMPLES: usize = 960;
+
 /// Sample-by-sample linear parameter smoother to avoid zipper noise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SmoothedParam {
@@ -70,6 +76,14 @@ impl SmoothedParam {
 #[must_use]
 pub fn smoothing_samples_for_rate(sample_rate_hz: u32) -> usize {
     ((sample_rate_hz as f32) * DEFAULT_SMOOTHING_MS / 1000.0)
+        .round()
+        .max(1.0) as usize
+}
+
+/// Computes the startup fade-in ramp length in samples for `sample_rate_hz`.
+#[must_use]
+pub fn startup_fade_samples_for_rate(sample_rate_hz: u32) -> usize {
+    ((sample_rate_hz as f32) * STARTUP_FADE_MS / 1000.0)
         .round()
         .max(1.0) as usize
 }

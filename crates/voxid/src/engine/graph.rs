@@ -320,6 +320,7 @@ pub struct AudioGraph {
     ducking_rules: Vec<CompiledDuckingRule>,
     input_duck_gains: Vec<Vec<f32>>,
     output_duck_gains: Vec<Vec<f32>>,
+    graph_swap_fade: SmoothedParam,
     stats: AudioGraphStats,
 }
 
@@ -574,6 +575,11 @@ impl AudioGraph {
             ducking_rules: Vec::with_capacity(MAX_DUCKING_RULES),
             input_duck_gains: vec![vec![1.0_f32; alloc_frames]; num_inputs],
             output_duck_gains: vec![vec![1.0_f32; alloc_frames]; num_buses],
+            graph_swap_fade: {
+                let mut fade = SmoothedParam::new(0.0);
+                fade.set_target(1.0, super::smoothing::startup_fade_samples_for_rate(sample_rate_hz));
+                fade
+            },
             stats: AudioGraphStats::default(),
         })
     }
@@ -957,6 +963,7 @@ impl AudioGraph {
             }
             self.howling_guard
                 .process(outputs, monitor, processed, self.sample_rate_hz);
+            self.apply_graph_swap_fade(outputs, monitor, processed);
             self.push_compiled_recording_tap(outputs, monitor, processed);
             self.mix_preview_to_monitor(monitor, processed);
             self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
@@ -1170,11 +1177,37 @@ impl AudioGraph {
         monitor[..n].copy_from_slice(&self.monitor_buffer[..n]);
         self.howling_guard
             .process(outputs, monitor, n, self.sample_rate_hz);
+        self.apply_graph_swap_fade(outputs, monitor, n);
         self.push_standard_recording_tap(outputs, monitor, n);
         self.mix_preview_to_monitor(monitor, n);
         self.stats.processed_blocks = self.stats.processed_blocks.wrapping_add(1);
         self.stats.last_block_frames = n as u32;
         n
+    }
+
+    fn apply_graph_swap_fade(
+        &mut self,
+        outputs: &mut [&mut [StereoFrame]],
+        monitor: &mut [StereoFrame],
+        frames: usize,
+    ) {
+        if self.graph_swap_fade.is_settled() {
+            return;
+        }
+        for f in 0..frames {
+            let gain = self.graph_swap_fade.current;
+            for out_buf in outputs.iter_mut() {
+                if f < out_buf.len() {
+                    out_buf[f][0] *= gain;
+                    out_buf[f][1] *= gain;
+                }
+            }
+            if f < monitor.len() {
+                monitor[f][0] *= gain;
+                monitor[f][1] *= gain;
+            }
+            let _ = self.graph_swap_fade.next_sample();
+        }
     }
 
     fn drain_commands(&mut self) {
@@ -1385,6 +1418,8 @@ impl AudioGraph {
                     {
                         let _ = tx.push(old_graph);
                     }
+                    self.graph_swap_fade = SmoothedParam::new(0.0);
+                    self.graph_swap_fade.set_target(1.0, ramp);
                 }
                 EngineCommand::ClearCompiledGraph => {
                     if let Some(old_graph) = self.compiled_graph.take()
@@ -1430,6 +1465,22 @@ impl AudioGraph {
                 } => {
                     if let Some(ref mut cg) = self.compiled_graph {
                         cg.set_node_param(node_index, key, value);
+                    }
+                }
+                EngineCommand::SetNodeGroupEnabled {
+                    group_index,
+                    enabled,
+                } => {
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_node_group_enabled(group_index, enabled);
+                    }
+                }
+                EngineCommand::SetNodeGroupBypass {
+                    group_index,
+                    bypass,
+                } => {
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_node_group_bypass(group_index, bypass);
                     }
                 }
                 EngineCommand::LoadFileClip {

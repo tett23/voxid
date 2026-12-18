@@ -181,6 +181,9 @@ pub struct VoiceConversionProcessor {
     enable_gain: SmoothedParam,
     wet_mix: SmoothedParam,
     needs_state_reset: bool,
+    warmup_remaining: usize,
+    pending_enable_ramp: bool,
+    pending_wet_ramp: bool,
 }
 
 impl VoiceConversionProcessor {
@@ -308,6 +311,9 @@ impl VoiceConversionProcessor {
             enable_gain: SmoothedParam::new(1.0),
             wet_mix: SmoothedParam::new(1.0),
             needs_state_reset: false,
+            warmup_remaining: 0,
+            pending_enable_ramp: false,
+            pending_wet_ramp: false,
         }
     }
 
@@ -542,9 +548,12 @@ impl VoiceConversionProcessor {
         self.enable_gain = SmoothedParam::new(if enabled { 1.0 } else { 0.0 });
         self.wet_mix = SmoothedParam::new(if bypass { 0.0 } else { 1.0 });
         self.needs_state_reset = false;
+        self.warmup_remaining = 0;
+        self.pending_enable_ramp = false;
+        self.pending_wet_ramp = false;
     }
 
-    fn reset_dsp_state(&mut self) {
+    pub(crate) fn reset_dsp_state(&mut self) {
         self.ola_ring.fill(0.0);
         self.dry_ring_l.fill(0.0);
         self.dry_ring_r.fill(0.0);
@@ -561,6 +570,21 @@ impl VoiceConversionProcessor {
         self.yin_lpf_state = 0.0;
         self.voicing_gate = 0.0;
         self.prev_frame_energy = 0.0;
+        self.warmup_remaining = 0;
+        self.pending_enable_ramp = false;
+        self.pending_wet_ramp = false;
+    }
+
+    #[inline]
+    fn soft_clip_sample(x: f32) -> f32 {
+        let x = sanitize_sample(x);
+        let ax = x.abs();
+        if ax <= 0.85 {
+            x
+        } else {
+            let excess = (ax - 0.85) / 0.15;
+            x.signum() * (0.85 + 0.15 * excess.tanh())
+        }
     }
 
     /// Processes a stereo audio block with zero heap allocations and zero locks.
@@ -574,17 +598,35 @@ impl VoiceConversionProcessor {
         let n = input.len().min(output.len());
         if enabled != self.last_enabled {
             self.last_enabled = enabled;
-            self.enable_gain
-                .set_target(if enabled { 1.0 } else { 0.0 }, self.ramp_samples);
-            if !enabled {
+            if enabled {
+                if !bypass && self.enable_gain.current <= f32::EPSILON {
+                    self.warmup_remaining = self.fft_size;
+                    self.pending_enable_ramp = true;
+                } else {
+                    self.pending_enable_ramp = false;
+                    self.enable_gain.set_target(1.0, self.ramp_samples);
+                }
+            } else {
+                self.pending_enable_ramp = false;
+                self.warmup_remaining = 0;
+                self.enable_gain.set_target(0.0, self.ramp_samples);
                 self.needs_state_reset = true;
             }
         }
         if bypass != self.last_bypass {
             self.last_bypass = bypass;
-            self.wet_mix
-                .set_target(if bypass { 0.0 } else { 1.0 }, self.ramp_samples);
-            if bypass {
+            if !bypass {
+                if enabled && self.wet_mix.current <= f32::EPSILON {
+                    self.warmup_remaining = self.fft_size;
+                    self.pending_wet_ramp = true;
+                } else {
+                    self.pending_wet_ramp = false;
+                    self.wet_mix.set_target(1.0, self.ramp_samples);
+                }
+            } else {
+                self.pending_wet_ramp = false;
+                self.warmup_remaining = 0;
+                self.wet_mix.set_target(0.0, self.ramp_samples);
                 self.needs_state_reset = true;
             }
         }
@@ -592,27 +634,29 @@ impl VoiceConversionProcessor {
             self.needs_state_reset = false;
         }
 
-        if !enabled && self.enable_gain.is_settled() && self.enable_gain.current <= 0.0 {
-            if self.needs_state_reset {
-                self.reset_dsp_state();
-                self.needs_state_reset = false;
+        if self.warmup_remaining == 0 && !self.pending_enable_ramp && !self.pending_wet_ramp {
+            if !enabled && self.enable_gain.is_settled() && self.enable_gain.current <= 0.0 {
+                if self.needs_state_reset {
+                    self.reset_dsp_state();
+                    self.needs_state_reset = false;
+                }
+                output[..n].fill([0.0, 0.0]);
+                return;
             }
-            output[..n].fill([0.0, 0.0]);
-            return;
-        }
-        if bypass
-            && self.enable_gain.is_settled()
-            && self.wet_mix.is_settled()
-            && self.wet_mix.current <= 0.0
-        {
-            if self.needs_state_reset {
-                self.reset_dsp_state();
-                self.needs_state_reset = false;
+            if bypass
+                && self.enable_gain.is_settled()
+                && self.wet_mix.is_settled()
+                && self.wet_mix.current <= 0.0
+            {
+                if self.needs_state_reset {
+                    self.reset_dsp_state();
+                    self.needs_state_reset = false;
+                }
+                for i in 0..n {
+                    output[i] = [sanitize_sample(input[i][0]), sanitize_sample(input[i][1])];
+                }
+                return;
             }
-            for i in 0..n {
-                output[i] = [sanitize_sample(input[i][0]), sanitize_sample(input[i][1])];
-            }
-            return;
         }
 
         let fft_mask = self.fft_size - 1;
@@ -628,7 +672,7 @@ impl VoiceConversionProcessor {
             let dry_l = sanitize_sample(self.dry_ring_l[pos]);
             let dry_r = sanitize_sample(self.dry_ring_r[pos]);
             let delayed_side = sanitize_sample(self.side_ring[pos]);
-            let wet_mid = sanitize_sample(self.ola_ring[pos]);
+            let wet_mid = Self::soft_clip_sample(self.ola_ring[pos]);
 
             self.dry_ring_l[pos] = l;
             self.dry_ring_r[pos] = r;
@@ -652,8 +696,8 @@ impl VoiceConversionProcessor {
             }
 
             let width = self.effective_params.stereo_width_pct * 0.01;
-            let wet_l = wet_mid + width * delayed_side;
-            let wet_r = wet_mid - width * delayed_side;
+            let wet_l = Self::soft_clip_sample(wet_mid + width * delayed_side);
+            let wet_r = Self::soft_clip_sample(wet_mid - width * delayed_side);
             let wet_mix = self.effective_params.mix_pct * 0.01;
             let dry_mix = 1.0 - wet_mix;
 
@@ -665,6 +709,23 @@ impl VoiceConversionProcessor {
             let w = self.wet_mix.next_sample();
             let out = crossfade_wet_dry([l, r], processed, w, g);
             output[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+            if self.warmup_remaining > 0 {
+                self.warmup_remaining -= 1;
+                if self.warmup_remaining == 0 {
+                    if self.pending_enable_ramp {
+                        self.pending_enable_ramp = false;
+                        if enabled {
+                            self.enable_gain.set_target(1.0, self.ramp_samples);
+                        }
+                    }
+                    if self.pending_wet_ramp {
+                        self.pending_wet_ramp = false;
+                        if !bypass {
+                            self.wet_mix.set_target(1.0, self.ramp_samples);
+                        }
+                    }
+                }
+            }
         }
 
         if self.needs_state_reset
