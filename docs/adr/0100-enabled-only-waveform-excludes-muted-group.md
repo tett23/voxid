@@ -1,6 +1,6 @@
 # ADR 0100: Enabled Only 時の波形リストからのミュート済みグループ除外
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

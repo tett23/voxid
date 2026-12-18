@@ -1457,6 +1457,7 @@ impl GuiEngineBridge {
                 },
                 collapsed: g.collapsed,
                 enabled: g.enabled,
+                mute: g.mute,
                 solo: g.solo,
                 monitor: g.monitor,
                 gain_db: g.gain_db,
