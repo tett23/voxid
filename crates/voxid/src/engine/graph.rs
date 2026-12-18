@@ -632,6 +632,12 @@ impl AudioGraph {
         &self.se_queue_telemetry
     }
 
+    /// Returns the resolved input channel index for each configured SE queue (ADR 0076).
+    #[must_use]
+    pub fn se_queue_input_indices(&self) -> &[Option<usize>] {
+        &self.se_queue_input_indices
+    }
+
     /// Returns a reference to the BGM deck processor (for diagnostics/tests).
     #[must_use]
     pub const fn bgm_deck(&self) -> &BgmDeckProcessor {

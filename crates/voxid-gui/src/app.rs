@@ -782,6 +782,15 @@ pub enum PickerKind {
     MonitorDevice,
 }
 
+/// Content state of the bottom SE deck pad area (ADR 0076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeDeckContentState {
+    NoQueues,
+    NoSeButtons,
+    NoFilterMatches,
+    ButtonsVisible,
+}
+
 /// バックグラウンドスレッドで実行した声質キャリブレーションの結果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoiceCalibrationOutcome {
@@ -1986,7 +1995,7 @@ impl VoxidApp {
         self.active_picker = None;
     }
 
-    fn add_picked_file_input(
+    pub fn add_picked_file_input(
         &mut self,
         name: &str,
         source_kind: InputSourceKind,
@@ -2020,6 +2029,102 @@ impl VoxidApp {
         }
         self.add_new_channel(IoDirection::Input);
         self.active_picker = None;
+    }
+
+    fn add_se_queue_input_inner(
+        &mut self,
+        queue_id: Option<&str>,
+        name: Option<&str>,
+        close_picker: bool,
+    ) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        match bridge.add_se_queue_input(queue_id, name) {
+            Ok(new_id) => {
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+                if let Some(pos) = bridge.config().inputs.iter().position(|d| d.id == new_id) {
+                    self.state.selected_target =
+                        Some(SelectionTarget::Channel(ChannelId(pos as u32)));
+                }
+                self.last_error = None;
+                if close_picker {
+                    self.active_picker = None;
+                } else {
+                    self.se_panel_collapsed = false;
+                }
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Adds or links an `SeQueue` input from the input source picker and closes the picker (ADR 0076).
+    pub fn add_se_queue_from_picker(&mut self, queue_id: Option<&str>, name: Option<&str>) {
+        self.add_se_queue_input_inner(queue_id, name, true);
+    }
+
+    /// Creates and links a default `SeQueue` input from the bottom SE deck (ADR 0076).
+    pub fn add_se_queue_from_deck(&mut self) {
+        self.add_se_queue_input_inner(None, None, false);
+    }
+
+    /// Returns visible option labels in `PickerKind::InputSource` for the current search query (ADR 0076).
+    #[must_use]
+    pub fn input_picker_visible_labels(&self) -> Vec<String> {
+        let query = self.picker_search_query.trim().to_ascii_lowercase();
+        let matches_query = |label: &str| -> bool {
+            query.is_empty() || label.to_ascii_lowercase().contains(&query)
+        };
+        let mut labels = Vec::new();
+        if matches_query("Virtual Input") {
+            labels.push("Virtual Input".to_string());
+        }
+        let caps = self.catalog_snapshot.capabilities;
+        let is_browser = self.trial_banner.is_native_only_disabled();
+        if !is_browser && caps.supports_physical_inputs {
+            for dev in &self.catalog_snapshot.physical_inputs {
+                let label = format!("{} ({} Hz)", dev.name, dev.sample_rate_hz);
+                if matches_query(&label) {
+                    labels.push(label);
+                }
+            }
+        }
+        if !is_browser && caps.supports_application_audio {
+            for app in &self.catalog_snapshot.applications {
+                let label = format!("{} (PID {})", app.name, app.pid);
+                if matches_query(&label) {
+                    labels.push(label);
+                }
+            }
+        }
+        if !is_browser
+            && caps.supports_system_audio
+            && self.catalog_snapshot.system_audio_available
+            && matches_query("System Audio (Loopback)")
+        {
+            labels.push("System Audio (Loopback)".to_string());
+        }
+        if matches_query("Loop Audio (BGM)") {
+            labels.push("Loop Audio (BGM)".to_string());
+        }
+        if matches_query("Foley / One-Shot Audio (SFX)") {
+            labels.push("Foley / One-Shot Audio (SFX)".to_string());
+        }
+        if matches_query("SE Queue (SFX / Foley)") || matches_query("+ New SE Queue (SFX / Foley)")
+        {
+            labels.push("+ New SE Queue (SFX / Foley)".to_string());
+        }
+        if let Some(bridge) = self.bridge.as_ref() {
+            for q in bridge.unlinked_se_queues() {
+                let label = format!("Connect SE Queue: {}", q.name);
+                if matches_query("SE Queue (SFX / Foley)") || matches_query(&label) {
+                    labels.push(label);
+                }
+            }
+        }
+        labels
     }
 
     fn input_source_info(
@@ -2295,6 +2400,67 @@ impl VoxidApp {
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Registers an `SFX` or `Recorded` audio asset as a bottom SE pad button (ADR 0076).
+    pub fn add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let preferred = self.se_selected_queue_id.clone();
+        match bridge.add_se_button_from_asset(entry, preferred.as_deref()) {
+            Ok(_) => {
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+                self.se_panel_collapsed = false;
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Registers a `OneShotAudio` input's WAV source as a bottom SE pad button (ADR 0076).
+    pub fn add_oneshot_input_as_se_button(&mut self, input_id: &str) {
+        let Some(entry) = self.bridge.as_ref().and_then(|b| {
+            b.config()
+                .inputs
+                .iter()
+                .find(|d| d.id == input_id && d.source_kind == InputSourceKind::OneShotAudio)
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        d.audio_file.as_ref().map(|f| f.path.clone()),
+                    )
+                })
+        }) else {
+            self.last_error = Some(format!("OneShotAudio input `{input_id}` not found"));
+            return;
+        };
+        let Some(path) = entry.1.filter(|p| !p.trim().is_empty()) else {
+            self.last_error = Some(format!(
+                "OneShotAudio input `{input_id}` has no audio file configured"
+            ));
+            return;
+        };
+        let asset = AudioAssetEntry {
+            id: input_id.to_string(),
+            name: entry.0,
+            path,
+            category: AudioAssetCategory::Sfx,
+            is_manual: false,
+        };
+        self.add_asset_as_se_button(&asset);
+    }
+
+    /// Triggers a `OneShotAudio` input by its string ID (ADR 0076).
+    pub fn trigger_one_shot_by_id(&mut self, input_id: &str) {
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.trigger_one_shot(input_id) {
+                Ok(()) => self.last_error = None,
+                Err(err) => self.last_error = Some(err.to_string()),
             }
         }
     }
@@ -5069,6 +5235,26 @@ impl VoxidApp {
                                             }),
                                         ),
                                     )
+                                    .when(
+                                        matches!(
+                                            entry.category,
+                                            AudioAssetCategory::Sfx | AudioAssetCategory::Recorded
+                                        ),
+                                        |actions| {
+                                            let entry_se = entry.clone();
+                                            actions.child(
+                                                small_toggle(
+                                                    format!("asset-add-se-{}", entry.id),
+                                                    "+ SE",
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.add_asset_as_se_button(&entry_se);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        },
+                                    )
                                     .child(
                                         small_toggle(format!("asset-add-{}", entry.id), "+", false)
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -5363,26 +5549,75 @@ impl VoxidApp {
                         );
                 }
 
-                if matches_query("One-Shot Audio (SFX)") {
+                if matches_query("Foley / One-Shot Audio (SFX)") {
                     list_body = list_body
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(TEXT_MUTED))
-                                .child("One-Shot Audio (SFX)"),
+                                .child("Foley / One-Shot Audio"),
                         )
                         .child(
-                            pill_button("pick-oneshot-audio", "One-Shot Audio (SFX)", false)
+                            pill_button(
+                                "pick-oneshot-audio",
+                                "Foley / One-Shot Audio (SFX)",
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.add_picked_file_input(
+                                    "SFX One-Shot",
+                                    InputSourceKind::OneShotAudio,
+                                    "assets/sfx.wav",
+                                    false,
+                                );
+                                cx.notify();
+                            })),
+                        );
+                }
+
+                let unlinked_queues = self
+                    .bridge
+                    .as_ref()
+                    .map(|b| b.unlinked_se_queues())
+                    .unwrap_or_default();
+                let show_new_se_queue = matches_query("SE Queue (SFX / Foley)")
+                    || matches_query("+ New SE Queue (SFX / Foley)");
+                let visible_unlinked: Vec<_> = unlinked_queues
+                    .into_iter()
+                    .filter(|q| {
+                        let label = format!("Connect SE Queue: {}", q.name);
+                        matches_query("SE Queue (SFX / Foley)") || matches_query(&label)
+                    })
+                    .collect();
+
+                if show_new_se_queue || !visible_unlinked.is_empty() {
+                    list_body = list_body.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("SE Queue (SFX / Foley)"),
+                    );
+                    if show_new_se_queue {
+                        list_body = list_body.child(
+                            pill_button("pick-se-queue-new", "+ New SE Queue (SFX / Foley)", false)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.add_picked_file_input(
-                                        "SFX One-Shot",
-                                        InputSourceKind::OneShotAudio,
-                                        "assets/sfx.wav",
-                                        false,
-                                    );
+                                    this.add_se_queue_from_picker(None, None);
                                     cx.notify();
                                 })),
                         );
+                    }
+                    for q in visible_unlinked {
+                        let label = format!("Connect SE Queue: {}", q.name);
+                        let qid = q.id.clone();
+                        let qname = q.name.clone();
+                        list_body = list_body.child(
+                            pill_button(format!("pick-se-queue-link-{}", q.id), label, false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.add_se_queue_from_picker(Some(&qid), Some(&qname));
+                                    cx.notify();
+                                })),
+                        );
+                    }
                 }
             }
             PickerKind::OutputTarget => {
@@ -5718,6 +5953,33 @@ impl VoxidApp {
                                             cx.notify();
                                         })),
                                 ),
+                                InputSourceKind::SeQueue => {
+                                    let status = self
+                                        .se_queue_statuses()
+                                        .into_iter()
+                                        .find(|q| q.queue_id == str_id);
+                                    let badge = status.as_ref().map_or_else(
+                                        || "[0+0]".to_string(),
+                                        |q| format!("[{}+{}]", q.active, q.queued),
+                                    );
+                                    let qid = str_id.clone();
+                                    row.child(
+                                        div().text_xs().text_color(rgb(TEXT_MUTED)).child(badge),
+                                    )
+                                    .child(
+                                        small_toggle(
+                                            format!("ch-se-clr-{}", cid.0),
+                                            "Clear",
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.clear_se_queue(&qid);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                }
                                 _ => row,
                             })
                             .child(match ch.direction {
@@ -6105,52 +6367,121 @@ impl VoxidApp {
                                             ),
                                     )
                                 }
-                                InputSourceKind::OneShotAudio => col.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                                            format!(
-                                                "One-Shot WAV: {}",
-                                                path_opt.as_deref().unwrap_or("(none)")
-                                            ),
-                                        ))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .gap_1()
-                                                .child(
-                                                    small_toggle("insp-sfx-trig", "Trigger", false)
+                                InputSourceKind::OneShotAudio => {
+                                    let id_for_pad = str_id.clone();
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                                    format!(
+                                                        "One-Shot WAV: {}",
+                                                        path_opt.as_deref().unwrap_or("(none)")
+                                                    ),
+                                                ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap_1()
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-sfx-trig",
+                                                            "Trigger",
+                                                            false,
+                                                        )
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
                                                                 this.trigger_one_shot_channel(cid);
                                                                 cx.notify();
                                                             },
                                                         )),
-                                                )
-                                                .child(
-                                                    small_toggle(
-                                                        "insp-oneshot-loop",
-                                                        "Loop",
-                                                        false,
                                                     )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.toggle_file_loop_mode(cid, true);
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                                .child(
-                                                    small_toggle("insp-sfx-stop", "Stop", false)
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-add-to-se-pad",
+                                                            "Add to SE Pad",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.add_oneshot_input_as_se_button(
+                                                                    &id_for_pad,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-oneshot-loop",
+                                                            "Loop",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_file_loop_mode(
+                                                                    cid, true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-sfx-stop",
+                                                            "Stop",
+                                                            false,
+                                                        )
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
                                                                 this.stop_file_channel(cid);
                                                                 cx.notify();
                                                             },
                                                         )),
-                                                ),
-                                        ),
-                                ),
+                                                    ),
+                                            ),
+                                    )
+                                }
+                                InputSourceKind::SeQueue => {
+                                    let status = self
+                                        .se_queue_statuses()
+                                        .into_iter()
+                                        .find(|q| q.queue_id == str_id);
+                                    let summary = status.as_ref().map_or_else(
+                                        || format!("SE Queue: {str_id} (0 active, 0 queued)"),
+                                        |q| {
+                                            format!(
+                                                "SE Queue: {} ({} active, {} queued)",
+                                                q.name, q.active, q.queued
+                                            )
+                                        },
+                                    );
+                                    let qid = str_id.clone();
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child(summary),
+                                            )
+                                            .child(
+                                                small_toggle("insp-se-clr", "Clear", false)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.clear_se_queue(&qid);
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                }
                                 _ => col,
                             },
                         )
@@ -9099,6 +9430,50 @@ impl VoxidApp {
             .unwrap_or_default()
     }
 
+    /// Returns the content state of the bottom SE deck pad area (ADR 0076).
+    #[must_use]
+    pub fn se_deck_empty_state(&self) -> SeDeckContentState {
+        let queues = self.se_queue_statuses();
+        if queues.is_empty() {
+            return SeDeckContentState::NoQueues;
+        }
+        let total_se_count = self
+            .bridge
+            .as_ref()
+            .map_or(0, |b| b.config().se_buttons.len());
+        if total_se_count == 0 {
+            return SeDeckContentState::NoSeButtons;
+        }
+        let (visible_buttons, _, _) = self.visible_se_buttons();
+        if visible_buttons.is_empty() {
+            SeDeckContentState::NoFilterMatches
+        } else {
+            SeDeckContentState::ButtonsVisible
+        }
+    }
+
+    /// Returns configured `OneShotAudio` inputs as `(id, name, path)` tuples (ADR 0076).
+    #[must_use]
+    pub fn oneshot_inputs(&self) -> Vec<(String, String, Option<String>)> {
+        self.bridge
+            .as_ref()
+            .map(|b| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .filter(|d| d.source_kind == InputSourceKind::OneShotAudio)
+                    .map(|d| {
+                        (
+                            d.id.clone(),
+                            d.name.clone(),
+                            d.audio_file.as_ref().map(|f| f.path.clone()),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Handles a global keyboard shortcut matching `SeButtonConfig.shortcut` (ADR 0041, ADR 0058).
     pub fn handle_se_shortcut(&mut self, key: &str) -> bool {
         let normalized = key.trim();
@@ -9340,7 +9715,7 @@ impl VoxidApp {
             .child(bgm_left)
             .child(bgm_controls);
 
-        let mut queue_left = div()
+        let queue_left = div()
             .flex()
             .items_center()
             .gap_1()
@@ -9364,15 +9739,6 @@ impl VoxidApp {
                     }),
                 ),
             );
-        if let Some(reason) = se_disabled_reason {
-            queue_left = queue_left.child(
-                div()
-                    .id("se-deck-disabled-reason")
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(reason),
-            );
-        }
 
         let mut left_filter_region = div()
             .flex_1()
@@ -9417,6 +9783,14 @@ impl VoxidApp {
             }
             left_filter_region = left_filter_region.child(badge);
         }
+        left_filter_region = left_filter_region.child(
+            small_toggle("se-deck-add-queue", "+ Add SE Queue", false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.add_se_queue_from_deck();
+                    cx.notify();
+                },
+            )),
+        );
 
         let mut right_control_region = div().flex().items_center().gap_2().flex_shrink_0();
         if compact_mode {
@@ -9524,50 +9898,196 @@ impl VoxidApp {
             .gap_1()
             .child(bgm_bar);
 
-        if !visible_buttons.is_empty() || total_se_count > 0 || !queues.is_empty() {
-            se_container = se_container.child(queue_header);
-            if !self.se_panel_collapsed {
-                let mut pad_list = if compact_mode {
-                    div()
-                        .id("se-pad-list")
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .max_h(px(72.0))
-                        .overflow_hidden()
-                } else {
-                    div()
-                        .id("se-pad-list")
-                        .w_full()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                };
-                for btn in visible_buttons {
-                    let bid = btn.id.clone();
-                    let label = match btn.shortcut {
-                        Some(ref k) => format!("[{k}] {}", btn.label),
-                        None => btn.label.clone(),
-                    };
-                    if self.is_se_queue_enabled(&btn.queue_id) {
-                        pad_list = pad_list.child(
-                            small_toggle(format!("se-pad-{}", btn.id), label, false).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.trigger_se_button(&bid);
-                                    cx.notify();
-                                }),
+        let content_state = if queues.is_empty() {
+            SeDeckContentState::NoQueues
+        } else if total_se_count == 0 {
+            SeDeckContentState::NoSeButtons
+        } else if visible_buttons.is_empty() {
+            SeDeckContentState::NoFilterMatches
+        } else {
+            SeDeckContentState::ButtonsVisible
+        };
+        let oneshots = self.oneshot_inputs();
+
+        se_container = se_container.child(queue_header);
+        if let Some(reason) = se_disabled_reason {
+            se_container = se_container.child(
+                div()
+                    .id("se-deck-disabled-reason")
+                    .w_full()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(reason),
+            );
+        }
+        if !self.se_panel_collapsed {
+            match content_state {
+                SeDeckContentState::NoQueues => {
+                    se_container = se_container.child(
+                        div()
+                            .id("se-deck-empty-no-queue")
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                "No SE queues yet. Add an SE Queue to trigger soundboard pads.",
+                            ))
+                            .child(
+                                small_toggle("se-empty-add-queue", "+ Add SE Queue", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.add_se_queue_from_deck();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                small_toggle("se-empty-open-assets", "Open Assets", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sidebar_tab = SidebarTab::Assets;
+                                        cx.notify();
+                                    })),
                             ),
-                        );
-                    } else {
-                        pad_list = pad_list
-                            .child(small_toggle_disabled(format!("se-pad-{}", btn.id), label));
-                    }
+                    );
                 }
-                se_container = se_container.child(pad_list);
+                SeDeckContentState::NoSeButtons => {
+                    se_container = se_container.child(
+                        div()
+                            .id("se-deck-empty-no-pads")
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("No SE pads yet. Click + SE on SFX or Recorded items in the Assets tab."),
+                            )
+                            .child(
+                                small_toggle("se-empty-open-assets", "Open Assets", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.sidebar_tab = SidebarTab::Assets;
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    );
+                }
+                SeDeckContentState::NoFilterMatches => {
+                    se_container = se_container.child(
+                        div()
+                            .id("se-deck-empty-no-matches")
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("No matching SE buttons."),
+                            )
+                            .child(
+                                small_toggle("se-filter-reset", "Reset Filter", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.se_selected_queue_id = None;
+                                        this.se_search_query.clear();
+                                        this.se_page_index = 0;
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    );
+                }
+                SeDeckContentState::ButtonsVisible => {
+                    let mut pad_list = if compact_mode {
+                        div()
+                            .id("se-pad-list")
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .max_h(px(72.0))
+                            .overflow_hidden()
+                    } else {
+                        div()
+                            .id("se-pad-list")
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                    };
+                    for btn in visible_buttons {
+                        let bid = btn.id.clone();
+                        let label = match btn.shortcut {
+                            Some(ref k) => format!("[{k}] {}", btn.label),
+                            None => btn.label.clone(),
+                        };
+                        if self.is_se_queue_enabled(&btn.queue_id) {
+                            pad_list = pad_list.child(
+                                small_toggle(format!("se-pad-{}", btn.id), label, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.trigger_se_button(&bid);
+                                        cx.notify();
+                                    }),
+                                ),
+                            );
+                        } else {
+                            pad_list = pad_list
+                                .child(small_toggle_disabled(format!("se-pad-{}", btn.id), label));
+                        }
+                    }
+                    se_container = se_container.child(pad_list);
+                }
+            }
+
+            if !oneshots.is_empty() {
+                let mut strip = div()
+                    .id("se-oneshot-strip")
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Foley / One-Shot:"),
+                    );
+                for (id, name, _) in oneshots {
+                    let trig_id = id.clone();
+                    let pad_id = id.clone();
+                    strip = strip.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                small_toggle(format!("se-oneshot-trig-{id}"), name, false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.trigger_one_shot_by_id(&trig_id);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                small_toggle(format!("se-oneshot-to-pad-{id}"), "+ Pad", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.add_oneshot_input_as_se_button(&pad_id);
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+                se_container = se_container.child(strip);
             }
         }
         se_container
