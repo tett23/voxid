@@ -132,7 +132,10 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 | `voxid::backend::MemoryAudioBackend` | テストおよび WASI | 実装済みであり、単体テストで不変条件とゼロアロケーションを検証している |
 | `voxid::backend::web_audio::WebAudioBackend` | ブラウザ（`wasm32` かつ `web-audio` フィーチャー） | コンパイル可能だが、実ブラウザでの動作は未確認である |
 | `voxid-hal-driver` | macOS（`AudioServerPlugIn` の `cdylib`） | POSIX `shm_open`（`0o666` + `fchmod`）と `mmap` による `/voxid-shm-v1`（`SHM_PROTOCOL_VERSION = 3`）への自動接続、`MacOsShmAudioBackend` 経由での `GuiEngineBridge::new` / `voxid run` 同期、`AudioObjectID` 空間分離（プラグイン `1`、入力デバイス `100..=131` / ストリーム `200..=231`、出力デバイス `1000..=1031` / ストリーム `1100..=1131`）、CoreAudio 必須プロパティ応答と `PropertiesChanged` 通知、および `scripts/macos/build-driver-bundle.sh` を実装済みである（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)、[ADR 0106](adr/0106-sync-virtual-devices-to-macos-hal-driver.md)） |
-| `voxid-pipewire` | Linux（`target_os = "linux"`） | スロット管理と `media.class` 対応付けを持つが、Linux 実機および `pipewire-rs` 連携は未確認である |
+| `voxid-pipewire` | Linux（`target_os = "linux"`） | `PipeWireBackend::open_default()` によるデーモン接続確認と未起動時のインメモリ縮退動作、GUI（`GuiEngineBridge::startup`）および CLI（`voxid run`）への接続、ならびに `ubuntu-latest` CI での同期検査を実装済みである（[ADR 0107](adr/0107-sync-virtual-devices-linux-and-windows-ci.md)）。実機 PipeWire デーモンおよび `pipewire-rs` 連携は未確認である |
+| `voxid::backend::WindowsVirtualAudioBackend` | Windows（`target_os = "windows"`） | Win32 名前付き共有メモリ（`CreateFileMappingW` / `MapViewOfFile` による `Local\voxid-shm-v1`）への 32 入力 / 32 出力スロット同期、ドライバ未導入時のインメモリ縮退動作、GUI / CLI への接続、および `windows-latest` CI（`windows-test`）での自動検査を実装済みである（[ADR 0107](adr/0107-sync-virtual-devices-linux-and-windows-ci.md)）。WDK カーネルドライバ本体は未実装である |
+
+`AudioEngineRuntime::sync_virtual_device_names_to_backend` は、`attach_virtual_backend` で接続されたバックエンドに対して仮想入出力の追加、削除、名前変更（[ADR 0050](adr/0050-sync-virtual-device-name-to-os.md)）に加え、`set_device_enabled` による有効状態の同期を実行し、失敗時は `backend_warnings` に警告を記録してエンジン動作を継続する（[ADR 0107](adr/0107-sync-virtual-devices-linux-and-windows-ci.md)）。
 
 ## 設定ファイル
 

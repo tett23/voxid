@@ -1,3 +1,4 @@
+#![cfg(all(unix, not(target_arch = "wasm32")))]
 //! CLI and live-engine IPC integration tests for ADR 0010
 //! (docs/adr/0010-cli-mixer-group-send-commands.md).
 

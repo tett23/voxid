@@ -616,6 +616,11 @@ impl AudioEngineRuntime {
         self.sync_virtual_device_names_to_backend(&cfg);
     }
 
+    /// Records an external non-fatal OS virtual device backend warning.
+    pub fn push_backend_warning(&mut self, warning: impl Into<String>) {
+        self.backend_warnings.push(warning.into());
+    }
+
     /// Drains non-fatal OS virtual device synchronization warnings.
     pub fn take_backend_warnings(&mut self) -> Vec<String> {
         core::mem::take(&mut self.backend_warnings)
@@ -696,12 +701,17 @@ impl AudioEngineRuntime {
         for (dir, cfg_id, name, enabled) in desired {
             let key = (dir, cfg_id.clone());
             if let Some(&dev_id) = self.virtual_backend_devices.get(&key) {
-                if let Some(backend) = self.virtual_backend.as_mut()
-                    && let Err(err) = backend.rename_device(dev_id, &name)
-                {
-                    self.backend_warnings.push(format!(
-                        "virtual device `{cfg_id}` OS name sync failed: {err}"
-                    ));
+                if let Some(backend) = self.virtual_backend.as_mut() {
+                    if let Err(err) = backend.rename_device(dev_id, &name) {
+                        self.backend_warnings.push(format!(
+                            "virtual device `{cfg_id}` OS name sync failed: {err}"
+                        ));
+                    }
+                    if let Err(err) = backend.set_device_enabled(dev_id, enabled) {
+                        self.backend_warnings.push(format!(
+                            "virtual device `{cfg_id}` OS enabled sync failed: {err}"
+                        ));
+                    }
                 }
             } else {
                 let dev_id = self.allocate_virtual_device_id(dir);

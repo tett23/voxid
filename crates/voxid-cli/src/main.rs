@@ -565,49 +565,66 @@ fn run_se(path: &Path, command: SeCommand) -> CliResult<()> {
         }),
         SeCommand::Clear { queue_id } => send_live_ipc_or_ok(IpcRequest::SeClearQueue { queue_id }),
         SeCommand::Status { queue } => {
-            let sock = voxid::engine::socket_file_path(&voxid::engine::default_runtime_dir());
-            match voxid::engine::send_ipc_request(
-                &sock,
-                &IpcRequest::SeQueueStatus {
-                    queue_id: queue.clone(),
-                },
-            ) {
-                Ok(IpcResponse::SeQueueStatus(entries)) => {
-                    for entry in entries {
-                        println!(
-                            "{}\t{}\tactive={}\tqueued={}/{}\trejected={}",
-                            entry.queue_id,
-                            entry.name,
-                            entry.active,
-                            entry.queued,
-                            entry.capacity,
-                            entry.rejected
-                        );
-                    }
-                    Ok(())
-                }
-                Ok(IpcResponse::Error { code, message }) => {
-                    Err(format!("{code}: {message}").into())
-                }
-                Ok(other) => Err(format!("unexpected IPC response: {other:?}").into()),
-                Err(voxid::engine::EngineError::NotRunning) => {
-                    let (config, _) = load_or_default(path)?;
-                    for q in &config.se_queues {
-                        if queue.as_deref().is_none_or(|id| id == q.id) {
+            #[cfg(all(unix, not(target_arch = "wasm32")))]
+            {
+                let sock = voxid::engine::socket_file_path(&voxid::engine::default_runtime_dir());
+                match voxid::engine::send_ipc_request(
+                    &sock,
+                    &IpcRequest::SeQueueStatus {
+                        queue_id: queue.clone(),
+                    },
+                ) {
+                    Ok(IpcResponse::SeQueueStatus(entries)) => {
+                        for entry in entries {
                             println!(
-                                "{}\t{}\tactive=0\tqueued=0/{}\trejected=0 (offline)",
-                                q.id, q.name, q.max_queue_len
+                                "{}\t{}\tactive={}\tqueued={}/{}\trejected={}",
+                                entry.queue_id,
+                                entry.name,
+                                entry.active,
+                                entry.queued,
+                                entry.capacity,
+                                entry.rejected
                             );
                         }
+                        Ok(())
                     }
-                    Ok(())
+                    Ok(IpcResponse::Error { code, message }) => {
+                        Err(format!("{code}: {message}").into())
+                    }
+                    Ok(other) => Err(format!("unexpected IPC response: {other:?}").into()),
+                    Err(voxid::engine::EngineError::NotRunning) => {
+                        let (config, _) = load_or_default(path)?;
+                        for q in &config.se_queues {
+                            if queue.as_deref().is_none_or(|id| id == q.id) {
+                                println!(
+                                    "{}\t{}\tactive=0\tqueued=0/{}\trejected=0 (offline)",
+                                    q.id, q.name, q.max_queue_len
+                                );
+                            }
+                        }
+                        Ok(())
+                    }
+                    Err(err) => Err(err.into()),
                 }
-                Err(err) => Err(err.into()),
+            }
+            #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+            {
+                let (config, _) = load_or_default(path)?;
+                for q in &config.se_queues {
+                    if queue.as_deref().is_none_or(|id| id == q.id) {
+                        println!(
+                            "{}\t{}\tactive=0\tqueued=0/{}\trejected=0 (offline)",
+                            q.id, q.name, q.max_queue_len
+                        );
+                    }
+                }
+                Ok(())
             }
         }
     }
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn send_live_ipc_or_ok(req: IpcRequest) -> CliResult<()> {
     let sock = voxid::engine::socket_file_path(&voxid::engine::default_runtime_dir());
     match voxid::engine::send_ipc_request(&sock, &req) {
@@ -616,6 +633,11 @@ fn send_live_ipc_or_ok(req: IpcRequest) -> CliResult<()> {
         Ok(other) => Err(format!("unexpected IPC response: {other:?}").into()),
         Err(err) => Err(err.into()),
     }
+}
+
+#[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+fn send_live_ipc_or_ok(_req: IpcRequest) -> CliResult<()> {
+    Err("live IPC is not supported on this target".into())
 }
 
 fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {

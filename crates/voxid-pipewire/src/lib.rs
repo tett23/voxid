@@ -14,6 +14,8 @@ pub mod linux {
         VirtualDeviceSpec, truncate_utf8_bytes,
     };
 
+    use voxid::driver::inspect::{PipeWireStatus, inspect_pipewire_status};
+
     /// PipeWire `media.class` value for a virtual device direction.
     #[must_use]
     pub const fn media_class(direction: DeviceDirection) -> &'static str {
@@ -30,6 +32,7 @@ pub mod linux {
         pub media_class: &'static str,
         pub node_description: String,
         pub node_nick: String,
+        pub enabled: bool,
         pub reregister_count: u64,
     }
 
@@ -39,6 +42,7 @@ pub mod linux {
         nodes: HashMap<DeviceId, PipeWireNodeProperties>,
         next_stable_node_id: u64,
         dynamic_property_update_supported: bool,
+        daemon_connected: bool,
     }
 
     impl Default for PipeWireBackend {
@@ -56,7 +60,48 @@ pub mod linux {
                 nodes: HashMap::new(),
                 next_stable_node_id: 1,
                 dynamic_property_update_supported: true,
+                daemon_connected: false,
             }
+        }
+
+        /// Opens the default PipeWire backend, probing daemon availability.
+        ///
+        /// When the PipeWire daemon is unavailable or unreachable, degrades
+        /// gracefully to in-memory slot management and returns a non-fatal warning.
+        #[must_use]
+        pub fn open_default() -> (Self, Option<String>) {
+            Self::from_probe(inspect_pipewire_status())
+        }
+
+        /// Builds a `PipeWireBackend` from an explicit [`PipeWireStatus`] probe result.
+        #[must_use]
+        pub fn from_probe(status: Option<PipeWireStatus>) -> (Self, Option<String>) {
+            match status {
+                Some(PipeWireStatus::Connected { .. }) => {
+                    let mut backend = Self::new();
+                    backend.daemon_connected = true;
+                    (backend, None)
+                }
+                Some(PipeWireStatus::Unreachable { reason }) => (
+                    Self::new(),
+                    Some(format!(
+                        "PipeWire daemon unavailable ({reason}); running in degraded in-memory mode"
+                    )),
+                ),
+                None => (
+                    Self::new(),
+                    Some(
+                        "PipeWire daemon status unavailable; running in degraded in-memory mode"
+                            .to_string(),
+                    ),
+                ),
+            }
+        }
+
+        /// Returns whether a live PipeWire daemon connection was detected on startup.
+        #[must_use]
+        pub const fn is_daemon_connected(&self) -> bool {
+            self.daemon_connected
         }
 
         /// Configures whether dynamic PipeWire node property updates are supported
@@ -85,6 +130,7 @@ pub mod linux {
         fn add_device(&mut self, spec: VirtualDeviceSpec) -> Result<(), AudioBackendError> {
             let id = spec.id;
             let direction = spec.direction;
+            let enabled = spec.enabled;
             let safe_name =
                 truncate_utf8_bytes(spec.name.trim(), SHM_DEVICE_NAME_MAX_BYTES).to_string();
             self.inner.add_device(spec)?;
@@ -97,6 +143,7 @@ pub mod linux {
                     media_class: media_class(direction),
                     node_description: safe_name.clone(),
                     node_nick: safe_name,
+                    enabled,
                     reregister_count: 0,
                 },
             );
@@ -129,7 +176,11 @@ pub mod linux {
             id: DeviceId,
             enabled: bool,
         ) -> Result<(), AudioBackendError> {
-            self.inner.set_device_enabled(id, enabled)
+            self.inner.set_device_enabled(id, enabled)?;
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.enabled = enabled;
+            }
+            Ok(())
         }
 
         fn device_state(&self, id: DeviceId) -> Result<DeviceLifecycleState, AudioBackendError> {
