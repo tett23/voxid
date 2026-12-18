@@ -8,3 +8,6 @@ repository.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 voxid = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+toml = { workspace = true }

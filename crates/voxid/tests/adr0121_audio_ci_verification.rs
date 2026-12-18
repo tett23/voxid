@@ -146,21 +146,30 @@ fn adr0121_i3_windows_default_shm_runtime_sync() {
     assert!(out_dev.enabled);
 
     let (observer, obs_warn) = WindowsVirtualAudioBackend::open_default();
-    assert!(obs_warn.is_none());
-    let (_, peer_alive_in, active_in, stored_in) = observer
-        .read_slot_snapshot(DeviceDirection::Input, DeviceId(in_id.0))
-        .unwrap();
-    assert!(peer_alive_in);
-    assert!(!active_in);
-    assert_eq!(stored_in, "Renamed Mic");
-    assert!(stored_in.len() <= SHM_DEVICE_NAME_MAX_BYTES);
+    if observer.is_driver_attached() {
+        assert!(obs_warn.is_none());
+        let (_, peer_alive_in, active_in, stored_in) = observer
+            .read_slot_snapshot(DeviceDirection::Input, DeviceId(in_id.0))
+            .unwrap();
+        assert!(peer_alive_in);
+        assert!(!active_in);
+        assert_eq!(stored_in, "Renamed Mic");
+        assert!(stored_in.len() <= SHM_DEVICE_NAME_MAX_BYTES);
 
-    let (_, peer_alive_out, active_out, stored_out) = observer
-        .read_slot_snapshot(DeviceDirection::Output, DeviceId(out_id.0))
-        .unwrap();
-    assert!(peer_alive_out);
-    assert!(active_out);
-    assert_eq!(stored_out, "Renamed Out");
+        let (_, peer_alive_out, active_out, stored_out) = observer
+            .read_slot_snapshot(DeviceDirection::Output, DeviceId(out_id.0))
+            .unwrap();
+        assert!(peer_alive_out);
+        assert!(active_out);
+        assert_eq!(stored_out, "Renamed Out");
+    } else {
+        assert!(
+            obs_warn
+                .as_deref()
+                .is_some_and(|w| w.contains("not installed")),
+            "expected not-installed warning when driver is absent: {obs_warn:?}"
+        );
+    }
 
     // Re-enable input and remove output.
     next.inputs[0].enabled = true;

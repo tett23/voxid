@@ -130,9 +130,7 @@ jobs:
         with:
           targets: wasm32-wasip2
       - name: Install wasmtime
-        run: |
-          curl -fsSL https://wasmtime.dev/install.sh | bash
-          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+        uses: taiki-e/install-action@wasmtime
       - name: Run voxid tests on wasm32-wasip2
         run: cargo test -p voxid --target wasm32-wasip2
       - name: Build and verify voxid-cli on wasm32-wasip2
