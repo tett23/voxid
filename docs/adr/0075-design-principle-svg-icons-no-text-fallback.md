@@ -1,6 +1,6 @@
 # ADR 0075: デザイン原則: アイコンを文字や Unicode 記号で代替せず SVG ベクターアイコンで描画する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
