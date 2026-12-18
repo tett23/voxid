@@ -20,9 +20,15 @@ pub struct AudioGraphConfig {
     pub node_groups: Vec<NodeGroupConfig>,
 }
 
-/// Logical grouping of single-output nodes for batch enable/bypass control
-/// (docs/adr/0061-node-editor-node-grouping-and-arity.md).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Default canvas coordinates for a node group.
+#[must_use]
+pub const fn default_group_position() -> NodePosition {
+    NodePosition { x: 260.0, y: 120.0 }
+}
+
+/// Logical grouping of 1-in/1-out DSP nodes arranged vertically in series
+/// (docs/adr/0091-node-editor-empty-group-button.md).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeGroupConfig {
     pub id: String,
     pub name: String,
@@ -32,6 +38,8 @@ pub struct NodeGroupConfig {
     pub enabled: bool,
     #[serde(default)]
     pub bypass: bool,
+    #[serde(default = "default_group_position")]
+    pub position: NodePosition,
 }
 
 /// 2D canvas coordinates for a node in the node editor.
@@ -215,7 +223,9 @@ pub enum GraphValidationError {
     },
     EmptyGroupId,
     DuplicateGroupId(String),
-    EmptyGroupMembers(String),
+    NonFiniteGroupPosition {
+        group_id: String,
+    },
     UnknownGroupNodeReference {
         group_id: String,
         node_id: String,
@@ -229,10 +239,9 @@ pub enum GraphValidationError {
         node_id: String,
         kind: GraphNodeKind,
     },
-    IncompatibleGroupSubgraphArity {
+    GroupMemberDirectEdge {
         group_id: String,
-        external_inputs: usize,
-        external_outputs: usize,
+        node_id: String,
     },
 }
 
@@ -287,8 +296,11 @@ impl fmt::Display for GraphValidationError {
             ),
             Self::EmptyGroupId => f.write_str("node group has an empty id"),
             Self::DuplicateGroupId(id) => write!(f, "duplicate node group id `{id}`"),
-            Self::EmptyGroupMembers(id) => {
-                write!(f, "node group `{id}` has no member nodes")
+            Self::NonFiniteGroupPosition { group_id } => {
+                write!(
+                    f,
+                    "node group `{group_id}` has non-finite canvas coordinates"
+                )
             }
             Self::UnknownGroupNodeReference { group_id, node_id } => write!(
                 f,
@@ -305,16 +317,12 @@ impl fmt::Display for GraphValidationError {
                 kind,
             } => write!(
                 f,
-                "node `{node_id}` ({}) in group `{group_id}` violates single-output group arity",
+                "node `{node_id}` ({}) in group `{group_id}` violates 1-in/1-out group arity",
                 kind.display_name()
             ),
-            Self::IncompatibleGroupSubgraphArity {
-                group_id,
-                external_inputs,
-                external_outputs,
-            } => write!(
+            Self::GroupMemberDirectEdge { group_id, node_id } => write!(
                 f,
-                "node group `{group_id}` has incompatible subgraph arity ({external_inputs} external inputs, {external_outputs} external output ports; max 1 each)"
+                "group `{group_id}` member node `{node_id}` cannot have direct edges"
             ),
         }
     }
@@ -462,18 +470,44 @@ impl AudioGraphConfig {
             validate_node_params(node)?;
         }
 
+        let mut group_map: BTreeMap<&str, &NodeGroupConfig> = BTreeMap::new();
+        for group in &self.node_groups {
+            if group.id.is_empty() {
+                return Err(GraphValidationError::EmptyGroupId);
+            }
+            if node_map.contains_key(group.id.as_str())
+                || group_map.insert(group.id.as_str(), group).is_some()
+            {
+                return Err(GraphValidationError::DuplicateGroupId(group.id.clone()));
+            }
+            if !group.position.x.is_finite() || !group.position.y.is_finite() {
+                return Err(GraphValidationError::NonFiniteGroupPosition {
+                    group_id: group.id.clone(),
+                });
+            }
+        }
+
         let mut seen_edges = BTreeSet::new();
-        let mut adj: BTreeMap<&str, Vec<&str>> =
-            node_map.keys().map(|&id| (id, Vec::new())).collect();
-        let mut indegree: BTreeMap<&str, usize> = node_map.keys().map(|&id| (id, 0)).collect();
+        let mut adj: BTreeMap<&str, Vec<&str>> = node_map
+            .keys()
+            .chain(group_map.keys())
+            .map(|&id| (id, Vec::new()))
+            .collect();
+        let mut indegree: BTreeMap<&str, usize> = node_map
+            .keys()
+            .chain(group_map.keys())
+            .map(|&id| (id, 0))
+            .collect();
 
         for edge in &self.edges {
-            let from_node = node_map.get(edge.from.node_id.as_str()).ok_or_else(|| {
-                GraphValidationError::UnknownNodeReference(edge.from.node_id.clone())
-            })?;
-            let to_node = node_map.get(edge.to.node_id.as_str()).ok_or_else(|| {
-                GraphValidationError::UnknownNodeReference(edge.to.node_id.clone())
-            })?;
+            let from_ports = endpoint_ports(&node_map, &group_map, edge.from.node_id.as_str())
+                .ok_or_else(|| {
+                    GraphValidationError::UnknownNodeReference(edge.from.node_id.clone())
+                })?;
+            let to_ports = endpoint_ports(&node_map, &group_map, edge.to.node_id.as_str())
+                .ok_or_else(|| {
+                    GraphValidationError::UnknownNodeReference(edge.to.node_id.clone())
+                })?;
 
             if edge.from.node_id == edge.to.node_id {
                 return Err(GraphValidationError::SelfLoop {
@@ -481,8 +515,18 @@ impl AudioGraphConfig {
                 });
             }
 
-            validate_port_ref(from_node, &edge.from.port, PortDirection::Output)?;
-            validate_port_ref(to_node, &edge.to.port, PortDirection::Input)?;
+            validate_port_ref(
+                &edge.from.node_id,
+                from_ports,
+                &edge.from.port,
+                PortDirection::Output,
+            )?;
+            validate_port_ref(
+                &edge.to.node_id,
+                to_ports,
+                &edge.to.port,
+                PortDirection::Input,
+            )?;
 
             if !seen_edges.insert((&edge.from, &edge.to)) {
                 return Err(GraphValidationError::DuplicateEdge {
@@ -492,19 +536,20 @@ impl AudioGraphConfig {
             }
 
             adj.get_mut(edge.from.node_id.as_str())
-                .expect("from_node in map")
+                .expect("from endpoint in map")
                 .push(edge.to.node_id.as_str());
             *indegree
                 .get_mut(edge.to.node_id.as_str())
-                .expect("to_node in map") += 1;
+                .expect("to endpoint in map") += 1;
         }
 
-        // Deterministic Kahn's topological sort using BTreeSet as min-heap of node IDs.
+        // Deterministic Kahn's topological sort using BTreeSet as min-heap of endpoint IDs.
+        let total_endpoints = node_map.len() + group_map.len();
         let mut ready: BTreeSet<&str> = indegree
             .iter()
             .filter_map(|(&id, &deg)| (deg == 0).then_some(id))
             .collect();
-        let mut sorted = Vec::with_capacity(self.nodes.len());
+        let mut sorted = Vec::with_capacity(total_endpoints);
 
         while let Some(id) = ready.pop_first() {
             sorted.push(id.to_string());
@@ -519,7 +564,7 @@ impl AudioGraphConfig {
             }
         }
 
-        if sorted.len() != self.nodes.len() {
+        if sorted.len() != total_endpoints {
             let involved_nodes = indegree
                 .into_iter()
                 .filter(|&(_, deg)| deg > 0)
@@ -534,25 +579,30 @@ impl AudioGraphConfig {
     }
 }
 
+const GROUP_PORTS: (&[&str], &[&str]) = (&["in"], &["out"]);
+
+fn endpoint_ports(
+    node_map: &BTreeMap<&str, &GraphNodeConfig>,
+    group_map: &BTreeMap<&str, &NodeGroupConfig>,
+    id: &str,
+) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    if let Some(node) = node_map.get(id) {
+        Some(node.kind.ports())
+    } else if group_map.contains_key(id) {
+        Some(GROUP_PORTS)
+    } else {
+        None
+    }
+}
+
 fn validate_node_groups(
     groups: &[NodeGroupConfig],
     node_map: &BTreeMap<&str, &GraphNodeConfig>,
     edges: &[GraphEdgeConfig],
 ) -> Result<(), GraphValidationError> {
-    let mut seen_group_ids: BTreeSet<&str> = BTreeSet::new();
     let mut node_to_groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
 
     for group in groups {
-        if group.id.is_empty() {
-            return Err(GraphValidationError::EmptyGroupId);
-        }
-        if !seen_group_ids.insert(group.id.as_str()) {
-            return Err(GraphValidationError::DuplicateGroupId(group.id.clone()));
-        }
-        if group.node_ids.is_empty() {
-            return Err(GraphValidationError::EmptyGroupMembers(group.id.clone()));
-        }
-
         for nid in &group.node_ids {
             let node = node_map.get(nid.as_str()).ok_or_else(|| {
                 GraphValidationError::UnknownGroupNodeReference {
@@ -561,7 +611,7 @@ fn validate_node_groups(
                 }
             })?;
             let (ins, outs) = node.kind.ports();
-            if ins.len() > 1 || outs.len() != 1 {
+            if ins.len() != 1 || outs.len() != 1 {
                 return Err(GraphValidationError::IncompatibleGroupNodeArity {
                     group_id: group.id.clone(),
                     node_id: nid.clone(),
@@ -575,47 +625,30 @@ fn validate_node_groups(
         }
     }
 
-    for (node_id, group_ids) in node_to_groups {
+    for (node_id, group_ids) in &node_to_groups {
         if group_ids.len() > 1 {
             return Err(GraphValidationError::DuplicateGroupMembership {
-                node_id: node_id.to_string(),
-                group_ids,
+                node_id: (*node_id).to_string(),
+                group_ids: group_ids.clone(),
             });
         }
     }
 
     for group in groups {
         let member_set: BTreeSet<&str> = group.node_ids.iter().map(String::as_str).collect();
-        let input_node_count = group
-            .node_ids
-            .iter()
-            .filter(|nid| node_map[nid.as_str()].kind == GraphNodeKind::Input)
-            .count();
-        let ext_in_edges = edges
-            .iter()
-            .filter(|e| {
-                !member_set.contains(e.from.node_id.as_str())
-                    && member_set.contains(e.to.node_id.as_str())
-            })
-            .count();
-        let external_inputs = ext_in_edges + input_node_count;
-
-        let ext_out_ports: BTreeSet<(&str, &str)> = edges
-            .iter()
-            .filter(|e| {
-                member_set.contains(e.from.node_id.as_str())
-                    && !member_set.contains(e.to.node_id.as_str())
-            })
-            .map(|e| (e.from.node_id.as_str(), e.from.port.as_str()))
-            .collect();
-        let external_outputs = ext_out_ports.len();
-
-        if external_inputs > 1 || external_outputs > 1 {
-            return Err(GraphValidationError::IncompatibleGroupSubgraphArity {
-                group_id: group.id.clone(),
-                external_inputs,
-                external_outputs,
-            });
+        for edge in edges {
+            if member_set.contains(edge.from.node_id.as_str()) {
+                return Err(GraphValidationError::GroupMemberDirectEdge {
+                    group_id: group.id.clone(),
+                    node_id: edge.from.node_id.clone(),
+                });
+            }
+            if member_set.contains(edge.to.node_id.as_str()) {
+                return Err(GraphValidationError::GroupMemberDirectEdge {
+                    group_id: group.id.clone(),
+                    node_id: edge.to.node_id.clone(),
+                });
+            }
         }
     }
 
@@ -789,24 +822,25 @@ fn param_as_f64(val: &toml::Value) -> Option<f64> {
 }
 
 fn validate_port_ref(
-    node: &GraphNodeConfig,
+    endpoint_id: &str,
+    ports: (&[&str], &[&str]),
     port: &str,
     expected: PortDirection,
 ) -> Result<(), GraphValidationError> {
-    let (in_ports, out_ports) = node.kind.ports();
+    let (in_ports, out_ports) = ports;
     match expected {
         PortDirection::Input => {
             if in_ports.contains(&port) {
                 Ok(())
             } else if out_ports.contains(&port) {
                 Err(GraphValidationError::InvalidPortDirection {
-                    node_id: node.id.clone(),
+                    node_id: endpoint_id.to_string(),
                     port: port.to_string(),
                     expected,
                 })
             } else {
                 Err(GraphValidationError::UnknownPortReference {
-                    node_id: node.id.clone(),
+                    node_id: endpoint_id.to_string(),
                     port: port.to_string(),
                 })
             }
@@ -816,13 +850,13 @@ fn validate_port_ref(
                 Ok(())
             } else if in_ports.contains(&port) {
                 Err(GraphValidationError::InvalidPortDirection {
-                    node_id: node.id.clone(),
+                    node_id: endpoint_id.to_string(),
                     port: port.to_string(),
                     expected,
                 })
             } else {
                 Err(GraphValidationError::UnknownPortReference {
-                    node_id: node.id.clone(),
+                    node_id: endpoint_id.to_string(),
                     port: port.to_string(),
                 })
             }

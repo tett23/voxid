@@ -1,6 +1,6 @@
 # ADR 0091: ノードエディタの空グループ作成ボタンと縦積み直列実行およびグループ IN/OUT ポート
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

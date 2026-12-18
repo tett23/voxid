@@ -141,10 +141,10 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
             assert!(snap.node_groups[0].enabled);
             assert!(!snap.node_groups[0].bypass);
 
-            // Bounds check
+            // Bounds check (vertical stack width = NODE_WIDTH + 36.0 = 212.0)
             let bounds = compute_group_bounds(&snap.node_groups[0], &snap.nodes).unwrap();
             assert!(bounds.0 < 260.0 && bounds.1 < 100.0);
-            assert!(bounds.2 > 220.0 && bounds.3 > 80.0);
+            assert!(bounds.2 >= 211.0 && bounds.3 > 120.0);
 
             // Toggle ON/OFF and BYP, then rename
             assert!(this.set_node_group_enabled_with_undo(&gid, false));
@@ -181,13 +181,19 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
             assert!(this.redo_graph());
             assert_eq!(this.current_graph_snapshot().unwrap().node_groups.len(), 1);
 
-            // Remove members one by one; removing last member deletes the group
+            // Remove members one by one; removing last member retains empty group under ADR 0091
             assert!(this.remove_node_from_group_with_undo(&gid, "n-comp"));
             assert_eq!(
                 this.current_graph_snapshot().unwrap().node_groups[0].node_ids,
                 vec!["n-lim"]
             );
             assert!(this.remove_node_from_group_with_undo(&gid, "n-lim"));
+            let after_last = this.current_graph_snapshot().unwrap();
+            assert_eq!(after_last.node_groups.len(), 1);
+            assert!(after_last.node_groups[0].node_ids.is_empty());
+
+            // Explicit ungroup deletes the empty group, and undo restores it
+            assert!(this.ungroup_node_group_with_undo(&gid));
             assert!(
                 this.current_graph_snapshot()
                     .unwrap()
@@ -195,7 +201,7 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
                     .is_empty()
             );
 
-            // Undo member removal restores group
+            // Undo ungroup restores empty group
             assert!(this.undo_graph());
             assert_eq!(this.current_graph_snapshot().unwrap().node_groups.len(), 1);
         })

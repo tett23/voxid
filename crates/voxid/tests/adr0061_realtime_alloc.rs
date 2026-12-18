@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputDevice,
-    NodeGroupConfig, NodePosition, OutputDevice, VoxidConfig,
+    NodeGroupConfig, NodePosition, OutputDevice, VoxidConfig, default_group_position,
 };
 use voxid::engine::CompiledAudioGraph;
 use voxid::profiler::ThreadKind;
@@ -79,25 +79,14 @@ fn make_grouped_config(
                     port: "out".to_string(),
                 },
                 to: GraphPortRef {
-                    node_id: "n-gain".to_string(),
+                    node_id: "grp-fx".to_string(),
                     port: "in".to_string(),
                 },
                 enabled: true,
             },
             GraphEdgeConfig {
                 from: GraphPortRef {
-                    node_id: "n-gain".to_string(),
-                    port: "out".to_string(),
-                },
-                to: GraphPortRef {
-                    node_id: "n-comp".to_string(),
-                    port: "in".to_string(),
-                },
-                enabled: true,
-            },
-            GraphEdgeConfig {
-                from: GraphPortRef {
-                    node_id: "n-comp".to_string(),
+                    node_id: "grp-fx".to_string(),
                     port: "out".to_string(),
                 },
                 to: GraphPortRef {
@@ -113,6 +102,7 @@ fn make_grouped_config(
             node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
             enabled: group_enabled,
             bypass: group_bypass,
+            position: default_group_position(),
         }],
     });
     cfg
