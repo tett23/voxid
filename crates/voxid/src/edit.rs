@@ -1264,13 +1264,58 @@ pub fn move_graph_node(
     update_graph_node(config, node_id, |n| n.position = position)
 }
 
-/// Updates a node's `enabled` state.
+/// Updates a node's `enabled` state and synchronizes matching endpoint nodes and devices (ADR 0109).
 pub fn set_graph_node_enabled(
     config: &VoxidConfig,
     node_id: &str,
     enabled: bool,
 ) -> Result<VoxidConfig, EditError> {
-    update_graph_node(config, node_id, |n| n.enabled = enabled)
+    let mut next = config.clone();
+    let mut graph = materialize_graph(&next);
+    let target = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == node_id)
+        .ok_or_else(|| EditError::GraphNodeNotFound {
+            id: node_id.to_string(),
+        })?;
+    let target_kind = target.kind;
+    let target_device_id = target.device_id.clone();
+
+    match (target_kind, target_device_id.as_deref()) {
+        (GraphNodeKind::Input, Some(dev_id)) => {
+            for node in &mut graph.nodes {
+                if node.kind == GraphNodeKind::Input && node.device_id.as_deref() == Some(dev_id) {
+                    node.enabled = enabled;
+                }
+            }
+            for input in &mut next.inputs {
+                if input.id == dev_id {
+                    input.enabled = enabled;
+                }
+            }
+        }
+        (GraphNodeKind::Output, Some(dev_id)) => {
+            for node in &mut graph.nodes {
+                if node.kind == GraphNodeKind::Output && node.device_id.as_deref() == Some(dev_id) {
+                    node.enabled = enabled;
+                }
+            }
+            for output in &mut next.outputs {
+                if output.id == dev_id {
+                    output.enabled = enabled;
+                }
+            }
+        }
+        _ => {
+            if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == node_id) {
+                node.enabled = enabled;
+            }
+        }
+    }
+
+    next.graph = Some(graph);
+    validated(next)
 }
 
 /// Updates a node's `bypass` state.
@@ -1592,4 +1637,114 @@ pub fn set_voice_profile_baseline(
     }
     next.validate().map_err(EditError::Invalid)?;
     Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_node(
+        id: &str,
+        kind: GraphNodeKind,
+        device_id: Option<&str>,
+        enabled: bool,
+        x: f32,
+        y: f32,
+    ) -> GraphNodeConfig {
+        GraphNodeConfig {
+            id: id.to_string(),
+            kind,
+            label: None,
+            device_id: device_id.map(str::to_string),
+            enabled,
+            bypass: false,
+            position: NodePosition { x, y },
+            params: BTreeMap::new(),
+        }
+    }
+
+    fn test_edge(from: &str, to: &str) -> GraphEdgeConfig {
+        GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: from.to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: to.to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn adr0109_i2_edit_set_graph_node_enabled_syncs_device_and_duplicate_endpoints() {
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("in-1", "Mic 1"));
+        cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+        cfg.graph = Some(AudioGraphConfig {
+            nodes: vec![
+                test_node("n-in-a", GraphNodeKind::Input, Some("in-1"), true, 0.0, 0.0),
+                test_node(
+                    "n-in-b",
+                    GraphNodeKind::Input,
+                    Some("in-1"),
+                    true,
+                    0.0,
+                    120.0,
+                ),
+                test_node("n-gain", GraphNodeKind::GainPan, None, true, 160.0, 0.0),
+                test_node(
+                    "n-out-a",
+                    GraphNodeKind::Output,
+                    Some("out-1"),
+                    true,
+                    320.0,
+                    0.0,
+                ),
+                test_node(
+                    "n-out-b",
+                    GraphNodeKind::Output,
+                    Some("out-1"),
+                    true,
+                    320.0,
+                    120.0,
+                ),
+            ],
+            edges: vec![
+                test_edge("n-in-a", "n-gain"),
+                test_edge("n-gain", "n-out-a"),
+                test_edge("n-in-b", "n-out-b"),
+            ],
+            node_groups: Vec::new(),
+        });
+
+        let off_in = set_graph_node_enabled(&cfg, "n-in-a", false).unwrap();
+        assert!(!off_in.inputs[0].enabled);
+        let g = off_in.graph.as_ref().unwrap();
+        assert!(!g.nodes.iter().find(|n| n.id == "n-in-a").unwrap().enabled);
+        assert!(!g.nodes.iter().find(|n| n.id == "n-in-b").unwrap().enabled);
+        assert!(g.nodes.iter().find(|n| n.id == "n-gain").unwrap().enabled);
+        assert!(off_in.outputs[0].enabled);
+
+        let off_out = set_graph_node_enabled(&off_in, "n-out-b", false).unwrap();
+        assert!(!off_out.outputs[0].enabled);
+        let g = off_out.graph.as_ref().unwrap();
+        assert!(!g.nodes.iter().find(|n| n.id == "n-out-a").unwrap().enabled);
+        assert!(!g.nodes.iter().find(|n| n.id == "n-out-b").unwrap().enabled);
+
+        let off_gain = set_graph_node_enabled(&cfg, "n-gain", false).unwrap();
+        assert!(off_gain.inputs[0].enabled);
+        assert!(off_gain.outputs[0].enabled);
+        let g = off_gain.graph.as_ref().unwrap();
+        assert!(!g.nodes.iter().find(|n| n.id == "n-gain").unwrap().enabled);
+        assert!(g.nodes.iter().find(|n| n.id == "n-in-a").unwrap().enabled);
+        assert!(g.nodes.iter().find(|n| n.id == "n-out-a").unwrap().enabled);
+
+        let on_in = set_graph_node_enabled(&off_out, "n-in-b", true).unwrap();
+        assert!(on_in.inputs[0].enabled);
+        let g = on_in.graph.as_ref().unwrap();
+        assert!(g.nodes.iter().find(|n| n.id == "n-in-a").unwrap().enabled);
+        assert!(g.nodes.iter().find(|n| n.id == "n-in-b").unwrap().enabled);
+    }
 }

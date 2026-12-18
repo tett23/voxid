@@ -3756,6 +3756,7 @@ impl VoxidApp {
         };
         match bridge.set_graph(prev.clone()) {
             Ok(()) => {
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 while self.graph_redo_stack.len() >= GRAPH_UNDO_LIMIT {
                     self.graph_redo_stack.pop_front();
                 }
@@ -3785,6 +3786,7 @@ impl VoxidApp {
         };
         match bridge.set_graph(next.clone()) {
             Ok(()) => {
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 while self.graph_undo_stack.len() >= GRAPH_UNDO_LIMIT {
                     self.graph_undo_stack.pop_front();
                 }
@@ -3807,6 +3809,7 @@ impl VoxidApp {
         };
         match bridge.set_graph_node_enabled(node_id, enabled) {
             Ok(()) => {
+                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 if let Some(prev) = prev {
                     self.push_graph_undo(prev);
                 }

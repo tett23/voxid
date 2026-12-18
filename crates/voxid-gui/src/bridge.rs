@@ -1795,20 +1795,72 @@ impl GuiEngineBridge {
         self.dispatch_command(EngineCommand::ResetHowlingGuard)
     }
 
+    fn sync_endpoint_nodes_enabled(
+        &mut self,
+        kind: voxid::config::GraphNodeKind,
+        device_id: &str,
+        enabled: bool,
+    ) -> Vec<String> {
+        let Some(graph) = self.config.graph.as_mut() else {
+            return Vec::new();
+        };
+        let mut updated_ids = Vec::new();
+        for node in &mut graph.nodes {
+            if node.kind == kind && node.device_id.as_deref() == Some(device_id) {
+                node.enabled = enabled;
+                updated_ids.push(node.id.clone());
+            }
+        }
+        updated_ids
+    }
+
+    fn dispatch_graph_nodes_enabled(
+        &mut self,
+        node_ids: &[String],
+        enabled: bool,
+    ) -> Result<(), EngineError> {
+        let indices: Vec<usize> = self
+            .runtime
+            .as_ref()
+            .map(|rt| {
+                node_ids
+                    .iter()
+                    .filter_map(|id| rt.graph_node_index(id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for node_index in indices {
+            self.dispatch_command(EngineCommand::SetGraphNodeEnabled {
+                node_index,
+                enabled,
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn set_input_enabled(&mut self, id: ChannelId, enabled: bool) -> Result<(), EngineError> {
         let idx = id.0 as usize;
-        let Some(dev) = self.config.inputs.get_mut(idx) else {
-            return Err(EngineError::InvalidConfig(format!(
-                "unknown input {}",
-                id.0
-            )));
+        let device_id = {
+            let Some(dev) = self.config.inputs.get_mut(idx) else {
+                return Err(EngineError::InvalidConfig(format!(
+                    "unknown input {}",
+                    id.0
+                )));
+            };
+            dev.enabled = enabled;
+            dev.id.clone()
         };
-        dev.enabled = enabled;
+        let updated_node_ids = self.sync_endpoint_nodes_enabled(
+            voxid::config::GraphNodeKind::Input,
+            &device_id,
+            enabled,
+        );
         self.mark_dirty();
         self.dispatch_command(EngineCommand::SetInputEnabled {
             id: InputId(id.0),
             enabled,
-        })
+        })?;
+        self.dispatch_graph_nodes_enabled(&updated_node_ids, enabled)
     }
 
     pub fn set_input_gain_db(&mut self, id: ChannelId, gain_db: f32) -> Result<(), EngineError> {
@@ -2001,16 +2053,24 @@ impl GuiEngineBridge {
         let Some(bus_idx) = id.0.checked_sub(OUTPUT_CHANNEL_ID_OFFSET) else {
             return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
         };
-        let Some(dev) = self.config.outputs.get_mut(bus_idx as usize) else {
-            return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+        let (device_id, muted) = {
+            let Some(dev) = self.config.outputs.get_mut(bus_idx as usize) else {
+                return Err(EngineError::InvalidConfig(format!("unknown bus {}", id.0)));
+            };
+            dev.enabled = enabled;
+            (dev.id.clone(), !enabled || dev.mute)
         };
-        dev.enabled = enabled;
-        let muted = !enabled || dev.mute;
+        let updated_node_ids = self.sync_endpoint_nodes_enabled(
+            voxid::config::GraphNodeKind::Output,
+            &device_id,
+            enabled,
+        );
         self.mark_dirty();
         self.dispatch_command(EngineCommand::SetBusMute {
             id: EngineBusId(bus_idx),
             muted,
-        })
+        })?;
+        self.dispatch_graph_nodes_enabled(&updated_node_ids, enabled)
     }
 
     pub fn set_bus_gain_db(&mut self, id: ChannelId, gain_db: f32) -> Result<(), EngineError> {
@@ -3299,6 +3359,22 @@ impl GuiEngineBridge {
     /// Replaces `config.graph` atomically, validating and recompiling on success.
     pub fn set_graph(&mut self, graph: AudioGraphConfig) -> Result<(), EngineError> {
         let mut next = self.config.clone();
+        for input in &mut next.inputs {
+            if let Some(node) = graph.nodes.iter().find(|n| {
+                n.kind == voxid::config::GraphNodeKind::Input
+                    && n.device_id.as_deref() == Some(input.id.as_str())
+            }) {
+                input.enabled = node.enabled;
+            }
+        }
+        for output in &mut next.outputs {
+            if let Some(node) = graph.nodes.iter().find(|n| {
+                n.kind == voxid::config::GraphNodeKind::Output
+                    && n.device_id.as_deref() == Some(output.id.as_str())
+            }) {
+                output.enabled = node.enabled;
+            }
+        }
         next.graph = Some(graph);
         self.apply_structural_config(next)
     }
@@ -3815,15 +3891,56 @@ impl GuiEngineBridge {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         self.config = next;
         self.mark_dirty();
-        if let Some(node_index) = self
-            .runtime
+
+        let target_endpoint = self
+            .config
+            .graph
             .as_ref()
-            .and_then(|rt| rt.graph_node_index(node_id))
-        {
-            self.dispatch_command(EngineCommand::SetGraphNodeEnabled {
-                node_index,
-                enabled,
-            })?;
+            .and_then(|g| g.nodes.iter().find(|n| n.id == node_id))
+            .and_then(|n| match (n.kind, n.device_id.as_ref()) {
+                (
+                    voxid::config::GraphNodeKind::Input | voxid::config::GraphNodeKind::Output,
+                    Some(dev_id),
+                ) => Some((n.kind, dev_id.clone())),
+                _ => None,
+            });
+
+        let updated_node_ids = match (&self.config.graph, &target_endpoint) {
+            (Some(graph), Some((kind, dev_id))) => graph
+                .nodes
+                .iter()
+                .filter(|n| n.kind == *kind && n.device_id.as_deref() == Some(dev_id.as_str()))
+                .map(|n| n.id.clone())
+                .collect(),
+            _ => vec![node_id.to_string()],
+        };
+        self.dispatch_graph_nodes_enabled(&updated_node_ids, enabled)?;
+
+        if let Some((kind, dev_id)) = target_endpoint {
+            match kind {
+                voxid::config::GraphNodeKind::Input => {
+                    if let Some(idx) = self.config.inputs.iter().position(|d| d.id == dev_id)
+                        && let Ok(input_idx) = u32::try_from(idx)
+                    {
+                        self.dispatch_command(EngineCommand::SetInputEnabled {
+                            id: InputId(input_idx),
+                            enabled,
+                        })?;
+                    }
+                }
+                voxid::config::GraphNodeKind::Output => {
+                    if let Some(idx) = self.config.outputs.iter().position(|d| d.id == dev_id)
+                        && let Ok(bus_idx) = u32::try_from(idx)
+                    {
+                        let muted = !enabled || self.config.outputs[idx].mute;
+                        self.dispatch_command(EngineCommand::SetBusMute {
+                            id: EngineBusId(bus_idx),
+                            muted,
+                        })?;
+                    }
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
