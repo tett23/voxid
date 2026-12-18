@@ -1225,6 +1225,9 @@ pub struct InputDevice {
     pub channel_mode: InputChannelMode,
     #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
     pub eq: ParametricEqConfig,
+    /// When `source_kind` is `SystemAudio`, mutes direct OS speaker output in the CoreAudio Process Tap (`CATapMuted`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mute_system_output: bool,
 }
 
 /// An output bus or output device.
@@ -2246,6 +2249,7 @@ impl InputDevice {
             bypass: false,
             channel_mode: InputChannelMode::Stereo,
             eq: ParametricEqConfig::default(),
+            mute_system_output: false,
         }
     }
 }

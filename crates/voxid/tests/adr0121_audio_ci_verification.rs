@@ -76,6 +76,7 @@ fn adr0121_i3_windows_default_shm_runtime_sync() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "out-default-shm".to_string(),

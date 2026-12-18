@@ -355,6 +355,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
                 bypass: false,
                 channel_mode: Default::default(),
                 eq: Default::default(),
+                mute_system_output: false,
             },
             InputDevice {
                 id: "virtual-game".to_string(),
@@ -373,6 +374,7 @@ fn adr0008_i10_denied_microphone_faults_only_physical_inputs() {
                 bypass: false,
                 channel_mode: Default::default(),
                 eq: Default::default(),
+                mute_system_output: false,
             },
         ],
         outputs: vec![],

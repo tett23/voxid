@@ -37,6 +37,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
             bypass: false,
             channel_mode: Default::default(),
             eq: Default::default(),
+            mute_system_output: false,
         })
         .collect();
     let outputs = (0..num_outputs)

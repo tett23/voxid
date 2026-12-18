@@ -2226,6 +2226,35 @@ impl GuiEngineBridge {
         })
     }
 
+    /// Updates `mute_system_output` (`CATapMuted`) for a `SystemAudio` input and reapplies
+    /// structural audio I/O configuration so the process tap reopens with the new mute behavior
+    /// (ADR 0132).
+    pub fn set_system_audio_mute_direct(
+        &mut self,
+        id: ChannelId,
+        mute_system_output: bool,
+    ) -> Result<(), EngineError> {
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        if dev.source_kind != InputSourceKind::SystemAudio {
+            return Err(EngineError::InvalidConfig(format!(
+                "input `{}` is not SystemAudio",
+                dev.id
+            )));
+        }
+        if dev.mute_system_output == mute_system_output {
+            return Ok(());
+        }
+        let mut next = self.config.clone();
+        next.inputs[idx].mute_system_output = mute_system_output;
+        self.apply_structural_config(next)
+    }
+
     pub fn set_input_solo(&mut self, id: ChannelId, solo: bool) -> Result<(), EngineError> {
         let idx = id.0 as usize;
         let Some(dev) = self.config.inputs.get_mut(idx) else {
@@ -5113,6 +5142,7 @@ mod tests {
             bypass: false,
             channel_mode: Default::default(),
             eq: Default::default(),
+            mute_system_output: false,
         });
         cfg.outputs.push(OutputDevice {
             id: "bus-1".to_string(),

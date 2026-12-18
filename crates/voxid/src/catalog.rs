@@ -179,6 +179,7 @@ pub fn add_input_from_catalog(
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     next.validate()
         .map_err(|e| AudioBackendError::IpcError(e.to_string()))?;

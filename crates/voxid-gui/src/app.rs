@@ -37,6 +37,7 @@ use voxid::driver::{
 };
 use voxid::edit::DuckingRuleUpdate;
 use voxid::engine::compiled_graph::eq_magnitude_db;
+use voxid::io::{OsOutputMuteBackend, OsOutputMuteGuard, default_os_output_mute_backend};
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
     ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
@@ -1249,6 +1250,10 @@ pub struct VoxidApp {
     started_at: std::time::Instant,
     #[cfg(target_family = "wasm")]
     loading_tick_ms: u64,
+    pub os_output_muted: bool,
+    pub os_output_mute_guard: OsOutputMuteGuard,
+    pub os_output_mute_supported: bool,
+    os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -1445,12 +1450,17 @@ impl VoxidApp {
             .unwrap_or_default();
 
         cx.on_app_quit(|this, _cx| {
+            this.restore_os_output_mute_on_exit();
             if let Some(bridge) = &mut this.bridge {
                 let _ = bridge.shutdown();
             }
             async {}
         })
         .detach();
+
+        let os_output_mute_backend = default_os_output_mute_backend();
+        let (os_output_muted, os_output_mute_supported) =
+            Self::probe_os_output_mute_state(os_output_mute_backend.as_ref());
 
         let mut app = Self {
             state,
@@ -1591,6 +1601,10 @@ impl VoxidApp {
             started_at: std::time::Instant::now(),
             #[cfg(target_family = "wasm")]
             loading_tick_ms: 0,
+            os_output_muted,
+            os_output_mute_guard: OsOutputMuteGuard::default(),
+            os_output_mute_supported,
+            os_output_mute_backend,
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         app
@@ -2745,6 +2759,97 @@ impl VoxidApp {
             dev.source_kind,
             dev.audio_file.as_ref().map(|f| f.path.clone()),
         ))
+    }
+
+    fn probe_os_output_mute_state(backend: &dyn OsOutputMuteBackend) -> (bool, bool) {
+        let Some(uid) = backend.default_output_uid() else {
+            return (false, false);
+        };
+        if !backend.is_mute_settable(&uid) {
+            return (false, false);
+        }
+        match backend.get_mute(&uid) {
+            Ok(muted) => (muted, true),
+            Err(_) => (false, false),
+        }
+    }
+
+    /// Replaces the OS output mute backend (for unit/GUI tests) and refreshes state.
+    pub fn set_os_output_mute_backend_for_test(&mut self, backend: Box<dyn OsOutputMuteBackend>) {
+        let (muted, supported) = Self::probe_os_output_mute_state(backend.as_ref());
+        self.os_output_mute_backend = backend;
+        self.os_output_muted = muted;
+        self.os_output_mute_supported = supported;
+        self.os_output_mute_guard.clear();
+    }
+
+    /// Toggles the OS default output device mute state (`kAudioDevicePropertyMute`),
+    /// recording the prior state in `os_output_mute_guard` when `voxid` applies mute (ADR 0132).
+    pub fn toggle_os_output_mute(&mut self) {
+        let Some(uid) = self.os_output_mute_backend.default_output_uid() else {
+            self.os_output_mute_supported = false;
+            self.last_error = Some("No OS default output device available".to_string());
+            return;
+        };
+        if !self.os_output_mute_backend.is_mute_settable(&uid) {
+            self.os_output_mute_supported = false;
+            self.last_error = Some(format!(
+                "OS default output device `{uid}` does not support mute control (use Mute OS Direct on System Audio instead)"
+            ));
+            return;
+        }
+        let current_muted = match self.os_output_mute_backend.get_mute(&uid) {
+            Ok(m) => m,
+            Err(err) => {
+                self.last_error = Some(err);
+                return;
+            }
+        };
+        let target_muted = !current_muted;
+        if let Err(err) = self.os_output_mute_backend.set_mute(&uid, target_muted) {
+            self.last_error = Some(err);
+            return;
+        }
+        self.os_output_muted = target_muted;
+        self.os_output_mute_supported = true;
+        self.last_error = None;
+        if target_muted {
+            if !self.os_output_mute_guard.voxid_applied_mute {
+                self.os_output_mute_guard
+                    .record_applied_mute(uid, current_muted);
+            }
+        } else {
+            self.os_output_mute_guard.clear();
+        }
+    }
+
+    /// Restores the OS default output mute state if `voxid` applied it during this session.
+    pub fn restore_os_output_mute_on_exit(&mut self) {
+        self.os_output_mute_guard
+            .restore(self.os_output_mute_backend.as_ref());
+    }
+
+    /// Returns whether `mute_system_output` (`CATapMuted`) is enabled for the given input channel.
+    pub fn is_system_audio_mute_direct(&self, cid: ChannelId) -> bool {
+        self.bridge
+            .as_ref()
+            .and_then(|b| b.config().inputs.get(cid.0 as usize))
+            .is_some_and(|dev| dev.mute_system_output)
+    }
+
+    /// Toggles `mute_system_output` (`CATapMuted`) for a `SystemAudio` input channel.
+    pub fn toggle_system_audio_mute_direct(&mut self, cid: ChannelId) {
+        let next = !self.is_system_audio_mute_direct(cid);
+        if let Some(bridge) = &mut self.bridge {
+            match bridge.set_system_audio_mute_direct(cid, next) {
+                Ok(()) => {
+                    self.last_error = None;
+                }
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                }
+            }
+        }
     }
 
     fn trigger_one_shot_channel(&mut self, cid: ChannelId) {
@@ -5177,6 +5282,23 @@ impl VoxidApp {
                 .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.apply_master_bypass();
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "os-output-mute-toggle",
+                    if self.os_output_muted {
+                        "OS Mute: ON"
+                    } else {
+                        "OS Mute"
+                    },
+                    self.os_output_muted,
+                )
+                .flex_shrink_0()
+                .debug_selector(|| "os-output-mute-toggle".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_os_output_mute();
                     cx.notify();
                 })),
             )
@@ -8095,6 +8217,37 @@ impl VoxidApp {
                                             ),
                                     )
                                 }
+                                InputSourceKind::SystemAudio => {
+                                    let mute_direct = self.is_system_audio_mute_direct(cid);
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child("System Audio"),
+                                            )
+                                            .child(
+                                                small_toggle(
+                                                    "insp-sys-mute-direct",
+                                                    "Mute OS Direct",
+                                                    mute_direct,
+                                                )
+                                                .debug_selector(|| {
+                                                    "insp-sys-mute-direct".to_string()
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.toggle_system_audio_mute_direct(cid);
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                            ),
+                                    )
+                                }
                                 _ => col,
                             },
                         )
@@ -10890,6 +11043,7 @@ impl VoxidApp {
 
 impl Drop for VoxidApp {
     fn drop(&mut self) {
+        self.restore_os_output_mute_on_exit();
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.shutdown();
         }

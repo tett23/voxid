@@ -38,6 +38,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.inputs.push(InputDevice {
         id: "bgm".to_string(),
@@ -59,6 +60,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.inputs.push(InputDevice {
         id: "sfx".to_string(),
@@ -80,6 +82,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),

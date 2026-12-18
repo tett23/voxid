@@ -39,6 +39,7 @@ fn adr0025_i5_a2_asrc_producer_and_consumer_zero_alloc() {
             bypass: false,
             channel_mode: Default::default(),
             eq: Default::default(),
+            mute_system_output: false,
         });
     }
     cfg.outputs.push(OutputDevice {

@@ -13,6 +13,91 @@ use crate::engine::{AudioGraph, EngineError};
 use crate::mixer::StereoFrame;
 pub use crate::ui_state::{DeviceLatencyMetrics, IoClockMode};
 
+/// CoreAudio `kAudioDevicePropertyMute` (`'mute'`) のスコープ解決と読み書きを抽象化するトレイト。
+pub trait OsOutputMuteBackend {
+    fn default_output_uid(&self) -> Option<String>;
+    fn is_mute_settable(&self, device_uid: &str) -> bool;
+    fn get_mute(&self, device_uid: &str) -> Result<bool, String>;
+    fn set_mute(&self, device_uid: &str, muted: bool) -> Result<(), String>;
+}
+
+/// アプリが OS 既定出力をミュートした場合のみクリーン終了時に元の状態へ戻すガード。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OsOutputMuteGuard {
+    pub device_uid: Option<String>,
+    pub previous_muted: bool,
+    pub voxid_applied_mute: bool,
+}
+
+impl OsOutputMuteGuard {
+    /// Records an OS output mute applied by `voxid` so clean exit can restore `previous_muted`.
+    pub fn record_applied_mute(&mut self, device_uid: String, previous_muted: bool) {
+        self.device_uid = Some(device_uid);
+        self.previous_muted = previous_muted;
+        self.voxid_applied_mute = true;
+    }
+
+    /// Clears the guard state (for example when the user manually unmutes via the toggle).
+    pub fn clear(&mut self) {
+        self.device_uid = None;
+        self.previous_muted = false;
+        self.voxid_applied_mute = false;
+    }
+
+    /// Restores the previous OS output mute state if `voxid` applied the mute.
+    ///
+    /// Runs at most once per applied mute and logs without panicking if restoration fails.
+    pub fn restore(&mut self, backend: &dyn OsOutputMuteBackend) {
+        if !self.voxid_applied_mute {
+            return;
+        }
+        let previous_muted = self.previous_muted;
+        let device_uid = self.device_uid.take();
+        self.voxid_applied_mute = false;
+        self.previous_muted = false;
+        if let Some(uid) = device_uid
+            && let Err(err) = backend.set_mute(&uid, previous_muted)
+        {
+            eprintln!("voxid: failed to restore OS output mute state for `{uid}`: {err}");
+        }
+    }
+}
+
+/// Fallback [`OsOutputMuteBackend`] for non-macOS platforms.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedOsOutputMuteBackend;
+
+impl OsOutputMuteBackend for UnsupportedOsOutputMuteBackend {
+    fn default_output_uid(&self) -> Option<String> {
+        None
+    }
+
+    fn is_mute_settable(&self, _device_uid: &str) -> bool {
+        false
+    }
+
+    fn get_mute(&self, _device_uid: &str) -> Result<bool, String> {
+        Err("OS output mute is only supported on macOS".to_string())
+    }
+
+    fn set_mute(&self, _device_uid: &str, _muted: bool) -> Result<(), String> {
+        Err("OS output mute is only supported on macOS".to_string())
+    }
+}
+
+/// Returns the platform [`OsOutputMuteBackend`].
+#[must_use]
+pub fn default_os_output_mute_backend() -> Box<dyn OsOutputMuteBackend> {
+    #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
+    {
+        Box::new(crate::io_macos::MacOsOsOutputMuteBackend)
+    }
+    #[cfg(not(all(target_os = "macos", not(target_family = "wasm"))))]
+    {
+        Box::new(UnsupportedOsOutputMuteBackend)
+    }
+}
+
 /// Maximum input or output buses handled without dynamic slice-table allocation.
 const MAX_IO_SLOTS: usize = 32;
 
@@ -776,6 +861,7 @@ fn open_macos_capture_stream(
         InputSourceKind::SystemAudio => crate::io_macos::MacOsProcessTapStream::open_system_audio(
             producer,
             Some(requested_frames),
+            inp.mute_system_output,
         )
         .map(|s| Some(crate::io_macos::MacOsCaptureStream::ProcessTap(s))),
         InputSourceKind::Application => {

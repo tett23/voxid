@@ -72,6 +72,7 @@ fn adr0013_i2_a1_application_source_requires_non_empty_selector() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     assert!(
         cfg_missing_selector.validate().is_err(),
@@ -207,6 +208,7 @@ fn adr0013_i5_a3_disconnect_or_app_exit_faults_channel_without_stopping_engine()
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.inputs.push(InputDevice {
         id: "app-1".to_string(),
@@ -229,6 +231,7 @@ fn adr0013_i5_a3_disconnect_or_app_exit_faults_channel_without_stopping_engine()
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -361,6 +364,7 @@ fn adr0013_nonexistent_pid_application_tap_fails_gracefully_and_faults_slot() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
@@ -425,6 +429,7 @@ fn adr0013_system_audio_slot_wiring_in_platform_driver() {
         bypass: false,
         channel_mode: Default::default(),
         eq: Default::default(),
+        mute_system_output: false,
     });
     cfg.outputs.push(OutputDevice {
         id: "main".to_string(),
