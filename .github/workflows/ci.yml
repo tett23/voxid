@@ -105,7 +105,9 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install trunk and wasm-bindgen-cli
-        uses: taiki-e/install-action@trunk,wasm-bindgen-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,wasm-bindgen-cli
       - name: Check voxid-gui for wasm32-unknown-unknown
         run: cargo check -p voxid-gui --target wasm32-unknown-unknown
       - name: Build browser trial bundle with trunk
