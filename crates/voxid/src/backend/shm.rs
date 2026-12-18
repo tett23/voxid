@@ -369,25 +369,23 @@ impl ShmArena {
         }
     }
 
-    /// Opens a new POSIX shared memory object with `O_CREAT | O_EXCL | O_RDWR` and `0o666`
-    /// under a `umask(0)` guard, restoring the previous `umask` immediately afterward.
+    /// Executes `op` under `SHM_UMASK_LOCK` with `umask(0)`, restoring the previous `umask`.
     ///
     /// # Safety
     ///
-    /// `c_name` must be a valid POSIX shared memory object name.
-    unsafe fn shm_open_excl_world_rw(c_name: &std::ffi::CStr) -> Result<libc::c_int, std::io::Error> {
+    /// Caller must ensure `op` is safe to invoke with `umask(0)`.
+    unsafe fn with_zero_umask<F>(op: F) -> Result<libc::c_int, std::io::Error>
+    where
+        F: FnOnce() -> libc::c_int,
+    {
         let _guard = SHM_UMASK_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // SAFETY: Serialized by `SHM_UMASK_LOCK` so `umask` is modified and restored
-        // without racing other `shm_open_excl_world_rw` callers in this process.
+        // without racing other `with_zero_umask` callers in this process.
         unsafe {
             let prev_umask = libc::umask(0);
-            let fd = libc::shm_open(
-                c_name.as_ptr(),
-                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-                0o666,
-            );
+            let fd = op();
             let err = (fd < 0).then(std::io::Error::last_os_error);
             libc::umask(prev_umask);
             match err {
@@ -416,60 +414,89 @@ impl ShmArena {
         }
     }
 
+    /// Shared `O_CREAT | O_EXCL` + stale-unlinking recreate flow for POSIX SHM and file-backed SHM.
+    ///
+    /// # Safety
+    ///
+    /// `open_excl`, `open_existing`, and `unlink_stale` must perform valid POSIX fd/unlink operations.
+    unsafe fn create_or_open_world_rw<FE, FX, FU>(
+        op_name: &str,
+        label: &str,
+        mut open_excl: FE,
+        open_existing: FX,
+        unlink_stale: FU,
+    ) -> Result<Self, AudioBackendError>
+    where
+        FE: FnMut() -> libc::c_int,
+        FX: FnOnce() -> libc::c_int,
+        FU: FnOnce() -> libc::c_int,
+    {
+        let len = core::mem::size_of::<ShmArenaLayout>();
+
+        match unsafe { Self::with_zero_umask(&mut open_excl) } {
+            Ok(fd) => return unsafe { Self::map_world_rw_fd(fd, len, label) },
+            Err(err) if err.raw_os_error() == Some(libc::EEXIST) => {}
+            Err(err) => {
+                return Err(AudioBackendError::IpcError(format!(
+                    "{op_name}({label}) failed: {err}"
+                )));
+            }
+        }
+
+        // Existing segment/file: open and inspect `SHM_HEADER_FLAG_WORLD_RW`.
+        let fd = open_existing();
+        if fd < 0 {
+            return Err(AudioBackendError::IpcError(format!(
+                "{op_name}({label}) failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let arena = unsafe {
+            Self::configure_rw_fd(fd, len, label)?;
+            Self::map_and_close_fd(fd, len, label)?
+        };
+        if (arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW) != 0 {
+            return Ok(arena);
+        }
+
+        // Stale segment/file without `SHM_HEADER_FLAG_WORLD_RW`: unmap, unlink, and recreate as `0o666`.
+        drop(arena);
+        if unlink_stale() != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ENOENT) {
+                return Err(AudioBackendError::IpcError(format!(
+                    "unlink({label}) failed: {err}"
+                )));
+            }
+        }
+        let fd = unsafe { Self::with_zero_umask(open_excl) }.map_err(|err| {
+            AudioBackendError::IpcError(format!("{op_name}({label}) failed: {err}"))
+        })?;
+        unsafe { Self::map_world_rw_fd(fd, len, label) }
+    }
+
     /// Creates or opens `name`, sizes it to `ShmArenaLayout`, and `mmap`s it read-write.
     pub fn create_or_open(name: &str) -> Result<Self, AudioBackendError> {
         use std::ffi::CString;
 
         let c_name = CString::new(name)
             .map_err(|e| AudioBackendError::IpcError(format!("invalid shm name: {e}")))?;
-        let len = core::mem::size_of::<ShmArenaLayout>();
-
-        // SAFETY: `c_name` is a valid NUL-terminated string.
-        match unsafe { Self::shm_open_excl_world_rw(&c_name) } {
-            Ok(fd) => return unsafe { Self::map_world_rw_fd(fd, len, name) },
-            Err(err) if err.raw_os_error() == Some(libc::EEXIST) => {}
-            Err(err) => {
-                return Err(AudioBackendError::IpcError(format!(
-                    "shm_open({name}) failed: {err}"
-                )));
-            }
+        // SAFETY: `c_name` is a valid NUL-terminated POSIX shm name.
+        unsafe {
+            Self::create_or_open_world_rw(
+                "shm_open",
+                name,
+                || {
+                    libc::shm_open(
+                        c_name.as_ptr(),
+                        libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                        0o666,
+                    )
+                },
+                || libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0),
+                || libc::shm_unlink(c_name.as_ptr()),
+            )
         }
-
-        // Existing segment: open and inspect `SHM_HEADER_FLAG_WORLD_RW`.
-        // SAFETY: `c_name` is a valid NUL-terminated string.
-        let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0) };
-        if fd < 0 {
-            return Err(AudioBackendError::IpcError(format!(
-                "shm_open({name}) failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        // SAFETY: `fd` is a valid open descriptor from `shm_open`.
-        let arena = unsafe {
-            Self::configure_rw_fd(fd, len, name)?;
-            Self::map_and_close_fd(fd, len, name)?
-        };
-        if (arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW) != 0 {
-            return Ok(arena);
-        }
-
-        // Stale segment without `SHM_HEADER_FLAG_WORLD_RW`: unmap, unlink, and recreate as `0o666`.
-        drop(arena);
-        // SAFETY: `c_name` is a valid NUL-terminated string.
-        if unsafe { libc::shm_unlink(c_name.as_ptr()) } != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::ENOENT) {
-                return Err(AudioBackendError::IpcError(format!(
-                    "shm_unlink({name}) failed: {err}"
-                )));
-            }
-        }
-        // SAFETY: `c_name` is a valid NUL-terminated string.
-        let fd = unsafe { Self::shm_open_excl_world_rw(&c_name) }.map_err(|err| {
-            AudioBackendError::IpcError(format!("shm_open({name}) failed: {err}"))
-        })?;
-        // SAFETY: `fd` is a valid open descriptor from `shm_open_excl_world_rw`.
-        unsafe { Self::map_world_rw_fd(fd, len, name) }
     }
 
     /// Creates or opens a file-backed shared memory arena at `path` with `0o666` permissions.
@@ -483,19 +510,16 @@ impl ShmArena {
         let label = path.display().to_string();
         let c_path = CString::new(path.as_os_str().as_bytes())
             .map_err(|e| AudioBackendError::IpcError(format!("invalid shm file path: {e}")))?;
-        let len = core::mem::size_of::<ShmArenaLayout>();
 
-        // SAFETY: POSIX `open`, `fchmod`, `ftruncate`, `mmap`, and `close` with validated `c_path` and `len`.
+        // SAFETY: `c_path` is a valid NUL-terminated file path.
         unsafe {
-            let fd = libc::open(c_path.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o666);
-            if fd < 0 {
-                return Err(AudioBackendError::IpcError(format!(
-                    "open({label}) failed: {}",
-                    std::io::Error::last_os_error()
-                )));
-            }
-            Self::configure_rw_fd(fd, len, &label)?;
-            Self::map_and_close_fd(fd, len, &label)
+            Self::create_or_open_world_rw(
+                "open",
+                &label,
+                || libc::open(c_path.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o666),
+                || libc::open(c_path.as_ptr(), libc::O_RDWR, 0),
+                || libc::unlink(c_path.as_ptr()),
+            )
         }
     }
 
@@ -1057,5 +1081,53 @@ mod tests {
         drop(second);
         drop(first);
         let _ = ShmArena::unlink(&shm_name);
+    }
+
+    #[test]
+    fn adr0125_i7_a2_create_or_open_file_sets_world_rw_restores_umask_and_recreates_stale() {
+        let _umask_guard = TestUmaskGuard::set(0o022);
+        let dir = std::env::temp_dir().join(format!("voxid-t125-i7-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("voxid-shm-test");
+        let _ = std::fs::remove_file(&path);
+
+        // 1. Fresh file creation sets SHM_HEADER_FLAG_WORLD_RW and restores umask to 0o022.
+        let mut fresh = ShmArena::create_or_open_file(&path).expect("fresh create_or_open_file");
+        assert_ne!(
+            fresh.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
+            0,
+            "newly created file-backed arena must have SHM_HEADER_FLAG_WORLD_RW set"
+        );
+        let current_umask = unsafe {
+            let m = libc::umask(0o022);
+            libc::umask(m);
+            m
+        };
+        assert_eq!(
+            current_umask, 0o022,
+            "process umask must be restored to 0o022 after create_or_open_file"
+        );
+
+        // 2. Simulate a stale file without SHM_HEADER_FLAG_WORLD_RW.
+        fresh.header_mut().reserved[0] = 0;
+        fresh.header_mut().magic = SHM_ARENA_MAGIC;
+        drop(fresh);
+
+        let recreated =
+            ShmArena::create_or_open_file(&path).expect("recreate stale file-backed arena");
+        assert_ne!(
+            recreated.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
+            0,
+            "recreated file-backed arena must have SHM_HEADER_FLAG_WORLD_RW set"
+        );
+        assert_eq!(
+            recreated.header().magic,
+            0,
+            "stale file must have been unlinked and zero-initialized"
+        );
+
+        drop(recreated);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

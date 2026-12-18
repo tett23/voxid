@@ -439,7 +439,7 @@ mod macos_tests {
             },
             K_AUDIO_HARDWARE_NO_ERROR
         );
-        std::thread::sleep(Duration::from_millis(190));
+        std::thread::sleep(Duration::from_millis(360));
         let mut s2: Float64 = 0.0;
         let mut h2: UInt64 = 0;
         let mut seed2: UInt64 = 0;

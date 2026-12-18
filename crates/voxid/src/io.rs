@@ -158,6 +158,135 @@ pub fn select_clock_mode(config: &VoxidConfig) -> IoClockMode {
     select_clock_plan_with_resolver(config, |_| None).mode
 }
 
+#[cfg(unix)]
+struct VirtualShmRoute {
+    bus_idx: usize,
+    shm_slot_idx: usize,
+}
+
+#[cfg(unix)]
+struct VirtualShmIo {
+    arena: Arc<crate::backend::ShmArena>,
+    inputs: Vec<VirtualShmRoute>,
+    outputs: Vec<VirtualShmRoute>,
+    scratch: Vec<f32>,
+}
+
+#[cfg(unix)]
+impl VirtualShmIo {
+    fn new(arena: Arc<crate::backend::ShmArena>, config: &VoxidConfig, max_frames: usize) -> Self {
+        let mut inputs = Vec::new();
+        let mut in_slot = 0usize;
+        for (bus_idx, inp) in config.inputs.iter().enumerate() {
+            if inp.source_kind == InputSourceKind::Virtual {
+                if inp.enabled
+                    && bus_idx < MAX_IO_SLOTS
+                    && in_slot < crate::backend::SHM_ARENA_INPUT_SLOTS
+                {
+                    inputs.push(VirtualShmRoute {
+                        bus_idx,
+                        shm_slot_idx: in_slot,
+                    });
+                }
+                in_slot += 1;
+            }
+        }
+
+        let mut outputs = Vec::new();
+        let mut out_slot = 0usize;
+        for (bus_idx, out) in config.outputs.iter().enumerate() {
+            if out.target_kind == OutputTargetKind::Virtual {
+                if out.enabled
+                    && bus_idx < MAX_IO_SLOTS
+                    && out_slot < crate::backend::SHM_ARENA_OUTPUT_SLOTS
+                {
+                    outputs.push(VirtualShmRoute {
+                        bus_idx,
+                        shm_slot_idx: crate::backend::SHM_ARENA_INPUT_SLOTS + out_slot,
+                    });
+                }
+                out_slot += 1;
+            }
+        }
+
+        Self {
+            arena,
+            inputs,
+            outputs,
+            scratch: vec![0.0_f32; max_frames.max(64) * 2],
+        }
+    }
+
+    fn pump_inputs(&mut self, pool: &CaptureBridgePool, frames: usize) {
+        let chunk_frames = frames.min(self.scratch.len() / 2);
+        if chunk_frames == 0 {
+            return;
+        }
+        let sample_len = chunk_frames * 2;
+        for route in &self.inputs {
+            if let Some(slot) = self.arena.slot(route.shm_slot_idx)
+                && let Some(producer) = pool.producer(route.bus_idx)
+            {
+                let _ = slot.read_frames_or_silence(&mut self.scratch[..sample_len]);
+                let _ = producer.push_interleaved_frames(&self.scratch[..sample_len], 2);
+            }
+        }
+    }
+
+    fn write_outputs_from_slices(&mut self, out_bufs: &[Vec<StereoFrame>], frames: usize) {
+        let chunk_frames = frames.min(self.scratch.len() / 2);
+        if chunk_frames == 0 {
+            return;
+        }
+        let sample_len = chunk_frames * 2;
+        for route in &self.outputs {
+            if let Some(buf) = out_bufs.get(route.bus_idx)
+                && let Some(slot) = self.arena.slot(route.shm_slot_idx)
+            {
+                for (f, &[l, r]) in buf[..chunk_frames].iter().enumerate() {
+                    self.scratch[f * 2] = if l.is_finite() { l } else { 0.0 };
+                    self.scratch[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+                }
+                let _ = slot.write_frames(&self.scratch[..sample_len]);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn open_default_virtual_shm(config: &VoxidConfig) -> Option<Arc<crate::backend::ShmArena>> {
+    let needs_virtual = config
+        .inputs
+        .iter()
+        .any(|i| i.enabled && i.source_kind == InputSourceKind::Virtual)
+        || config
+            .outputs
+            .iter()
+            .any(|o| o.enabled && o.target_kind == OutputTargetKind::Virtual);
+    if !needs_virtual {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let opened = crate::backend::ShmArena::open_existing_file(
+        crate::backend::SHM_FILE_FALLBACK_PATH,
+    )
+    .or_else(|_| crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME));
+    #[cfg(not(target_os = "macos"))]
+    let opened = crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME)
+        .or_else(|_| {
+            crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
+        });
+
+    let arena = opened.ok()?;
+    let hdr = arena.header();
+    if hdr.magic != crate::backend::SHM_ARENA_MAGIC
+        || hdr.protocol_version != crate::driver::SHM_PROTOCOL_VERSION
+    {
+        return None;
+    }
+    Some(Arc::new(arena))
+}
+
 /// Zero-allocation, lock-free audio callback processor driven directly from an OS
 /// output or full-duplex hardware callback (ADR 0022).
 pub struct DirectCallbackProcessor {
@@ -173,6 +302,8 @@ pub struct DirectCallbackProcessor {
     max_block_frames: usize,
     clock_mode: IoClockMode,
     callbacks_processed: Arc<AtomicU64>,
+    #[cfg(unix)]
+    virtual_shm: Option<VirtualShmIo>,
 }
 
 impl DirectCallbackProcessor {
@@ -236,7 +367,20 @@ impl DirectCallbackProcessor {
             max_block_frames: n,
             clock_mode,
             callbacks_processed,
+            #[cfg(unix)]
+            virtual_shm: open_default_virtual_shm(config)
+                .map(|arena| VirtualShmIo::new(arena, config, n)),
         }
+    }
+
+    /// Overrides the shared-memory arena used for virtual audio I/O (ADR 0125).
+    #[cfg(unix)]
+    pub fn set_virtual_shm_arena(
+        &mut self,
+        arena: Arc<crate::backend::ShmArena>,
+        config: &VoxidConfig,
+    ) {
+        self.virtual_shm = Some(VirtualShmIo::new(arena, config, self.max_block_frames));
     }
 
     /// Returns a producer handle for SPSC input slot `slot`.
@@ -315,6 +459,11 @@ impl DirectCallbackProcessor {
             *dst = &mut buf[..frames];
         }
 
+        #[cfg(unix)]
+        if let Some(ref mut vshm) = self.virtual_shm {
+            vshm.pump_inputs(&self.pool, frames);
+        }
+
         let processed = self.pool.process_graph_block_with_direct(
             &mut self.graph,
             &self.direct_input_slots,
@@ -323,6 +472,11 @@ impl DirectCallbackProcessor {
             &mut self.monitor_buf[..frames],
             frames,
         );
+
+        #[cfg(unix)]
+        if let Some(ref mut vshm) = self.virtual_shm {
+            vshm.write_outputs_from_slices(&self.out_bufs, frames);
+        }
 
         for (idx, ring_opt) in self.extra_output_rings.iter().enumerate() {
             if let Some(ring) = ring_opt {
@@ -681,6 +835,8 @@ pub struct PlatformAudioIoDriver {
     latency_metrics: DeviceLatencyMetrics,
     backend: IoDriverBackend,
     warnings: Vec<String>,
+    #[cfg(unix)]
+    virtual_shm_arena: Option<Arc<crate::backend::ShmArena>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -704,7 +860,15 @@ impl PlatformAudioIoDriver {
             },
             backend: IoDriverBackend::Idle,
             warnings: Vec::new(),
+            #[cfg(unix)]
+            virtual_shm_arena: None,
         }
+    }
+
+    /// Attaches a shared-memory arena for virtual audio I/O (ADR 0125).
+    #[cfg(unix)]
+    pub fn set_virtual_shm_arena(&mut self, arena: Arc<crate::backend::ShmArena>) {
+        self.virtual_shm_arena = Some(arena);
     }
 
     /// Drains non-fatal driver/capture warnings accumulated since the last call (ADR 0111).
@@ -749,6 +913,8 @@ impl PlatformAudioIoDriver {
             out_count,
             #[cfg(target_os = "macos")]
             keep_inputs,
+            #[cfg(unix)]
+            None,
         )
         .map_err(|(_, err)| err)
     }
@@ -762,6 +928,7 @@ impl PlatformAudioIoDriver {
         stop: Arc<std::sync::atomic::AtomicBool>,
         callbacks: Arc<AtomicU64>,
         #[cfg(target_os = "macos")] keep_inputs: Vec<crate::io_macos::MacOsCaptureStream>,
+        #[cfg(unix)] mut virtual_shm: Option<VirtualShmIo>,
     ) -> AudioGraph {
         let period = std::time::Duration::from_nanos(
             ((n as u64) * 1_000_000_000) / u64::from(crate::backend::SAMPLE_RATE_HZ),
@@ -786,6 +953,10 @@ impl PlatformAudioIoDriver {
                 *dst = &mut buf[..n];
             }
             if let Some(ref mut pool) = pool_opt {
+                #[cfg(unix)]
+                if let Some(ref mut vshm) = virtual_shm {
+                    vshm.pump_inputs(pool, n);
+                }
                 let _ = pool.process_graph_block(
                     &mut graph,
                     &mut out_slices[..out_count],
@@ -795,6 +966,10 @@ impl PlatformAudioIoDriver {
             } else {
                 let _ =
                     graph.process_block(&[], &mut out_slices[..out_count], &mut monitor[..n], n);
+            }
+            #[cfg(unix)]
+            if let Some(ref mut vshm) = virtual_shm {
+                vshm.write_outputs_from_slices(&out_bufs, n);
             }
             callbacks.fetch_add(1, Ordering::Relaxed);
             if _rt_guard.is_none() {
@@ -871,7 +1046,7 @@ impl PlatformAudioIoDriver {
             IoClockMode::OutputCallbackDirect | IoClockMode::FullDuplexCallback => {
                 #[cfg(target_os = "macos")]
                 {
-                    let processor = DirectCallbackProcessor::from_plan(
+                    let mut processor = DirectCallbackProcessor::from_plan(
                         graph,
                         config,
                         n,
@@ -879,6 +1054,9 @@ impl PlatformAudioIoDriver {
                         &plan,
                         Arc::clone(&self.callbacks_processed),
                     );
+                    if let Some(ref arena) = self.virtual_shm_arena {
+                        processor.set_virtual_shm_arena(Arc::clone(arena), config);
+                    }
                     let mut keep_inputs = Vec::new();
                     for (idx, inp) in config.inputs.iter().enumerate() {
                         if inp.enabled
@@ -1063,12 +1241,20 @@ impl PlatformAudioIoDriver {
             ..Default::default()
         };
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
+        #[cfg(unix)]
+        let virtual_shm = self
+            .virtual_shm_arena
+            .clone()
+            .or_else(|| open_default_virtual_shm(config))
+            .map(|arena| VirtualShmIo::new(arena, config, n));
         self.spawn_timer_loop_recoverable(
             graph,
             Some(pool),
             out_count,
             #[cfg(target_os = "macos")]
             input_streams,
+            #[cfg(unix)]
+            virtual_shm,
         )
     }
 
@@ -1079,6 +1265,7 @@ impl PlatformAudioIoDriver {
         pool: Option<CaptureBridgePool>,
         out_count: usize,
         #[cfg(target_os = "macos")] input_streams: Vec<crate::io_macos::MacOsCaptureStream>,
+        #[cfg(unix)] virtual_shm: Option<VirtualShmIo>,
     ) -> Result<(), (AudioGraph, EngineError)> {
         let slot = Arc::new(std::sync::Mutex::new(Some(graph)));
         let slot_for_thread = Arc::clone(&slot);
@@ -1104,6 +1291,8 @@ impl PlatformAudioIoDriver {
                     callbacks_processed,
                     #[cfg(target_os = "macos")]
                     input_streams,
+                    #[cfg(unix)]
+                    virtual_shm,
                 )
             });
         match handle {
@@ -1188,5 +1377,128 @@ impl AudioIoDriver for PlatformAudioIoDriver {
 impl Drop for PlatformAudioIoDriver {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::backend::{
+        AudioBackend, AudioFormat, DeviceDirection, DeviceId, MacOsShmAudioBackend,
+        SHM_ARENA_INPUT_SLOTS, ShmArena, VirtualDeviceSpec,
+    };
+    use crate::config::{InputDevice, MixerSend, OutputDevice, SendTap};
+    use crate::engine::{AudioEngineRuntime, RuntimeMode};
+
+    #[test]
+    fn adr0125_i9_a4_virtual_input_and_output_transfer_pcm_via_shm_slot_region() {
+        let dir = std::env::temp_dir().join(format!("voxid-t125-i9-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("voxid-shm-io-test");
+        let _ = std::fs::remove_file(&path);
+
+        let mut backend = MacOsShmAudioBackend::open_file(&path).expect("open_file");
+        backend
+            .add_device(VirtualDeviceSpec {
+                id: DeviceId(0),
+                name: "Virtual In".to_string(),
+                direction: DeviceDirection::Input,
+                format: AudioFormat::stereo_48khz(128),
+                enabled: true,
+            })
+            .expect("add virtual in");
+        backend
+            .add_device(VirtualDeviceSpec {
+                id: DeviceId(1),
+                name: "Virtual Out".to_string(),
+                direction: DeviceDirection::Output,
+                format: AudioFormat::stereo_48khz(128),
+                enabled: true,
+            })
+            .expect("add virtual out");
+
+        let mut cfg = VoxidConfig::default();
+        let mut inp = InputDevice::new("in-virt", "Virtual In");
+        inp.source_kind = InputSourceKind::Virtual;
+        inp.enabled = true;
+        cfg.inputs.push(inp);
+
+        let mut out = OutputDevice::new("out-virt", "Virtual Out");
+        out.target_kind = OutputTargetKind::Virtual;
+        out.enabled = true;
+        cfg.outputs.push(out);
+
+        cfg.sends.push(MixerSend {
+            input_id: "in-virt".to_string(),
+            output_id: "out-virt".to_string(),
+            level_db: 0.0,
+            tap: SendTap::PostFader,
+            enabled: true,
+        });
+
+        // 1. Verify DirectCallbackProcessor path (Virtual Input -> Graph -> Virtual Output).
+        let graph = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+            .expect("runtime")
+            .into_graph();
+        let arena_for_proc = Arc::new(ShmArena::open_existing_file(&path).expect("open existing"));
+        let mut processor = DirectCallbackProcessor::from_config(
+            graph,
+            &cfg,
+            128,
+            IoClockMode::OutputCallbackDirect,
+        );
+        processor.set_virtual_shm_arena(Arc::clone(&arena_for_proc), &cfg);
+
+        // Write non-zero PCM into virtual input slot 0 (enough blocks to prime ASRC bridge).
+        let in_slot = arena_for_proc.slot(0).expect("input slot 0");
+        let out_slot = arena_for_proc
+            .slot(SHM_ARENA_INPUT_SLOTS)
+            .expect("output slot 0");
+        let in_samples = vec![0.5_f32; 128 * 2];
+        let mut master_out = vec![[0.0_f32, 0.0_f32]; 128];
+        let mut got_nonzero_out = false;
+        let mut out_samples = vec![0.0_f32; 128 * 2];
+        for _ in 0..8 {
+            assert_eq!(in_slot.write_frames(&in_samples), 128);
+            let _ = processor.process_callback(None, &mut master_out);
+            let _ = out_slot.read_frames_or_silence(&mut out_samples);
+            if out_samples.iter().any(|&s| s.abs() > 1e-4) {
+                got_nonzero_out = true;
+            }
+        }
+        assert!(
+            got_nonzero_out,
+            "DirectCallbackProcessor must transfer non-zero PCM from virtual input to virtual output"
+        );
+
+        // 2. Verify PlatformAudioIoDriver TimerFallback path.
+        let graph2 = processor.into_graph();
+        let mut driver = PlatformAudioIoDriver::new(128);
+        driver.set_virtual_shm_arena(Arc::clone(&arena_for_proc));
+        driver
+            .start_with_config_recoverable(graph2, &cfg)
+            .map_err(|(_, e)| e)
+            .expect("start_with_config_recoverable");
+
+        let mut timer_nonzero = false;
+        for _ in 0..12 {
+            let _ = in_slot.write_frames(&in_samples);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let _ = out_slot.read_frames_or_silence(&mut out_samples);
+            if out_samples.iter().any(|&s| s.abs() > 1e-4) {
+                timer_nonzero = true;
+                break;
+            }
+        }
+        let _ = driver.stop();
+        assert!(
+            timer_nonzero,
+            "PlatformAudioIoDriver TimerFallback must transfer non-zero PCM via ShmSlotRegion"
+        );
+
+        drop(arena_for_proc);
+        drop(backend);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }
