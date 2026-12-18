@@ -1,6 +1,6 @@
 # ADR 0114: ノードエディタの選択排他性と1要素グループへのドロップ修正
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

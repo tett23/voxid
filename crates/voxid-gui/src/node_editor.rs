@@ -210,39 +210,57 @@ fn rewire_group_edges(graph: &mut AudioGraphConfig, group_id: &str) -> Result<()
         return Ok(());
     }
 
-    let mut ext_in_count = 0usize;
+    let mut ext_in_sources: BTreeSet<GraphPortRef> = BTreeSet::new();
     let mut ext_in_targets: BTreeSet<String> = BTreeSet::new();
-    let mut ext_out_sources: BTreeSet<String> = BTreeSet::new();
+    let mut ext_out_member_sources: BTreeSet<String> = BTreeSet::new();
+    let mut ext_out_member_targets: BTreeSet<GraphPortRef> = BTreeSet::new();
+    let mut ext_out_group_targets: BTreeSet<GraphPortRef> = BTreeSet::new();
     let mut int_out_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut int_in_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for edge in &graph.edges {
         let from_in = member_set.contains(&edge.from.node_id);
         let to_in = member_set.contains(&edge.to.node_id);
+        let is_group_direct =
+            (from_in && edge.to.node_id == group_id) || (edge.from.node_id == group_id && to_in);
+        if is_group_direct {
+            continue;
+        }
         match (from_in, to_in) {
             (false, true) => {
-                ext_in_count += 1;
+                ext_in_sources.insert(edge.from.clone());
                 ext_in_targets.insert(edge.to.node_id.clone());
             }
             (true, false) => {
-                ext_out_sources.insert(edge.from.node_id.clone());
+                ext_out_member_sources.insert(edge.from.node_id.clone());
+                ext_out_member_targets.insert(edge.to.clone());
             }
             (true, true) => {
                 *int_out_counts.entry(edge.from.node_id.clone()).or_default() += 1;
                 *int_in_counts.entry(edge.to.node_id.clone()).or_default() += 1;
             }
-            (false, false) => {}
+            (false, false) => {
+                if edge.to.node_id == group_id && edge.from.node_id != group_id {
+                    ext_in_sources.insert(edge.from.clone());
+                } else if edge.from.node_id == group_id && edge.to.node_id != group_id {
+                    ext_out_group_targets.insert(edge.to.clone());
+                }
+            }
         }
     }
 
-    if ext_in_targets.len() > 1 || ext_in_count > 1 {
+    if ext_in_targets.len() > 1 || ext_in_sources.len() > 1 {
         return Err(format!(
-            "group `{group_id}` cannot absorb multiple external input edges"
+            "group `{group_id}` cannot absorb conflicting external input edges"
         ));
     }
-    if ext_out_sources.len() > 1 {
+    if ext_out_member_sources.len() > 1
+        || (!ext_out_group_targets.is_empty()
+            && !ext_out_member_targets.is_empty()
+            && ext_out_group_targets != ext_out_member_targets)
+    {
         return Err(format!(
-            "group `{group_id}` cannot absorb external outputs from multiple member nodes"
+            "group `{group_id}` cannot absorb conflicting external output edges"
         ));
     }
     if int_out_counts.values().any(|&c| c > 1) || int_in_counts.values().any(|&c| c > 1) {
@@ -257,7 +275,10 @@ fn rewire_group_edges(graph: &mut AudioGraphConfig, group_id: &str) -> Result<()
     for mut edge in graph.edges.drain(..) {
         let from_in = member_set.contains(&edge.from.node_id);
         let to_in = member_set.contains(&edge.to.node_id);
-        if from_in && to_in {
+        if (from_in && to_in)
+            || (from_in && edge.to.node_id == group_id)
+            || (edge.from.node_id == group_id && to_in)
+        {
             continue;
         }
         if to_in {
@@ -333,6 +354,10 @@ fn rects_intersect(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     a.0 + a.2 >= b.0 && a.0 <= b.0 + b.2 && a.1 + a.3 >= b.1 && a.1 <= b.1 + b.3
 }
 
+fn point_in_rect(px: f32, py: f32, rect: (f32, f32, f32, f32)) -> bool {
+    px >= rect.0 && px <= rect.0 + rect.2 && py >= rect.1 && py <= rect.1 + rect.3
+}
+
 fn node_world_rect(node: &GraphNodeConfig, in_group: bool) -> (f32, f32, f32, f32) {
     (
         node.position.x,
@@ -360,17 +385,17 @@ fn find_drop_target_group_id(
 
     let node_rect = node_world_rect(node, existing_group_id.is_some());
 
-    if let Some(gid) = existing_group_id {
+    let still_inside_orig = if let Some(gid) = existing_group_id {
         let prev = prev_graph?;
         let prev_bounds = prev
             .node_groups
             .iter()
             .find(|g| g.id == gid)
             .and_then(|g| compute_group_bounds(g, &prev.nodes));
-        if prev_bounds.is_some_and(|b| rects_intersect(node_rect, b)) {
-            return None;
-        }
-    }
+        prev_bounds.is_some_and(|b| rects_intersect(node_rect, b))
+    } else {
+        false
+    };
 
     let node_cx = node_rect.0 + node_rect.2 * 0.5;
     let node_cy = node_rect.1 + node_rect.3 * 0.5;
@@ -384,6 +409,12 @@ fn find_drop_target_group_id(
             continue;
         };
         if !rects_intersect(node_rect, (gx, gy, gw, gh)) {
+            continue;
+        }
+        if existing_group_id.is_some()
+            && still_inside_orig
+            && !point_in_rect(node_cx, node_cy, (gx, gy, gw, gh))
+        {
             continue;
         }
         let g_cx = gx + gw * 0.5;
@@ -400,6 +431,21 @@ fn find_drop_target_group_id(
     }
 
     best.map(|(_, id)| id)
+}
+
+fn rendered_group_bounds(
+    group: &NodeGroupConfig,
+    graph: &AudioGraphConfig,
+    prev_graph: Option<&AudioGraphConfig>,
+    dragging_node_id: Option<&str>,
+) -> Option<(f32, f32, f32, f32)> {
+    if let (Some(nid), Some(prev)) = (dragging_node_id, prev_graph)
+        && group.node_ids.iter().any(|id| id == nid)
+        && let Some(prev_group) = prev.node_groups.iter().find(|g| g.id == group.id)
+    {
+        return compute_group_bounds(prev_group, &prev.nodes);
+    }
+    compute_group_bounds(group, &graph.nodes)
 }
 
 fn group_frame_border_color(
@@ -1210,6 +1256,45 @@ impl VoxidApp {
         self.dragging_endpoint.is_some()
     }
 
+    pub(crate) fn select_graph_node_on_left_click(&mut self, node_id: &str, shift: bool) {
+        if shift {
+            if !self.selected_graph_nodes.remove(node_id) {
+                self.selected_graph_nodes.insert(node_id.to_string());
+            }
+            if self.selected_graph_nodes.is_empty() {
+                self.state.graph_selection = None;
+            } else {
+                self.selected_graph_group = None;
+                let target_id = if self.selected_graph_nodes.contains(node_id) {
+                    node_id.to_string()
+                } else {
+                    self.selected_graph_nodes
+                        .iter()
+                        .next()
+                        .cloned()
+                        .expect("non-empty selected_graph_nodes")
+                };
+                self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(target_id));
+            }
+        } else {
+            self.selected_graph_nodes.clear();
+            self.selected_graph_nodes.insert(node_id.to_string());
+            self.selected_graph_group = None;
+            self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id.to_string()));
+        }
+    }
+
+    pub(crate) fn select_graph_node_on_right_click(&mut self, node_id: &str) {
+        self.selected_graph_group = None;
+        self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id.to_string()));
+    }
+
+    pub(crate) fn select_graph_group_on_left_click(&mut self, group_id: &str) {
+        self.selected_graph_group = Some(group_id.to_string());
+        self.selected_graph_nodes.clear();
+        self.state.graph_selection = None;
+    }
+
     pub(crate) fn clear_graph_selection(&mut self) {
         self.state.graph_selection = None;
         self.selected_graph_nodes.clear();
@@ -1300,10 +1385,20 @@ impl VoxidApp {
                         }
                     }
                 }
-                if !ev.modifiers.shift
-                    && self.selected_graph_nodes.is_empty()
-                    && self.selected_graph_group.is_none()
-                {
+                if !self.selected_graph_nodes.is_empty() {
+                    self.selected_graph_group = None;
+                    self.state.graph_selection = if self.selected_graph_nodes.len() == 1 {
+                        self.selected_graph_nodes
+                            .iter()
+                            .next()
+                            .cloned()
+                            .map(GraphSelectionTarget::GraphNode)
+                    } else {
+                        None
+                    };
+                } else if self.selected_graph_group.is_some() {
+                    self.state.graph_selection = None;
+                } else if !ev.modifiers.shift {
                     self.clear_graph_selection();
                 }
             }
@@ -1354,48 +1449,55 @@ impl VoxidApp {
                         .find(|g| g.node_ids.contains(nid))
                         .map(|g| g.id.clone());
                     if let Some(gid) = existing_group_id {
-                        let node_rect = curr
-                            .nodes
-                            .iter()
-                            .find(|n| &n.id == nid)
-                            .map(|n| node_world_rect(n, true));
-                        let orig_bounds = prev
-                            .node_groups
-                            .iter()
-                            .find(|g| g.id == gid)
-                            .and_then(|g| compute_group_bounds(g, &prev.nodes));
-                        let still_inside_orig = node_rect
-                            .zip(orig_bounds)
-                            .is_some_and(|(nr, ob)| rects_intersect(nr, ob));
-
-                        if still_inside_orig {
-                            let mut next = curr.clone();
-                            if let Err(err) = reorder_group_members_by_y(&mut next, &gid) {
-                                self.last_error = Some(err);
-                            } else if let Some(bridge) = &mut self.bridge {
-                                match bridge.set_graph(next) {
-                                    Ok(()) => {
-                                        self.push_graph_undo(prev);
-                                        self.last_error = None;
-                                    }
-                                    Err(err) => self.last_error = Some(err.to_string()),
-                                }
-                            }
-                        } else {
+                        if let Some(other_gid) = find_drop_target_group_id(&curr, Some(&prev), nid)
+                        {
                             let mut next = curr.clone();
                             if let Some(group) = next.node_groups.iter_mut().find(|g| g.id == gid) {
                                 group.node_ids.retain(|id| id != nid);
                                 let cloned_group = group.clone();
                                 layout_group_members(&cloned_group, &mut next.nodes);
                             }
-                            let mutation_res =
-                                match find_drop_target_group_id(&curr, Some(&prev), nid) {
-                                    Some(other_gid) => {
-                                        insert_node_into_group(&mut next, &other_gid, nid)
-                                    }
-                                    None => Ok(()),
-                                };
+                            let mutation_res = insert_node_into_group(&mut next, &other_gid, nid);
                             self.commit_graph_drop_mutation(prev, next, mutation_res);
+                        } else {
+                            let node_rect = curr
+                                .nodes
+                                .iter()
+                                .find(|n| &n.id == nid)
+                                .map(|n| node_world_rect(n, true));
+                            let orig_bounds = prev
+                                .node_groups
+                                .iter()
+                                .find(|g| g.id == gid)
+                                .and_then(|g| compute_group_bounds(g, &prev.nodes));
+                            let still_inside_orig = node_rect
+                                .zip(orig_bounds)
+                                .is_some_and(|(nr, ob)| rects_intersect(nr, ob));
+
+                            if still_inside_orig {
+                                let mut next = curr.clone();
+                                if let Err(err) = reorder_group_members_by_y(&mut next, &gid) {
+                                    self.last_error = Some(err);
+                                } else if let Some(bridge) = &mut self.bridge {
+                                    match bridge.set_graph(next) {
+                                        Ok(()) => {
+                                            self.push_graph_undo(prev);
+                                            self.last_error = None;
+                                        }
+                                        Err(err) => self.last_error = Some(err.to_string()),
+                                    }
+                                }
+                            } else {
+                                let mut next = curr.clone();
+                                if let Some(group) =
+                                    next.node_groups.iter_mut().find(|g| g.id == gid)
+                                {
+                                    group.node_ids.retain(|id| id != nid);
+                                    let cloned_group = group.clone();
+                                    layout_group_members(&cloned_group, &mut next.nodes);
+                                }
+                                self.commit_graph_drop_mutation(prev, next, Ok(()));
+                            }
                         }
                     } else if let Some(target_gid) =
                         find_drop_target_group_id(&curr, Some(&prev), nid)
@@ -2314,6 +2416,7 @@ impl VoxidApp {
                             this.graph_zoom,
                         ) {
                             this.selected_graph_group = None;
+                            this.selected_graph_nodes.clear();
                             this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
                                 from: edge.from,
                                 to: edge.to,
@@ -2479,8 +2582,17 @@ impl VoxidApp {
             }
             _ => None,
         };
+        let dragging_node_id = match &self.dragging_endpoint {
+            Some((EndpointDragTarget::Node(nid), _, _)) => Some(nid.as_str()),
+            _ => None,
+        };
         for group in &graph.node_groups {
-            let Some((gx_w, gy_w, gw_w, gh_w)) = compute_group_bounds(group, &graph.nodes) else {
+            let Some((gx_w, gy_w, gw_w, gh_w)) = rendered_group_bounds(
+                group,
+                &graph,
+                self.drag_start_graph_snapshot.as_ref(),
+                dragging_node_id,
+            ) else {
                 continue;
             };
             let gx = (gx_w + pan.0) * zoom;
@@ -2538,9 +2650,7 @@ impl VoxidApp {
                                 .and_then(|b| b.config().graph.as_ref())
                                 .and_then(|g| endpoint_position(g, &target));
                             this.dragging_endpoint = Some((target, px_x, px_y));
-                            this.selected_graph_group = Some(gid_sel.clone());
-                            this.selected_graph_nodes.clear();
-                            this.state.graph_selection = None;
+                            this.select_graph_group_on_left_click(&gid_sel);
                             cx.notify();
                         }),
                     )
@@ -2679,16 +2789,7 @@ impl VoxidApp {
                             .and_then(|b| b.config().graph.as_ref())
                             .and_then(|g| endpoint_position(g, &target));
                         this.dragging_endpoint = Some((target, px_x, px_y));
-                        if ev.modifiers.shift {
-                            if !this.selected_graph_nodes.remove(&node_id) {
-                                this.selected_graph_nodes.insert(node_id.clone());
-                            }
-                        } else {
-                            this.selected_graph_nodes.clear();
-                            this.selected_graph_nodes.insert(node_id.clone());
-                        }
-                        this.state.graph_selection =
-                            Some(GraphSelectionTarget::GraphNode(node_id.clone()));
+                        this.select_graph_node_on_left_click(&node_id, ev.modifiers.shift);
                         if ev.click_count >= 2 {
                             this.state.right_pane_collapsed = false;
                             this.persist_ui_layout();
@@ -2704,8 +2805,7 @@ impl VoxidApp {
                         let (ox, oy) = this.graph_canvas_origin.get();
                         let mx: f32 = ev.position.x.into();
                         let my: f32 = ev.position.y.into();
-                        this.state.graph_selection =
-                            Some(GraphSelectionTarget::GraphNode(node_id_ctx.clone()));
+                        this.select_graph_node_on_right_click(&node_id_ctx);
                         let (cw, ch) = this.canvas_bounds.get();
                         let (cx_pos, cy_pos) = clamp_context_menu_position(
                             mx - ox,
@@ -5901,5 +6001,513 @@ mod tests {
             find_drop_target_group_id(&multi, None, "n-free"),
             Some("grp-1".to_string())
         );
+    }
+
+    #[gpui::test]
+    fn adr0114_i1_a1_node_click_clears_selected_group(cx: &mut gpui::TestAppContext) {
+        let dir = adr0105_temp_dir("adr0114-i1");
+        let cfg_path = dir.join("config.toml");
+        let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+        let group = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        voxid::fs::save_config(
+            &cfg_path,
+            &adr0105_base_config(vec![n_gain], Vec::new(), vec![group]),
+        )
+        .unwrap();
+
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, _| {
+                this.selected_graph_group = Some("grp-1".to_string());
+                this.select_graph_node_on_left_click("n-gain", false);
+                assert!(this.selected_graph_group.is_none());
+                assert!(this.selected_graph_nodes.contains("n-gain"));
+                assert_eq!(
+                    this.state.graph_selection,
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+                );
+
+                // Shift+left click adds node and clears group selection
+                this.selected_graph_nodes.clear();
+                this.selected_graph_group = Some("grp-1".to_string());
+                this.select_graph_node_on_left_click("n-gain", true);
+                assert!(this.selected_graph_group.is_none());
+                assert!(this.selected_graph_nodes.contains("n-gain"));
+                assert_eq!(
+                    this.state.graph_selection,
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+                );
+
+                // Shift+left click removing the sole selected node clears graph_selection
+                this.select_graph_node_on_left_click("n-gain", true);
+                assert!(this.selected_graph_nodes.is_empty());
+                assert_eq!(this.state.graph_selection, None);
+
+                // Right click clears group selection
+                this.selected_graph_group = Some("grp-1".to_string());
+                this.select_graph_node_on_right_click("n-gain");
+                assert!(this.selected_graph_group.is_none());
+                assert_eq!(
+                    this.state.graph_selection,
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+                );
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0114_i2_a1_marquee_select_node_inside_group_does_not_select_group(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0105_temp_dir("adr0114-i2");
+        let cfg_path = dir.join("config.toml");
+        let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+        let group = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        voxid::fs::save_config(
+            &cfg_path,
+            &adr0105_base_config(vec![n_gain], Vec::new(), vec![group]),
+        )
+        .unwrap();
+
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.graph_zoom = 1.0;
+                this.graph_pan = (0.0, 0.0);
+                // Marquee covering the node inside the single-member group
+                this.marquee_select = Some(((110.0, 160.0), (350.0, 260.0)));
+                this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+                assert!(this.selected_graph_nodes.contains("n-gain"));
+                assert!(this.selected_graph_group.is_none());
+                assert_eq!(
+                    this.state.graph_selection,
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+                );
+
+                // Marquee covering only the group header/padding without touching the node
+                this.marquee_select = Some(((105.0, 105.0), (200.0, 120.0)));
+                this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+                assert!(this.selected_graph_nodes.is_empty());
+                assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+                assert_eq!(this.state.graph_selection, None);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0114_i3_a1_group_click_clears_selected_nodes(cx: &mut gpui::TestAppContext) {
+        let dir = adr0105_temp_dir("adr0114-i3");
+        let cfg_path = dir.join("config.toml");
+        let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+        let group = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        voxid::fs::save_config(
+            &cfg_path,
+            &adr0105_base_config(vec![n_gain], Vec::new(), vec![group]),
+        )
+        .unwrap();
+
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, _| {
+                this.selected_graph_nodes.insert("n-gain".to_string());
+                this.state.graph_selection =
+                    Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+
+                this.select_graph_group_on_left_click("grp-1");
+
+                assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+                assert!(this.selected_graph_nodes.is_empty());
+                assert_eq!(this.state.graph_selection, None);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0114_i4_a1_drag_single_member_node_to_adjacent_group_moves_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0105_temp_dir("adr0114-i4");
+        let cfg_path = dir.join("config.toml");
+        let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+        let grp1 = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        // Adjacent group slightly overlapping grp-1's right edge (grp-1 spans x=100..360)
+        let grp2 = NodeGroupConfig {
+            id: "grp-2".to_string(),
+            name: "Group 2".to_string(),
+            node_ids: Vec::new(),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 340.0, y: 100.0 },
+        };
+        voxid::fs::save_config(
+            &cfg_path,
+            &adr0105_base_config(vec![n_gain], Vec::new(), vec![grp1, grp2]),
+        )
+        .unwrap();
+
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                let prev = this.current_graph_snapshot().unwrap();
+                this.drag_start_graph_snapshot = Some(prev.clone());
+                this.dragging_endpoint =
+                    Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+                // Node left=355 still overlaps grp-1 (right=360), while center=355+112=467 is inside grp-2 (340..600)
+                let target_pos = NodePosition { x: 355.0, y: 166.0 };
+                this.bridge
+                    .as_mut()
+                    .unwrap()
+                    .move_graph_node("n-gain", target_pos)
+                    .unwrap();
+                let curr = this.current_graph_snapshot().unwrap();
+                assert_eq!(
+                    find_drop_target_group_id(&curr, Some(&prev), "n-gain"),
+                    Some("grp-2".to_string())
+                );
+
+                this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+                let graph = this.current_graph_snapshot().unwrap();
+                let g1 = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                let g2 = graph.node_groups.iter().find(|g| g.id == "grp-2").unwrap();
+                assert!(g1.node_ids.is_empty());
+                assert_eq!(g2.node_ids, vec!["n-gain".to_string()]);
+                assert!(this.last_error.is_none());
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0114_i5_a1_drop_connected_node_into_single_member_group_avoids_self_loop(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0105_temp_dir("adr0114-i5");
+        let cfg_path = dir.join("config.toml");
+
+        // Case 1: n-free -> grp-1:in, plus external n-in -> n-free:in
+        let n_in = test_node_with_kind("n-in", GraphNodeKind::Input, 20.0, 20.0);
+        let n_free = test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0);
+        let n_member = test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0);
+        let grp1 = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-member".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        let edges = vec![
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-free".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "n-free".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "grp-1".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+        ];
+        voxid::fs::save_config(
+            &cfg_path,
+            &adr0105_base_config(vec![n_in, n_free, n_member], edges, vec![grp1]),
+        )
+        .unwrap();
+
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.dragging_endpoint =
+                    Some((EndpointDragTarget::Node("n-free".to_string()), 118.0, 250.0));
+                this.bridge
+                    .as_mut()
+                    .unwrap()
+                    .move_graph_node("n-free", NodePosition { x: 118.0, y: 180.0 })
+                    .unwrap();
+
+                this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+                assert!(
+                    this.last_error.is_none(),
+                    "unexpected error: {:?}",
+                    this.last_error
+                );
+                let graph = this.current_graph_snapshot().unwrap();
+                let g1 = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+                assert!(g1.node_ids.contains(&"n-free".to_string()));
+                assert!(
+                    !graph
+                        .edges
+                        .iter()
+                        .any(|e| e.from.node_id == "grp-1" && e.to.node_id == "grp-1"),
+                    "self-loop edge must not exist"
+                );
+                assert!(
+                    !graph
+                        .edges
+                        .iter()
+                        .any(|e| e.from.node_id == "n-free" && e.to.node_id == "grp-1"),
+                    "absorbed edge n-free -> grp-1 must be removed"
+                );
+                assert!(
+                    graph
+                        .edges
+                        .iter()
+                        .any(|e| e.from.node_id == "n-in" && e.to.node_id == "grp-1"),
+                    "external input must rewire to grp-1:in"
+                );
+            })
+            .unwrap();
+
+        // Case 2: conflicting external inputs (a -> grp-1:in and b -> n-free:in) roll back with reason
+        let mut conflict_graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+                test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+                test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 180.0),
+                test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+            ],
+            edges: vec![
+                GraphEdgeConfig {
+                    from: GraphPortRef {
+                        node_id: "a".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "grp-1".to_string(),
+                        port: "in".to_string(),
+                    },
+                    enabled: true,
+                },
+                GraphEdgeConfig {
+                    from: GraphPortRef {
+                        node_id: "b".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "n-free".to_string(),
+                        port: "in".to_string(),
+                    },
+                    enabled: true,
+                },
+            ],
+            node_groups: vec![NodeGroupConfig {
+                id: "grp-1".to_string(),
+                name: "Group 1".to_string(),
+                node_ids: vec!["n-member".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 100.0, y: 100.0 },
+            }],
+        };
+        let err = insert_node_into_group(&mut conflict_graph, "grp-1", "n-free").unwrap_err();
+        assert!(
+            err.contains("external input"),
+            "unexpected conflict error: {err}"
+        );
+
+        // Case 3: grp-1:out -> n-free:in avoids self-loop and absorbs edge
+        let mut out_connected_graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+                test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+                test_node_with_kind("n-out", GraphNodeKind::Output, 450.0, 166.0),
+            ],
+            edges: vec![
+                GraphEdgeConfig {
+                    from: GraphPortRef {
+                        node_id: "grp-1".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "n-free".to_string(),
+                        port: "in".to_string(),
+                    },
+                    enabled: true,
+                },
+                GraphEdgeConfig {
+                    from: GraphPortRef {
+                        node_id: "n-free".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "n-out".to_string(),
+                        port: "in".to_string(),
+                    },
+                    enabled: true,
+                },
+            ],
+            node_groups: vec![NodeGroupConfig {
+                id: "grp-1".to_string(),
+                name: "Group 1".to_string(),
+                node_ids: vec!["n-member".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 100.0, y: 100.0 },
+            }],
+        };
+        insert_node_into_group(&mut out_connected_graph, "grp-1", "n-free").unwrap();
+        assert!(
+            !out_connected_graph
+                .edges
+                .iter()
+                .any(|e| e.from.node_id == "grp-1" && e.to.node_id == "grp-1"),
+            "self-loop edge must not exist"
+        );
+        assert!(
+            out_connected_graph
+                .edges
+                .iter()
+                .any(|e| e.from.node_id == "grp-1" && e.to.node_id == "n-out")
+        );
+
+        // Case 4: shared external input source (a -> grp-1:in and a -> n-free:in) deduplicates to 1 edge
+        let mut dedup_graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+                test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+                test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+            ],
+            edges: vec![
+                GraphEdgeConfig {
+                    from: GraphPortRef {
+                        node_id: "a".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "grp-1".to_string(),
+                        port: "in".to_string(),
+                    },
+                    enabled: true,
+                },
+                GraphEdgeConfig {
+                    from: GraphPortRef {
+                        node_id: "a".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "n-free".to_string(),
+                        port: "in".to_string(),
+                    },
+                    enabled: true,
+                },
+            ],
+            node_groups: vec![NodeGroupConfig {
+                id: "grp-1".to_string(),
+                name: "Group 1".to_string(),
+                node_ids: vec!["n-member".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 100.0, y: 100.0 },
+            }],
+        };
+        insert_node_into_group(&mut dedup_graph, "grp-1", "n-free").unwrap();
+        assert_eq!(dedup_graph.edges.len(), 1);
+        assert_eq!(dedup_graph.edges[0].from.node_id, "a");
+        assert_eq!(dedup_graph.edges[0].to.node_id, "grp-1");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0114_i6_a1_drag_single_member_group_keeps_prev_frame_bounds() {
+        let group = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        let prev = AudioGraphConfig {
+            nodes: vec![test_node_with_kind(
+                "n-gain",
+                GraphNodeKind::GainPan,
+                118.0,
+                166.0,
+            )],
+            edges: Vec::new(),
+            node_groups: vec![group.clone()],
+        };
+        let mut curr = prev.clone();
+        curr.nodes[0].position = NodePosition { x: 500.0, y: 300.0 };
+
+        let expected_prev_bounds = compute_group_bounds(&group, &prev.nodes);
+        let actual_bounds = rendered_group_bounds(&group, &curr, Some(&prev), Some("n-gain"));
+        assert_eq!(actual_bounds, expected_prev_bounds);
     }
 }
