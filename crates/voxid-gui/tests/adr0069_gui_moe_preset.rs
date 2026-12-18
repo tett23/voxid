@@ -262,14 +262,14 @@ async fn adr0069_i3_a3_gui_one_click_add_switch_delete_and_restore(cx: &mut gpui
                     .params
                     .get("pitch_semitones")
                     .and_then(|v| v.as_float()),
-                Some(5.0)
+                Some(8.5)
             );
             assert_eq!(
                 active
                     .params
                     .get("formant_shift_st")
                     .and_then(|v| v.as_float()),
-                Some(3.5)
+                Some(5.5)
             );
         })
         .unwrap();

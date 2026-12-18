@@ -100,8 +100,8 @@ fn adr0069_i1_a1_moe_preset_validation_toml_roundtrip_and_dsp_apply() {
         Some("Moe Voice: bright high-pitch and formant-shifted voice preset")
     );
     assert_eq!(profile.mode, VoiceTuningMode::Manual);
-    assert_eq!(profile.params.pitch_semitones, 5.0);
-    assert_eq!(profile.params.formant_shift_st, 3.5);
+    assert_eq!(profile.params.pitch_semitones, 8.5);
+    assert_eq!(profile.params.formant_shift_st, 5.5);
     assert_eq!(profile.params.stereo_width_pct, 100.0);
     assert_eq!(profile.params.mix_pct, 100.0);
     assert_eq!(profile.target_f0_hz, None);
@@ -133,8 +133,8 @@ fn adr0069_i1_a1_moe_preset_validation_toml_roundtrip_and_dsp_apply() {
         .unwrap();
     let proc = VoiceConversionProcessor::from_params(&vc_node.params, 48_000);
     let eff = proc.effective_params();
-    assert_eq!(eff.pitch_semitones, 5.0);
-    assert_eq!(eff.formant_shift_st, 3.5);
+    assert_eq!(eff.pitch_semitones, 8.5);
+    assert_eq!(eff.formant_shift_st, 5.5);
     assert_eq!(eff.stereo_width_pct, 100.0);
     assert_eq!(eff.mix_pct, 100.0);
 }

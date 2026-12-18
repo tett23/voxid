@@ -240,7 +240,7 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
             < 1e-4
     );
 
-    // 4. Applying MoeVoice preset syncs breathiness_pct == 10.0 and spectral_tilt_db == 1.5
+    // 4. Applying MoeVoice preset syncs breathiness_pct == 18.0 and spectral_tilt_db == 3.0
     click_selector(&mut vcx, "prof-preset-moe-voice");
     window
         .update(&mut vcx, |app, _, _| {
@@ -250,12 +250,12 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
 
     let after_moe = vfs::load_config(&cfg_path).unwrap().unwrap();
     assert_eq!(after_moe.active_profile.as_deref(), Some("moe-voice"));
-    assert!((node_param_f64(&after_moe, "breathiness_pct").unwrap() - 10.0).abs() < 1e-4);
-    assert!((node_param_f64(&after_moe, "spectral_tilt_db").unwrap() - 1.5).abs() < 1e-4);
+    assert!((node_param_f64(&after_moe, "breathiness_pct").unwrap() - 18.0).abs() < 1e-4);
+    assert!((node_param_f64(&after_moe, "spectral_tilt_db").unwrap() - 3.0).abs() < 1e-4);
 
     let moe_profile = vfs::load_profile(&cfg_path, "moe-voice").unwrap();
-    assert_eq!(moe_profile.params.breathiness_pct, 10.0);
-    assert_eq!(moe_profile.params.spectral_tilt_db, 1.5);
+    assert_eq!(moe_profile.params.breathiness_pct, 18.0);
+    assert_eq!(moe_profile.params.spectral_tilt_db, 3.0);
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -276,7 +276,7 @@ fn adr0122_i7_a5_undo_redo_voice_profile_selection(cx: &mut gpui::TestAppContext
                     .params
                     .get("pitch_semitones")
                     .and_then(toml::Value::as_float),
-                Some(5.0)
+                Some(8.5)
             );
 
             // Single redo reapplies ikemen-voice + DSP params.

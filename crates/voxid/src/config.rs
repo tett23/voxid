@@ -1869,12 +1869,12 @@ impl BuiltInVoicePreset {
     pub const fn default_params(self) -> VoiceConversionParams {
         match self {
             Self::MoeVoice => VoiceConversionParams {
-                pitch_semitones: 5.0,
-                formant_shift_st: 3.5,
+                pitch_semitones: 8.5,
+                formant_shift_st: 5.5,
                 stereo_width_pct: 100.0,
                 mix_pct: 100.0,
-                breathiness_pct: 10.0,
-                spectral_tilt_db: 1.5,
+                breathiness_pct: 18.0,
+                spectral_tilt_db: 3.0,
                 latency_mode: VoiceConversionLatencyMode::Standard,
             },
             Self::IkemenVoice => VoiceConversionParams {

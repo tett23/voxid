@@ -1,6 +1,6 @@
 # ADR 0138: 萌え声プリセット（BuiltInVoicePreset::MoeVoice）の既定変換強度の引き上げ
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
