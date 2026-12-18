@@ -6,6 +6,7 @@ use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::engine::{AudioEngineRuntime, RuntimeMode};
 #[cfg(target_os = "macos")]
 use voxid::io::open_macos_capture_stream_for_test;
+#[cfg(not(target_arch = "wasm32"))]
 use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 #[cfg(target_os = "macos")]
 use voxid::io_macos::{FullDuplexAuhalSetupStep, build_full_duplex_auhal_setup_steps};

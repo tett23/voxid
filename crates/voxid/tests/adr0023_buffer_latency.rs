@@ -1,6 +1,9 @@
 use voxid::config::{AudioSettings, ValidationError, VoxidConfig};
+#[cfg(not(target_arch = "wasm32"))]
 use voxid::engine::{AudioEngineRuntime, RuntimeMode};
-use voxid::io::{AudioIoDriver, DeviceLatencyMetrics, PlatformAudioIoDriver};
+use voxid::io::DeviceLatencyMetrics;
+#[cfg(not(target_arch = "wasm32"))]
+use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 use voxid::ui_state::AudioEngineStatus;
 
 #[test]
@@ -33,6 +36,7 @@ fn adr0023_i1_a1_validates_power_of_two_buffer_frames_in_range() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0023_i2_a2_bridge_and_driver_respect_config_buffer_frames() {
     let mut cfg = VoxidConfig::default();
@@ -50,6 +54,7 @@ fn adr0023_i2_a2_bridge_and_driver_respect_config_buffer_frames() {
     assert_eq!(driver.stats().latency_metrics.actual_buffer_frames, 64);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0023_i3_a3_device_latency_metrics_clamps_and_handles_invalid_device() {
     let small = PlatformAudioIoDriver::new(32);
@@ -120,6 +125,7 @@ fn adr0023_i4_a3_estimated_latency_ms_sums_device_safety_and_graph_frames() {
     assert_eq!(decoded.latency_metrics, DeviceLatencyMetrics::default());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0023_i5_a2_buffer_size_change_reinitializes_outside_rt_thread() {
     let mut cfg = VoxidConfig::default();
@@ -245,6 +251,7 @@ fn adr0087_i2_a2_audio_graph_preallocates_max_buffer_frames_zero_realloc() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0087_i3_a3_start_with_config_recoverable_preserves_graph_on_missing_device() {
     use voxid::config::{InputDevice, OutputDevice};

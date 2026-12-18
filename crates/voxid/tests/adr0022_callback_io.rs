@@ -6,9 +6,9 @@ use voxid::config::{
     SendTap, VoxidConfig,
 };
 use voxid::engine::{AudioEngineRuntime, RuntimeMode};
-use voxid::io::{
-    AudioIoDriver, DirectCallbackProcessor, IoClockMode, PlatformAudioIoDriver, select_clock_mode,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
+use voxid::io::{DirectCallbackProcessor, IoClockMode, select_clock_mode};
 use voxid::mixer::StereoFrame;
 use voxid::profiler::alloc::{
     CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
@@ -120,6 +120,7 @@ fn adr0022_i1_i5_a1_a2_direct_callback_drives_graph_without_sleep_or_alloc() {
     assert_eq!(processor.callbacks_processed(), 2);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0022_i2_a1_virtual_only_uses_timer_fallback() {
     let mut cfg = VoxidConfig {

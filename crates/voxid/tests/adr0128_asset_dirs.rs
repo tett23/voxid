@@ -1,5 +1,6 @@
 //! Integration tests for ADR 0128: multi-directory asset config validation,
 //! editing, persistence, and catalog scanning (`I2`–`I6`).
+#![cfg(feature = "fs")]
 
 use std::fs;
 use std::path::PathBuf;

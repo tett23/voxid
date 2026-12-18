@@ -141,10 +141,13 @@ fn adr0020_i3_a2_import_rejects_traversal_and_invalid_filenames() {
         report.skipped[0].reason,
         AssetImportSkipReason::InvalidFileName
     );
+    #[cfg(unix)]
     assert_eq!(
         report.skipped[1].reason,
         AssetImportSkipReason::InvalidFileName
     );
+    #[cfg(windows)]
+    assert_eq!(report.skipped[1].reason, AssetImportSkipReason::NotFound);
     assert_eq!(
         report.skipped[2].reason,
         AssetImportSkipReason::InvalidFileName

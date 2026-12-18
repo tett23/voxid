@@ -337,6 +337,7 @@ fn adr0013_i6_preflight_reports_system_audio_permission_without_blocking_virtual
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0013_nonexistent_pid_application_tap_fails_gracefully_and_faults_slot() {
     use voxid::engine::AudioGraph;
@@ -406,6 +407,7 @@ fn adr0013_nonexistent_pid_application_tap_fails_gracefully_and_faults_slot() {
     assert!(stopped.is_some());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0013_system_audio_slot_wiring_in_platform_driver() {
     use voxid::engine::AudioGraph;

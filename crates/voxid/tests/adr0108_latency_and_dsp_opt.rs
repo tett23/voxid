@@ -13,7 +13,9 @@ use voxid::config::{
 use voxid::engine::{
     AudioGraph, CompiledAudioGraph, EngineCommandQueue, GraphNodeParamKey, VoiceConversionProcessor,
 };
-use voxid::io::{AudioIoDriver, DirectCallbackProcessor, IoClockMode, PlatformAudioIoDriver};
+#[cfg(not(target_arch = "wasm32"))]
+use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
+use voxid::io::{DirectCallbackProcessor, IoClockMode};
 use voxid::mixer::StereoFrame;
 use voxid::profiler::alloc::{
     CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
@@ -350,15 +352,18 @@ fn adr0108_a3_audio_graph_latency_and_asrc_buffer_frames_reflected() {
     assert_eq!(pool.asrc_buffer_frames(&[true]), 0);
 
     // PlatformAudioIoDriver reflects graph_latency_frames and asrc_buffer_frames
-    let mut driver = PlatformAudioIoDriver::new(256);
-    driver
-        .start_with_config(graph_vc, &cfg_vc)
-        .expect("start driver");
-    let metrics = driver.stats().latency_metrics;
-    assert!(metrics.graph_latency_frames >= 512);
-    // ADR 0123: non-direct capture block is decoupled to 128 frames.
-    assert_eq!(metrics.asrc_buffer_frames, 128);
-    let _ = driver.stop();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut driver = PlatformAudioIoDriver::new(256);
+        driver
+            .start_with_config(graph_vc, &cfg_vc)
+            .expect("start driver");
+        let metrics = driver.stats().latency_metrics;
+        assert!(metrics.graph_latency_frames >= 512);
+        // ADR 0123: non-direct capture block is decoupled to 128 frames.
+        assert_eq!(metrics.asrc_buffer_frames, 128);
+        let _ = driver.stop();
+    }
 }
 
 #[test]

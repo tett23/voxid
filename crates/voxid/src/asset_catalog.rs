@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(test, not(target_family = "wasm")))]
 use std::path::PathBuf;
 
 use crate::config::{AudioAssetCategory, AudioAssetLibraryConfig, InputSourceKind};

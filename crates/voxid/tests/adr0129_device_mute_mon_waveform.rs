@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::sync::atomic::AtomicU64;
 
 #[cfg(unix)]
@@ -13,6 +15,7 @@ use voxid::config::{
     SendTap as ConfigSendTap, VoxidConfig,
 };
 use voxid::engine::{AudioGraph, EngineCommand, EngineCommandQueue};
+#[cfg(unix)]
 use voxid::io::{DirectCallbackProcessor, IoClockMode, select_clock_plan_with_resolver};
 use voxid::mixer::{BusId, InputId, SoloMode};
 use voxid::ui_state::WaveformRing;

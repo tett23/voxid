@@ -12,7 +12,9 @@ use voxid::config::{
     VoiceConversionLatencyMode, VoiceConversionParams, VoxidConfig,
 };
 use voxid::engine::{AudioGraph, EngineCommandQueue, GraphNodeParamKey, VoiceConversionProcessor};
-use voxid::io::{AudioIoDriver, DeviceLatencyMetrics, PlatformAudioIoDriver};
+use voxid::io::DeviceLatencyMetrics;
+#[cfg(not(target_arch = "wasm32"))]
+use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 use voxid::profiler::alloc::{
     CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
     thread_dealloc_count,
@@ -114,6 +116,7 @@ fn adr0123_i1_i2_asrc_config_target_fill_and_high_watermark() {
     assert_eq!(io_tight.high_watermark_frames, 512);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0123_i3_capture_block_decoupled_to_128_at_buf_512() {
     let cfg = make_non_direct_config(512);

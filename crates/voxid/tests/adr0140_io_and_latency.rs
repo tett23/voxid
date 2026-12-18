@@ -12,9 +12,9 @@ use voxid::engine::{
     AudioEngineRuntime, CompiledAudioGraph, GraphNodeParamKey, RuntimeMode,
     VoiceConversionProcessor,
 };
-use voxid::io::{
-    AudioIoDriver, IoClockMode, PlatformAudioIoDriver, select_clock_plan_with_resolver,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
+use voxid::io::{IoClockMode, select_clock_plan_with_resolver};
 
 fn make_input(id: &str, kind: InputSourceKind, uid: Option<&str>, enabled: bool) -> InputDevice {
     InputDevice {
@@ -73,6 +73,7 @@ fn base_config() -> VoxidConfig {
     cfg
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0140_i1_a1_disabled_input_skips_capture_and_asrc() {
     let mut cfg = base_config();
@@ -126,6 +127,7 @@ fn adr0140_i1_a1_disabled_input_skips_capture_and_asrc() {
     let _ = driver.stop();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0140_i2_a1_set_input_enabled_toggles_capture_stream() {
     let mut cfg = VoxidConfig {

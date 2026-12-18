@@ -30,6 +30,7 @@ use voxid::engine::{
 };
 use voxid::file_source::SymphoniaAudioDecoder;
 use voxid::fs as vfs;
+#[cfg(not(target_arch = "wasm32"))]
 use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 use voxid::mixer::SoloMode;
 use voxid::ui_state::AudioEngineStatus;

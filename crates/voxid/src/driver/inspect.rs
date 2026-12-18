@@ -6,12 +6,12 @@ use std::process::Command;
 
 pub use super::{
     BundleSearchContext, DriverBundleResolution, GuiDriverInstallOutcome, GuiDriverInstaller,
-    SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane,
+    PipeWireStatus, SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane,
 };
 use super::{
     DRIVER_BUNDLE_NAME, DriverBundleInfo, DriverError, DriverInstallState, DriverStatus,
-    InstallStep, MicrophonePermission, MicrophonePermissionProvider, PipeWireStatus, Platform,
-    Privilege, PrivilegedOps, SHM_PROTOCOL_VERSION, SystemAudioPermission, compatibility_for,
+    InstallStep, MicrophonePermission, MicrophonePermissionProvider, Platform, Privilege,
+    PrivilegedOps, SHM_PROTOCOL_VERSION, SystemAudioPermission, compatibility_for,
     parse_info_plist,
 };
 use crate::VERSION;
