@@ -26,6 +26,8 @@ pub struct VoxidConfig {
     pub monitor_device: Option<String>,
     #[serde(default)]
     pub inputs: Vec<InputDevice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_order: Vec<String>,
     #[serde(default)]
     pub outputs: Vec<OutputDevice>,
     #[serde(default)]
@@ -1947,6 +1949,7 @@ impl Default for VoxidConfig {
             active_profile: None,
             monitor_device: None,
             inputs: Vec::new(),
+            input_order: Vec::new(),
             outputs: Vec::new(),
             groups: Vec::new(),
             sends: Vec::new(),
@@ -2004,6 +2007,26 @@ impl VoxidConfig {
         parse(text)
     }
 
+    /// Returns the effective UI display order of input device IDs: valid entries
+    /// from `input_order` first, followed by any remaining `inputs` in their
+    /// canonical order (ADR 0078).
+    #[must_use]
+    pub fn effective_input_order(&self) -> Vec<String> {
+        let mut order = Vec::with_capacity(self.inputs.len());
+        let mut seen = std::collections::HashSet::with_capacity(self.inputs.len());
+        for id in &self.input_order {
+            if self.inputs.iter().any(|d| d.id == *id) && seen.insert(id.as_str()) {
+                order.push(id.clone());
+            }
+        }
+        for inp in &self.inputs {
+            if seen.insert(inp.id.as_str()) {
+                order.push(inp.id.clone());
+            }
+        }
+        order
+    }
+
     /// Serializes to TOML in canonical order (see [`VoxidConfig::normalized`]).
     /// The same logical state always yields byte-identical text.
     pub fn to_toml_string(&self) -> Result<String, TomlError> {
@@ -2022,8 +2045,16 @@ impl VoxidConfig {
         for d in &mut outputs {
             d.eq = d.eq.normalized();
         }
+        let mut seen_order = std::collections::HashSet::with_capacity(self.input_order.len());
+        let input_order: Vec<String> = self
+            .input_order
+            .iter()
+            .filter(|id| inputs.iter().any(|d| d.id == **id) && seen_order.insert((*id).clone()))
+            .cloned()
+            .collect();
         VoxidConfig {
             inputs,
+            input_order,
             outputs,
             groups: normalize_groups(&self.groups),
             sends: normalize_sends(&self.sends),

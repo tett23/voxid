@@ -444,6 +444,7 @@ pub enum IpcRequest {
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcResponse {
     Ok,
