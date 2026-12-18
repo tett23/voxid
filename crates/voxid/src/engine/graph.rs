@@ -380,7 +380,10 @@ impl AudioGraph {
             .map(|_| Arc::new(SeQueueTelemetry::default()))
             .collect();
         graph.se_scratch_per_queue =
-            vec![vec![[0.0, 0.0]; graph.max_block_frames]; graph.se_queues.len()];
+            vec![
+                vec![[0.0, 0.0]; crate::config::MAX_BUFFER_FRAMES as usize];
+                graph.se_queues.len()
+            ];
         graph.se_clips = vec![None; config.se_buttons.len().max(256)];
         for rule in compile_ducking_rules(&config.normalized()) {
             if graph.ducking_rules.len() < graph.ducking_rules.capacity() {
@@ -416,7 +419,11 @@ impl AudioGraph {
         waveform_tx: WaveformProducer,
     ) -> Result<Self, EngineError> {
         snapshot.validate()?;
-        let max_block_frames = max_block_frames.max(128);
+        let max_block_frames = max_block_frames.clamp(
+            crate::config::MIN_BUFFER_FRAMES as usize,
+            crate::config::MAX_BUFFER_FRAMES as usize,
+        );
+        let alloc_frames = crate::config::MAX_BUFFER_FRAMES as usize;
         let ramp_samples = smoothing_samples_for_rate(sample_rate_hz);
         let max_delay_samples = ((500.0_f32 * sample_rate_hz as f32) / 1000.0).round() as usize;
         let ring_len = max_delay_samples + 1;
@@ -449,7 +456,7 @@ impl AudioGraph {
                 }),
                 muted: b.muted,
                 monitor: b.monitor,
-                buffer: vec![[0.0, 0.0]; max_block_frames],
+                buffer: vec![[0.0, 0.0]; alloc_frames],
                 eq: ParametricEqProcessor::default(),
                 master_eq: ParametricEqProcessor::default(),
             })
@@ -505,7 +512,7 @@ impl AudioGraph {
                     solo: input.solo,
                     group_idx,
                     sends,
-                    compiled_scratch: vec![[0.0, 0.0]; max_block_frames],
+                    compiled_scratch: vec![[0.0, 0.0]; alloc_frames],
                     eq: ParametricEqProcessor::default(),
                 }
             })
@@ -529,13 +536,13 @@ impl AudioGraph {
             master_bypass: false,
             inputs,
             file_slots,
-            file_scratch: vec![[0.0, 0.0]; max_block_frames],
+            file_scratch: vec![[0.0, 0.0]; alloc_frames],
             preview_slot: FilePlaybackSlot::default(),
             preview_cursor_frames: Arc::new(AtomicU64::new(0)),
             preview_playing: Arc::new(AtomicBool::new(false)),
             bgm_deck,
             bgm_track_input_indices,
-            bgm_scratch: vec![[0.0, 0.0]; max_block_frames],
+            bgm_scratch: vec![[0.0, 0.0]; alloc_frames],
             se_queues,
             se_queue_input_indices,
             se_queue_telemetry,
@@ -543,8 +550,8 @@ impl AudioGraph {
             se_scratch_per_queue,
             groups,
             buses,
-            scratch: vec![[0.0, 0.0]; max_block_frames],
-            monitor_buffer: vec![[0.0, 0.0]; max_block_frames],
+            scratch: vec![[0.0, 0.0]; alloc_frames],
+            monitor_buffer: vec![[0.0, 0.0]; alloc_frames],
             cmd_rx,
             waveform_tx,
             conversion_stage: None,
@@ -555,11 +562,11 @@ impl AudioGraph {
             recording_tx: None,
             recording_active: false,
             recording_tap: RecordingTap::MonitorOutput,
-            recording_scratch: vec![[0.0, 0.0]; max_block_frames],
+            recording_scratch: vec![[0.0, 0.0]; alloc_frames],
             howling_guard: HowlingGuard::new(&HowlingGuardConfig::default(), sample_rate_hz),
             ducking_rules: Vec::with_capacity(MAX_DUCKING_RULES),
-            input_duck_gains: vec![vec![1.0_f32; max_block_frames]; num_inputs],
-            output_duck_gains: vec![vec![1.0_f32; max_block_frames]; num_buses],
+            input_duck_gains: vec![vec![1.0_f32; alloc_frames]; num_inputs],
+            output_duck_gains: vec![vec![1.0_f32; alloc_frames]; num_buses],
             stats: AudioGraphStats::default(),
         })
     }
@@ -668,42 +675,99 @@ impl AudioGraph {
         self.stats
     }
 
-    /// Resizes preallocated block buffers off the audio thread (ADR 0023).
+    /// Returns the active maximum block size in frames.
+    #[must_use]
+    pub const fn max_block_frames(&self) -> usize {
+        self.max_block_frames
+    }
+
+    /// Returns `(capacity, ptr_addr)` pairs for internal work buffers (for zero-realloc tests).
+    #[must_use]
+    pub fn work_buffer_capacities_and_ptrs(&self) -> Vec<(usize, usize)> {
+        let mut out = vec![
+            (
+                self.file_scratch.capacity(),
+                self.file_scratch.as_ptr() as usize,
+            ),
+            (
+                self.bgm_scratch.capacity(),
+                self.bgm_scratch.as_ptr() as usize,
+            ),
+            (self.scratch.capacity(), self.scratch.as_ptr() as usize),
+            (
+                self.monitor_buffer.capacity(),
+                self.monitor_buffer.as_ptr() as usize,
+            ),
+            (
+                self.recording_scratch.capacity(),
+                self.recording_scratch.as_ptr() as usize,
+            ),
+        ];
+        for buf in &self.se_scratch_per_queue {
+            out.push((buf.capacity(), buf.as_ptr() as usize));
+        }
+        for inp in &self.inputs {
+            out.push((
+                inp.compiled_scratch.capacity(),
+                inp.compiled_scratch.as_ptr() as usize,
+            ));
+        }
+        for bus in &self.buses {
+            out.push((bus.buffer.capacity(), bus.buffer.as_ptr() as usize));
+        }
+        for g in &self.input_duck_gains {
+            out.push((g.capacity(), g.as_ptr() as usize));
+        }
+        for g in &self.output_duck_gains {
+            out.push((g.capacity(), g.as_ptr() as usize));
+        }
+        if let Some(ref compiled) = self.compiled_graph {
+            out.extend(compiled.work_buffer_capacities_and_ptrs());
+        }
+        out
+    }
+
+    fn min_work_buffer_len(&self) -> usize {
+        let mut min_len = self
+            .file_scratch
+            .len()
+            .min(self.bgm_scratch.len())
+            .min(self.scratch.len())
+            .min(self.monitor_buffer.len())
+            .min(self.recording_scratch.len());
+        for buf in &self.se_scratch_per_queue {
+            min_len = min_len.min(buf.len());
+        }
+        for inp in &self.inputs {
+            min_len = min_len.min(inp.compiled_scratch.len());
+        }
+        for bus in &self.buses {
+            min_len = min_len.min(bus.buffer.len());
+        }
+        for g in &self.input_duck_gains {
+            min_len = min_len.min(g.len());
+        }
+        for g in &self.output_duck_gains {
+            min_len = min_len.min(g.len());
+        }
+        if let Some(ref compiled) = self.compiled_graph {
+            min_len = min_len.min(compiled.min_work_buffer_len());
+        }
+        min_len
+    }
+
+    /// Updates the active block upper bound without reallocating preallocated buffers (ADR 0087).
     pub fn set_max_block_frames(&mut self, max_block_frames: usize) {
-        let max_block_frames = max_block_frames.max(128);
-        self.max_block_frames = max_block_frames;
-        if self.file_scratch.len() < max_block_frames {
-            self.file_scratch.resize(max_block_frames, [0.0, 0.0]);
-        }
-        if self.bgm_scratch.len() < max_block_frames {
-            self.bgm_scratch.resize(max_block_frames, [0.0, 0.0]);
-        }
-        for buf in &mut self.se_scratch_per_queue {
-            if buf.len() < max_block_frames {
-                buf.resize(max_block_frames, [0.0, 0.0]);
-            }
-        }
-        if self.scratch.len() < max_block_frames {
-            self.scratch.resize(max_block_frames, [0.0, 0.0]);
-        }
-        if self.monitor_buffer.len() < max_block_frames {
-            self.monitor_buffer.resize(max_block_frames, [0.0, 0.0]);
-        }
-        if self.recording_scratch.len() < max_block_frames {
-            self.recording_scratch.resize(max_block_frames, [0.0, 0.0]);
-        }
-        for inp in &mut self.inputs {
-            if inp.compiled_scratch.len() < max_block_frames {
-                inp.compiled_scratch.resize(max_block_frames, [0.0, 0.0]);
-            }
-        }
-        for bus in &mut self.buses {
-            if bus.buffer.len() < max_block_frames {
-                bus.buffer.resize(max_block_frames, [0.0, 0.0]);
-            }
-        }
+        let min_len = self.min_work_buffer_len();
+        let clamped = max_block_frames
+            .clamp(
+                crate::config::MIN_BUFFER_FRAMES as usize,
+                crate::config::MAX_BUFFER_FRAMES as usize,
+            )
+            .min(min_len);
+        self.max_block_frames = clamped;
         if let Some(ref mut compiled) = self.compiled_graph {
-            compiled.set_max_block_frames(max_block_frames);
+            compiled.set_max_block_frames(clamped);
         }
     }
 
@@ -1213,6 +1277,9 @@ impl AudioGraph {
                     }
                 }
                 EngineCommand::SetMonitorDevice(_) => {}
+                EngineCommand::SetMaxBlockFrames(frames) => {
+                    self.set_max_block_frames(frames as usize);
+                }
                 EngineCommand::ApplySnapshot(snapshot) => {
                     for snap_in in &snapshot.inputs {
                         if let Some((idx, input)) = self

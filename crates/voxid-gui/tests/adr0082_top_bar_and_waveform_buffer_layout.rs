@@ -233,6 +233,11 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
     }
 
     // Click buffer-preset-64 and buffer-preset-128 -> updates block_size_frames
+    window
+        .update(&mut vcx, |app, _window, _cx| {
+            app.set_sync_buffer_switch_for_test(true);
+        })
+        .unwrap();
     click_selector(&mut vcx, "buffer-preset-64");
     window
         .update(&mut vcx, |app, _window, _cx| {

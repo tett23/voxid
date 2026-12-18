@@ -1020,7 +1020,11 @@ impl CompiledAudioGraph {
             .validate_and_sort(&norm.inputs, &norm.outputs)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
-        let max_block_frames = max_block_frames.max(128);
+        let max_block_frames = max_block_frames.clamp(
+            crate::config::MIN_BUFFER_FRAMES as usize,
+            crate::config::MAX_BUFFER_FRAMES as usize,
+        );
+        let alloc_frames = crate::config::MAX_BUFFER_FRAMES as usize;
         let sample_rate_hz = norm.audio.sample_rate.max(1);
         let max_delay_samples = ((500.0_f32 * sample_rate_hz as f32) / 1000.0).round() as usize;
 
@@ -1126,7 +1130,7 @@ impl CompiledAudioGraph {
                 device_index,
                 channel_mode,
                 input_sources: std::mem::take(&mut incoming_by_idx[idx]),
-                output_buffer: vec![[0.0, 0.0]; max_block_frames],
+                output_buffer: vec![[0.0, 0.0]; alloc_frames],
                 gain_db,
                 pan,
                 delay_samples,
@@ -1192,13 +1196,13 @@ impl CompiledAudioGraph {
                 entry_index,
                 exit_index,
                 has_input_node,
-                bypass_buffer: vec![[0.0, 0.0]; max_block_frames],
+                bypass_buffer: vec![[0.0, 0.0]; alloc_frames],
             });
         }
 
         let ducking_rules = compile_ducking_rules(&norm);
-        let input_duck_gains = vec![vec![1.0_f32; max_block_frames]; norm.inputs.len()];
-        let output_duck_gains = vec![vec![1.0_f32; max_block_frames]; norm.outputs.len()];
+        let input_duck_gains = vec![vec![1.0_f32; alloc_frames]; norm.inputs.len()];
+        let output_duck_gains = vec![vec![1.0_f32; alloc_frames]; norm.outputs.len()];
         let input_eqs = norm
             .inputs
             .iter()
@@ -1220,7 +1224,7 @@ impl CompiledAudioGraph {
             max_block_frames,
             nodes,
             node_groups,
-            scratch: vec![[0.0, 0.0]; max_block_frames],
+            scratch: vec![[0.0, 0.0]; alloc_frames],
             ducking_rules,
             input_duck_gains,
             output_duck_gains,
@@ -1230,28 +1234,66 @@ impl CompiledAudioGraph {
         }))
     }
 
-    /// Resizes preallocated scratch buffers off the audio thread (ADR 0023).
+    /// Returns the minimum preallocated length across all internal work buffers.
+    #[must_use]
+    pub fn min_work_buffer_len(&self) -> usize {
+        let mut min_len = self.scratch.len();
+        for node in &self.nodes {
+            min_len = min_len.min(node.output_buffer.len());
+        }
+        for group in &self.node_groups {
+            min_len = min_len.min(group.bypass_buffer.len());
+        }
+        for g in &self.input_duck_gains {
+            min_len = min_len.min(g.len());
+        }
+        for g in &self.output_duck_gains {
+            min_len = min_len.min(g.len());
+        }
+        min_len
+    }
+
+    /// Returns `(capacity, ptr_addr)` pairs for internal work buffers (for zero-realloc tests).
+    #[must_use]
+    pub fn work_buffer_capacities_and_ptrs(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::with_capacity(
+            1 + self.nodes.len()
+                + self.node_groups.len()
+                + self.input_duck_gains.len()
+                + self.output_duck_gains.len(),
+        );
+        out.push((self.scratch.capacity(), self.scratch.as_ptr() as usize));
+        for node in &self.nodes {
+            out.push((
+                node.output_buffer.capacity(),
+                node.output_buffer.as_ptr() as usize,
+            ));
+        }
+        for group in &self.node_groups {
+            out.push((
+                group.bypass_buffer.capacity(),
+                group.bypass_buffer.as_ptr() as usize,
+            ));
+        }
+        for g in &self.input_duck_gains {
+            out.push((g.capacity(), g.as_ptr() as usize));
+        }
+        for g in &self.output_duck_gains {
+            out.push((g.capacity(), g.as_ptr() as usize));
+        }
+        out
+    }
+
+    /// Updates the active block upper bound without reallocating preallocated scratch buffers (ADR 0087).
     pub fn set_max_block_frames(&mut self, max_block_frames: usize) {
-        let max_block_frames = max_block_frames.max(128);
-        self.max_block_frames = max_block_frames;
-        if self.scratch.len() < max_block_frames {
-            self.scratch.resize(max_block_frames, [0.0, 0.0]);
-        }
-        for node in &mut self.nodes {
-            if node.output_buffer.len() < max_block_frames {
-                node.output_buffer.resize(max_block_frames, [0.0, 0.0]);
-            }
-        }
-        for g in &mut self.input_duck_gains {
-            if g.len() < max_block_frames {
-                g.resize(max_block_frames, 1.0);
-            }
-        }
-        for g in &mut self.output_duck_gains {
-            if g.len() < max_block_frames {
-                g.resize(max_block_frames, 1.0);
-            }
-        }
+        let min_len = self.min_work_buffer_len();
+        let clamped = max_block_frames
+            .clamp(
+                crate::config::MIN_BUFFER_FRAMES as usize,
+                crate::config::MAX_BUFFER_FRAMES as usize,
+            )
+            .min(min_len);
+        self.max_block_frames = clamped;
     }
 
     /// Returns the topological index of `node_id` for zero-alloc parameter commands.

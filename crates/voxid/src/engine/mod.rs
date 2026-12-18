@@ -176,6 +176,7 @@ pub enum EngineCommand {
         solo: bool,
     },
     SetMonitorDevice(Option<String>),
+    SetMaxBlockFrames(u32),
     ApplySnapshot(MixerSnapshot),
     #[serde(skip)]
     SwapCompiledGraph(Box<CompiledAudioGraph>),
