@@ -71,5 +71,28 @@ fn adr0009_a5_build_driver_bundle_script_produces_valid_info_plist() {
     let info = inspect_bundle(&bundle_path).expect("bundle Info.plist must be valid");
     assert_eq!(info.protocol_version, SHM_PROTOCOL_VERSION);
 
+    // ADR 0113 A3: bundle must be ad-hoc signed with Info.plist bound.
+    let verify_status = Command::new("codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&bundle_path)
+        .status()
+        .expect("failed to execute codesign --verify");
+    assert!(
+        verify_status.success(),
+        "codesign --verify --deep --strict failed: {verify_status}"
+    );
+
+    let dv_out = Command::new("codesign")
+        .args(["-dvvv"])
+        .arg(&bundle_path)
+        .output()
+        .expect("failed to execute codesign -dvvv");
+    assert!(dv_out.status.success(), "codesign -dvvv failed");
+    let stderr = String::from_utf8_lossy(&dv_out.stderr);
+    assert!(
+        stderr.contains("Info.plist entries="),
+        "Info.plist must be bound in codesign signature, got:\n{stderr}"
+    );
+
     let _ = std::fs::remove_dir_all(&out_dir);
 }

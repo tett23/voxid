@@ -59,10 +59,11 @@ mod macos_tests {
 
     use voxid_hal_driver::macos::{
         AudioObjectID, AudioObjectPropertyAddress, AudioServerPlugInDriverInterface,
-        AudioServerPlugInHostInterface, K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CF_STRING,
+        AudioServerPlugInHostInterface, CFUUIDBytes, K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CF_STRING,
         K_AUDIO_HARDWARE_NO_ERROR, K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
-        K_AUDIO_OBJECT_PROPERTY_NAME, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL, OSStatus, UInt32,
-        set_object_display_name, voxid_hal_plugin_factory,
+        K_AUDIO_OBJECT_PROPERTY_NAME, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        K_AUDIO_SERVER_PLUGIN_TYPE_UUID, OSStatus, UInt32, set_object_display_name,
+        voxid_hal_plugin_factory,
     };
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -97,7 +98,8 @@ mod macos_tests {
         let mut host = AudioServerPlugInHostInterface {
             properties_changed: Some(mock_properties_changed),
         };
-        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), core::ptr::null()) };
+        let plugin_uuid = CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID);
+        let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), &plugin_uuid) };
         assert!(!inst.is_null());
         let vtable = unsafe {
             &*(inst

@@ -2515,6 +2515,59 @@ impl GuiEngineBridge {
         res
     }
 
+    /// ドライバ導入または更新後に、メインスレッドをブロックせず `io_driver` を再起動する。
+    pub fn restart_io_driver_async(&mut self) {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.runtime.is_some() {
+            if let Some(driver) = self.io_driver.take() {
+                self.spawn_monitor_driver_restart(driver);
+            } else if self.monitor_switch_rx.is_some() {
+                self.monitor_switch_pending_restart = true;
+            }
+        } else if self.mode == RuntimeMode::AttachedClient {
+            let _ = send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig);
+        }
+    }
+
+    /// Returns `true` when an in-process `io_driver` is currently held by the bridge.
+    #[must_use]
+    pub const fn has_io_driver(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.io_driver.is_some()
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            false
+        }
+    }
+
+    /// Returns `true` while a background `io_driver` restart is in flight.
+    #[must_use]
+    pub const fn is_io_driver_restarting(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.monitor_switch_rx.is_some()
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            false
+        }
+    }
+
+    /// Returns `true` when another restart is queued behind an in-flight restart.
+    #[must_use]
+    pub const fn is_monitor_switch_pending_restart(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.monitor_switch_pending_restart
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            false
+        }
+    }
+
     /// Replaces the [`AudioSourceCatalog`] implementation (useful for mock testing).
     pub fn set_catalog(&mut self, catalog: Box<dyn AudioSourceCatalog>) {
         self.catalog = catalog;

@@ -1,6 +1,6 @@
 # ADR 0113: ドライバ更新後の音声ドライバ再起動と macOS CoreAudio HAL 仮想入出力認識の修正
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
