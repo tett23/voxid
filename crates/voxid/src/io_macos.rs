@@ -3,8 +3,8 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::size_of;
 use std::ptr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Once};
 
 use crate::backend::SAMPLE_RATE_HZ;
 use crate::backend::ring::OwnedSharedRing;
@@ -23,6 +23,9 @@ type OSStatus = i32;
 const RTLD_DEFAULT: *mut c_void = (-2_isize) as *mut c_void;
 
 const K_AUDIO_OBJECT_SYSTEM_OBJECT: AudioObjectID = 1;
+const K_AUDIO_HARDWARE_PROPERTY_SERVICE_RESTARTED: u32 = u32::from_be_bytes(*b"srst");
+static COREAUDIO_SERVICE_RESTART_GENERATION: AtomicU64 = AtomicU64::new(0);
+static SERVICE_RESTARTED_LISTENER_ONCE: Once = Once::new();
 const K_AUDIO_HARDWARE_PROPERTY_DEVICES: u32 = u32::from_be_bytes(*b"dev#");
 pub const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE: u32 = u32::from_be_bytes(*b"dIn ");
 pub const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE: u32 = u32::from_be_bytes(*b"dOut");
@@ -140,6 +143,17 @@ unsafe extern "C" {
         qualifier_data: *const c_void,
         in_data_size: u32,
         in_data: *const c_void,
+    ) -> OSStatus;
+    fn AudioObjectAddPropertyListener(
+        object_id: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        listener: unsafe extern "C" fn(
+            AudioObjectID,
+            u32,
+            *const AudioObjectPropertyAddress,
+            *mut c_void,
+        ) -> OSStatus,
+        client_data: *mut c_void,
     ) -> OSStatus;
     fn AudioDeviceCreateIOProcID(
         in_device: AudioObjectID,
@@ -475,6 +489,94 @@ pub fn wait_and_restore_os_audio_defaults(
 pub fn default_device_uid(is_input: bool) -> Option<String> {
     let id = resolve_audio_object_id(None, is_input)?;
     device_uid(id)
+}
+
+/// `kAudioHardwarePropertyServiceRestarted` (`'srst'`) の発火世代を返す (ADR 0124)。
+#[must_use]
+pub fn coreaudio_service_restart_generation() -> u64 {
+    COREAUDIO_SERVICE_RESTART_GENERATION.load(Ordering::Acquire)
+}
+
+fn handle_service_restarted_notification<F: FnOnce()>(reregister: F) {
+    COREAUDIO_SERVICE_RESTART_GENERATION.fetch_add(1, Ordering::Release);
+    reregister();
+}
+
+unsafe extern "C" fn service_restarted_listener_proc(
+    _object_id: AudioObjectID,
+    _number_addresses: u32,
+    _addresses: *const AudioObjectPropertyAddress,
+    _client_data: *mut c_void,
+) -> OSStatus {
+    handle_service_restarted_notification(register_service_restarted_listener);
+    0
+}
+
+fn register_service_restarted_listener() {
+    let addr = AudioObjectPropertyAddress {
+        selector: K_AUDIO_HARDWARE_PROPERTY_SERVICE_RESTARTED,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    unsafe {
+        let _ = AudioObjectAddPropertyListener(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            service_restarted_listener_proc,
+            ptr::null_mut(),
+        );
+    }
+}
+
+/// システムオブジェクトへ `'srst'` リスナーを登録する（冪等）(ADR 0124)。
+pub fn ensure_service_restarted_listener_registered() {
+    SERVICE_RESTARTED_LISTENER_ONCE.call_once(register_service_restarted_listener);
+}
+
+/// Test helper to simulate a `kAudioHardwarePropertyServiceRestarted` notification.
+#[doc(hidden)]
+pub fn bump_service_restart_generation_for_test() {
+    COREAUDIO_SERVICE_RESTART_GENERATION.fetch_add(1, Ordering::Release);
+}
+
+/// Maximum number of 100 ms poll attempts when waiting for `coreaudiod` recovery (ADR 0124).
+pub const COREAUDIO_RESTART_WAIT_MAX_ATTEMPTS: usize = 50;
+
+/// Polling interval when waiting for `coreaudiod` recovery (ADR 0124).
+pub const COREAUDIO_RESTART_WAIT_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(100);
+
+/// Polls `probe_uid` up to `max_attempts` times until a default output device UID
+/// is available after `coreaudiod` restart (ADR 0124 I4, A3).
+pub fn wait_for_default_output_device_with<F, W>(
+    max_attempts: usize,
+    mut probe_uid: F,
+    mut sleep_step: W,
+) -> Option<String>
+where
+    F: FnMut() -> Option<String>,
+    W: FnMut(),
+{
+    for attempt in 0..max_attempts {
+        if let Some(uid) = probe_uid() {
+            return Some(uid);
+        }
+        if attempt + 1 < max_attempts {
+            sleep_step();
+        }
+    }
+    None
+}
+
+/// Waits up to 5 seconds (50 x 100 ms) for `default_device_uid(false)` to return `Some(_)`
+/// after `coreaudiod` restart (ADR 0124).
+#[must_use]
+pub fn wait_for_default_output_device() -> Option<String> {
+    wait_for_default_output_device_with(
+        COREAUDIO_RESTART_WAIT_MAX_ATTEMPTS,
+        || default_device_uid(false),
+        || std::thread::sleep(COREAUDIO_RESTART_WAIT_INTERVAL),
+    )
 }
 
 fn get_u32_property(dev: AudioObjectID, selector: u32, scope: u32) -> Option<u32> {
@@ -2153,5 +2255,71 @@ impl MacOsCaptureStream {
             Self::AuHal(s) => s.device_latency_frames,
             Self::ProcessTap(_) => 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr_0124_i1_service_restarted_listener_increments_generation_monotonically() {
+        ensure_service_restarted_listener_registered();
+        ensure_service_restarted_listener_registered();
+
+        let before = coreaudio_service_restart_generation();
+        let status = unsafe {
+            service_restarted_listener_proc(
+                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                0,
+                ptr::null(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, 0);
+        let after = coreaudio_service_restart_generation();
+        assert_eq!(after, before + 1);
+    }
+
+    #[test]
+    fn adr_0124_i4_a3_wait_for_default_output_device_returns_none_after_50_attempts() {
+        let mut probes = 0usize;
+        let mut sleeps = 0usize;
+        let res = wait_for_default_output_device_with(
+            COREAUDIO_RESTART_WAIT_MAX_ATTEMPTS,
+            || {
+                probes += 1;
+                None
+            },
+            || {
+                sleeps += 1;
+            },
+        );
+        assert_eq!(res, None);
+        assert_eq!(probes, 50);
+        assert_eq!(sleeps, 49);
+    }
+
+    #[test]
+    fn adr_0124_i4_a3_wait_for_default_output_device_stops_immediately_on_third_attempt() {
+        let mut probes = 0usize;
+        let mut sleeps = 0usize;
+        let res = wait_for_default_output_device_with(
+            COREAUDIO_RESTART_WAIT_MAX_ATTEMPTS,
+            || {
+                probes += 1;
+                if probes == 3 {
+                    Some("BuiltInSpeakerDevice".to_string())
+                } else {
+                    None
+                }
+            },
+            || {
+                sleeps += 1;
+            },
+        );
+        assert_eq!(res.as_deref(), Some("BuiltInSpeakerDevice"));
+        assert_eq!(probes, 3);
+        assert_eq!(sleeps, 2);
     }
 }

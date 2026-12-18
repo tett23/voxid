@@ -165,6 +165,17 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     if let Some(graph) = runtime.take_graph() {
         io_driver.start(graph)?;
     }
+    #[cfg(target_os = "macos")]
+    voxid::io_macos::ensure_service_restarted_listener_registered();
+    let mut io_driver_opt = Some(io_driver);
+    let mut io_restart_rx: Option<std::sync::mpsc::Receiver<CliIoRestartOutcome>> = None;
+    let mut io_stall_monitor = voxid::io::IoStallMonitor::new(
+        cli_coreaudio_restart_generation(),
+        io_driver_opt
+            .as_ref()
+            .map_or(0, |d| d.stats().callbacks_processed),
+        Instant::now(),
+    );
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let signal_flag = Arc::clone(&stop_flag);
@@ -190,6 +201,46 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let mut pending_reload_at: Option<Instant> = None;
 
     while !stop_flag.load(Ordering::SeqCst) {
+        if let Some(rx) = &io_restart_rx {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    io_restart_rx = None;
+                    for warning in outcome.warnings {
+                        eprintln!("voxid: warning: {warning}");
+                    }
+                    if let Some(graph) = outcome.restored_graph {
+                        runtime.restore_graph(graph);
+                    }
+                    io_stall_monitor.reset(
+                        cli_coreaudio_restart_generation(),
+                        outcome.driver.stats().callbacks_processed,
+                        Instant::now(),
+                    );
+                    io_driver_opt = Some(outcome.driver);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    io_restart_rx = None;
+                }
+            }
+        }
+
+        if io_restart_rx.is_none()
+            && let Some(driver) = io_driver_opt.as_ref()
+        {
+            let stats = driver.stats();
+            if io_stall_monitor.evaluate(
+                stats.clock_mode,
+                stats.callbacks_processed,
+                cli_coreaudio_restart_generation(),
+                Instant::now(),
+                false,
+            ) && let Some(driver) = io_driver_opt.take()
+            {
+                io_restart_rx = Some(spawn_cli_io_restart(driver, runtime.config().clone()));
+            }
+        }
+
         let _ = server.poll(|req| handle_ipc_request(path, &mut runtime, req, &stop_flag));
         if let Some(ref bridge) = local_bridge {
             let _ = bridge.poll(|req| handle_ipc_request(path, &mut runtime, req, &stop_flag));
@@ -216,7 +267,17 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    if let Ok(Some(graph)) = io_driver.stop() {
+    if let Some(rx) = io_restart_rx.take()
+        && let Ok(outcome) = rx.recv()
+    {
+        if let Some(graph) = outcome.restored_graph {
+            runtime.restore_graph(graph);
+        }
+        io_driver_opt = Some(outcome.driver);
+    }
+    if let Some(mut io_driver) = io_driver_opt.take()
+        && let Ok(Some(graph)) = io_driver.stop()
+    {
         runtime.restore_graph(graph);
     }
     let _ = runtime.drain_returned_clips();
@@ -224,6 +285,70 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     drop(server);
     println!("voxid: stopped");
     Ok(())
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+struct CliIoRestartOutcome {
+    driver: PlatformAudioIoDriver,
+    restored_graph: Option<voxid::engine::AudioGraph>,
+    warnings: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+fn cli_coreaudio_restart_generation() -> u64 {
+    voxid::io_macos::coreaudio_service_restart_generation()
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32"), not(target_os = "macos")))]
+fn cli_coreaudio_restart_generation() -> u64 {
+    0
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn spawn_cli_io_restart(
+    mut driver: PlatformAudioIoDriver,
+    config: VoxidConfig,
+) -> std::sync::mpsc::Receiver<CliIoRestartOutcome> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut warnings = Vec::new();
+        let mut restored_graph = None;
+        if let Ok(Some(graph)) = driver.stop() {
+            #[cfg(target_os = "macos")]
+            let device_ready = voxid::io_macos::wait_for_default_output_device().is_some();
+            #[cfg(not(target_os = "macos"))]
+            let device_ready = true;
+
+            if device_ready {
+                if let Err((graph, err)) = driver.start_with_config_recoverable(graph, &config) {
+                    warnings.push(format!(
+                        "audio driver recovery failed ({err}); falling back to timer mode"
+                    ));
+                    if let Err((unrecovered, fb_err)) =
+                        driver.start_timer_fallback(graph, &config)
+                    {
+                        warnings.push(format!("audio timer fallback failed ({fb_err})"));
+                        restored_graph = Some(unrecovered);
+                    }
+                }
+            } else {
+                warnings.push(
+                    "coreaudiod restart wait timed out; falling back to timer mode".to_string(),
+                );
+                if let Err((unrecovered, fb_err)) = driver.start_timer_fallback(graph, &config) {
+                    warnings.push(format!("audio timer fallback failed ({fb_err})"));
+                    restored_graph = Some(unrecovered);
+                }
+            }
+            warnings.extend(driver.take_warnings());
+        }
+        let _ = tx.send(CliIoRestartOutcome {
+            driver,
+            restored_graph,
+            warnings,
+        });
+    });
+    rx
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]

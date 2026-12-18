@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::backend::DeviceLifecycleState;
 use crate::backend::ring::OwnedSharedRing;
@@ -1188,5 +1189,81 @@ impl AudioIoDriver for PlatformAudioIoDriver {
 impl Drop for PlatformAudioIoDriver {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+/// Default callback stall threshold before triggering async I/O recovery (ADR 0124).
+pub const DEFAULT_IO_STALL_THRESHOLD: Duration = Duration::from_millis(500);
+
+/// Tracks `coreaudiod` service restart generation and callback progress to detect
+/// silent I/O stalls without blocking the caller (ADR 0124).
+#[derive(Debug, Clone)]
+pub struct IoStallMonitor {
+    pub last_generation: u64,
+    pub last_callbacks_processed: u64,
+    pub last_progress_at: Instant,
+    pub stall_threshold: Duration,
+}
+
+impl IoStallMonitor {
+    /// Creates a new monitor anchored at `now`.
+    #[must_use]
+    pub const fn new(
+        initial_generation: u64,
+        initial_callbacks: u64,
+        now: Instant,
+    ) -> Self {
+        Self {
+            last_generation: initial_generation,
+            last_callbacks_processed: initial_callbacks,
+            last_progress_at: now,
+            stall_threshold: DEFAULT_IO_STALL_THRESHOLD,
+        }
+    }
+
+    /// Resets observed generation, callback count, and progress timestamp after startup or recovery.
+    pub fn reset(&mut self, generation: u64, callbacks_processed: u64, now: Instant) {
+        self.last_generation = generation;
+        self.last_callbacks_processed = callbacks_processed;
+        self.last_progress_at = now;
+    }
+
+    /// Evaluates whether an asynchronous I/O recovery should be triggered (ADR 0124 I2, I3).
+    ///
+    /// Returns `true` at most once per stall or generation bump, and never when
+    /// `restart_in_progress` is `true`.
+    pub fn evaluate(
+        &mut self,
+        clock_mode: IoClockMode,
+        callbacks_processed: u64,
+        current_generation: u64,
+        now: Instant,
+        restart_in_progress: bool,
+    ) -> bool {
+        if restart_in_progress {
+            return false;
+        }
+        if current_generation > self.last_generation {
+            self.reset(current_generation, callbacks_processed, now);
+            return true;
+        }
+        if !matches!(
+            clock_mode,
+            IoClockMode::FullDuplexCallback | IoClockMode::OutputCallbackDirect
+        ) {
+            self.last_callbacks_processed = callbacks_processed;
+            self.last_progress_at = now;
+            return false;
+        }
+        if callbacks_processed > self.last_callbacks_processed {
+            self.last_callbacks_processed = callbacks_processed;
+            self.last_progress_at = now;
+            return false;
+        }
+        if now.saturating_duration_since(self.last_progress_at) >= self.stall_threshold {
+            self.reset(current_generation, callbacks_processed, now);
+            return true;
+        }
+        false
     }
 }
