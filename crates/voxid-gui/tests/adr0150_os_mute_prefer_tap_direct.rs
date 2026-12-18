@@ -311,3 +311,119 @@ async fn adr0150_a4_i1_reconcile_adr0135_tap_fallback_expectations(cx: &mut gpui
         })
         .unwrap();
 }
+
+#[gpui::test]
+async fn adr0154_a1_i1_disabled_system_audio_uses_hardware_mute(cx: &mut gpui::TestAppContext) {
+    let dir = temp_dir("adr0154-a1");
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = VoxidConfig::default();
+    let mut sys1 = InputDevice::new("sys-1", "System Audio 1");
+    sys1.source_kind = InputSourceKind::SystemAudio;
+    sys1.enabled = false;
+    sys1.mute_system_output = false;
+    cfg.inputs.push(sys1);
+    cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+    fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
+
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    let (supported_backend, supported_state) =
+        MockOsOutputMuteBackend::new(Some("BuiltInSpeaker"), true, false);
+    window
+        .update(&mut vcx, |this, _window, _cx| {
+            let sys1_cid = find_cid(this, "sys-1");
+
+            this.set_os_output_mute_backend_for_test(Box::new(supported_backend));
+            this.toggle_os_output_mute();
+
+            assert!(!this.os_mute_tap_fallback.active);
+            assert!(this.os_output_muted);
+            assert_eq!(this.last_error, None);
+            assert_eq!(
+                supported_state.borrow().set_calls,
+                vec![("BuiltInSpeaker".to_string(), true)]
+            );
+            assert!(!this.is_system_audio_mute_direct(sys1_cid));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+async fn adr0154_a2_i2_enabled_system_audio_prefers_tap_direct(cx: &mut gpui::TestAppContext) {
+    let dir = temp_dir("adr0154-a2");
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = VoxidConfig::default();
+    let mut sys1 = InputDevice::new("sys-1", "System Audio 1");
+    sys1.source_kind = InputSourceKind::SystemAudio;
+    sys1.enabled = true;
+    sys1.mute_system_output = false;
+    cfg.inputs.push(sys1);
+    cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+    fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
+
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    let (supported_backend, supported_state) =
+        MockOsOutputMuteBackend::new(Some("BuiltInSpeaker"), true, false);
+    window
+        .update(&mut vcx, |this, _window, _cx| {
+            let sys1_cid = find_cid(this, "sys-1");
+
+            this.set_os_output_mute_backend_for_test(Box::new(supported_backend));
+            this.toggle_os_output_mute();
+
+            assert!(this.os_mute_tap_fallback.active);
+            assert!(!this.os_output_muted);
+            assert_eq!(this.last_error, None);
+            assert!(supported_state.borrow().set_calls.is_empty());
+            assert!(this.is_system_audio_mute_direct(sys1_cid));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+async fn adr0154_a3_i3_disabled_system_audio_reports_error_when_hw_mute_unsupported(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = temp_dir("adr0154-a3");
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = VoxidConfig::default();
+    let mut sys1 = InputDevice::new("sys-1", "System Audio 1");
+    sys1.source_kind = InputSourceKind::SystemAudio;
+    sys1.enabled = false;
+    sys1.mute_system_output = false;
+    cfg.inputs.push(sys1);
+    cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+    fs::write(&cfg_path, cfg.to_toml_string().unwrap()).unwrap();
+
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    let (unsupported_backend, unsupported_state) =
+        MockOsOutputMuteBackend::new(Some("FOSTEX-USB-DAC"), false, false);
+    window
+        .update(&mut vcx, |this, _window, _cx| {
+            let sys1_cid = find_cid(this, "sys-1");
+
+            this.set_os_output_mute_backend_for_test(Box::new(unsupported_backend));
+            this.toggle_os_output_mute();
+
+            assert!(!this.os_mute_tap_fallback.active);
+            assert!(!this.os_output_muted);
+            assert!(this.last_error.is_some());
+            assert!(unsupported_state.borrow().set_calls.is_empty());
+            assert!(!this.is_system_audio_mute_direct(sys1_cid));
+        })
+        .unwrap();
+}

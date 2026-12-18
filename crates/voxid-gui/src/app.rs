@@ -2881,6 +2881,15 @@ impl VoxidApp {
         self.last_error = first_err;
     }
 
+    fn has_active_system_audio_input(&self) -> bool {
+        self.bridge.as_ref().is_some_and(|b| {
+            b.config()
+                .inputs
+                .iter()
+                .any(|dev| dev.source_kind == InputSourceKind::SystemAudio && dev.enabled)
+        })
+    }
+
     fn try_enable_os_mute_tap_fallback(&mut self, unsupported_msg: String) {
         let sys_channels: Vec<(ChannelId, bool)> = self
             .bridge
@@ -2890,7 +2899,9 @@ impl VoxidApp {
                     .inputs
                     .iter()
                     .enumerate()
-                    .filter(|(_, dev)| dev.source_kind == InputSourceKind::SystemAudio)
+                    .filter(|(_, dev)| {
+                        dev.source_kind == InputSourceKind::SystemAudio && dev.enabled
+                    })
                     .map(|(idx, dev)| (ChannelId(idx as u32), dev.mute_system_output))
                     .collect()
             })
@@ -2921,21 +2932,16 @@ impl VoxidApp {
         self.last_error = None;
     }
 
-    /// Toggles OS output muting: prefers `Mute OS Direct` (`CATapMuted`) on `SystemAudio`
-    /// inputs when any `SystemAudio` input is present and hardware mute is not already active,
+    /// Toggles OS output muting: prefers `Mute OS Direct` (`CATapMuted`) on enabled `SystemAudio`
+    /// inputs when any enabled `SystemAudio` input is present and hardware mute is not already active,
     /// and otherwise toggles the OS default output device (`kAudioDevicePropertyMute`) with
-    /// automatic fallback to `Mute OS Direct` on unsupported devices (ADR 0132, ADR 0135, ADR 0150).
+    /// automatic fallback to `Mute OS Direct` on unsupported devices (ADR 0132, ADR 0135, ADR 0150, ADR 0154).
     pub fn toggle_os_output_mute(&mut self) {
         if self.os_mute_tap_fallback.active {
             self.restore_os_mute_tap_fallback();
             return;
         }
-        let has_system_audio = self.bridge.as_ref().is_some_and(|b| {
-            b.config()
-                .inputs
-                .iter()
-                .any(|dev| dev.source_kind == InputSourceKind::SystemAudio)
-        });
+        let has_system_audio = self.has_active_system_audio_input();
         if !self.os_output_muted && has_system_audio {
             self.try_enable_os_mute_tap_fallback(
                 "No System Audio input available for Mute OS Direct".to_string(),
