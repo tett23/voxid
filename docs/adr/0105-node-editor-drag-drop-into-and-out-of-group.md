@@ -1,6 +1,6 @@
 # ADR 0105: ノードエディタのグループへのドラッグ＆ドロップ挿入とグループ外ドラッグ解除
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
