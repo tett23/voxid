@@ -241,6 +241,16 @@ fn config_requires_audio_reload(current: &VoxidConfig, next: &VoxidConfig) -> bo
     current_audio != *next
 }
 
+#[cfg(target_os = "macos")]
+fn current_coreaudio_restart_generation() -> u64 {
+    voxid::io_macos::coreaudio_service_restart_generation()
+}
+
+#[cfg(all(unix, not(target_family = "wasm"), not(target_os = "macos")))]
+fn current_coreaudio_restart_generation() -> u64 {
+    0
+}
+
 #[cfg(all(unix, not(target_family = "wasm")))]
 struct MonitorSwitchOutcome {
     driver: voxid::io::PlatformAudioIoDriver,
@@ -304,6 +314,8 @@ pub struct GuiEngineBridge {
     monitor_switch_rx: Option<std::sync::mpsc::Receiver<MonitorSwitchOutcome>>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     monitor_switch_pending_restart: bool,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    io_stall_monitor: voxid::io::IoStallMonitor,
     #[cfg(all(unix, not(target_family = "wasm")))]
     pending_buffer_switch: Option<PendingBufferSwitch>,
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -370,6 +382,7 @@ impl GuiEngineBridge {
                 io_driver: None,
                 monitor_switch_rx: None,
                 monitor_switch_pending_restart: false,
+                io_stall_monitor: voxid::io::IoStallMonitor::new(0, 0, Instant::now()),
                 pending_buffer_switch: None,
                 attached_wf_tx: Some(wf_tx),
                 attached_wf_rx: Some(wf_rx),
@@ -425,6 +438,11 @@ impl GuiEngineBridge {
             None
         };
 
+        #[cfg(target_os = "macos")]
+        voxid::io_macos::ensure_service_restarted_listener_registered();
+        let initial_callbacks =
+            voxid::io::AudioIoDriver::stats(&io_driver).callbacks_processed;
+        let initial_generation = current_coreaudio_restart_generation();
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
         let mut bridge = Self {
             mode: RuntimeMode::EmbeddedInGui,
@@ -446,6 +464,11 @@ impl GuiEngineBridge {
             io_driver: Some(io_driver),
             monitor_switch_rx: None,
             monitor_switch_pending_restart: false,
+            io_stall_monitor: voxid::io::IoStallMonitor::new(
+                initial_generation,
+                initial_callbacks,
+                Instant::now(),
+            ),
             pending_buffer_switch: None,
             attached_wf_tx: None,
             attached_wf_rx: None,
@@ -548,6 +571,8 @@ impl GuiEngineBridge {
             monitor_switch_rx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             monitor_switch_pending_restart: false,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            io_stall_monitor: voxid::io::IoStallMonitor::new(0, 0, Instant::now()),
             #[cfg(all(unix, not(target_family = "wasm")))]
             pending_buffer_switch: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -985,6 +1010,13 @@ impl GuiEngineBridge {
                             mut driver,
                         } => {
                             self.backend_warnings.extend(driver.take_warnings());
+                            let callbacks =
+                                voxid::io::AudioIoDriver::stats(&driver).callbacks_processed;
+                            self.io_stall_monitor.reset(
+                                current_coreaudio_restart_generation(),
+                                callbacks,
+                                Instant::now(),
+                            );
                             self.io_driver = Some(driver);
                             self.config.audio.buffer_frames = buffer_frames;
                             if let Some(rt) = &mut self.runtime {
@@ -1000,6 +1032,13 @@ impl GuiEngineBridge {
                         } => {
                             if let Some(mut d) = driver {
                                 self.backend_warnings.extend(d.take_warnings());
+                                let callbacks =
+                                    voxid::io::AudioIoDriver::stats(&d).callbacks_processed;
+                                self.io_stall_monitor.reset(
+                                    current_coreaudio_restart_generation(),
+                                    callbacks,
+                                    Instant::now(),
+                                );
                                 self.io_driver = Some(d);
                             }
                             self.config.audio.buffer_frames = restored_frames;
@@ -1049,6 +1088,7 @@ impl GuiEngineBridge {
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub fn poll_ipc(&mut self) {
         self.poll_monitor_device_switch();
+        self.poll_io_stall_recovery();
         if let Some(server) = self.ipc_server.take() {
             let _ = server.poll(|req| self.handle_embedded_ipc(req));
             self.ipc_server = Some(server);
@@ -2441,6 +2481,13 @@ impl GuiEngineBridge {
                         self.spawn_monitor_driver_restart(outcome.driver);
                     } else {
                         self.monitor_switch_pending_restart = false;
+                        let callbacks =
+                            voxid::io::AudioIoDriver::stats(&outcome.driver).callbacks_processed;
+                        self.io_stall_monitor.reset(
+                            current_coreaudio_restart_generation(),
+                            callbacks,
+                            Instant::now(),
+                        );
                         self.io_driver = Some(outcome.driver);
                     }
                     true
@@ -2460,6 +2507,30 @@ impl GuiEngineBridge {
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]
+    fn poll_io_stall_recovery(&mut self) {
+        if self.runtime.is_none()
+            || self.monitor_switch_rx.is_some()
+            || self.pending_buffer_switch.is_some()
+        {
+            return;
+        }
+        let Some(driver) = self.io_driver.as_ref() else {
+            return;
+        };
+        let stats = voxid::io::AudioIoDriver::stats(driver);
+        let generation = current_coreaudio_restart_generation();
+        if self.io_stall_monitor.evaluate(
+            stats.clock_mode,
+            stats.callbacks_processed,
+            generation,
+            Instant::now(),
+            false,
+        ) {
+            self.restart_io_driver_async();
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
     fn spawn_monitor_driver_restart(&mut self, mut driver: voxid::io::PlatformAudioIoDriver) {
         let config_snapshot = self.config.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2468,13 +2539,33 @@ impl GuiEngineBridge {
             let mut warnings = Vec::new();
             let mut restored_graph = None;
             if let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(&mut driver) {
-                restored_graph = start_driver_with_fallback(
-                    &mut driver,
-                    graph,
-                    &config_snapshot,
-                    "monitor device switch driver restart",
-                    &mut warnings,
-                );
+                #[cfg(target_os = "macos")]
+                let device_ready = voxid::io_macos::wait_for_default_output_device().is_some();
+                #[cfg(not(target_os = "macos"))]
+                let device_ready = true;
+
+                if device_ready {
+                    restored_graph = start_driver_with_fallback(
+                        &mut driver,
+                        graph,
+                        &config_snapshot,
+                        "monitor device switch driver restart",
+                        &mut warnings,
+                    );
+                } else {
+                    warnings.push(
+                        "coreaudiod restart wait timed out; falling back to timer mode".to_string(),
+                    );
+                    if let Err((unrecovered, fb_err)) =
+                        driver.start_timer_fallback(graph, &config_snapshot)
+                    {
+                        warnings.push(format!(
+                            "coreaudiod restart timer fallback failed ({fb_err})"
+                        ));
+                        restored_graph = Some(unrecovered);
+                    }
+                    warnings.extend(driver.take_warnings());
+                }
             }
             let _ = tx.send(MonitorSwitchOutcome {
                 driver,
@@ -2495,6 +2586,13 @@ impl GuiEngineBridge {
                 {
                     rt.restore_graph(graph);
                 }
+                let callbacks =
+                    voxid::io::AudioIoDriver::stats(&outcome.driver).callbacks_processed;
+                self.io_stall_monitor.reset(
+                    current_coreaudio_restart_generation(),
+                    callbacks,
+                    Instant::now(),
+                );
                 self.io_driver = Some(outcome.driver);
             }
         }
@@ -2539,6 +2637,34 @@ impl GuiEngineBridge {
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
         {
             false
+        }
+    }
+
+    /// Returns the active `IoClockMode` of the in-process `io_driver`, if held.
+    #[must_use]
+    pub fn io_clock_mode(&self) -> Option<voxid::io::IoClockMode> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.io_driver
+                .as_ref()
+                .map(|d| voxid::io::AudioIoDriver::stats(d).clock_mode)
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            None
+        }
+    }
+
+    /// Test helper to backdate the I/O stall monitor progress timestamp (ADR 0124).
+    #[doc(hidden)]
+    pub fn backdate_io_stall_for_test(&mut self, elapsed: Duration) {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.io_stall_monitor.last_progress_at = Instant::now() - elapsed;
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            let _ = elapsed;
         }
     }
 
