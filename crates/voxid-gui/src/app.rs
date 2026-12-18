@@ -795,11 +795,11 @@ pub fn plan_waveform_toolbar_layout_with_buffer(
     }
 }
 
-/// Pure layout plan for the top bar (ADR 0082).
+/// Pure layout plan for the top bar (ADR 0082, ADR 0096).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TopBarLayoutPlan {
     pub wraps: bool,
-    pub controls_justify_start: bool,
+    pub controls_justify_between: bool,
     pub status_row_justify_start: bool,
     pub toggle_right_pane_in_left_controls: bool,
     pub buffer_presets_in_top_bar: bool,
@@ -809,13 +809,13 @@ pub struct TopBarLayoutPlan {
     pub clipped_button_count: usize,
 }
 
-/// Computes the top bar layout plan for a given window width (ADR 0082).
+/// Computes the top bar layout plan for a given window width (ADR 0082, ADR 0096).
 #[must_use]
 pub fn plan_top_bar_layout(_available_width_px: f32) -> TopBarLayoutPlan {
     let spec = button_target_spec(InteractiveButtonKind::PillButton);
     TopBarLayoutPlan {
         wraps: true,
-        controls_justify_start: true,
+        controls_justify_between: true,
         status_row_justify_start: true,
         toggle_right_pane_in_left_controls: true,
         buffer_presets_in_top_bar: false,
@@ -4946,7 +4946,7 @@ impl VoxidApp {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .justify_start()
+                    .justify_between()
                     .gap_2()
                     .child(left_controls)
                     .child(recording_transport),
@@ -13802,7 +13802,25 @@ mod tests {
         for width in [360.0_f32, 680.0, 1360.0, f32::NAN] {
             let top = plan_top_bar_layout(width);
             assert!(top.wraps);
-            assert!(top.controls_justify_start);
+            assert!(top.controls_justify_between);
+            assert!(top.status_row_justify_start);
+            assert!(top.toggle_right_pane_in_left_controls);
+            assert!(!top.buffer_presets_in_top_bar);
+            assert!(top.button_min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(top.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+            assert!(top.buttons_flex_shrink_zero);
+            assert_eq!(top.clipped_button_count, 0);
+        }
+    }
+
+    #[test]
+    fn adr0096_i3_a2_top_bar_layout_plan() {
+        use super::plan_top_bar_layout;
+
+        for width in [360.0_f32, 680.0, 1360.0, f32::NAN] {
+            let top = plan_top_bar_layout(width);
+            assert!(top.wraps);
+            assert!(top.controls_justify_between);
             assert!(top.status_row_justify_start);
             assert!(top.toggle_right_pane_in_left_controls);
             assert!(!top.buffer_presets_in_top_bar);

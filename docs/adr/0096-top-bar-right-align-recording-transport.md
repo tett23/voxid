@@ -1,6 +1,6 @@
 # ADR 0096: トップバーの録音操作群の右寄せ配置への復帰
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

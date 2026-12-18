@@ -79,8 +79,12 @@ fn adr0082_i1_i2_a1_a2_structural_top_bar_and_waveform_buffer_separation() {
         "render_top_bar must not contain buffer-preset-* buttons"
     );
     assert!(
+        top_bar_fn.contains("justify_between"),
+        "render_top_bar must use justify_between for top-bar-controls (ADR 0096)"
+    );
+    assert!(
         top_bar_fn.contains("justify_start"),
-        "render_top_bar must use justify_start"
+        "render_top_bar must use justify_start for top-bar-status-row"
     );
     assert!(
         top_bar_fn.contains("flex_wrap"),
@@ -161,6 +165,12 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
         "toggle-right-pane ({:?}) must sit to the left of recording-transport ({:?})",
         toggle_right_bounds,
         transport_bounds
+    );
+    assert!(
+        (f32::from(controls_bounds.right()) - f32::from(transport_bounds.right())).abs() < 1.0,
+        "recording-transport ({:?}) must be right-aligned in top-bar-controls ({:?}) (ADR 0096)",
+        transport_bounds,
+        controls_bounds
     );
 
     // Status row is below controls row, and audio-status-label is left-aligned
