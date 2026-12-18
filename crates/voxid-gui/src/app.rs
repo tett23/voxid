@@ -6147,40 +6147,6 @@ impl VoxidApp {
                         .items_center()
                         .gap_1()
                         .when_some(source_info, |row, (str_id, kind, _)| match kind {
-                            InputSourceKind::LoopAudio => {
-                                let playing = self
-                                    .file_loop_playing
-                                    .get(&str_id)
-                                    .copied()
-                                    .unwrap_or(false);
-                                row.child(
-                                    small_toggle(
-                                        format!("ch-play-{}", cid.0),
-                                        if playing { "Stop" } else { "Play" },
-                                        playing,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.toggle_loop_channel(cid);
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            }
-                            InputSourceKind::OneShotAudio => row.child(
-                                small_toggle(format!("ch-trig-{}", cid.0), "Trigger", false)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.trigger_one_shot_channel(cid);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .when_some(source_info, |row, (str_id, kind, _)| match kind {
                                 InputSourceKind::LoopAudio => {
                                     let playing = self
                                         .file_loop_playing
@@ -6235,72 +6201,6 @@ impl VoxidApp {
                                         ),
                                     )
                                 }
-                                _ => row,
-                            })
-                            .child(match ch.direction {
-                                IoDirection::Input => {
-                                    small_toggle(format!("ch-solo-{}", cid.0), "S", ch.solo)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let cur =
-                                                this.state.channel(cid).is_some_and(|c| c.solo);
-                                            this.apply_channel_solo(cid, !cur);
-                                            cx.notify();
-                                        }))
-                                }
-                                IoDirection::Output => {
-                                    small_toggle(format!("ch-mon-{}", cid.0), "MON", is_mon)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let cur = this
-                                                .output_monitor_enabled
-                                                .get(&cid)
-                                                .copied()
-                                                .unwrap_or(false);
-                                            this.apply_output_monitor(cid, !cur);
-                                            cx.notify();
-                                        }))
-                                }
-                            })
-                            .child({
-                                let duck_rules = self.channel_ducking_rules(cid);
-                                let duck_active = duck_rules.iter().any(|r| r.enabled);
-                                small_toggle(format!("ch-duck-{}", cid.0), "D", duck_active)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_channel_ducking_strip(cid);
-||||||| 9d3c6bc
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .when_some(source_info, |row, (str_id, kind, _)| match kind {
-                                InputSourceKind::LoopAudio => {
-                                    let playing = self
-                                        .file_loop_playing
-                                        .get(&str_id)
-                                        .copied()
-                                        .unwrap_or(false);
-                                    row.child(
-                                        small_toggle(
-                                            format!("ch-play-{}", cid.0),
-                                            if playing { "Stop" } else { "Play" },
-                                            playing,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_loop_channel(cid);
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                }
-                                InputSourceKind::OneShotAudio => row.child(
-                                    small_toggle(format!("ch-trig-{}", cid.0), "Trigger", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.trigger_one_shot_channel(cid);
-                                            cx.notify();
-                                        })),
-                                ),
                                 _ => row,
                             })
                             .child(match ch.direction {
