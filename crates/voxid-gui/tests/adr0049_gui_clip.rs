@@ -18,6 +18,7 @@ fn test_channel(id: ChannelId, enabled: bool, gain_db: f32) -> ChannelMixerState
         delay_ms: 0.0,
         phase_inverted: false,
         conversion_bypass: false,
+        channel_mode: Default::default(),
         bus_sends: Vec::new(),
     }
 }

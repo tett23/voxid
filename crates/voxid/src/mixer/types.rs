@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::config::InputChannelMode;
 use serde::{Deserialize, Serialize};
 
 /// Recommended minimum number of input channels and output buses.
@@ -71,6 +72,8 @@ pub struct InputChannelConfig {
     pub phase_invert: bool,
     pub delay_ms: f32,
     pub conversion_bypass: bool,
+    #[serde(default, skip_serializing_if = "InputChannelMode::is_default")]
+    pub channel_mode: InputChannelMode,
     /// Equal-power stereo position (-100.0 is left, 0.0 center, +100.0 right).
     pub pan: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,6 +192,7 @@ impl InputChannelConfig {
             phase_invert: false,
             delay_ms: 0.0,
             conversion_bypass: false,
+            channel_mode: InputChannelMode::Stereo,
             pan: 0.0,
             group_id: None,
             sends: BTreeMap::new(),

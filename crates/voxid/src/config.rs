@@ -963,6 +963,47 @@ impl AppAudioSelector {
     }
 }
 
+/// Input stereo/mono channel routing applied before panning and metering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputChannelMode {
+    /// Keep L and R channels as captured (`[L, R]`).
+    #[default]
+    Stereo,
+    /// Duplicate the left channel to both L and R (`[L, L]`).
+    MonoL,
+    /// Duplicate the right channel to both L and R (`[R, R]`).
+    MonoR,
+    /// Sum L and R equally into both L and R (`[0.5 * (L + R), 0.5 * (L + R)]`).
+    MonoSum,
+}
+
+impl InputChannelMode {
+    /// Returns `true` when this mode is the backward-compatible default (`Stereo`).
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Stereo)
+    }
+
+    /// Routes one stereo frame without heap allocations and clamps non-finite values to `0.0`.
+    #[must_use]
+    #[inline]
+    pub fn route_frame(self, frame: [f32; 2]) -> [f32; 2] {
+        let l = if frame[0].is_finite() { frame[0] } else { 0.0 };
+        let r = if frame[1].is_finite() { frame[1] } else { 0.0 };
+        match self {
+            Self::Stereo => [l, r],
+            Self::MonoL => [l, l],
+            Self::MonoR => [r, r],
+            Self::MonoSum => {
+                let m = 0.5 * (l + r);
+                let safe = if m.is_finite() { m } else { 0.0 };
+                [safe, safe]
+            }
+        }
+    }
+}
+
 /// An input device with its mixer parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InputDevice {
@@ -987,6 +1028,8 @@ pub struct InputDevice {
     /// Delay compensation in milliseconds (0.0..=500.0).
     pub delay_ms: f32,
     pub bypass: bool,
+    #[serde(default, skip_serializing_if = "InputChannelMode::is_default")]
+    pub channel_mode: InputChannelMode,
     #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
     pub eq: ParametricEqConfig,
 }
@@ -1845,6 +1888,7 @@ impl InputDevice {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            channel_mode: InputChannelMode::Stereo,
             eq: ParametricEqConfig::default(),
         }
     }

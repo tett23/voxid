@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use crate::config::{HowlingGuardConfig, InputSourceKind, VoxidConfig};
+use crate::config::{HowlingGuardConfig, InputChannelMode, InputSourceKind, VoxidConfig};
 use crate::file_source::{
     BgmDeckProcessor, DecodedAudioClip, FileClipReturnProducer, FilePlaybackMode, FilePlaybackSlot,
     SeQueueSlot,
@@ -241,6 +241,7 @@ struct GraphInput {
     delay_ring: Vec<StereoFrame>,
     delay_write_pos: usize,
     conversion_bypass: bool,
+    channel_mode: InputChannelMode,
     solo: SoloMode,
     group_idx: Option<usize>,
     sends: Vec<GraphSend>,
@@ -494,6 +495,7 @@ impl AudioGraph {
                     delay_ring: vec![[0.0, 0.0]; ring_len],
                     delay_write_pos: 0,
                     conversion_bypass: input.conversion_bypass,
+                    channel_mode: input.channel_mode,
                     solo: input.solo,
                     group_idx,
                     sends,
@@ -782,13 +784,14 @@ impl AudioGraph {
                             src[1] = san(src[1] + self.se_scratch_per_queue[q][f][1]);
                         }
                     }
+                    let routed = input.channel_mode.route_frame(src);
                     let act = input.active_gain.next_sample();
                     let fad = input.fader_gain.next_sample();
                     let pl = input.pan_left.next_sample();
                     let pr = input.pan_right.next_sample();
                     let gain_l = act * fad * pl * input.phase_sign;
                     let gain_r = act * fad * pr * input.phase_sign;
-                    input.compiled_scratch[f] = [san(src[0] * gain_l), san(src[1] * gain_r)];
+                    input.compiled_scratch[f] = [san(routed[0] * gain_l), san(routed[1] * gain_r)];
                 }
             }
 
@@ -796,7 +799,7 @@ impl AudioGraph {
             for (dst, inp) in input_refs.iter_mut().zip(self.inputs.iter()).take(count) {
                 *dst = &inp.compiled_scratch[..n];
             }
-            let processed = cg.process_block(&input_refs[..count], outputs, n);
+            let processed = cg.process_block_pre_routed(&input_refs[..count], outputs, n);
             self.compiled_graph = Some(cg);
 
             monitor[..processed].fill([0.0, 0.0]);
@@ -891,9 +894,8 @@ impl AudioGraph {
                             }
                         }
                     }
-                    let l = if raw[0].is_finite() { raw[0] } else { 0.0 };
-                    let r = if raw[1].is_finite() { raw[1] } else { 0.0 };
-                    let phased = [l * input.phase_sign, r * input.phase_sign];
+                    let routed = input.channel_mode.route_frame(raw);
+                    let phased = [routed[0] * input.phase_sign, routed[1] * input.phase_sign];
                     input.delay_ring[input.delay_write_pos] = phased;
                     let read_pos =
                         (input.delay_write_pos + ring_len - input.delay_samples) % ring_len;
@@ -1114,6 +1116,16 @@ impl AudioGraph {
                             as usize;
                     }
                 }
+                EngineCommand::SetInputChannelMode { id, channel_mode } => {
+                    if let Some((idx, input)) =
+                        self.inputs.iter_mut().enumerate().find(|(_, i)| i.id == id)
+                    {
+                        input.channel_mode = channel_mode;
+                        if let Some(ref mut cg) = self.compiled_graph {
+                            cg.set_input_channel_mode(idx, channel_mode);
+                        }
+                    }
+                }
                 EngineCommand::SetBusGainDb { id, gain_db } => {
                     if let Some(bus) = self.buses.iter_mut().find(|b| b.id == id) {
                         let target = if bus.muted {
@@ -1191,11 +1203,20 @@ impl AudioGraph {
                 EngineCommand::SetMonitorDevice(_) => {}
                 EngineCommand::ApplySnapshot(snapshot) => {
                     for snap_in in &snapshot.inputs {
-                        if let Some(input) = self.inputs.iter_mut().find(|i| i.id == snap_in.id) {
+                        if let Some((idx, input)) = self
+                            .inputs
+                            .iter_mut()
+                            .enumerate()
+                            .find(|(_, i)| i.id == snap_in.id)
+                        {
                             input.enabled = snap_in.enabled;
                             input.muted = snap_in.muted;
                             input.conversion_bypass = snap_in.conversion_bypass;
+                            input.channel_mode = snap_in.channel_mode;
                             input.solo = snap_in.solo;
+                            if let Some(ref mut cg) = self.compiled_graph {
+                                cg.set_input_channel_mode(idx, snap_in.channel_mode);
+                            }
                             let active_target = if snap_in.enabled && !snap_in.muted {
                                 1.0
                             } else {

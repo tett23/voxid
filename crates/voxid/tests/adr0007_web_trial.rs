@@ -45,6 +45,7 @@ fn sample_trial_config() -> VoxidConfig {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            channel_mode: Default::default(),
             eq: Default::default(),
         }],
         outputs: vec![OutputDevice {

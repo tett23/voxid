@@ -18,10 +18,10 @@ use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig, BgmDeckConfig,
     BgmTransitionMode, BinauralMode, BuiltInVoicePreset, ChannelGroup, DuckingTarget,
     GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind,
-    HowlingProtectionMode, InputDevice, InputSoloMode, InputSourceKind, MixerSend, NodePosition,
-    OutputDevice, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap,
-    SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode,
-    VoxidConfig,
+    HowlingProtectionMode, InputChannelMode, InputDevice, InputSoloMode, InputSourceKind,
+    MixerSend, NodePosition, OutputDevice, OutputTargetKind, RecordingTarget,
+    SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig,
+    VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(all(unix, not(target_family = "wasm"))))]
 use voxid::driver::Compatibility;
@@ -997,6 +997,7 @@ impl GuiEngineBridge {
                 delay_ms: inp.delay_ms,
                 phase_inverted: inp.phase_invert,
                 conversion_bypass: inp.bypass,
+                channel_mode: inp.channel_mode,
                 bus_sends,
             });
         }
@@ -1016,6 +1017,7 @@ impl GuiEngineBridge {
                 delay_ms: 0.0,
                 phase_inverted: false,
                 conversion_bypass: false,
+                channel_mode: InputChannelMode::Stereo,
                 bus_sends: Vec::new(),
             });
         }
@@ -1198,6 +1200,31 @@ impl GuiEngineBridge {
         self.dispatch_command(EngineCommand::SetInputPhaseInvert {
             id: InputId(id.0),
             phase_invert,
+        })
+    }
+
+    /// Updates `InputChannelMode` for an input channel, marks dirty for 5s debounced save (ADR 0072),
+    /// and dispatches `EngineCommand::SetInputChannelMode` immediately (ADR 0077).
+    pub fn set_input_channel_mode(
+        &mut self,
+        id: ChannelId,
+        channel_mode: InputChannelMode,
+    ) -> Result<(), EngineError> {
+        let idx = id.0 as usize;
+        let Some(dev) = self.config.inputs.get_mut(idx) else {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown input {}",
+                id.0
+            )));
+        };
+        if dev.channel_mode == channel_mode {
+            return Ok(());
+        }
+        dev.channel_mode = channel_mode;
+        self.mark_dirty();
+        self.dispatch_command(EngineCommand::SetInputChannelMode {
+            id: InputId(id.0),
+            channel_mode,
         })
     }
 

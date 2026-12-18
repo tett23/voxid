@@ -70,6 +70,7 @@ fn adr0013_i2_a1_application_source_requires_non_empty_selector() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     assert!(
@@ -204,6 +205,7 @@ fn adr0013_i5_a3_disconnect_or_app_exit_faults_channel_without_stopping_engine()
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.inputs.push(InputDevice {
@@ -225,6 +227,7 @@ fn adr0013_i5_a3_disconnect_or_app_exit_faults_channel_without_stopping_engine()
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {
@@ -356,6 +359,7 @@ fn adr0013_nonexistent_pid_application_tap_fails_gracefully_and_faults_slot() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {
@@ -419,6 +423,7 @@ fn adr0013_system_audio_slot_wiring_in_platform_driver() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.outputs.push(OutputDevice {

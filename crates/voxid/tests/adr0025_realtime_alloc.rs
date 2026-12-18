@@ -37,6 +37,7 @@ fn adr0025_i5_a2_asrc_producer_and_consumer_zero_alloc() {
             phase_invert: false,
             delay_ms: 0.0,
             bypass: false,
+            channel_mode: Default::default(),
             eq: Default::default(),
         });
     }

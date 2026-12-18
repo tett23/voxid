@@ -177,6 +177,7 @@ pub fn add_input_from_catalog(
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     next.validate()

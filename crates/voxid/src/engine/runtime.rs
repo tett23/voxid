@@ -143,6 +143,7 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
                 phase_invert: d.phase_invert,
                 delay_ms: d.delay_ms,
                 conversion_bypass: d.bypass,
+                channel_mode: d.channel_mode,
                 pan: d.pan * 100.0,
                 group_id,
                 sends,

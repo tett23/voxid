@@ -2483,6 +2483,30 @@ impl VoxidApp {
                     cx,
                 ));
             }
+            GraphNodeKind::Input => {
+                if let Some(dev_id) = node.device_id.as_deref()
+                    && let Some(bridge) = self.bridge.as_ref()
+                    && let Some((idx, inp)) = bridge
+                        .config()
+                        .inputs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, d)| d.id == dev_id)
+                {
+                    let cid = ChannelId(idx as u32);
+                    let current_mode = self
+                        .state
+                        .channel(cid)
+                        .map_or(inp.channel_mode, |c| c.channel_mode);
+                    let prefix = format!("{id_prefix}in-chmode-");
+                    box_el = box_el.child(self.render_input_channel_mode_row(
+                        cid,
+                        current_mode,
+                        &prefix,
+                        cx,
+                    ));
+                }
+            }
             GraphNodeKind::BinauralPanner => {
                 box_el = box_el.child(self.render_binaural_controls(node, id_prefix, cx));
             }

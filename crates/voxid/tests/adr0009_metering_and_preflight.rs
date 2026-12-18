@@ -116,6 +116,7 @@ fn adr0009_i5_frozen_view_drains_ring_without_mutating_history() {
         delay_ms: 0.0,
         phase_inverted: false,
         conversion_bypass: false,
+        channel_mode: Default::default(),
         bus_sends: Vec::new(),
     });
 

@@ -34,6 +34,7 @@ fn physical_input(id: &str, uid: Option<&str>) -> InputDevice {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     }
 }
@@ -139,6 +140,7 @@ fn adr0022_i2_a1_virtual_only_uses_timer_fallback() {
         phase_invert: false,
         delay_ms: 0.0,
         bypass: false,
+        channel_mode: Default::default(),
         eq: Default::default(),
     });
     cfg.outputs.push(output_device(
