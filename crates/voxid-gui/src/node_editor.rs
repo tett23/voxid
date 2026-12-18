@@ -2635,6 +2635,8 @@ impl VoxidApp {
             ("Formant", "formant_shift_st", 0.0, 0.5, "st", 1, true),
             ("Width", "stereo_width_pct", 100.0, 10.0, "%", 0, false),
             ("Mix", "mix_pct", 100.0, 10.0, "%", 0, false),
+            ("Breathiness", "breathiness_pct", 0.0, 5.0, "%", 0, false),
+            ("Tilt", "spectral_tilt_db", 0.0, 0.5, "dB", 1, true),
         ];
         for (label, key, default, step, unit, decimals, signed) in specs {
             let val = node_param_f64(node, key, default);
@@ -3562,7 +3564,8 @@ fn dsp_node_param_range_opt(kind: GraphNodeKind, key: &str) -> Option<(f64, f64)
             Some((-12.0, 12.0))
         }
         (GraphNodeKind::VoiceConversion, "stereo_width_pct") => Some((0.0, 200.0)),
-        (GraphNodeKind::VoiceConversion, "mix_pct") => Some((0.0, 100.0)),
+        (GraphNodeKind::VoiceConversion, "mix_pct" | "breathiness_pct") => Some((0.0, 100.0)),
+        (GraphNodeKind::VoiceConversion, "spectral_tilt_db") => Some((-6.0, 6.0)),
         (GraphNodeKind::BinauralPanner, "azimuth_deg" | "reference_yaw_deg") => {
             Some((-180.0, 180.0))
         }
@@ -3599,7 +3602,8 @@ pub fn dsp_param_slider_step(kind: GraphNodeKind, key: &str) -> f64 {
         (GraphNodeKind::NoiseSuppressor, "strength") => 0.01,
         (GraphNodeKind::NoiseSuppressor, "threshold_db") => 1.0,
         (GraphNodeKind::VoiceConversion, "pitch_semitones" | "formant_shift_st") => 0.1,
-        (GraphNodeKind::VoiceConversion, "stereo_width_pct" | "mix_pct") => 1.0,
+        (GraphNodeKind::VoiceConversion, "stereo_width_pct" | "mix_pct" | "breathiness_pct") => 1.0,
+        (GraphNodeKind::VoiceConversion, "spectral_tilt_db") => 0.1,
         (GraphNodeKind::BinauralPanner, "azimuth_deg" | "elevation_deg" | "reference_yaw_deg") => {
             1.0
         }

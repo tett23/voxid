@@ -14,13 +14,52 @@ use crate::mixer::StereoFrame;
 const DEFAULT_FFT_SIZE: usize = 512;
 const HIGH_SR_FFT_SIZE: usize = 1024;
 const YIN_WINDOW_SIZE: usize = 1024;
-const MIN_F0_HZ: f32 = 75.0;
+const MIN_F0_HZ: f32 = 47.0;
 const MAX_F0_HZ: f32 = 600.0;
 const YIN_VOICED_THRESHOLD: f32 = 0.60;
+const YIN_LPF_CUTOFF_HZ: f32 = 4000.0;
 
 #[inline]
 fn sanitize_sample(x: f32) -> f32 {
     if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline]
+const fn yin_decimation_factor(sample_rate_hz: u32) -> usize {
+    if sample_rate_hz >= 80_000 {
+        4
+    } else if sample_rate_hz >= 32_000 {
+        2
+    } else {
+        1
+    }
+}
+
+#[inline]
+fn yin_lpf_alpha(sample_rate_hz: u32) -> f32 {
+    (1.0 - (-TAU * YIN_LPF_CUTOFF_HZ / sample_rate_hz.max(8_000) as f32).exp()).clamp(0.05, 0.95)
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn xorshift32(state: &mut u32) -> u32 {
+    let mut x = if *state == 0 { 0x9E37_79B9 } else { *state };
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    x
+}
+
+#[inline]
+fn next_unit_signed(state: &mut u32) -> f32 {
+    let u = (xorshift32(state) >> 8) as f32 * (1.0 / 16_777_216.0);
+    u * 2.0 - 1.0
 }
 
 /// Pre-allocated, zero-allocation real-time voice conversion processor (ADR 0038).
@@ -55,11 +94,21 @@ pub struct VoiceConversionProcessor {
     yin_ring: Vec<f32>,
     yin_pos: usize,
     yin_cmnd: Vec<f32>,
+    yin_decim: usize,
+    yin_decim_counter: usize,
+    yin_lpf_state: f32,
+
+    // Voicing / transient / aspiration state (ADR 0085)
+    voicing_gate: f32,
+    prev_frame_energy: f32,
+    noise_rng: u32,
 
     // Pre-allocated FFT / Phase-Vocoder / Formant buffers
     window: Vec<f32>,
     fft_re: Vec<f32>,
     fft_im: Vec<f32>,
+    cep_re: Vec<f32>,
+    cep_im: Vec<f32>,
     mag_buf: Vec<f32>,
     phase_buf: Vec<f32>,
     prev_in_phase: Vec<f32>,
@@ -68,6 +117,9 @@ pub struct VoiceConversionProcessor {
     env_log: Vec<f32>,
     out_mag: Vec<f32>,
     out_phase: Vec<f32>,
+    peak_bins: Vec<usize>,
+    bin_peak: Vec<usize>,
+    peak_out_phase: Vec<f32>,
     bit_rev: Vec<usize>,
     twiddle_cos: Vec<f32>,
     twiddle_sin: Vec<f32>,
@@ -113,6 +165,7 @@ impl VoiceConversionProcessor {
         }
 
         let params = VoiceConversionParams::default();
+        let yin_decim = yin_decimation_factor(sr);
 
         Self {
             sample_rate_hz: sr,
@@ -138,9 +191,17 @@ impl VoiceConversionProcessor {
             yin_ring: vec![0.0; YIN_WINDOW_SIZE],
             yin_pos: 0,
             yin_cmnd: vec![0.0; YIN_WINDOW_SIZE / 2],
+            yin_decim,
+            yin_decim_counter: 0,
+            yin_lpf_state: 0.0,
+            voicing_gate: 0.0,
+            prev_frame_energy: 0.0,
+            noise_rng: 0x9E37_79B9,
             window,
             fft_re: vec![0.0; fft_size],
             fft_im: vec![0.0; fft_size],
+            cep_re: vec![0.0; fft_size],
+            cep_im: vec![0.0; fft_size],
             mag_buf: vec![0.0; half_bins],
             phase_buf: vec![0.0; half_bins],
             prev_in_phase: vec![0.0; half_bins],
@@ -149,6 +210,9 @@ impl VoiceConversionProcessor {
             env_log: vec![0.0; half_bins],
             out_mag: vec![0.0; half_bins],
             out_phase: vec![0.0; half_bins],
+            peak_bins: vec![0; half_bins],
+            bin_peak: vec![0; half_bins],
+            peak_out_phase: vec![0.0; half_bins],
             bit_rev,
             twiddle_cos,
             twiddle_sin,
@@ -184,6 +248,12 @@ impl VoiceConversionProcessor {
         }
         if let Some(v) = get_f32("mix_pct") {
             proc.set_param(GraphNodeParamKey::MixPct, v);
+        }
+        if let Some(v) = get_f32("breathiness_pct") {
+            proc.set_param(GraphNodeParamKey::BreathinessPct, v);
+        }
+        if let Some(v) = get_f32("spectral_tilt_db") {
+            proc.set_param(GraphNodeParamKey::SpectralTiltDb, v);
         }
         if let Some(v) = get_f32("target_f0_hz") {
             proc.set_param(GraphNodeParamKey::TargetF0Hz, v);
@@ -254,6 +324,12 @@ impl VoiceConversionProcessor {
             }
             GraphNodeParamKey::MixPct => {
                 self.params.mix_pct = value.clamp(0.0, 100.0);
+            }
+            GraphNodeParamKey::BreathinessPct => {
+                self.params.breathiness_pct = value.clamp(0.0, 100.0);
+            }
+            GraphNodeParamKey::SpectralTiltDb => {
+                self.params.spectral_tilt_db = value.clamp(-6.0, 6.0);
             }
             GraphNodeParamKey::VoiceTuningMode => {
                 self.mode = VoiceTuningMode::from_param_f32(value);
@@ -348,6 +424,7 @@ impl VoiceConversionProcessor {
 
         let fft_n = self.fft_size;
         let yin_n = YIN_WINDOW_SIZE;
+        let lpf_alpha = yin_lpf_alpha(self.sample_rate_hz);
         for i in 0..n {
             let l = sanitize_sample(input[i][0]);
             let r = sanitize_sample(input[i][1]);
@@ -367,8 +444,13 @@ impl VoiceConversionProcessor {
             self.ola_ring[pos] = 0.0;
             self.ring_pos = (pos + 1) % fft_n;
 
-            self.yin_ring[self.yin_pos] = mid;
-            self.yin_pos = (self.yin_pos + 1) % yin_n;
+            self.yin_lpf_state += lpf_alpha * (mid - self.yin_lpf_state);
+            self.yin_decim_counter += 1;
+            if self.yin_decim_counter >= self.yin_decim {
+                self.yin_decim_counter = 0;
+                self.yin_ring[self.yin_pos] = sanitize_sample(self.yin_lpf_state);
+                self.yin_pos = (self.yin_pos + 1) % yin_n;
+            }
 
             self.hop_counter += 1;
             if self.hop_counter >= self.hop_size {
@@ -391,12 +473,9 @@ impl VoiceConversionProcessor {
 
     fn process_hop(&mut self) {
         crate::profile_scope!(crate::profiler::span::SPAN_DSP_VOICE_CONVERSION_STFT);
-        let (f0_hz, voiced_prob) = estimate_yin_f0(
-            &self.yin_ring,
-            self.yin_pos,
-            self.sample_rate_hz,
-            &mut self.yin_cmnd,
-        );
+        let yin_sr = (self.sample_rate_hz / self.yin_decim as u32).max(8_000);
+        let (f0_hz, voiced_prob) =
+            estimate_yin_f0(&self.yin_ring, self.yin_pos, yin_sr, &mut self.yin_cmnd);
         self.live_f0_hz = f0_hz;
         self.live_voiced_prob = voiced_prob;
 
@@ -437,35 +516,132 @@ impl VoiceConversionProcessor {
             false,
         );
 
+        let mut frame_energy = 0.0_f32;
         for k in 0..half_bins {
             let re = self.fft_re[k];
             let im = self.fft_im[k];
-            let mag = (re * re + im * im).sqrt();
+            let mag2 = re * re + im * im;
+            frame_energy += mag2;
+            let mag = mag2.sqrt();
             let phase = im.atan2(re);
             self.mag_buf[k] = mag;
             self.phase_buf[k] = phase;
             self.env_log[k] = (mag + 1e-6).ln();
         }
 
-        // Smooth log-magnitude spectrum for spectral envelope estimation.
-        let smooth_radius = 6usize;
-        for k in 0..half_bins {
-            let start = k.saturating_sub(smooth_radius);
-            let end = (k + smooth_radius + 1).min(half_bins);
-            let mut sum = 0.0;
-            for v in &self.env_log[start..end] {
-                sum += *v;
+        // Cepstral liftering spectral envelope estimation (ADR 0085).
+        self.cep_re[0] = self.env_log[0];
+        for k in 1..fft_n / 2 {
+            self.cep_re[k] = self.env_log[k];
+            self.cep_re[fft_n - k] = self.env_log[k];
+        }
+        self.cep_re[fft_n / 2] = self.env_log[half_bins - 1];
+        self.cep_im.fill(0.0);
+
+        fft_in_place(
+            &mut self.cep_re,
+            &mut self.cep_im,
+            &self.bit_rev,
+            &self.twiddle_cos,
+            &self.twiddle_sin,
+            true,
+        );
+
+        let base_lifter = ((self.sample_rate_hz as f32) * 0.0016).round() as usize;
+        let f0_capped = if voiced_prob >= YIN_VOICED_THRESHOLD && f0_hz > 0.0 {
+            let t0 = self.sample_rate_hz as f32 / f0_hz;
+            base_lifter.min((t0 * 0.65).floor() as usize)
+        } else {
+            base_lifter
+        };
+        let lifter = f0_capped.clamp(16, fft_n / 4);
+
+        self.cep_im.fill(0.0);
+        for q in 0..=lifter {
+            let w = 0.5 * (1.0 + (PI * q as f32 / lifter as f32).cos());
+            self.cep_re[q] *= w;
+            if q > 0 && q < fft_n / 2 {
+                self.cep_re[fft_n - q] *= w;
             }
-            self.env_src[k] = (sum / (end - start) as f32).exp();
+        }
+        self.cep_re[(lifter + 1)..(fft_n - lifter)].fill(0.0);
+
+        fft_in_place(
+            &mut self.cep_re,
+            &mut self.cep_im,
+            &self.bit_rev,
+            &self.twiddle_cos,
+            &self.twiddle_sin,
+            false,
+        );
+        for k in 0..half_bins {
+            self.env_src[k] = self.cep_re[k].clamp(-20.0, 20.0).exp();
         }
 
-        let pitch_ratio = 2.0_f32.powf(self.effective_params.pitch_semitones / 12.0);
-        let formant_ratio = 2.0_f32.powf(self.effective_params.formant_shift_st / 12.0);
+        // All-mode unvoiced consonant protection via smoothstep + asymmetric EMA (ADR 0085).
+        let target_gate = smoothstep(0.20, 0.55, voiced_prob);
+        let gate_alpha = if target_gate > self.voicing_gate {
+            0.45
+        } else {
+            0.12
+        };
+        self.voicing_gate =
+            (self.voicing_gate + gate_alpha * (target_gate - self.voicing_gate)).clamp(0.0, 1.0);
+
+        // Transient onset reset on unvoiced attack frames.
+        if frame_energy > self.prev_frame_energy * 4.0 && voiced_prob < 0.55 {
+            self.sum_out_phase[..half_bins].copy_from_slice(&self.phase_buf[..half_bins]);
+        }
+        self.prev_frame_energy = frame_energy;
+
+        let eff_pitch_st = self.effective_params.pitch_semitones * self.voicing_gate;
+        let eff_formant_st =
+            self.effective_params.formant_shift_st * (0.25 + 0.75 * self.voicing_gate);
+        let pitch_ratio = 2.0_f32.powf(eff_pitch_st / 12.0);
+        let formant_ratio = 2.0_f32.powf(eff_formant_st / 12.0);
         let expected_step = TAU * self.hop_size as f32 / fft_n as f32;
+
+        // Laroche & Dolson vertical phase locking: 1) detect local peaks & map every bin.
+        let mut num_peaks = 0usize;
+        for b in 1..half_bins.saturating_sub(1) {
+            if self.mag_buf[b] >= self.mag_buf[b - 1] && self.mag_buf[b] > self.mag_buf[b + 1] {
+                self.peak_bins[num_peaks] = b;
+                num_peaks += 1;
+            }
+        }
+        if num_peaks > 0 {
+            let mut p_cursor = 0usize;
+            for b in 0..half_bins {
+                while p_cursor + 1 < num_peaks
+                    && self.peak_bins[p_cursor + 1].abs_diff(b)
+                        <= self.peak_bins[p_cursor].abs_diff(b)
+                {
+                    p_cursor += 1;
+                }
+                self.bin_peak[b] = p_cursor;
+            }
+            // Pass 1: advance output center-bin phase for each peak.
+            for p_idx in 0..num_peaks {
+                let p_bin = self.peak_bins[p_idx];
+                let cur_phase = self.phase_buf[p_bin];
+                let prev_phase = self.prev_in_phase[p_bin];
+                let delta = wrap_phase(cur_phase - prev_phase - p_bin as f32 * expected_step);
+                let true_freq = p_bin as f32 * expected_step + delta;
+                let out_center_bin =
+                    ((p_bin as f32 * pitch_ratio).round() as usize).min(half_bins - 1);
+                self.peak_out_phase[p_idx] =
+                    wrap_phase(self.sum_out_phase[out_center_bin] + true_freq * pitch_ratio);
+            }
+        }
 
         self.out_mag.fill(0.0);
         self.out_phase.fill(0.0);
 
+        let tilt_db = self.effective_params.spectral_tilt_db;
+        let tilt_active = tilt_db.abs() > 1e-4;
+        let bin_hz = self.sample_rate_hz as f32 / fft_n as f32;
+
+        // Pass 2: magnitude envelope + spectral tilt + phase locking.
         for k in 0..half_bins {
             let k_src_f = k as f32 / pitch_ratio;
             let mag = interp_slice(&self.mag_buf, k_src_f);
@@ -473,27 +649,71 @@ impl VoiceConversionProcessor {
             let k_env_tgt = interp_slice(&self.env_src, k as f32 / formant_ratio).max(1e-6);
             let env_gain = (k_env_tgt / k_env_src).clamp(0.25, 4.0);
 
-            let src_bin = (k_src_f.round() as usize).min(half_bins - 1);
-            let cur_phase = self.phase_buf[src_bin];
-            let prev_phase = self.prev_in_phase[src_bin];
-            let delta = wrap_phase(cur_phase - prev_phase - src_bin as f32 * expected_step);
-            let true_freq = src_bin as f32 * expected_step + delta;
-            let shifted_phase = wrap_phase(self.sum_out_phase[k] + true_freq * pitch_ratio);
+            let tilt_gain = if tilt_active {
+                let freq = (k as f32 * bin_hz).max(20.0);
+                let gain_db = tilt_db * ((freq / 1000.0).log2() / 3.0).clamp(-1.0, 1.0);
+                10.0_f32.powf(gain_db / 20.0)
+            } else {
+                1.0
+            };
 
-            self.out_mag[k] = mag * env_gain;
+            let src_bin = (k_src_f.round() as usize).min(half_bins - 1);
+            let shifted_phase = if num_peaks > 0 {
+                let p_idx = self.bin_peak[src_bin];
+                let p_src = self.peak_bins[p_idx];
+                wrap_phase(
+                    self.peak_out_phase[p_idx] + (self.phase_buf[src_bin] - self.phase_buf[p_src]),
+                )
+            } else {
+                let cur_phase = self.phase_buf[src_bin];
+                let prev_phase = self.prev_in_phase[src_bin];
+                let delta = wrap_phase(cur_phase - prev_phase - src_bin as f32 * expected_step);
+                let true_freq = src_bin as f32 * expected_step + delta;
+                wrap_phase(self.sum_out_phase[k] + true_freq * pitch_ratio)
+            };
+
+            self.out_mag[k] = mag * env_gain * tilt_gain;
             self.out_phase[k] = shifted_phase;
         }
 
-        for k in 0..half_bins {
-            self.prev_in_phase[k] = self.phase_buf[k];
-            self.sum_out_phase[k] = self.out_phase[k];
-        }
+        self.prev_in_phase[..half_bins].copy_from_slice(&self.phase_buf[..half_bins]);
+        self.sum_out_phase[..half_bins].copy_from_slice(&self.out_phase[..half_bins]);
+
+        let breath_amount = (self.effective_params.breathiness_pct * 0.01) * self.voicing_gate;
+        let add_breath = breath_amount > 1e-4 && frame_energy > 1e-10;
+        let mean_mag = if add_breath {
+            (frame_energy / half_bins as f32).sqrt()
+        } else {
+            0.0
+        };
 
         for k in 0..half_bins {
             let m = self.out_mag[k];
             let p = self.out_phase[k];
-            let re = m * p.cos();
-            let im = m * p.sin();
+            let mut re = m * p.cos();
+            let mut im = m * p.sin();
+
+            if add_breath && k > 0 {
+                let freq = k as f32 * bin_hz;
+                let band_w = if freq < 1500.0 {
+                    (freq / 1500.0).powi(2)
+                } else if freq <= 8000.0 {
+                    1.0
+                } else {
+                    (8000.0 / freq).powi(2)
+                };
+                if band_w > 0.02 {
+                    let noise_amp = breath_amount
+                        * 0.35
+                        * band_w
+                        * mean_mag
+                        * next_unit_signed(&mut self.noise_rng);
+                    let noise_phase = next_unit_signed(&mut self.noise_rng) * PI;
+                    re += noise_amp * noise_phase.cos();
+                    im += noise_amp * noise_phase.sin();
+                }
+            }
+
             self.fft_re[k] = re;
             self.fft_im[k] = im;
             if k > 0 && k < fft_n / 2 {
@@ -530,17 +750,36 @@ pub fn calibrate_speaker_baseline(samples: &[f32], sample_rate_hz: u32) -> Optio
         return None;
     }
     let sr = sample_rate_hz;
+    let yin_decim = yin_decimation_factor(sr);
+    let yin_sr = (sr / yin_decim as u32).max(8_000);
+    let lpf_alpha = yin_lpf_alpha(sr);
+    let mut lpf_state = 0.0_f32;
+    let mut decim_samples = Vec::with_capacity(samples.len() / yin_decim + 1);
+    for (idx, &s) in samples.iter().enumerate() {
+        let x = sanitize_sample(s);
+        lpf_state += lpf_alpha * (x - lpf_state);
+        if (idx + 1) % yin_decim == 0 {
+            decim_samples.push(lpf_state);
+        }
+    }
+
+    let (yin_samples, effective_yin_sr) = if decim_samples.len() >= YIN_WINDOW_SIZE {
+        (decim_samples.as_slice(), yin_sr)
+    } else {
+        (samples, sr)
+    };
+
     let hop = 256usize;
     let mut ring = vec![0.0_f32; YIN_WINDOW_SIZE];
     let mut cmnd = vec![0.0_f32; YIN_WINDOW_SIZE / 2];
     let mut f0s = Vec::new();
 
     let mut pos = 0usize;
-    while pos + YIN_WINDOW_SIZE <= samples.len() {
+    while pos + YIN_WINDOW_SIZE <= yin_samples.len() {
         for (i, slot) in ring.iter_mut().enumerate() {
-            *slot = sanitize_sample(samples[pos + i]);
+            *slot = sanitize_sample(yin_samples[pos + i]);
         }
-        let (f0, prob) = estimate_yin_f0(&ring, 0, sr, &mut cmnd);
+        let (f0, prob) = estimate_yin_f0(&ring, 0, effective_yin_sr, &mut cmnd);
         if prob >= YIN_VOICED_THRESHOLD && (MIN_F0_HZ..=MAX_F0_HZ).contains(&f0) {
             f0s.push(f0);
         }

@@ -1404,7 +1404,7 @@ pub fn binaural_preset_target_azimuth(
     wrap_azimuth_deg(yaw + preset.offset_deg())
 }
 
-/// Core DSP parameters for voice conversion (ADR 0038).
+/// Core DSP parameters for voice conversion (ADR 0038, ADR 0085).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceConversionParams {
@@ -1412,6 +1412,8 @@ pub struct VoiceConversionParams {
     pub formant_shift_st: f32,
     pub stereo_width_pct: f32,
     pub mix_pct: f32,
+    pub breathiness_pct: f32,
+    pub spectral_tilt_db: f32,
 }
 
 impl Default for VoiceConversionParams {
@@ -1421,12 +1423,14 @@ impl Default for VoiceConversionParams {
             formant_shift_st: 0.0,
             stereo_width_pct: 100.0,
             mix_pct: 100.0,
+            breathiness_pct: 0.0,
+            spectral_tilt_db: 0.0,
         }
     }
 }
 
 impl VoiceConversionParams {
-    /// Returns a copy with all parameters sanitized and clamped to ADR 0038 ranges.
+    /// Returns a copy with all parameters sanitized and clamped to ADR 0038 / ADR 0085 ranges.
     #[must_use]
     pub fn clamped(&self) -> Self {
         let finite_or = |v: f32, default: f32| if v.is_finite() { v } else { default };
@@ -1435,10 +1439,12 @@ impl VoiceConversionParams {
             formant_shift_st: finite_or(self.formant_shift_st, 0.0).clamp(-12.0, 12.0),
             stereo_width_pct: finite_or(self.stereo_width_pct, 100.0).clamp(0.0, 200.0),
             mix_pct: finite_or(self.mix_pct, 100.0).clamp(0.0, 100.0),
+            breathiness_pct: finite_or(self.breathiness_pct, 0.0).clamp(0.0, 100.0),
+            spectral_tilt_db: finite_or(self.spectral_tilt_db, 0.0).clamp(-6.0, 6.0),
         }
     }
 
-    /// Validates that all parameters are finite and within ADR 0038 ranges.
+    /// Validates that all parameters are finite and within ADR 0038 / ADR 0085 ranges.
     pub fn validate(&self) -> Result<(), ValidationError> {
         if !self.pitch_semitones.is_finite() || !(-12.0..=12.0).contains(&self.pitch_semitones) {
             return Err(ValidationError::InvalidVoiceConversionParam {
@@ -1457,6 +1463,16 @@ impl VoiceConversionParams {
         }
         if !self.mix_pct.is_finite() || !(0.0..=100.0).contains(&self.mix_pct) {
             return Err(ValidationError::InvalidVoiceConversionParam { field: "mix_pct" });
+        }
+        if !self.breathiness_pct.is_finite() || !(0.0..=100.0).contains(&self.breathiness_pct) {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "breathiness_pct",
+            });
+        }
+        if !self.spectral_tilt_db.is_finite() || !(-6.0..=6.0).contains(&self.spectral_tilt_db) {
+            return Err(ValidationError::InvalidVoiceConversionParam {
+                field: "spectral_tilt_db",
+            });
         }
         Ok(())
     }
@@ -1577,7 +1593,7 @@ impl BuiltInVoicePreset {
         }
     }
 
-    /// Default DSP parameters within ADR 0038 bounds.
+    /// Default DSP parameters within ADR 0038 / ADR 0085 bounds.
     #[must_use]
     pub const fn default_params(self) -> VoiceConversionParams {
         match self {
@@ -1586,6 +1602,8 @@ impl BuiltInVoicePreset {
                 formant_shift_st: 3.5,
                 stereo_width_pct: 100.0,
                 mix_pct: 100.0,
+                breathiness_pct: 10.0,
+                spectral_tilt_db: 1.5,
             },
         }
     }

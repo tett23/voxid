@@ -369,6 +369,8 @@ fn adr0059_i2_a2_switch_profile_updates_voice_conversion_without_stop() {
             (expected_vc_idx, GraphNodeParamKey::FormantShiftSt, -2.0),
             (expected_vc_idx, GraphNodeParamKey::StereoWidthPct, 125.0),
             (expected_vc_idx, GraphNodeParamKey::MixPct, 90.0),
+            (expected_vc_idx, GraphNodeParamKey::BreathinessPct, 0.0),
+            (expected_vc_idx, GraphNodeParamKey::SpectralTiltDb, 0.0),
             (expected_vc_idx, GraphNodeParamKey::TargetF0Hz, 240.0),
             (expected_vc_idx, GraphNodeParamKey::BaselineF0Hz, 150.0),
         ]

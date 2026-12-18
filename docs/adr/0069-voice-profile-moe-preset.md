@@ -1,6 +1,6 @@
 # ADR 0069: 声変換プリセット「萌え声（Moe Voice）」の追加と非破壊プロファイル導入
 
-Status: accepted
+Status: superseded [{"part":"実装しないこと / 1. ビルトイン声変換プリセット「萌え声」の定義","by":["docs/adr/0085-voice-conversion-dsp-quality-and-moe-ikemen-tuning.md"],"kind":"replace","note":"MoeVoice の default_params と表現パラメータを更新"}]
 
 ## 文脈
 

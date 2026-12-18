@@ -95,6 +95,19 @@ pub enum ProfileCommand {
         width: Option<f32>,
         #[arg(long, help = "Dry/wet mix percentage (0.0..=100.0)")]
         mix: Option<f32>,
+        #[arg(
+            long,
+            value_name = "PCT",
+            help = "Breathiness aspiration percentage (0.0..=100.0)"
+        )]
+        breathiness: Option<f32>,
+        #[arg(
+            long,
+            value_name = "DB",
+            allow_hyphen_values = true,
+            help = "Spectral tilt in dB (-6.0..=6.0)"
+        )]
+        tilt: Option<f32>,
     },
     #[command(about = "Capture a short speech sample and calibrate speaker baseline")]
     Calibrate {
@@ -137,7 +150,7 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
             for &preset in BUILT_IN_VOICE_PRESETS {
                 let p = preset.default_params();
                 println!(
-                    "{}\t{}\tmode={}\tpitch={:+.1}st\tformant={:+.1}st\twidth={:.0}%\tmix={:.0}%",
+                    "{}\t{}\tmode={}\tpitch={:+.1}st\tformant={:+.1}st\twidth={:.0}%\tmix={:.0}%\tbreath={:.0}%\ttilt={:+.1}dB",
                     preset.id(),
                     preset.display_name(),
                     preset.default_mode(),
@@ -145,6 +158,8 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
                     p.formant_shift_st,
                     p.stereo_width_pct,
                     p.mix_pct,
+                    p.breathiness_pct,
+                    p.spectral_tilt_db,
                 );
             }
             Ok(())
@@ -216,15 +231,19 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
             formant,
             width,
             mix,
+            breathiness,
+            tilt,
         } => {
             let current = vfs::load_profile(path, &id)?;
-            let updated = edit::update_voice_profile_params(
+            let updated = edit::update_voice_profile_params_extended(
                 &current,
                 mode.map(Into::into),
                 pitch,
                 formant,
                 width,
                 mix,
+                breathiness,
+                tilt,
             )?;
             vfs::save_profile(path, &updated)?;
             let config = vfs::load_config(path)?.unwrap_or_default();
@@ -311,9 +330,11 @@ fn print_profile_summary(profile: &VoiceProfileConfig) {
         formant_shift_st,
         stereo_width_pct,
         mix_pct,
+        breathiness_pct,
+        spectral_tilt_db,
     } = profile.params;
     println!(
-        "{}\tmode={}\tpitch={pitch_semitones:+.1}st\tformant={formant_shift_st:+.1}st\twidth={stereo_width_pct:.0}%\tmix={mix_pct:.0}%",
+        "{}\tmode={}\tpitch={pitch_semitones:+.1}st\tformant={formant_shift_st:+.1}st\twidth={stereo_width_pct:.0}%\tmix={mix_pct:.0}%\tbreath={breathiness_pct:.0}%\ttilt={spectral_tilt_db:+.1}dB",
         profile.id, profile.mode
     );
 }
