@@ -28,6 +28,7 @@ use crate::app::{
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_PRIMARY,
     VoxidApp, WCAG_TARGET_MIN_PX, empty_state_card, pill_button, pill_button_disabled,
     pill_button_with_icon, pill_icon_button, render_close_icon, small_toggle,
+    with_abbreviated_tooltip, with_truncated_tooltip,
 };
 use crate::bridge::GuiEngineBridge;
 use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
@@ -1817,6 +1818,7 @@ impl VoxidApp {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
+                        this.dismiss_tooltip();
                         if this.pane_height_drag.is_some() {
                             return;
                         }
@@ -1851,6 +1853,7 @@ impl VoxidApp {
                     MouseButton::Right,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
+                        this.dismiss_tooltip();
                         let (ox, oy) = this.graph_canvas_origin.get();
                         let mx: f32 = ev.position.x.into();
                         let my: f32 = ev.position.y.into();
@@ -1874,6 +1877,10 @@ impl VoxidApp {
                     let nid_byp = node.id.clone();
                     let enabled = node.enabled;
                     let bypass = node.bypass;
+                    let card_title_id = format!("card-title-{}", node.id);
+                    let card_en_id = format!("card-en-{}", node.id);
+                    let card_en_label = if enabled { "ON" } else { "OFF" };
+                    let card_byp_id = format!("card-byp-{}", node.id);
                     div()
                         .px_2()
                         .py_1()
@@ -1883,44 +1890,46 @@ impl VoxidApp {
                         .items_center()
                         .justify_between()
                         .gap_1()
-                        .child(
+                        .child(with_truncated_tooltip(
                             div()
+                                .id(SharedString::from(card_title_id.clone()))
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .truncate()
                                 .text_sm()
                                 .text_color(rgb(if node.enabled {
                                     TEXT_PRIMARY
                                 } else {
                                     TEXT_MUTED
                                 }))
-                                .child(title),
-                        )
+                                .child(div().truncate().child(title.clone())),
+                            card_title_id,
+                            title,
+                            14.0,
+                            Rc::clone(&self.tooltip_text_bounds_map),
+                            cx,
+                        ))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(
-                                    small_toggle(
-                                        format!("card-en-{}", node.id),
-                                        if enabled { "ON" } else { "OFF" },
-                                        enabled,
-                                    )
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
+                                .child(with_abbreviated_tooltip(
+                                    small_toggle(card_en_id.clone(), card_en_label, enabled)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_graph_node_enabled_with_undo(
                                                 &nid_en, !enabled,
                                             );
                                             cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    small_toggle(format!("card-byp-{}", node.id), "BYP", bypass)
+                                        })),
+                                    card_en_id,
+                                    card_en_label,
+                                    cx,
+                                ))
+                                .child(with_abbreviated_tooltip(
+                                    small_toggle(card_byp_id.clone(), "BYP", bypass)
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
@@ -1928,7 +1937,10 @@ impl VoxidApp {
                                             this.set_graph_node_bypass_with_undo(&nid_byp, !bypass);
                                             cx.notify();
                                         })),
-                                ),
+                                    card_byp_id,
+                                    "BYP",
+                                    cx,
+                                )),
                         )
                 })
                 .when_some(param_badge, |d, badge| {
@@ -2241,30 +2253,52 @@ impl VoxidApp {
                         .items_center()
                         .justify_between()
                         .gap_1()
-                        .child(
-                            div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(format!("{} ({})", title, node.kind.display_name())),
-                        )
+                        .child({
+                            let inline_title = format!("{} ({})", title, node.kind.display_name());
+                            let inline_title_id = format!("inline-node-title-{}", node.id);
+                            with_truncated_tooltip(
+                                div()
+                                    .id(SharedString::from(inline_title_id.clone()))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(div().truncate().child(inline_title.clone())),
+                                inline_title_id,
+                                inline_title,
+                                12.0,
+                                Rc::clone(&self.tooltip_text_bounds_map),
+                                cx,
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(small_toggle("inline-node-en", "EN", enabled).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_graph_node_enabled_with_undo(&nid_en, !enabled);
-                                        cx.notify();
-                                    }),
+                                .child(with_abbreviated_tooltip(
+                                    small_toggle("inline-node-en", "EN", enabled).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.set_graph_node_enabled_with_undo(
+                                                &nid_en, !enabled,
+                                            );
+                                            cx.notify();
+                                        }),
+                                    ),
+                                    "inline-node-en",
+                                    "EN",
+                                    cx,
                                 ))
-                                .child(small_toggle("inline-node-byp", "BYP", bypass).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_graph_node_bypass_with_undo(&nid_byp, !bypass);
-                                        cx.notify();
-                                    }),
+                                .child(with_abbreviated_tooltip(
+                                    small_toggle("inline-node-byp", "BYP", bypass).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.set_graph_node_bypass_with_undo(&nid_byp, !bypass);
+                                            cx.notify();
+                                        }),
+                                    ),
+                                    "inline-node-byp",
+                                    "BYP",
+                                    cx,
                                 ))
                                 .child(
                                     div()
@@ -2339,15 +2373,20 @@ impl VoxidApp {
                                         div()
                                             .flex()
                                             .gap_1()
-                                            .child(small_toggle("node-en", "EN", enabled).on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.set_graph_node_enabled_with_undo(
-                                                        &nid_en, !enabled,
-                                                    );
-                                                    cx.notify();
-                                                }),
+                                            .child(with_abbreviated_tooltip(
+                                                small_toggle("node-en", "EN", enabled).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.set_graph_node_enabled_with_undo(
+                                                            &nid_en, !enabled,
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                                "node-en",
+                                                "EN",
+                                                cx,
                                             ))
-                                            .child(
+                                            .child(with_abbreviated_tooltip(
                                                 small_toggle("node-byp", "BYP", bypass).on_click(
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.set_graph_node_bypass_with_undo(
@@ -2356,7 +2395,10 @@ impl VoxidApp {
                                                         cx.notify();
                                                     }),
                                                 ),
-                                            ),
+                                                "node-byp",
+                                                "BYP",
+                                                cx,
+                                            )),
                                     ),
                             )
                             .child(self.render_node_params_controls(&node, "", cx))
@@ -2764,8 +2806,8 @@ impl VoxidApp {
                     let full_id = format!("{id_prefix}{btn_id}");
                     let dbg_id = full_id.clone();
                     let active = active_dir == preset;
-                    row_el = row_el.child(
-                        pill_button(full_id, label, active)
+                    row_el = row_el.child(with_abbreviated_tooltip(
+                        pill_button(full_id.clone(), label, active)
                             .flex_1()
                             .min_w(px(0.0))
                             .min_h(px(22.0))
@@ -2782,13 +2824,16 @@ impl VoxidApp {
                                 );
                                 cx.notify();
                             })),
-                    );
+                        full_id,
+                        label,
+                        cx,
+                    ));
                 } else {
                     let nid = node.id.clone();
                     let full_id = format!("{id_prefix}bin-mic-reset");
                     let dbg_id = full_id.clone();
-                    row_el = row_el.child(
-                        pill_button(full_id, "Mic 0°", yaw_deg.abs() < 0.5)
+                    row_el = row_el.child(with_abbreviated_tooltip(
+                        pill_button(full_id.clone(), "Mic 0°", yaw_deg.abs() < 0.5)
                             .flex_1()
                             .min_w(px(0.0))
                             .min_h(px(22.0))
@@ -2804,7 +2849,10 @@ impl VoxidApp {
                                 );
                                 cx.notify();
                             })),
-                    );
+                        full_id,
+                        "Mic 0°",
+                        cx,
+                    ));
                 }
             }
             compass = compass.child(row_el);

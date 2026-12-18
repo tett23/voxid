@@ -314,6 +314,8 @@ UI の入力遮断理由を `UiBlockingReason::UserConsentRequired` のみに限
 
 GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`"+"`・`"-"` などの ASCII 文字や Unicode 記号で代替せず、すべて単色 SVG ベクターアイコンとして描画する（[ADR 0075](adr/0075-design-principle-svg-icons-no-text-fallback.md)）。アイコンアセットは `assets/icons/*.svg` に配置し、`crates/voxid-gui/src/icons.rs` の `IconKind` と `render_svg_icon`（`include_bytes!` と `gpui::svg().data(...)`）へ集約して定義済みサイズ・色トークンで描画する。一方で、単語・略語の操作ラベル（`ON`, `OFF`, `Pre`, `Post`, `Play`, `Stop` 等）、数値ステップボタンや符号・物理記号（`"-3"`, `"+3"`, `"-"` / `"+"`, `Phase φ` 等）、入力プレースホルダ、多色ロゴ（`render_vox_monogram_icon`）、連続回転スピナー（`render_loading_spinner`）、および CLI 出力は文字・記号代替アイコンの禁止対象から区別して維持する。
 
+省略表記ボタン（`S`、`D`、`ON`/`OFF`、`EN`、`BYP`、`Del`、`MON`、`Pre`/`Post`、`L`/`R`、`REC`、`FL`/`FR`/`BL`/`BR`、`Mic 0°`、ダッキング微調整 `-R`/`+R` 等、EQ 帯域調整 `Freq-`/`Freq+` 等）および `.truncate()` で狭幅時に切り詰められた名称（チャンネル名、グループ名、プロファイル名、ノード見出し）には、`TooltipState` と `tick_ui` による 450 ms 遅延ホバーツールチップを表示する（[ADR 0081](adr/0081-delayed-hover-tooltips-for-abbreviated-controls.md)）。ツールチップは未ホバー時および定常表示時の再描画負荷を増やさず、ウィンドウ端で座標をクランプし、クリック・ドラッグ・スクロールを阻害しない非干渉な最前面オーバーレイとして描画したうえで操作時に即座に消去する。一方で、すでに完全な語で表されたボタンやコンテナ幅に収まっている名称にはツールチップを表示しない。
+
 実ウィンドウの起動は `gpui_platform` 依存を `native-window` フィーチャーに分離しており、macOS 上で `native-window` を有効化してビルドするには `MetalToolchain` が必要である。
 
 ブラウザ試用版は `crates/voxid-gui` を `wasm32-unknown-unknown` 向けに `wasm-bindgen` と `trunk` でビルドして提供する（[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)）。
