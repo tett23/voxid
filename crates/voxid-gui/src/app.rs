@@ -596,6 +596,47 @@ pub const fn button_target_spec(kind: InteractiveButtonKind) -> ButtonTargetSpec
     }
 }
 
+/// Zoom-scaled dimensions for an interactive button (ADR 0116).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScaledButtonMetrics {
+    pub scale: f32,
+    pub min_width_px: f32,
+    pub min_height_px: f32,
+    pub pad_x_px: f32,
+    pub pad_y_px: f32,
+    pub gap_px: f32,
+    pub font_size_px: f32,
+}
+
+pub(crate) fn normalize_layout_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(0.1, 1.0)
+    } else {
+        1.0
+    }
+}
+
+pub(crate) fn scaled_button_metrics(kind: InteractiveButtonKind, scale: f32) -> ScaledButtonMetrics {
+    let s = normalize_layout_scale(scale);
+    let spec = button_target_spec(kind);
+    let (base_px, base_py) = match kind {
+        InteractiveButtonKind::PillButton => (12.0, 4.0),
+        InteractiveButtonKind::SmallToggle
+        | InteractiveButtonKind::SmallIconToggle
+        | InteractiveButtonKind::SePadButton
+        | InteractiveButtonKind::NodeCardToggle => (8.0, 3.0),
+    };
+    ScaledButtonMetrics {
+        scale: s,
+        min_width_px: spec.min_width_px * s,
+        min_height_px: spec.min_height_px * s,
+        pad_x_px: base_px * s,
+        pad_y_px: base_py * s,
+        gap_px: 4.0 * s,
+        font_size_px: 14.0 * s,
+    }
+}
+
 /// Computes WCAG 2.2 relative luminance for a 24-bit `0xRRGGBB` color (ADR 0056).
 pub fn wcag_relative_luminance(rgb: u32) -> f64 {
     fn channel(c: u8) -> f64 {
@@ -12681,19 +12722,20 @@ fn render_vox_monogram_icon(size_px: f32) -> impl IntoElement {
         )
 }
 
-fn pill_button_container(
+fn pill_button_container_scaled(
     id: impl Into<SharedString>,
     border_color: u32,
     bg_color: u32,
     text_color: u32,
+    scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
-    let spec = button_target_spec(InteractiveButtonKind::PillButton);
+    let m = scaled_button_metrics(InteractiveButtonKind::PillButton, scale);
     div()
         .id(id.into())
-        .min_w(px(spec.min_width_px))
-        .min_h(px(spec.min_height_px))
-        .px_3()
-        .py_1()
+        .min_w(px(m.min_width_px))
+        .min_h(px(m.min_height_px))
+        .px(px(m.pad_x_px))
+        .py(px(m.pad_y_px))
         .rounded_sm()
         .border_1()
         .border_color(rgb(border_color))
@@ -12701,9 +12743,18 @@ fn pill_button_container(
         .flex()
         .items_center()
         .justify_center()
-        .gap_1()
-        .text_sm()
+        .gap(px(m.gap_px))
+        .text_size(px(m.font_size_px))
         .text_color(rgb(text_color))
+}
+
+fn pill_button_container(
+    id: impl Into<SharedString>,
+    border_color: u32,
+    bg_color: u32,
+    text_color: u32,
+) -> gpui::Stateful<gpui::Div> {
+    pill_button_container_scaled(id, border_color, bg_color, text_color, 1.0)
 }
 
 pub fn pill_button_colors(active: bool) -> (u32, u32) {
@@ -12718,8 +12769,17 @@ pub(crate) fn pill_button(
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    pill_button_scaled(id, label, active, 1.0)
+}
+
+pub(crate) fn pill_button_scaled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
     let (border_color, bg_color) = pill_button_colors(active);
-    pill_button_container(id, border_color, bg_color, TEXT_PRIMARY).child(label.into())
+    pill_button_container_scaled(id, border_color, bg_color, TEXT_PRIMARY, scale).child(label.into())
 }
 
 pub(crate) fn pill_icon_button(
@@ -12829,20 +12889,33 @@ pub(crate) fn on_off_toggle(
     id: impl Into<SharedString>,
     enabled: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let id: SharedString = id.into();
-    let dbg_id = id.to_string();
-    small_toggle(id, on_off_toggle_label(enabled), enabled).debug_selector(move || dbg_id.clone())
+    on_off_toggle_scaled(id, enabled, 1.0)
 }
 
-fn small_toggle_container(id: impl Into<SharedString>, active: bool) -> gpui::Stateful<gpui::Div> {
-    let spec = button_target_spec(InteractiveButtonKind::SmallToggle);
+pub(crate) fn on_off_toggle_scaled(
+    id: impl Into<SharedString>,
+    enabled: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let dbg_id = id.to_string();
+    small_toggle_scaled(id, on_off_toggle_label(enabled), enabled, scale)
+        .debug_selector(move || dbg_id.clone())
+}
+
+fn small_toggle_container_scaled(
+    id: impl Into<SharedString>,
+    active: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let m = scaled_button_metrics(InteractiveButtonKind::SmallToggle, scale);
     let pres = on_off_toggle_presentation(active);
     div()
         .id(id.into())
-        .min_w(px(spec.min_width_px))
-        .min_h(px(spec.min_height_px))
-        .px(px(8.0))
-        .py(px(3.0))
+        .min_w(px(m.min_width_px))
+        .min_h(px(m.min_height_px))
+        .px(px(m.pad_x_px))
+        .py(px(m.pad_y_px))
         .rounded_sm()
         .border_1()
         .border_color(rgb(pres.border_color))
@@ -12850,8 +12923,8 @@ fn small_toggle_container(id: impl Into<SharedString>, active: bool) -> gpui::St
         .flex()
         .items_center()
         .justify_center()
-        .gap_1()
-        .text_sm()
+        .gap(px(m.gap_px))
+        .text_size(px(m.font_size_px))
         .text_color(rgb(pres.text_color))
         .cursor_pointer()
         .hover(move |s| {
@@ -12860,12 +12933,25 @@ fn small_toggle_container(id: impl Into<SharedString>, active: bool) -> gpui::St
         })
 }
 
+fn small_toggle_container(id: impl Into<SharedString>, active: bool) -> gpui::Stateful<gpui::Div> {
+    small_toggle_container_scaled(id, active, 1.0)
+}
+
 pub(crate) fn small_toggle(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    small_toggle_container(id, active).child(label.into())
+    small_toggle_scaled(id, label, active, 1.0)
+}
+
+pub(crate) fn small_toggle_scaled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    small_toggle_container_scaled(id, active, scale).child(label.into())
 }
 
 pub(crate) fn small_toggle_with_icon(

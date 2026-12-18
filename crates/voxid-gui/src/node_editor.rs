@@ -26,9 +26,10 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_PRIMARY,
-    VoxidApp, WCAG_TARGET_MIN_PX, empty_state_card, on_off_toggle, on_off_toggle_label,
-    pill_button, pill_button_disabled, pill_button_with_icon, pill_icon_button, render_close_icon,
-    small_toggle, with_abbreviated_tooltip, with_truncated_tooltip,
+    VoxidApp, WCAG_TARGET_MIN_PX, empty_state_card, normalize_layout_scale, on_off_toggle,
+    on_off_toggle_label, on_off_toggle_scaled, pill_button, pill_button_disabled,
+    pill_button_scaled, pill_button_with_icon, pill_icon_button, render_close_icon, small_toggle,
+    small_toggle_scaled, with_abbreviated_tooltip, with_truncated_tooltip,
 };
 use crate::bridge::GuiEngineBridge;
 use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
@@ -39,6 +40,66 @@ const PORT_ROW_HEIGHT: f32 = 24.0;
 const NODE_GRID_SNAP_PX: f32 = 16.0;
 const CANVAS_GRID_STEP_PX: f32 = 32.0;
 pub(crate) const CANVAS_CLICK_DRAG_THRESHOLD_PX: f32 = 4.0;
+const GROUP_DROP_EDGE_TOLERANCE_PX: f32 = 4.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EndpointZoomLayout {
+    scale: f32,
+    header_pad_x: f32,
+    header_pad_y: f32,
+    header_gap: f32,
+    title_font_size: f32,
+    badge_pad_x: f32,
+    badge_pad_bottom: f32,
+    badge_font_size: f32,
+    ports_row_pad: f32,
+    ports_row_gap: f32,
+    port_chip_min_h: f32,
+    port_chip_pad_x: f32,
+    port_chip_pad_y: f32,
+    port_chip_gap: f32,
+    port_chip_font_size: f32,
+    port_chip_icon_size: f32,
+    group_port_offset_x: f32,
+}
+
+impl EndpointZoomLayout {
+    fn from_zoom(zoom: f32) -> Self {
+        let scale = normalize_layout_scale(zoom);
+        Self {
+            scale,
+            header_pad_x: 8.0 * scale,
+            header_pad_y: 4.0 * scale,
+            header_gap: 4.0 * scale,
+            title_font_size: 14.0 * scale,
+            badge_pad_x: 8.0 * scale,
+            badge_pad_bottom: 4.0 * scale,
+            badge_font_size: 12.0 * scale,
+            ports_row_pad: 4.0 * scale,
+            ports_row_gap: 4.0 * scale,
+            port_chip_min_h: WCAG_TARGET_MIN_PX * scale,
+            port_chip_pad_x: 4.0 * scale,
+            port_chip_pad_y: 2.0 * scale,
+            port_chip_gap: 4.0 * scale,
+            port_chip_font_size: 14.0 * scale,
+            port_chip_icon_size: ICON_SIZE_XS_PX * scale,
+            group_port_offset_x: 4.0 * scale,
+        }
+    }
+}
+
+fn screen_to_world_point(
+    screen_pos: (f32, f32),
+    canvas_origin: (f32, f32),
+    pan: (f32, f32),
+    zoom: f32,
+) -> (f32, f32) {
+    let z = zoom.max(0.1);
+    (
+        (screen_pos.0 - canvas_origin.0) / z - pan.0,
+        (screen_pos.1 - canvas_origin.1) / z - pan.1,
+    )
+}
 
 pub(crate) fn is_canvas_empty_click(start: (f32, f32), end: (f32, f32)) -> bool {
     if !start.0.is_finite() || !start.1.is_finite() || !end.0.is_finite() || !end.1.is_finite() {
@@ -367,10 +428,12 @@ fn node_world_rect(node: &GraphNodeConfig, in_group: bool) -> (f32, f32, f32, f3
     )
 }
 
-fn find_drop_target_group_id(
+fn find_drop_target_group_id_at(
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
+    pointer_world: Option<(f32, f32)>,
+    zoom: f32,
 ) -> Option<String> {
     let node = graph.nodes.iter().find(|n| n.id == node_id)?;
     if !is_group_compatible_node_kind(node.kind) {
@@ -382,6 +445,34 @@ fn find_drop_target_group_id(
         .iter()
         .find(|g| g.node_ids.iter().any(|id| id == node_id))
         .map(|g| g.id.as_str());
+
+    if let Some((px_w, py_w)) = pointer_world {
+        let tol = GROUP_DROP_EDGE_TOLERANCE_PX / zoom.max(0.1);
+        let mut best: Option<(f32, String)> = None;
+        for group in &graph.node_groups {
+            if existing_group_id == Some(group.id.as_str()) {
+                continue;
+            }
+            let Some((gx, gy, gw, gh)) = compute_group_bounds(group, &graph.nodes) else {
+                continue;
+            };
+            if !point_in_rect(px_w, py_w, (gx - tol, gy - tol, gw + 2.0 * tol, gh + 2.0 * tol)) {
+                continue;
+            }
+            let g_cx = gx + gw * 0.5;
+            let g_cy = gy + gh * 0.5;
+            let dx = px_w - g_cx;
+            let dy = py_w - g_cy;
+            let dist_sq = dx * dx + dy * dy;
+            if best
+                .as_ref()
+                .is_none_or(|(best_dist, _)| dist_sq < *best_dist)
+            {
+                best = Some((dist_sq, group.id.clone()));
+            }
+        }
+        return best.map(|(_, id)| id);
+    }
 
     let node_rect = node_world_rect(node, existing_group_id.is_some());
 
@@ -431,6 +522,15 @@ fn find_drop_target_group_id(
     }
 
     best.map(|(_, id)| id)
+}
+
+#[allow(dead_code)]
+fn find_drop_target_group_id(
+    graph: &AudioGraphConfig,
+    prev_graph: Option<&AudioGraphConfig>,
+    node_id: &str,
+) -> Option<String> {
+    find_drop_target_group_id_at(graph, prev_graph, node_id, None, 1.0)
 }
 
 fn rendered_group_bounds(
@@ -1094,8 +1194,10 @@ impl VoxidApp {
         label: &str,
         debug_id: String,
         is_highlighted: bool,
+        zoom: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let layout = EndpointZoomLayout::from_zoom(zoom);
         let bg_color = match (direction, is_highlighted) {
             (PortChipDirection::Input, true) => ACCENT_GREEN,
             (PortChipDirection::Output, true) => ACCENT_AMBER,
@@ -1105,15 +1207,15 @@ impl VoxidApp {
         let chip = div()
             .id(debug_id)
             .debug_selector(move || dbg.clone())
-            .min_h(px(WCAG_TARGET_MIN_PX))
-            .px_1()
-            .py(px(2.0))
+            .min_h(px(layout.port_chip_min_h))
+            .px(px(layout.port_chip_pad_x))
+            .py(px(layout.port_chip_pad_y))
             .rounded_sm()
             .bg(rgb(bg_color))
             .flex()
             .items_center()
-            .gap_1()
-            .text_sm()
+            .gap(px(layout.port_chip_gap))
+            .text_size(px(layout.port_chip_font_size))
             .text_color(rgb(TEXT_PRIMARY))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
@@ -1122,7 +1224,7 @@ impl VoxidApp {
             PortChipDirection::Input => chip
                 .child(render_svg_icon(
                     IconKind::PortPin,
-                    ICON_SIZE_XS_PX,
+                    layout.port_chip_icon_size,
                     TEXT_PRIMARY,
                 ))
                 .child(label.to_string())
@@ -1134,7 +1236,7 @@ impl VoxidApp {
                 .child(label.to_string())
                 .child(render_svg_icon(
                     IconKind::PortPin,
-                    ICON_SIZE_XS_PX,
+                    layout.port_chip_icon_size,
                     TEXT_PRIMARY,
                 ))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1153,6 +1255,7 @@ impl VoxidApp {
         show_bypass: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let layout = EndpointZoomLayout::from_zoom(self.graph_zoom);
         let is_group = matches!(target, EndpointDragTarget::Group(_));
         let (id, title_id, en_id, byp_id) = match target {
             EndpointDragTarget::Node(id) => (
@@ -1171,7 +1274,7 @@ impl VoxidApp {
         let en_label = on_off_toggle_label(enabled);
         let id_en = id.clone();
 
-        let en_btn = on_off_toggle(en_id.clone(), enabled)
+        let en_btn = on_off_toggle_scaled(en_id.clone(), enabled, layout.scale)
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -1188,13 +1291,13 @@ impl VoxidApp {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap_1()
+            .gap(px(layout.header_gap))
             .child(with_abbreviated_tooltip(en_btn, en_id, en_label, cx));
 
         if show_bypass {
             let id_byp = id.clone();
             let byp_dbg = byp_id.clone();
-            let byp_btn = small_toggle(byp_id.clone(), "BYP", bypass)
+            let byp_btn = small_toggle_scaled(byp_id.clone(), "BYP", bypass, layout.scale)
                 .debug_selector(move || byp_dbg.clone())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -1214,19 +1317,26 @@ impl VoxidApp {
             let id_ungroup = id.clone();
             let ungroup_dbg = format!("group-ungroup-{id}");
             controls = controls.child(
-                pill_button(format!("group-ungroup-{id}"), "Ungroup", false)
-                    .debug_selector(move || ungroup_dbg.clone())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ungroup_node_group_with_undo(&id_ungroup);
-                        cx.notify();
-                    })),
+                pill_button_scaled(
+                    format!("group-ungroup-{id}"),
+                    "Ungroup",
+                    false,
+                    layout.scale,
+                )
+                .debug_selector(move || ungroup_dbg.clone())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ungroup_node_group_with_undo(&id_ungroup);
+                    cx.notify();
+                })),
             );
         }
 
-        let mut header = div().px_2().py_1();
+        let mut header = div()
+            .px(px(layout.header_pad_x))
+            .py(px(layout.header_pad_y));
         if !is_group {
             header = header.border_b_1().border_color(rgb(BORDER_SUBTLE));
         }
@@ -1234,18 +1344,18 @@ impl VoxidApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap_1()
+            .gap(px(layout.header_gap))
             .child(with_truncated_tooltip(
                 div()
                     .id(SharedString::from(title_id.clone()))
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_sm()
+                    .text_size(px(layout.title_font_size))
                     .text_color(rgb(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
                     .child(div().truncate().child(title.clone())),
                 title_id,
                 title,
-                14.0,
+                layout.title_font_size,
                 Rc::clone(&self.tooltip_text_bounds_map),
                 cx,
             ))
@@ -1443,14 +1553,34 @@ impl VoxidApp {
                     }
                 }
                 Some(EndpointDragTarget::Node(ref nid)) => {
+                    let zoom = self.graph_zoom.max(0.1);
+                    let ev_pos: (f32, f32) = (ev.position.x.into(), ev.position.y.into());
+                    let (ox, oy) = self.graph_canvas_origin.get();
+                    let (cw, ch) = self.canvas_bounds.get();
+                    let pointer_world = if cw > 0.0
+                        && ch > 0.0
+                        && ev_pos.0 >= ox
+                        && ev_pos.0 <= ox + cw
+                        && ev_pos.1 >= oy
+                        && ev_pos.1 <= oy + ch
+                    {
+                        Some(screen_to_world_point(ev_pos, (ox, oy), self.graph_pan, zoom))
+                    } else {
+                        None
+                    };
                     let existing_group_id = curr
                         .node_groups
                         .iter()
                         .find(|g| g.node_ids.contains(nid))
                         .map(|g| g.id.clone());
                     if let Some(gid) = existing_group_id {
-                        if let Some(other_gid) = find_drop_target_group_id(&curr, Some(&prev), nid)
-                        {
+                        if let Some(other_gid) = find_drop_target_group_id_at(
+                            &curr,
+                            Some(&prev),
+                            nid,
+                            pointer_world,
+                            zoom,
+                        ) {
                             let mut next = curr.clone();
                             if let Some(group) = next.node_groups.iter_mut().find(|g| g.id == gid) {
                                 group.node_ids.retain(|id| id != nid);
@@ -1500,7 +1630,7 @@ impl VoxidApp {
                             }
                         }
                     } else if let Some(target_gid) =
-                        find_drop_target_group_id(&curr, Some(&prev), nid)
+                        find_drop_target_group_id_at(&curr, Some(&prev), nid, pointer_world, zoom)
                     {
                         let mut next = curr.clone();
                         let res = insert_node_into_group(&mut next, &target_gid, nid);
@@ -2576,9 +2706,22 @@ impl VoxidApp {
             .child(bg_and_edges_canvas);
 
         // Render group frames behind node cards
+        let endpoint_layout = EndpointZoomLayout::from_zoom(zoom);
         let drop_target_group_id = match &self.dragging_endpoint {
-            Some((EndpointDragTarget::Node(nid), _, _)) => {
-                find_drop_target_group_id(&graph, self.drag_start_graph_snapshot.as_ref(), nid)
+            Some((EndpointDragTarget::Node(nid), cur_x, cur_y)) => {
+                let pointer_world = screen_to_world_point(
+                    (*cur_x, *cur_y),
+                    self.graph_canvas_origin.get(),
+                    pan,
+                    zoom,
+                );
+                find_drop_target_group_id_at(
+                    &graph,
+                    self.drag_start_graph_snapshot.as_ref(),
+                    nid,
+                    Some(pointer_world),
+                    zoom,
+                )
             }
             _ => None,
         };
@@ -2627,6 +2770,7 @@ impl VoxidApp {
                     .top(px(gy))
                     .w(px(gw))
                     .h(px(gh))
+                    .overflow_hidden()
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(border_color))
@@ -2669,10 +2813,11 @@ impl VoxidApp {
                             "in",
                             port_in_dbg,
                             pending_from.is_some(),
+                            zoom,
                             cx,
                         )
                         .absolute()
-                        .left(px(4.0))
+                        .left(px(endpoint_layout.group_port_offset_x))
                         .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom)),
                     )
                     .child(
@@ -2682,10 +2827,11 @@ impl VoxidApp {
                             "out",
                             port_out_dbg,
                             is_group_out_pending,
+                            zoom,
                             cx,
                         )
                         .absolute()
-                        .right(px(4.0))
+                        .right(px(endpoint_layout.group_port_offset_x))
                         .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom)),
                     ),
             );
@@ -2710,9 +2856,13 @@ impl VoxidApp {
                 .unwrap_or_else(|| node.kind.display_name().to_string());
 
             let ports_row = (!in_group).then(|| {
-                let mut ports_row = div().flex().justify_between().p_1().gap_1();
+                let mut ports_row = div()
+                    .flex()
+                    .justify_between()
+                    .p(px(endpoint_layout.ports_row_pad))
+                    .gap(px(endpoint_layout.ports_row_gap));
 
-                let mut in_col = div().flex().flex_col().gap_1();
+                let mut in_col = div().flex().flex_col().gap(px(endpoint_layout.ports_row_gap));
                 for &port_name in in_ports {
                     let target_ref = GraphPortRef {
                         node_id: node.id.clone(),
@@ -2726,11 +2876,16 @@ impl VoxidApp {
                         port_name,
                         port_id,
                         can_connect,
+                        zoom,
                         cx,
                     ));
                 }
 
-                let mut out_col = div().flex().flex_col().items_end().gap_1();
+                let mut out_col = div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(endpoint_layout.ports_row_gap));
                 for &port_name in out_ports {
                     let src_ref = GraphPortRef {
                         node_id: node.id.clone(),
@@ -2744,6 +2899,7 @@ impl VoxidApp {
                         port_name,
                         port_id,
                         is_pending,
+                        zoom,
                         cx,
                     ));
                 }
@@ -2762,6 +2918,7 @@ impl VoxidApp {
                 .left(px(nx))
                 .top(px(ny))
                 .w(px(NODE_WIDTH * zoom))
+                .overflow_hidden()
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(if is_selected {
@@ -2833,10 +2990,10 @@ impl VoxidApp {
                         div()
                             .id(badge_id.clone())
                             .debug_selector(move || badge_id.clone())
-                            .px_2()
-                            .pb_1()
+                            .px(px(endpoint_layout.badge_pad_x))
+                            .pb(px(endpoint_layout.badge_pad_bottom))
                             .truncate()
-                            .text_xs()
+                            .text_size(px(endpoint_layout.badge_font_size))
                             .text_color(rgb(TEXT_MUTED))
                             .child(badge),
                     )
@@ -6509,5 +6666,311 @@ mod tests {
         let expected_prev_bounds = compute_group_bounds(&group, &prev.nodes);
         let actual_bounds = rendered_group_bounds(&group, &curr, Some(&prev), Some("n-gain"));
         assert_eq!(actual_bounds, expected_prev_bounds);
+    }
+
+    #[test]
+    fn adr0116_i1_a1_screen_to_world_point_inverts_canvas_transform() {
+        let (wx, wy) = screen_to_world_point((300.0, 200.0), (100.0, 50.0), (20.0, 10.0), 0.5);
+        assert!((wx - 380.0).abs() < 1e-4, "wx={wx}");
+        assert!((wy - 290.0).abs() < 1e-4, "wy={wy}");
+
+        for zoom in [0.5_f32, 1.0, 1.5] {
+            let origin = (140.0, 44.0);
+            let pan = (-35.0, 18.0);
+            let world = (420.0, 310.0);
+            let screen = ((world.0 + pan.0) * zoom + origin.0, (world.1 + pan.1) * zoom + origin.1);
+            let recovered = screen_to_world_point(screen, origin, pan, zoom);
+            assert!(
+                (recovered.0 - world.0).abs() < 1e-4 && (recovered.1 - world.1).abs() < 1e-4,
+                "zoom={zoom} recovered={recovered:?} expected={world:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn adr0116_i2_a1_pointer_edge_contact_selects_drop_target_group() {
+        let grp_a = NodeGroupConfig {
+            id: "grp-a".to_string(),
+            name: "Group A".to_string(),
+            node_ids: vec!["n-grouped".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        let grp_b = NodeGroupConfig {
+            id: "grp-b".to_string(),
+            name: "Group B".to_string(),
+            node_ids: Vec::new(),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 600.0, y: 100.0 },
+        };
+        let graph = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("n-grouped", GraphNodeKind::GainPan, 118.0, 166.0),
+                test_node_with_kind("n-free", GraphNodeKind::Compressor, 20.0, 500.0),
+                test_node_with_kind("n-split", GraphNodeKind::Splitter, 20.0, 620.0),
+            ],
+            edges: Vec::new(),
+            node_groups: vec![grp_a.clone(), grp_b.clone()],
+        };
+        let (gx, gy, gw, gh) = compute_group_bounds(&grp_b, &graph.nodes).unwrap();
+        let zoom = 0.5_f32;
+        let tol = GROUP_DROP_EDGE_TOLERANCE_PX / zoom;
+
+        // Node rect is far away at (20, 500), but pointer touches right edge tolerance of grp-b
+        assert_eq!(
+            find_drop_target_group_id_at(
+                &graph,
+                None,
+                "n-free",
+                Some((gx + gw + tol - 0.5, gy + gh * 0.5)),
+                zoom
+            ),
+            Some("grp-b".to_string())
+        );
+        // Just outside tolerance -> None
+        assert_eq!(
+            find_drop_target_group_id_at(
+                &graph,
+                None,
+                "n-free",
+                Some((gx + gw + tol + 0.5, gy + gh * 0.5)),
+                zoom
+            ),
+            None
+        );
+        // Grouped node whose center stays in grp-a, while pointer contacts grp-b -> Some("grp-b")
+        assert_eq!(
+            find_drop_target_group_id_at(
+                &graph,
+                Some(&graph),
+                "n-grouped",
+                Some((gx - tol + 0.5, gy + 20.0)),
+                zoom
+            ),
+            Some("grp-b".to_string())
+        );
+        // Incompatible node -> None even when pointer is inside grp-b
+        assert_eq!(
+            find_drop_target_group_id_at(
+                &graph,
+                None,
+                "n-split",
+                Some((gx + gw * 0.5, gy + gh * 0.5)),
+                zoom
+            ),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn adr0116_i2_a1_mouse_up_drops_into_pointer_contacted_group(cx: &mut gpui::TestAppContext) {
+        let dir = adr0105_temp_dir("adr0116-i2");
+        let cfg_path = dir.join("config.toml");
+        let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+        let n_free = test_node_with_kind("n-free", GraphNodeKind::Compressor, 20.0, 20.0);
+        let grp_1 = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        let grp_2 = NodeGroupConfig {
+            id: "grp-2".to_string(),
+            name: "Group 2".to_string(),
+            node_ids: Vec::new(),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 600.0, y: 100.0 },
+        };
+        voxid::fs::save_config(
+            &cfg_path,
+            &adr0105_base_config(vec![n_gain, n_free], Vec::new(), vec![grp_1, grp_2]),
+        )
+        .unwrap();
+
+        let window = cx.add_window(|_, cx| {
+            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.graph_canvas_origin.set((200.0, 40.0));
+                this.canvas_bounds.set((1200.0, 800.0));
+                this.graph_pan = (0.0, 0.0);
+                this.graph_zoom = 1.0;
+
+                // 1. Ungrouped node rect stays outside grp-2, pointer touches grp-2 left edge (-2px)
+                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.dragging_endpoint =
+                    Some((EndpointDragTarget::Node("n-free".to_string()), 220.0, 60.0));
+                let ev_insert = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(200.0 + 600.0 - 2.0), px(40.0 + 120.0)),
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                };
+                this.handle_node_canvas_mouse_up(&ev_insert, cx);
+
+                let g_after_insert = this.current_graph_snapshot().unwrap();
+                let g2 = g_after_insert
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-2")
+                    .unwrap();
+                assert!(g2.node_ids.contains(&"n-free".to_string()));
+
+                // 2. Grouped node n-gain stays in grp-1 rect, pointer touches inside grp-2
+                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.dragging_endpoint =
+                    Some((EndpointDragTarget::Node("n-gain".to_string()), 318.0, 206.0));
+                let ev_move = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(200.0 + 640.0), px(40.0 + 140.0)),
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                };
+                this.handle_node_canvas_mouse_up(&ev_move, cx);
+
+                let g_after_move = this.current_graph_snapshot().unwrap();
+                let g1 = g_after_move
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-1")
+                    .unwrap();
+                let g2 = g_after_move
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-2")
+                    .unwrap();
+                assert!(g1.node_ids.is_empty());
+                assert!(g2.node_ids.contains(&"n-gain".to_string()));
+                assert!(this.last_error.is_none());
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0116_i3_a1_pointer_overlapping_groups_prefers_nearest_center() {
+        let grp_1 = NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: Vec::new(),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        let grp_2 = NodeGroupConfig {
+            id: "grp-2".to_string(),
+            name: "Group 2".to_string(),
+            node_ids: Vec::new(),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 200.0, y: 100.0 },
+        };
+        let graph = AudioGraphConfig {
+            nodes: vec![test_node_with_kind("n-free", GraphNodeKind::GainPan, 20.0, 20.0)],
+            edges: Vec::new(),
+            node_groups: vec![grp_1, grp_2],
+        };
+        // grp-1 center x=230, grp-2 center x=330; pointer at x=300 is closer to grp-2
+        assert_eq!(
+            find_drop_target_group_id_at(&graph, None, "n-free", Some((300.0, 150.0)), 1.0),
+            Some("grp-2".to_string())
+        );
+        // Equidistant pointer at x=280 tie-breaks to array order (grp-1)
+        assert_eq!(
+            find_drop_target_group_id_at(&graph, None, "n-free", Some((280.0, 150.0)), 1.0),
+            Some("grp-1".to_string())
+        );
+    }
+
+    #[test]
+    fn adr0116_i4_a1_none_pointer_falls_back_to_rect_intersection() {
+        let grp_a = NodeGroupConfig {
+            id: "grp-a".to_string(),
+            name: "Group A".to_string(),
+            node_ids: vec!["n-grouped".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        };
+        let grp_b = NodeGroupConfig {
+            id: "grp-b".to_string(),
+            name: "Group B".to_string(),
+            node_ids: Vec::new(),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 600.0, y: 100.0 },
+        };
+        let prev = AudioGraphConfig {
+            nodes: vec![
+                test_node_with_kind("n-grouped", GraphNodeKind::GainPan, 118.0, 166.0),
+                test_node_with_kind("n-free", GraphNodeKind::Compressor, 610.0, 120.0),
+            ],
+            edges: Vec::new(),
+            node_groups: vec![grp_a, grp_b],
+        };
+        assert_eq!(
+            find_drop_target_group_id_at(&prev, Some(&prev), "n-free", None, 0.5),
+            find_drop_target_group_id(&prev, Some(&prev), "n-free")
+        );
+        assert_eq!(
+            find_drop_target_group_id_at(&prev, Some(&prev), "n-grouped", None, 0.5),
+            find_drop_target_group_id(&prev, Some(&prev), "n-grouped")
+        );
+    }
+
+    #[test]
+    fn adr0116_i5_i6_a1_zoom_out_scales_interior_layout_and_preserves_wcag_at_1x() {
+        let layout_half = EndpointZoomLayout::from_zoom(0.5);
+        assert!((layout_half.scale - 0.5).abs() < 1e-6);
+        assert!((layout_half.header_pad_x - 4.0).abs() < 1e-6);
+        assert!((layout_half.header_pad_y - 2.0).abs() < 1e-6);
+        assert!((layout_half.title_font_size - 7.0).abs() < 1e-6);
+        assert!((layout_half.badge_font_size - 6.0).abs() < 1e-6);
+        assert!((layout_half.port_chip_min_h - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+        assert!((layout_half.port_chip_icon_size - ICON_SIZE_XS_PX * 0.5).abs() < 1e-6);
+        assert!((layout_half.group_port_offset_x - 2.0).abs() < 1e-6);
+
+        let toggle_half = crate::app::scaled_button_metrics(
+            crate::app::InteractiveButtonKind::SmallToggle,
+            0.5,
+        );
+        assert!((toggle_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+        assert!((toggle_half.min_height_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+        assert!((toggle_half.font_size_px - 7.0).abs() < 1e-6);
+
+        let pill_half = crate::app::scaled_button_metrics(
+            crate::app::InteractiveButtonKind::PillButton,
+            0.5,
+        );
+        assert!((pill_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+        assert!(pill_half.min_height_px >= WCAG_TARGET_MIN_PX * 0.5);
+
+        for zoom in [1.0_f32, 1.5] {
+            let layout = EndpointZoomLayout::from_zoom(zoom);
+            assert!((layout.scale - 1.0).abs() < 1e-6);
+            assert!(layout.port_chip_min_h >= WCAG_TARGET_MIN_PX);
+            let toggle = crate::app::scaled_button_metrics(
+                crate::app::InteractiveButtonKind::SmallToggle,
+                layout.scale,
+            );
+            let pill = crate::app::scaled_button_metrics(
+                crate::app::InteractiveButtonKind::PillButton,
+                layout.scale,
+            );
+            assert!(toggle.min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(toggle.min_height_px >= WCAG_TARGET_MIN_PX);
+            assert!(pill.min_width_px >= WCAG_TARGET_MIN_PX);
+            assert!(pill.min_height_px >= WCAG_TARGET_MIN_PX);
+        }
     }
 }
