@@ -264,6 +264,10 @@ pub fn remove_device(
             if let Some(ref mut g) = next.graph {
                 remove_endpoint_nodes_for_device(g, GraphNodeKind::Input, id);
             }
+            if matches!(&next.recording.target, crate::config::RecordingTarget::Input { id: t } if t == id)
+            {
+                next.recording.target = crate::config::RecordingTarget::MonitorOutput;
+            }
         }
         DeviceKind::Output => {
             next.outputs.retain(|d| d.id != id);
@@ -272,6 +276,10 @@ pub fn remove_device(
                 .retain(|r| r.target_id != DuckingTarget::OutputBus(id.to_string()));
             if let Some(ref mut g) = next.graph {
                 remove_endpoint_nodes_for_device(g, GraphNodeKind::Output, id);
+            }
+            if matches!(&next.recording.target, crate::config::RecordingTarget::OutputBus { id: t } if t == id)
+            {
+                next.recording.target = crate::config::RecordingTarget::MonitorOutput;
             }
         }
     }

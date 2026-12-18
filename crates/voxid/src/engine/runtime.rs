@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::backend::{AudioBackend, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec};
 use crate::config::{
     BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind, OutputTargetKind,
-    RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
+    RecordingTarget, SendTap as ConfigSendTap, VoxidConfig, is_recording_target_active,
 };
 use crate::file_source::{
     AudioFileDecoder, DEFAULT_FILE_RETURN_CAPACITY, FileClipReturnConsumer, FileClipReturnQueue,
@@ -772,11 +772,21 @@ impl AudioEngineRuntime {
         match target {
             RecordingTarget::MonitorOutput => Ok(RecordingTap::MonitorOutput),
             RecordingTarget::Input { id } => {
+                if !is_recording_target_active(&self.config, target) {
+                    return Err(EngineError::InvalidConfig(format!(
+                        "recording input `{id}` is inactive or unknown"
+                    )));
+                }
                 self.input_id(id).map(RecordingTap::Input).ok_or_else(|| {
                     EngineError::InvalidConfig(format!("unknown recording input `{id}`"))
                 })
             }
             RecordingTarget::OutputBus { id } => {
+                if !is_recording_target_active(&self.config, target) {
+                    return Err(EngineError::InvalidConfig(format!(
+                        "recording output bus `{id}` is inactive or unknown"
+                    )));
+                }
                 self.bus_id(id).map(RecordingTap::OutputBus).ok_or_else(|| {
                     EngineError::InvalidConfig(format!("unknown recording output bus `{id}`"))
                 })
