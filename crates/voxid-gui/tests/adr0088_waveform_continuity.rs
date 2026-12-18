@@ -51,7 +51,7 @@ const ALLOWED_STRUCTURAL_CALLERS: &[&str] = &[
     "set_file_playback_loop_enabled",
     "add_output_device",
     "remove_device",
-    "add_group",
+    "add_group_with_kind",
     "remove_group",
     "rename_device",
     "rename_group",
