@@ -2266,10 +2266,7 @@ impl VoxidApp {
 
     pub fn tick_waveform(&mut self) -> bool {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_TICK_WAVEFORM);
-        let waveforms_visible = matches!(
-            self.state.center_pane_mode,
-            CenterPaneMode::Waveform2D | CenterPaneMode::Split
-        );
+        let waveforms_visible = self.state.center_pane_mode.is_waveform_visible();
         let mut got_real = false;
         if let Some(bridge) = &mut self.bridge {
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -8981,8 +8978,20 @@ impl VoxidApp {
             )
     }
 
+    /// Returns the active states `(waveform, node_editor, eq_panel, split)` of the center toolbar buttons (ADR 0102).
+    #[must_use]
+    pub const fn center_toolbar_active_states(&self) -> (bool, bool, bool, bool) {
+        (
+            self.state.center_pane_mode.is_waveform_visible(),
+            self.state.center_pane_mode.is_node_editor_visible(),
+            self.show_eq_panel,
+            matches!(self.state.center_pane_mode, CenterPaneMode::Split),
+        )
+    }
+
     fn render_center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.state.center_pane_mode;
+        let (wf_active, ne_active, eq_active, split_active) = self.center_toolbar_active_states();
         let scope = self.state.waveform_scope;
         let timebase = self.state.timebase;
         let frozen = self.state.frozen;
@@ -9064,45 +9073,64 @@ impl VoxidApp {
                     .items_center()
                     .gap_1()
                     .child(
-                        pill_button("mode-wf", "Waveform", mode == CenterPaneMode::Waveform2D)
+                        pill_button("mode-wf", "Waveform", wf_active)
                             .flex_shrink_0()
                             .debug_selector(|| "mode-wf".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.center_pane_mode = CenterPaneMode::Waveform2D;
-                                this.persist_ui_layout();
-                                cx.notify();
+                                let next = this.state.center_pane_mode.toggle_waveform();
+                                if next != this.state.center_pane_mode {
+                                    if matches!(
+                                        next,
+                                        CenterPaneMode::NodeEditor | CenterPaneMode::Split
+                                    ) {
+                                        this.ensure_graph_initialized();
+                                    }
+                                    this.state.center_pane_mode = next;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                }
                             })),
                     )
                     .child(
-                        pill_button("mode-ne", "Node Editor", mode == CenterPaneMode::NodeEditor)
+                        pill_button("mode-ne", "Node Editor", ne_active)
                             .flex_shrink_0()
                             .debug_selector(|| "mode-ne".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.ensure_graph_initialized();
-                                this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-                                this.persist_ui_layout();
-                                cx.notify();
+                                let next = this.state.center_pane_mode.toggle_node_editor();
+                                if next != this.state.center_pane_mode {
+                                    if matches!(
+                                        next,
+                                        CenterPaneMode::NodeEditor | CenterPaneMode::Split
+                                    ) {
+                                        this.ensure_graph_initialized();
+                                    }
+                                    this.state.center_pane_mode = next;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                }
                             })),
                     )
                     .child(
-                        pill_button("mode-split", "Split", mode == CenterPaneMode::Split)
-                            .flex_shrink_0()
-                            .debug_selector(|| "mode-split".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ensure_graph_initialized();
-                                this.state.center_pane_mode = CenterPaneMode::Split;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("toggle-eq-panel", "EQ", self.show_eq_panel)
+                        pill_button("toggle-eq-panel", "EQ", eq_active)
                             .flex_shrink_0()
                             .debug_selector(|| "toggle-eq-panel".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_eq_panel = !this.show_eq_panel;
                                 this.persist_ui_layout();
                                 cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("mode-split", "Split", split_active)
+                            .flex_shrink_0()
+                            .debug_selector(|| "mode-split".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.state.center_pane_mode != CenterPaneMode::Split {
+                                    this.ensure_graph_initialized();
+                                    this.state.center_pane_mode = CenterPaneMode::Split;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                }
                             })),
                     ),
             );
@@ -12581,7 +12609,7 @@ fn pill_button_container(
         .text_color(rgb(text_color))
 }
 
-fn pill_button_colors(active: bool) -> (u32, u32) {
+pub fn pill_button_colors(active: bool) -> (u32, u32) {
     (
         if active { ACCENT_BLUE } else { BORDER_SUBTLE },
         if active { 0x1d4ed8 } else { BG_CARD },

@@ -1,6 +1,6 @@
 # ADR 0102: センターペイン上部ボタンのトグル一貫性と Split の右端配置
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

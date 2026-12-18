@@ -113,6 +113,40 @@ pub enum CenterPaneMode {
     Split,
 }
 
+impl CenterPaneMode {
+    /// Returns whether the waveform pane is visible in this mode (ADR 0102).
+    #[must_use]
+    pub const fn is_waveform_visible(self) -> bool {
+        matches!(self, Self::Waveform2D | Self::Split)
+    }
+
+    /// Returns whether the node editor pane is visible in this mode (ADR 0102).
+    #[must_use]
+    pub const fn is_node_editor_visible(self) -> bool {
+        matches!(self, Self::NodeEditor | Self::Split)
+    }
+
+    /// Toggles the waveform pane while keeping at least one pane visible (ADR 0102).
+    #[must_use]
+    pub const fn toggle_waveform(self) -> Self {
+        match self {
+            Self::Waveform2D => Self::Waveform2D,
+            Self::NodeEditor => Self::Split,
+            Self::Split => Self::NodeEditor,
+        }
+    }
+
+    /// Toggles the node editor pane while keeping at least one pane visible (ADR 0102).
+    #[must_use]
+    pub const fn toggle_node_editor(self) -> Self {
+        match self {
+            Self::Waveform2D => Self::Split,
+            Self::NodeEditor => Self::NodeEditor,
+            Self::Split => Self::Waveform2D,
+        }
+    }
+}
+
 /// Left sidebar tab selection (ADR 0019, ADR 0094).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
