@@ -2908,6 +2908,10 @@ impl GuiEngineBridge {
     pub fn backdate_io_stall_for_test(&mut self, elapsed: std::time::Duration) {
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
+            if let Some(driver) = self.io_driver.as_ref() {
+                self.io_stall_monitor.last_callbacks_processed =
+                    voxid::io::AudioIoDriver::stats(driver).callbacks_processed;
+            }
             self.io_stall_monitor.last_progress_at = Instant::now() - elapsed;
         }
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
