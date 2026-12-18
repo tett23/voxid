@@ -1,6 +1,6 @@
 # ADR 0139: Clippy warning 数ゼロの予算
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
