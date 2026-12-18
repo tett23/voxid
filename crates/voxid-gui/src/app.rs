@@ -3833,6 +3833,97 @@ impl VoxidApp {
         self.inline_rename = None;
     }
 
+    pub fn begin_group_rename(
+        &mut self,
+        group_id: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current_name) = self
+            .current_graph_snapshot()
+            .and_then(|g| g.node_groups.into_iter().find(|grp| grp.id == group_id))
+            .map(|grp| grp.name)
+        else {
+            return;
+        };
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        self.group_rename_input = Some((group_id.to_string(), current_name, focus_handle));
+    }
+
+    pub fn commit_group_rename(&mut self) {
+        let Some((gid, buf, _)) = self.group_rename_input.as_ref() else {
+            return;
+        };
+        let gid = gid.clone();
+        let trimmed = buf.trim().to_string();
+        if trimmed.is_empty() {
+            self.last_error = Some("Group name must not be empty.".to_string());
+            return;
+        }
+        let current_name = self
+            .current_graph_snapshot()
+            .and_then(|g| g.node_groups.into_iter().find(|grp| grp.id == gid))
+            .map(|grp| grp.name);
+        if current_name.as_deref() == Some(trimmed.as_str()) {
+            self.group_rename_input = None;
+            self.last_error = None;
+            return;
+        }
+        if self.rename_node_group_with_undo(&gid, &trimmed) {
+            self.group_rename_input = None;
+            self.last_error = None;
+        }
+    }
+
+    pub fn cancel_group_rename(&mut self) {
+        self.group_rename_input = None;
+    }
+
+    pub(crate) fn handle_group_rename_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, ref mut buf, _)) = self.group_rename_input else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                self.commit_group_rename();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "escape" => {
+                self.cancel_group_rename();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "backspace" => {
+                buf.pop();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "space" => {
+                buf.push(' ');
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ => {
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && !ch.chars().any(char::is_control)
+                {
+                    buf.push_str(ch);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     fn handle_inline_rename_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let Some(rename) = self.inline_rename.as_mut() else {
             return;
@@ -4377,6 +4468,7 @@ impl VoxidApp {
         self.inline_rename.is_some()
             || self.profile_rename.is_some()
             || self.stage_rename.is_some()
+            || self.group_rename_input.is_some()
             || self.active_asset_text_field.is_some()
             || self.active_picker.is_some()
     }
