@@ -76,7 +76,7 @@ fn vc_graph_config() -> VoxidConfig {
 
 #[test]
 fn adr0069_i1_a1_moe_preset_validation_toml_roundtrip_and_dsp_apply() {
-    assert_eq!(BUILT_IN_VOICE_PRESETS, &[BuiltInVoicePreset::MoeVoice]);
+    assert!(BUILT_IN_VOICE_PRESETS.contains(&BuiltInVoicePreset::MoeVoice));
     assert_eq!(
         BuiltInVoicePreset::parse("moe-voice"),
         Some(BuiltInVoicePreset::MoeVoice)

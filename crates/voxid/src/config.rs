@@ -1525,39 +1525,53 @@ pub fn is_valid_profile_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Built-in voice conversion preset catalog (ADR 0069).
+/// Built-in voice conversion preset catalog (ADR 0069, ADR 0083).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuiltInVoicePreset {
     /// Bright high-pitch and formant-shifted vocal preset ("萌え声").
     MoeVoice,
+    /// Deep low-pitch and formant-shifted vocal preset ("イケボ").
+    IkemenVoice,
+    /// Target-F0 calibrated male-shift vocal preset ("イケボ (男声化)").
+    IkemenSampled,
 }
 
-/// All built-in voice conversion presets exposed to GUI and CLI (ADR 0069).
-pub const BUILT_IN_VOICE_PRESETS: &[BuiltInVoicePreset] = &[BuiltInVoicePreset::MoeVoice];
+/// All built-in voice conversion presets exposed to GUI and CLI (ADR 0069, ADR 0083).
+pub const BUILT_IN_VOICE_PRESETS: &[BuiltInVoicePreset] = &[
+    BuiltInVoicePreset::MoeVoice,
+    BuiltInVoicePreset::IkemenVoice,
+    BuiltInVoicePreset::IkemenSampled,
+];
 
 impl BuiltInVoicePreset {
-    /// Parses a preset identifier (`moe-voice`, `moe_voice`, or `moe`).
+    /// Parses a preset identifier or alias (case-insensitive).
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "moe-voice" | "moe_voice" | "moe" => Some(Self::MoeVoice),
+            "ikemen-voice" | "ikemen_voice" | "ikemen" => Some(Self::IkemenVoice),
+            "ikemen-sampled" | "ikemen_sampled" => Some(Self::IkemenSampled),
             _ => None,
         }
     }
 
-    /// Canonical profile identifier (`"moe-voice"`).
+    /// Canonical profile identifier (`profiles/<id>.toml`).
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
             Self::MoeVoice => "moe-voice",
+            Self::IkemenVoice => "ikemen-voice",
+            Self::IkemenSampled => "ikemen-sampled",
         }
     }
 
-    /// Default human-readable display name (`"萌え声"`).
+    /// Default human-readable display name.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::MoeVoice => "萌え声",
+            Self::IkemenVoice => "イケボ",
+            Self::IkemenSampled => "イケボ (男声化)",
         }
     }
 
@@ -1566,14 +1580,26 @@ impl BuiltInVoicePreset {
     pub const fn description(self) -> &'static str {
         match self {
             Self::MoeVoice => "Moe Voice: bright high-pitch and formant-shifted voice preset",
+            Self::IkemenVoice => "Ikemen Voice: deep low-pitch and formant-shifted voice preset",
+            Self::IkemenSampled => "Ikemen Sampled: target-F0 calibrated male-shift voice preset",
         }
     }
 
-    /// Default tuning mode (`VoiceTuningMode::Manual`).
+    /// Default tuning mode for this preset.
     #[must_use]
     pub const fn default_mode(self) -> VoiceTuningMode {
         match self {
-            Self::MoeVoice => VoiceTuningMode::Manual,
+            Self::MoeVoice | Self::IkemenVoice => VoiceTuningMode::Manual,
+            Self::IkemenSampled => VoiceTuningMode::Sampled,
+        }
+    }
+
+    /// Default target fundamental frequency in Hz for sampled presets (ADR 0083).
+    #[must_use]
+    pub const fn default_target_f0_hz(self) -> Option<f32> {
+        match self {
+            Self::MoeVoice | Self::IkemenVoice => None,
+            Self::IkemenSampled => Some(110.0),
         }
     }
 
@@ -1584,6 +1610,18 @@ impl BuiltInVoicePreset {
             Self::MoeVoice => VoiceConversionParams {
                 pitch_semitones: 5.0,
                 formant_shift_st: 3.5,
+                stereo_width_pct: 100.0,
+                mix_pct: 100.0,
+            },
+            Self::IkemenVoice => VoiceConversionParams {
+                pitch_semitones: -2.0,
+                formant_shift_st: -2.0,
+                stereo_width_pct: 100.0,
+                mix_pct: 100.0,
+            },
+            Self::IkemenSampled => VoiceConversionParams {
+                pitch_semitones: 0.0,
+                formant_shift_st: -2.5,
                 stereo_width_pct: 100.0,
                 mix_pct: 100.0,
             },
@@ -1600,7 +1638,7 @@ impl BuiltInVoicePreset {
             description: Some(self.description().to_string()),
             mode: self.default_mode(),
             params: self.default_params(),
-            target_f0_hz: None,
+            target_f0_hz: self.default_target_f0_hz(),
             baseline: None,
             stages: Vec::new(),
         }
