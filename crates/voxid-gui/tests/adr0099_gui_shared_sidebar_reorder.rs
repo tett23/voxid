@@ -103,7 +103,7 @@ fn adr0099_i1_i2_i3_a1_a2_a3_gui_output_reorder_to_top_group_drop_and_restart(
 
     let (window, app) = {
         let win = cx.add_window(|_window, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir)
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir)
         });
         let entity = win.root(cx).unwrap();
         (win, entity)
@@ -288,7 +288,11 @@ fn adr0099_i1_i2_i3_a1_a2_a3_gui_output_reorder_to_top_group_drop_and_restart(
     // 10. Restart fresh VoxidApp and verify [bus-3, bus-2, bus-1] order and group membership restore.
     let (_win2, app2) = {
         let win = cx.add_window(|_window, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.join("run2"))
+            VoxidApp::new_with_config_and_runtime_dir_for_test(
+                cx,
+                cfg_path.clone(),
+                dir.join("run2"),
+            )
         });
         let entity = win.root(cx).unwrap();
         (win, entity)
@@ -311,7 +315,7 @@ fn adr0099_i1_i2_i3_a1_a2_a3_gui_output_reorder_to_top_group_drop_and_restart(
     });
 
     // 11. Verify GuiEngineBridge::startup + sync_into_shell_state directly restores order without altering BusId.
-    let bridge2 = GuiEngineBridge::startup(cfg_path, dir.join("run3")).unwrap();
+    let bridge2 = GuiEngineBridge::startup_for_test(cfg_path, dir.join("run3")).unwrap();
     let mut shell = new_shell_state();
     let mut mon = HashMap::new();
     bridge2.sync_into_shell_state(&mut shell, &mut mon);

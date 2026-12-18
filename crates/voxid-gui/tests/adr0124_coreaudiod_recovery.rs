@@ -47,7 +47,7 @@ fn adr_0124_a2_i4_i5_poll_ipc_starts_nonblocking_recovery_and_preserves_waveform
     fs::create_dir_all(&rt_dir).unwrap();
     save_config(&cfg_path, &sample_config_with_missing_monitor()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
 
     app.update(cx, |this, _cx| {
         let bridge = this.bridge_mut().unwrap();
@@ -134,7 +134,7 @@ fn adr_0124_a2_i2_i3_i5_poll_ipc_respects_clock_mode_on_stall_without_blocking(
     fs::create_dir_all(&rt_dir).unwrap();
     save_config(&cfg_path, &sample_config_with_missing_monitor()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
 
     app.update(cx, |this, _cx| {
         let bridge = this.bridge_mut().unwrap();

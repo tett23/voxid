@@ -108,8 +108,9 @@ fn adr0109_i1_i4_a1_a5_sidebar_toggle_syncs_node_editor_live(cx: &mut gpui::Test
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &duplicate_endpoint_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -170,8 +171,9 @@ fn adr0109_i2_a2_a3_node_toggle_syncs_sidebar_and_enabled_only_waveform(
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &duplicate_endpoint_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -217,8 +219,9 @@ fn adr0109_i3_a4_undo_redo_syncs_sidebar_and_waveform(cx: &mut gpui::TestAppCont
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &duplicate_endpoint_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 

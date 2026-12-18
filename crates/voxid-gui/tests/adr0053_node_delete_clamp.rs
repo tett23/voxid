@@ -180,8 +180,9 @@ fn adr0053_i1_delete_node_records_single_undo_step(cx: &mut gpui::TestAppContext
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &serial_eq_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -272,8 +273,9 @@ fn adr0053_i3_selected_edge_hides_floating_delete_button(cx: &mut gpui::TestAppC
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &serial_eq_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 

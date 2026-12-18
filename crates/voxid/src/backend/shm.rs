@@ -2,6 +2,8 @@
 //! IPC (docs/adr/0009-gui-engine-and-metering-integration.md).
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+#[cfg(unix)]
+use std::sync::Arc;
 
 use super::ring::{SHARED_RING_MAGIC, SHARED_RING_VERSION, SharedRingHeader};
 #[cfg(unix)]
@@ -680,6 +682,49 @@ impl ShmArena {
         // SAFETY: `index < SHM_ARENA_TOTAL_SLOTS` and `self.ptr` is valid for `ShmArenaLayout` with exclusive `&mut self`.
         Some(unsafe { &mut (*self.ptr).device_names[index] })
     }
+
+    /// Writes `present`, `enabled`, and `name` into device name slot `index` (`0..64`)
+    /// through a shared `&ShmArena` reference using odd/even generation fencing.
+    ///
+    /// Callers must serialize concurrent writers (for example, via `&mut MacOsShmAudioBackend`).
+    pub fn write_device_meta(&self, index: usize, present: bool, enabled: bool, name: &str) {
+        if index >= SHM_ARENA_TOTAL_SLOTS {
+            return;
+        }
+        let truncated = truncate_utf8_bytes(name, SHM_DEVICE_NAME_MAX_BYTES);
+        let bytes = truncated.as_bytes();
+        // SAFETY: `index < SHM_ARENA_TOTAL_SLOTS` and `self.ptr` is valid for `ShmArenaLayout`.
+        // Atomic fields are accessed via shared references; `name_utf8` is written under the
+        // odd/even `generation` fence without creating an intermediate `&mut` to the whole slot.
+        unsafe {
+            let slot_ptr = core::ptr::addr_of_mut!((*self.ptr).device_names[index]);
+            let generation = &*core::ptr::addr_of!((*slot_ptr).generation);
+            let present_atom = &*core::ptr::addr_of!((*slot_ptr).present);
+            let enabled_atom = &*core::ptr::addr_of!((*slot_ptr).enabled);
+            let name_len = &*core::ptr::addr_of!((*slot_ptr).name_len);
+            let utf8_ptr = core::ptr::addr_of_mut!((*slot_ptr).name_utf8).cast::<u8>();
+
+            let prev = generation.load(Ordering::Relaxed);
+            let writing_gen = (prev & !1).wrapping_add(1);
+            generation.store(writing_gen, Ordering::Release);
+            fence(Ordering::Release);
+
+            present_atom.store(present, Ordering::Release);
+            enabled_atom.store(enabled, Ordering::Release);
+            name_len.store(bytes.len() as u32, Ordering::Release);
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), utf8_ptr, bytes.len());
+            if bytes.len() < SHM_DEVICE_NAME_MAX_BYTES {
+                core::ptr::write_bytes(
+                    utf8_ptr.add(bytes.len()),
+                    0,
+                    SHM_DEVICE_NAME_MAX_BYTES - bytes.len(),
+                );
+            }
+
+            fence(Ordering::Release);
+            generation.store(writing_gen.wrapping_add(1), Ordering::Release);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -698,7 +743,7 @@ impl Drop for ShmArena {
 /// ([`ShmArena`]) for cross-process synchronization with `Voxid.driver` (ADR 0106).
 #[cfg(unix)]
 pub struct MacOsShmAudioBackend {
-    arena: ShmArena,
+    arena: Arc<ShmArena>,
     slots: [Option<(DeviceDirection, DeviceId, String, bool)>; SHM_ARENA_TOTAL_SLOTS],
 }
 
@@ -715,7 +760,7 @@ impl MacOsShmAudioBackend {
         let mut arena = ShmArena::create_or_open(name)?;
         arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, std::process::id());
         Ok(Self {
-            arena,
+            arena: Arc::new(arena),
             slots: core::array::from_fn(|_| None),
         })
     }
@@ -725,7 +770,7 @@ impl MacOsShmAudioBackend {
         let mut arena = ShmArena::create_or_open_file(path)?;
         arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, std::process::id());
         Ok(Self {
-            arena,
+            arena: Arc::new(arena),
             slots: core::array::from_fn(|_| None),
         })
     }
@@ -734,6 +779,12 @@ impl MacOsShmAudioBackend {
     #[must_use]
     pub fn arena(&self) -> &ShmArena {
         &self.arena
+    }
+
+    /// Returns a cloned [`Arc`] handle to the underlying [`ShmArena`] (ADR 0145).
+    #[must_use]
+    pub fn shared_arena(&self) -> Arc<ShmArena> {
+        Arc::clone(&self.arena)
     }
 
     fn find_slot_index(&self, id: DeviceId) -> Option<usize> {
@@ -778,9 +829,8 @@ impl AudioBackend for MacOsShmAudioBackend {
             slot.header.active.store(spec.enabled, Ordering::Release);
             slot.header.peer_alive.store(true, Ordering::Release);
         }
-        if let Some(name_slot) = self.arena.device_name_slot_mut(idx) {
-            name_slot.write_device_meta(true, spec.enabled, &spec.name);
-        }
+        self.arena
+            .write_device_meta(idx, true, spec.enabled, &spec.name);
         Ok(())
     }
 
@@ -792,9 +842,7 @@ impl AudioBackend for MacOsShmAudioBackend {
         if let Some(slot) = self.arena.slot(idx) {
             slot.header.active.store(false, Ordering::Release);
         }
-        if let Some(name_slot) = self.arena.device_name_slot_mut(idx) {
-            name_slot.write_device_meta(false, false, "");
-        }
+        self.arena.write_device_meta(idx, false, false, "");
         Ok(())
     }
 
@@ -808,9 +856,7 @@ impl AudioBackend for MacOsShmAudioBackend {
         } else {
             return Err(AudioBackendError::DeviceNotFound(id));
         };
-        if let Some(name_slot) = self.arena.device_name_slot_mut(idx) {
-            name_slot.write_device_meta(true, enabled, new_name);
-        }
+        self.arena.write_device_meta(idx, true, enabled, new_name);
         Ok(())
     }
 
@@ -827,9 +873,7 @@ impl AudioBackend for MacOsShmAudioBackend {
         if let Some(slot) = self.arena.slot(idx) {
             slot.header.active.store(enabled, Ordering::Release);
         }
-        if let Some(name_slot) = self.arena.device_name_slot_mut(idx) {
-            name_slot.write_device_meta(true, enabled, &name);
-        }
+        self.arena.write_device_meta(idx, true, enabled, &name);
         Ok(())
     }
 
@@ -864,7 +908,7 @@ impl AudioBackend for MacOsShmAudioBackend {
 impl Drop for MacOsShmAudioBackend {
     fn drop(&mut self) {
         self.arena
-            .header_mut()
+            .header()
             .peer_alive
             .store(false, Ordering::Release);
         for idx in 0..SHM_ARENA_TOTAL_SLOTS {

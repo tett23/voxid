@@ -1073,6 +1073,13 @@ impl PlatformAudioIoDriver {
         self.virtual_shm_arena = Some(arena);
     }
 
+    /// Returns the attached virtual audio shared-memory arena, if any (ADR 0145).
+    #[cfg(unix)]
+    #[must_use]
+    pub fn virtual_shm_arena(&self) -> Option<&Arc<crate::backend::ShmArena>> {
+        self.virtual_shm_arena.as_ref()
+    }
+
     /// Drains non-fatal driver/capture warnings accumulated since the last call (ADR 0111).
     pub fn take_warnings(&mut self) -> Vec<String> {
         core::mem::take(&mut self.warnings)

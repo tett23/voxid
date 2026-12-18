@@ -74,8 +74,9 @@ fn adr0092_i1_i2_i3_group_hides_member_ports_and_restores_on_remove_and_ungroup(
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &base_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     window
         .update(&mut vcx, |this, _, cx| {

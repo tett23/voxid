@@ -39,7 +39,7 @@ async fn adr0128_i1_a1_settings_sidebar_switches_between_recording_and_assets(
     save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -103,7 +103,7 @@ async fn adr0128_a2_recording_tab_persists_target_and_output_dir(cx: &mut gpui::
     save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -169,7 +169,7 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
     save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

@@ -51,7 +51,11 @@ fn adr0087_i1_a1_async_buffer_switch_nonblocking_and_double_click_guard(
     save_config(&config_path, &sample_config(256)).expect("save config");
 
     let window = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, config_path.clone(), runtime_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            config_path.clone(),
+            runtime_dir.clone(),
+        )
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -127,7 +131,11 @@ fn adr0087_i1_i2_a1_a2_real_worker_switch_and_adr0072_persistence(cx: &mut gpui:
     save_config(&config_path, &sample_config(256)).expect("save config");
 
     let window = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, config_path.clone(), runtime_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            config_path.clone(),
+            runtime_dir.clone(),
+        )
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -194,7 +202,11 @@ fn adr0087_i3_a3_error_disconnected_device_and_disconnect_recovery(cx: &mut gpui
     save_config(&config_path, &sample_config(256)).expect("save config");
 
     let window = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, config_path.clone(), runtime_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            config_path.clone(),
+            runtime_dir.clone(),
+        )
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -270,8 +282,8 @@ fn adr0087_i3_a3_error_disconnected_device_and_disconnect_recovery(cx: &mut gpui
     let config_path2 = dir2.join("config.toml");
     let runtime_dir2 = dir2.join("runtime");
     save_config(&config_path2, &sample_config(256)).expect("save config2");
-    let mut bridge =
-        GuiEngineBridge::startup(config_path2.clone(), runtime_dir2).expect("startup bridge");
+    let mut bridge = GuiEngineBridge::startup_for_test(config_path2.clone(), runtime_dir2)
+        .expect("startup bridge");
     bridge
         .set_howling_protection_mode(HowlingProtectionMode::AutoDisable)
         .expect("mark pending");

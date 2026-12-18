@@ -237,7 +237,7 @@ fn adr0038_a4_cli_profile_commands_and_gui_controls() {
     // 3. Bridge profile management + calibration
     let rt_dir = dir.join("rt");
     fs::create_dir_all(&rt_dir).unwrap();
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     assert_eq!(bridge.active_profile_id(), Some("warm"));
 
     bridge
@@ -280,7 +280,7 @@ async fn adr0038_a4_gpui_inspector_and_profile_cycle(cx: &mut gpui::TestAppConte
     vfs::save_profile(&cfg_path, &p2).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
 
     let mut vcx = VisualTestContext::from_window(window.into(), cx);

@@ -99,7 +99,7 @@ fn adr0078_i1_a2_channel_id_audio_routing_gain_mute_and_waveform_integrity() {
     let rt_dir = dir.join("run");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let mut state = new_shell_state();
     let mut mon = HashMap::new();
     bridge.sync_into_shell_state(&mut state, &mut mon);
@@ -205,7 +205,7 @@ fn adr0078_i1_i2_i3_a1_a3_gui_sidebar_drag_to_top_mark_dirty_and_restart(
 
     let (window, app) = {
         let win = cx.add_window(|_window, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone())
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
         });
         let entity = win.root(cx).unwrap();
         (win, entity)
@@ -302,7 +302,11 @@ fn adr0078_i1_i2_i3_a1_a3_gui_sidebar_drag_to_top_mark_dirty_and_restart(
     // 4. Restart a fresh VoxidApp from the same config.toml and verify order & group restoration.
     let (_win2, app2) = {
         let win = cx.add_window(|_window, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.join("run2"))
+            VoxidApp::new_with_config_and_runtime_dir_for_test(
+                cx,
+                cfg_path.clone(),
+                dir.join("run2"),
+            )
         });
         let entity = win.root(cx).unwrap();
         (win, entity)

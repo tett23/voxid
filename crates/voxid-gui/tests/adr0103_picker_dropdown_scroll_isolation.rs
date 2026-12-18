@@ -106,7 +106,7 @@ async fn adr0103_i1_i2_i3_a1_a2_picker_scroll_does_not_scroll_sidebar(
     save_config(&cfg_path, &config_with_many_inputs(24)).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -228,7 +228,7 @@ async fn adr0103_i4_a3_sidebar_scroll_works_after_closing_picker(cx: &mut gpui::
     save_config(&cfg_path, &config_with_many_inputs(24)).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

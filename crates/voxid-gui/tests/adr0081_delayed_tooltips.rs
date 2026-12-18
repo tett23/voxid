@@ -39,7 +39,7 @@ fn adr0081_i1_i2_i3_a3_voxid_app_tick_ui_hover_integration(cx: &mut gpui::TestAp
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
 
     app.update(cx, |this, _cx| {
         this.detach_bridge_for_test();

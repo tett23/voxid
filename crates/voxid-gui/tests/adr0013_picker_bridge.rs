@@ -26,7 +26,7 @@ fn adr0013_i7_a2_picker_selection_updates_config_and_preserves_state_on_error() 
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     bridge.set_catalog(Box::new(MockAudioSourceCatalog::new(CatalogSnapshot {
         capabilities: CatalogCapabilities {
             supports_physical_inputs: true,

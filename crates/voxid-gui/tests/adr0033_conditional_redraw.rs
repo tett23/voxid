@@ -55,7 +55,7 @@ fn adr0033_i2_a1_idle_and_frozen_tick_waveform_returns_false(cx: &mut gpui::Test
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
 
     app.update(cx, |this, _cx| {
         // Isolate from live AudioEngineRuntime background bucket emission for deterministic ring tests.
@@ -99,7 +99,7 @@ fn adr0033_i2_a2_unfrozen_active_buckets_tick_waveform_returns_true(cx: &mut gpu
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
 
     app.update(cx, |this, _cx| {
         this.detach_bridge_for_test();
@@ -136,7 +136,8 @@ fn adr0033_i1_i3_a3_ipc_save_and_loading_or_recording_dirty_flag(cx: &mut gpui::
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir));
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir));
 
     app.update(cx, |this, _cx| {
         // I3 / A3: Debounced save flushes on ticks even when frozen (tick_waveform returns false).

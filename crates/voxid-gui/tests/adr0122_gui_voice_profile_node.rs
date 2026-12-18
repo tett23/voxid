@@ -115,8 +115,9 @@ fn adr0122_i5_a1_a2_toolbar_add_and_badge_display(cx: &mut gpui::TestAppContext)
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &base_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     window
         .update(&mut vcx, |this, _, cx| {
@@ -183,8 +184,9 @@ fn adr0122_i7_a5_undo_redo_voice_profile_selection(cx: &mut gpui::TestAppContext
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &base_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     window
         .update(&mut vcx, |this, _, cx| {
@@ -318,8 +320,9 @@ fn adr0122_a3_group_drop_voice_profile_node(cx: &mut gpui::TestAppContext) {
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &base_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     window
         .update(&mut vcx, |this, _, cx| {

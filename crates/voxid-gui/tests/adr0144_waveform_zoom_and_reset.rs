@@ -88,7 +88,7 @@ fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAp
     save_config(&cfg_path, &sample_config_with_channels(2)).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -183,7 +183,7 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
     save_config(&cfg_path, &sample_config_with_channels(12)).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), rt_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

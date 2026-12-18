@@ -165,8 +165,9 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_dsp_graph_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 

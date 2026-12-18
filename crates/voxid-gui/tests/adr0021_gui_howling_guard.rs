@@ -26,7 +26,7 @@ fn adr0021_a4_gui_top_bar_mode_switch_and_reset() {
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
 
     // Initial mode is AutoAttenuate
     assert_eq!(

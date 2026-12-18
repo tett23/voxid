@@ -194,7 +194,7 @@ fn adr0051_i1_i2_insert_on_missing_edge_preserves_graph_and_history() {
     let rt_dir = dir.join("run");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     bridge.ensure_graph().unwrap();
     let original_graph = bridge.config().graph.clone().unwrap();
     let mut undo_stack = VecDeque::new();
@@ -247,7 +247,7 @@ fn adr0051_i2_insert_node_records_single_undo_step() {
     let rt_dir = dir.join("run");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     bridge.ensure_graph().unwrap();
     let original_graph = bridge.config().graph.clone().unwrap();
     assert_eq!(original_graph.edges.len(), 1);

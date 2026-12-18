@@ -86,8 +86,9 @@ fn adr0045_i1_undo_redo_caps_at_64_and_clears_redo_on_edit(cx: &mut gpui::TestAp
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_serial_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -272,8 +273,9 @@ fn adr0045_i2_auto_align_is_undoable(cx: &mut gpui::TestAppContext) {
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_serial_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -311,8 +313,9 @@ fn adr0045_i3_inline_panel_and_card_toggles_stop_propagation(cx: &mut gpui::Test
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_serial_config()).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -378,8 +381,9 @@ fn adr0045_i4_rename_ignores_blank_input(cx: &mut gpui::TestAppContext) {
     .unwrap();
     vfs::save_profile(&cfg_path, &prof).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 

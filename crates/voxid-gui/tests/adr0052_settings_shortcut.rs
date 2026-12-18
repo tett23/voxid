@@ -135,7 +135,7 @@ async fn adr0052_i1_global_shortcut_toggles_settings_panel(cx: &mut gpui::TestAp
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -210,7 +210,7 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

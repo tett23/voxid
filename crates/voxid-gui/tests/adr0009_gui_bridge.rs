@@ -52,7 +52,8 @@ fn adr0009_i1_a1_gui_startup_selects_attached_or_embedded_mode() {
     let cfg_path_embedded = dir_embedded.join("config.toml");
     let rt_dir_embedded = dir_embedded.join("run");
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path_embedded, rt_dir_embedded.clone()).unwrap();
+    let mut bridge =
+        GuiEngineBridge::startup_for_test(cfg_path_embedded, rt_dir_embedded.clone()).unwrap();
     assert_eq!(bridge.mode(), RuntimeMode::EmbeddedInGui);
     assert!(lock_file_path(&rt_dir_embedded).exists());
     assert!(socket_file_path(&rt_dir_embedded).exists());
@@ -87,7 +88,7 @@ fn adr0009_i1_a1_gui_startup_selects_attached_or_embedded_mode() {
     });
 
     let mut attached =
-        GuiEngineBridge::startup(cfg_path_attached, rt_dir_attached.clone()).unwrap();
+        GuiEngineBridge::startup_for_test(cfg_path_attached, rt_dir_attached.clone()).unwrap();
     assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
     assert_eq!(attached.config().inputs.len(), 1);
     attached.shutdown().unwrap();
@@ -103,7 +104,7 @@ fn adr0009_i2_a2_bridge_wires_commands_and_preserves_config_on_error() {
     let cfg = sample_config();
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
 
     // Valid gain update
     bridge.set_input_gain_db(ChannelId(0), -6.5).unwrap();
@@ -145,7 +146,7 @@ fn adr0009_i8_a1_graceful_shutdown_flushes_config_and_releases_lock() {
     let cfg = sample_config();
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir.clone()).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir.clone()).unwrap();
     bridge.set_input_gain_db(ChannelId(0), 3.25).unwrap();
     // Shutdown immediately before 5s debounce timer expires
     bridge.shutdown().unwrap();
@@ -162,7 +163,7 @@ fn dynamic_io_management_multiple_virtual_outputs_and_routing() {
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     let mut state = voxid::ui_state::VoxidShellState::new(
         voxid::ui_state::SnapshotId("default".to_string()),
         vec![voxid::ui_state::SnapshotId("default".to_string())],

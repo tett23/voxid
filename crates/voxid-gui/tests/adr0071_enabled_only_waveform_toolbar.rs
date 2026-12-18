@@ -100,8 +100,9 @@ fn adr0071_i1_i2_i3_a1_a2_a3_waveform_enabled_only_placement_and_toggle(
     cfg.outputs.push(OutputDevice::new("out-1", "Main"));
     save_config(&cfg_path, &cfg).unwrap();
 
-    let window =
-        cx.add_window(|_window, cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
@@ -225,7 +226,7 @@ fn adr0071_i4_a4_narrow_viewport_wrapping_and_target_size(cx: &mut gpui::TestApp
 
     // Sidebar is 330 px wide; 680 px window gives ~350 px center pane width (< 540 px) -> wraps.
     let window = cx.open_window(size(px(680.0), px(720.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir)
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

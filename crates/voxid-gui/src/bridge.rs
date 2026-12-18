@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 #[cfg(all(unix, not(target_family = "wasm")))]
+use std::sync::Arc;
+#[cfg(all(unix, not(target_family = "wasm")))]
 use std::time::{Duration, Instant};
 
 #[cfg(not(target_family = "wasm"))]
@@ -259,6 +261,50 @@ struct MonitorSwitchOutcome {
     warnings: Vec<String>,
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ShmOpenTarget {
+    Default,
+    IsolatedFile(PathBuf),
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_shm_open_target(
+    runtime_dir: &Path,
+    is_test_build: bool,
+    explicit_isolated_shm: bool,
+    env_shm_file: Option<&std::ffi::OsStr>,
+) -> ShmOpenTarget {
+    if let Some(raw) = env_shm_file
+        && !raw.is_empty()
+    {
+        let as_str = raw.to_string_lossy();
+        let trimmed = as_str.trim();
+        if !trimmed.is_empty() {
+            if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+                return ShmOpenTarget::IsolatedFile(runtime_dir.join("voxid-shm-v1"));
+            }
+            return ShmOpenTarget::IsolatedFile(PathBuf::from(raw));
+        }
+    }
+    if is_test_build || explicit_isolated_shm {
+        return ShmOpenTarget::IsolatedFile(runtime_dir.join("voxid-shm-v1"));
+    }
+    ShmOpenTarget::Default
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn new_io_driver_with_shm(
+    buffer_frames: usize,
+    virtual_shm_arena: Option<&Arc<voxid::backend::ShmArena>>,
+) -> voxid::io::PlatformAudioIoDriver {
+    let mut driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames);
+    if let Some(arena) = virtual_shm_arena {
+        driver.set_virtual_shm_arena(Arc::clone(arena));
+    }
+    driver
+}
+
 #[cfg(all(unix, not(target_family = "wasm")))]
 fn start_driver_with_fallback(
     driver: &mut voxid::io::PlatformAudioIoDriver,
@@ -314,6 +360,8 @@ pub struct GuiEngineBridge {
     #[cfg(all(unix, not(target_family = "wasm")))]
     io_driver: Option<voxid::io::PlatformAudioIoDriver>,
     #[cfg(all(unix, not(target_family = "wasm")))]
+    virtual_shm_arena: Option<Arc<voxid::backend::ShmArena>>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
     monitor_switch_rx: Option<std::sync::mpsc::Receiver<MonitorSwitchOutcome>>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     monitor_switch_pending_restart: bool,
@@ -345,6 +393,25 @@ impl GuiEngineBridge {
     /// with `engine.lock` + `engine.sock` (`EmbeddedInGui`).
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub fn startup(config_path: PathBuf, runtime_dir: PathBuf) -> Result<Self, EngineError> {
+        Self::startup_inner(config_path, runtime_dir, false)
+    }
+
+    /// Starts `voxid-gui` on native Unix with explicit file-backed SHM isolation under
+    /// `runtime_dir/voxid-shm-v1` for integration tests compiled without `cfg(test)` (ADR 0145).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn startup_for_test(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+    ) -> Result<Self, EngineError> {
+        Self::startup_inner(config_path, runtime_dir, true)
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn startup_inner(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        explicit_isolated_shm: bool,
+    ) -> Result<Self, EngineError> {
         let loaded = vfs::load_config(&config_path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let mut config = loaded.unwrap_or_default().normalized();
@@ -385,6 +452,7 @@ impl GuiEngineBridge {
                 local_bridge: None,
                 runtime: None,
                 io_driver: None,
+                virtual_shm_arena: None,
                 monitor_switch_rx: None,
                 monitor_switch_pending_restart: false,
                 io_stall_monitor: voxid::io::IoStallMonitor::new(0, 0, Instant::now()),
@@ -410,18 +478,25 @@ impl GuiEngineBridge {
         let mut runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::EmbeddedInGui)?;
         let mut backend_warnings = Vec::new();
+        #[allow(unused_mut)]
+        let mut virtual_shm_arena: Option<Arc<voxid::backend::ShmArena>> = None;
         #[cfg(target_os = "macos")]
         {
-            let use_isolated_shm = cfg!(test)
-                || runtime_dir.starts_with(std::env::temp_dir())
-                || runtime_dir.starts_with("/tmp");
-            let shm_result = if use_isolated_shm {
-                voxid::backend::MacOsShmAudioBackend::open_file(runtime_dir.join("voxid-shm-v1"))
-            } else {
-                voxid::backend::MacOsShmAudioBackend::open_default()
+            let env_shm_file = std::env::var_os("VOXID_TEST_SHM_FILE");
+            let shm_result = match resolve_shm_open_target(
+                &runtime_dir,
+                cfg!(test),
+                explicit_isolated_shm,
+                env_shm_file.as_deref(),
+            ) {
+                ShmOpenTarget::IsolatedFile(path) => {
+                    voxid::backend::MacOsShmAudioBackend::open_file(path)
+                }
+                ShmOpenTarget::Default => voxid::backend::MacOsShmAudioBackend::open_default(),
             };
             match shm_result {
                 Ok(backend) => {
+                    virtual_shm_arena = Some(backend.shared_arena());
                     runtime.attach_virtual_backend(Box::new(backend));
                     backend_warnings.extend(runtime.take_backend_warnings());
                 }
@@ -431,8 +506,12 @@ impl GuiEngineBridge {
                 }
             }
         }
-        let mut io_driver =
-            voxid::io::PlatformAudioIoDriver::new(config.audio.buffer_frames as usize);
+        #[cfg(not(target_os = "macos"))]
+        let _ = explicit_isolated_shm;
+        let mut io_driver = new_io_driver_with_shm(
+            config.audio.buffer_frames as usize,
+            virtual_shm_arena.as_ref(),
+        );
         if let Some(graph) = runtime.take_graph()
             && let Some(unrecovered) = start_driver_with_fallback(
                 &mut io_driver,
@@ -476,6 +555,7 @@ impl GuiEngineBridge {
             local_bridge,
             runtime: Some(runtime),
             io_driver: Some(io_driver),
+            virtual_shm_arena,
             monitor_switch_rx: None,
             monitor_switch_pending_restart: false,
             io_stall_monitor: voxid::io::IoStallMonitor::new(
@@ -547,6 +627,15 @@ impl GuiEngineBridge {
         Ok(bridge)
     }
 
+    /// Test-friendly alias for [`Self::startup`] on Windows.
+    #[cfg(target_os = "windows")]
+    pub fn startup_for_test(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+    ) -> Result<Self, EngineError> {
+        Self::startup(config_path, runtime_dir)
+    }
+
     /// Creates an in-process bridge for `wasm32` targets without filesystem or IPC.
     pub fn new_wasm(config: VoxidConfig) -> Result<Self, EngineError> {
         let config = config.normalized();
@@ -585,6 +674,8 @@ impl GuiEngineBridge {
             runtime: Some(runtime),
             #[cfg(all(unix, not(target_family = "wasm")))]
             io_driver: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            virtual_shm_arena: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             monitor_switch_rx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -866,7 +957,8 @@ impl GuiEngineBridge {
             if let Some(ref mut graph) = graph_opt {
                 graph.set_max_block_frames(buffer_frames as usize);
             }
-            let mut new_driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames as usize);
+            let mut new_driver =
+                new_io_driver_with_shm(buffer_frames as usize, self.virtual_shm_arena.as_ref());
             if let Some(graph) = graph_opt
                 && let Some(unrecovered) = start_driver_with_fallback(
                     &mut new_driver,
@@ -922,6 +1014,7 @@ impl GuiEngineBridge {
             let rt_graph = self.runtime.as_mut().and_then(|rt| rt.take_graph());
             let prev_config = self.config.clone();
             let prev_frames = prev_config.audio.buffer_frames;
+            let virtual_shm_arena = self.virtual_shm_arena.clone();
             let (tx, rx) = std::sync::mpsc::channel::<BufferSwitchOutcome>();
 
             let handle = std::thread::Builder::new()
@@ -943,8 +1036,10 @@ impl GuiEngineBridge {
                     };
 
                     let Some(mut graph) = stopped_graph.or(rt_graph) else {
-                        let new_driver =
-                            voxid::io::PlatformAudioIoDriver::new(buffer_frames as usize);
+                        let new_driver = new_io_driver_with_shm(
+                            buffer_frames as usize,
+                            virtual_shm_arena.as_ref(),
+                        );
                         let _ = tx.send(BufferSwitchOutcome::Switched {
                             buffer_frames,
                             driver: new_driver,
@@ -954,7 +1049,7 @@ impl GuiEngineBridge {
 
                     graph.set_max_block_frames(buffer_frames as usize);
                     let mut new_driver =
-                        voxid::io::PlatformAudioIoDriver::new(buffer_frames as usize);
+                        new_io_driver_with_shm(buffer_frames as usize, virtual_shm_arena.as_ref());
                     match new_driver.start_with_config_recoverable(graph, &next_config) {
                         Ok(()) => {
                             let _ = tx.send(BufferSwitchOutcome::Switched {
@@ -964,15 +1059,19 @@ impl GuiEngineBridge {
                         }
                         Err((mut recovered_graph, err)) => {
                             recovered_graph.set_max_block_frames(prev_frames as usize);
-                            let mut prev_driver =
-                                voxid::io::PlatformAudioIoDriver::new(prev_frames as usize);
+                            let mut prev_driver = new_io_driver_with_shm(
+                                prev_frames as usize,
+                                virtual_shm_arena.as_ref(),
+                            );
                             let recovered_driver = match prev_driver
                                 .start_with_config_recoverable(recovered_graph, &prev_config)
                             {
                                 Ok(()) => Some(prev_driver),
                                 Err((fallback_graph, _)) => {
-                                    let mut fb_driver =
-                                        voxid::io::PlatformAudioIoDriver::new(prev_frames as usize);
+                                    let mut fb_driver = new_io_driver_with_shm(
+                                        prev_frames as usize,
+                                        virtual_shm_arena.as_ref(),
+                                    );
                                     if fb_driver
                                         .start_timer_fallback(fallback_graph, &prev_config)
                                         .is_ok()
@@ -2780,6 +2879,9 @@ impl GuiEngineBridge {
 
     #[cfg(all(unix, not(target_family = "wasm")))]
     fn spawn_monitor_driver_restart(&mut self, mut driver: voxid::io::PlatformAudioIoDriver) {
+        if let Some(ref arena) = self.virtual_shm_arena {
+            driver.set_virtual_shm_arena(Arc::clone(arena));
+        }
         let config_snapshot = self.config.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.monitor_switch_rx = Some(rx);
@@ -4720,15 +4822,19 @@ impl GuiEngineBridge {
                 let _ = rt.load_file_sources(&SymphoniaAudioDecoder);
                 if let Some(driver) = &mut self.io_driver
                     && let Some(graph) = rt.take_graph()
-                    && let Some(unrecovered) = start_driver_with_fallback(
+                {
+                    if let Some(ref arena) = self.virtual_shm_arena {
+                        driver.set_virtual_shm_arena(Arc::clone(arena));
+                    }
+                    if let Some(unrecovered) = start_driver_with_fallback(
                         driver,
                         graph,
                         &norm,
                         "audio driver config reload",
                         &mut self.backend_warnings,
-                    )
-                {
-                    rt.restore_graph(unrecovered);
+                    ) {
+                        rt.restore_graph(unrecovered);
+                    }
                 }
             }
         } else {
@@ -5213,6 +5319,14 @@ mod tests {
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    fn temp_dir(label: &str) -> PathBuf {
+        let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("voxid-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn adr0129_a4_embedded_ipc_mute_and_group_enabled_use_live_commands() {
         let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -5460,5 +5574,163 @@ mod tests {
 
         bridge.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0145_i1_non_test_temp_runtime_dir_uses_default_shm() {
+        let tmpdir = std::env::temp_dir().join("voxid-501");
+        assert_eq!(
+            resolve_shm_open_target(&tmpdir, false, false, None),
+            ShmOpenTarget::Default,
+            "production build with $TMPDIR runtime_dir must use open_default"
+        );
+        let slash_tmp = PathBuf::from("/tmp/voxid-test");
+        assert_eq!(
+            resolve_shm_open_target(&slash_tmp, false, false, None),
+            ShmOpenTarget::Default,
+            "production build with /tmp runtime_dir must use open_default"
+        );
+        assert_eq!(
+            resolve_shm_open_target(&tmpdir, false, false, Some(std::ffi::OsStr::new(""))),
+            ShmOpenTarget::Default,
+            "empty VOXID_TEST_SHM_FILE must behave as unset"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0145_i2_explicit_env_or_test_mode_uses_isolated_shm() {
+        let rt_dir = PathBuf::from("/var/folders/xx/voxid-501");
+        assert_eq!(
+            resolve_shm_open_target(
+                &rt_dir,
+                false,
+                false,
+                Some(std::ffi::OsStr::new("/tmp/custom-shm")),
+            ),
+            ShmOpenTarget::IsolatedFile(PathBuf::from("/tmp/custom-shm"))
+        );
+        assert_eq!(
+            resolve_shm_open_target(&rt_dir, false, false, Some(std::ffi::OsStr::new("1"))),
+            ShmOpenTarget::IsolatedFile(rt_dir.join("voxid-shm-v1"))
+        );
+        assert_eq!(
+            resolve_shm_open_target(&rt_dir, false, false, Some(std::ffi::OsStr::new("true"))),
+            ShmOpenTarget::IsolatedFile(rt_dir.join("voxid-shm-v1"))
+        );
+        assert_eq!(
+            resolve_shm_open_target(&rt_dir, true, false, None),
+            ShmOpenTarget::IsolatedFile(rt_dir.join("voxid-shm-v1"))
+        );
+        assert_eq!(
+            resolve_shm_open_target(&rt_dir, false, true, None),
+            ShmOpenTarget::IsolatedFile(rt_dir.join("voxid-shm-v1"))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0145_i3_shared_arena_matches_backend_and_io_driver() {
+        let dir = temp_dir("adr0145_i3");
+        let shm_path = dir.join("voxid-shm-v1");
+        let backend = voxid::backend::MacOsShmAudioBackend::open_file(&shm_path).unwrap();
+        let arena = backend.shared_arena();
+        let mut driver = voxid::io::PlatformAudioIoDriver::new(256);
+        driver.set_virtual_shm_arena(Arc::clone(&arena));
+        let driver_arena = driver
+            .virtual_shm_arena()
+            .expect("io_driver must retain virtual_shm_arena");
+        assert!(
+            Arc::ptr_eq(&arena, driver_arena),
+            "backend shared_arena and io_driver virtual_shm_arena must point to the same ShmArena"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0145_i4_bridge_restart_paths_preserve_virtual_shm_arena() {
+        let dir = temp_dir("adr0145_i4");
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("runtime");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic", "Mic"));
+        cfg.outputs.push(OutputDevice::new("stream", "Stream"));
+        vfs::save_config(&cfg_path, &cfg).unwrap();
+
+        let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+        let bridge_arena = bridge
+            .virtual_shm_arena
+            .as_ref()
+            .expect("bridge must hold virtual_shm_arena after startup")
+            .clone();
+        let initial_driver_arena = bridge
+            .io_driver
+            .as_ref()
+            .and_then(|d| d.virtual_shm_arena())
+            .expect("initial io_driver must have virtual_shm_arena");
+        assert!(Arc::ptr_eq(&bridge_arena, initial_driver_arena));
+
+        // 1. Synchronous buffer frames update
+        bridge.set_buffer_frames(512).unwrap();
+        let sync_driver_arena = bridge
+            .io_driver
+            .as_ref()
+            .and_then(|d| d.virtual_shm_arena())
+            .expect("sync buffer update io_driver must retain virtual_shm_arena");
+        assert!(Arc::ptr_eq(&bridge_arena, sync_driver_arena));
+
+        // 2. Asynchronous buffer frames switch
+        assert!(bridge.begin_buffer_frames_switch(256).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match bridge.poll_buffer_frames_switch() {
+                Some(BufferSwitchPoll::Completed(_))
+                | Some(BufferSwitchPoll::FailedRecovered { .. }) => {
+                    break;
+                }
+                _ if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                _ => panic!("timed out waiting for async buffer switch"),
+            }
+        }
+        let async_driver_arena = bridge
+            .io_driver
+            .as_ref()
+            .and_then(|d| d.virtual_shm_arena())
+            .expect("async buffer switch io_driver must retain virtual_shm_arena");
+        assert!(Arc::ptr_eq(&bridge_arena, async_driver_arena));
+
+        // 3. Config reload (structural change so driver is stopped and restarted)
+        cfg.inputs.push(InputDevice::new("mic2", "Mic 2"));
+        bridge.apply_structural_config_impl(cfg, false).unwrap();
+        let reload_driver_arena = bridge
+            .io_driver
+            .as_ref()
+            .and_then(|d| d.virtual_shm_arena())
+            .expect("config reload io_driver must retain virtual_shm_arena");
+        assert!(Arc::ptr_eq(&bridge_arena, reload_driver_arena));
+
+        // 4. Monitor driver restart
+        bridge.restart_io_driver_async();
+        bridge.wait_for_monitor_device_switch();
+        let monitor_driver_arena = bridge
+            .io_driver
+            .as_ref()
+            .and_then(|d| d.virtual_shm_arena())
+            .expect("monitor restart io_driver must retain virtual_shm_arena");
+        assert!(Arc::ptr_eq(&bridge_arena, monitor_driver_arena));
+
+        bridge.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0145_a1_a2_bridge_shm_selection_and_wiring() {
+        adr0145_i1_non_test_temp_runtime_dir_uses_default_shm();
+        adr0145_i2_explicit_env_or_test_mode_uses_isolated_shm();
+        adr0145_i3_shared_arena_matches_backend_and_io_driver();
+        adr0145_i4_bridge_restart_paths_preserve_virtual_shm_arena();
     }
 }

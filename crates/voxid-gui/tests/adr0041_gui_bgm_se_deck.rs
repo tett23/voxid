@@ -70,7 +70,7 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
     save_config(&cfg_path, &sample_bgm_se_config(4)).unwrap();
 
     let app = cx.new(|ctx| {
-        VoxidApp::new_with_config_and_runtime_dir(ctx, cfg_path.clone(), rt_dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, cfg_path.clone(), rt_dir.clone())
     });
 
     app.update(cx, |this, _| {
@@ -119,8 +119,9 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
     let large_rt_dir = large_dir.join("run");
     save_config(&large_cfg_path, &sample_bgm_se_config(120)).unwrap();
 
-    let large_app =
-        cx.new(|ctx| VoxidApp::new_with_config_and_runtime_dir(ctx, large_cfg_path, large_rt_dir));
+    let large_app = cx.new(|ctx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, large_cfg_path, large_rt_dir)
+    });
 
     large_app.update(cx, |this, _| {
         assert_eq!(SE_COMPACT_LIST_THRESHOLD, 32);

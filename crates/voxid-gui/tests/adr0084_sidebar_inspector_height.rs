@@ -115,7 +115,7 @@ fn adr0084_i2_app_drag_leaves_other_splitters_and_fader_untouched(cx: &mut gpui:
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &VoxidConfig::default()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
         let orig_split = this.split_ratio;
         let orig_eq = this.eq_panel_height_px;
@@ -201,7 +201,8 @@ deck_height_px = 160.0
         };
         save_config(&cfg_path, &cfg).unwrap();
 
-        let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, dir));
+        let app =
+            cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
         app.update(cx, |this, _cx| {
             assert_eq!(this.inspector_height_px, expected);
         });
@@ -211,7 +212,7 @@ deck_height_px = 160.0
     let dir2 = temp_dir("bridge-persist");
     let cfg_path2 = dir2.join("config.toml");
     let rt_dir2 = dir2.join("run");
-    let mut bridge = GuiEngineBridge::startup(cfg_path2.clone(), rt_dir2).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path2.clone(), rt_dir2).unwrap();
     bridge.set_ui_layout(UiLayoutConfig {
         inspector_height_px: 380.0,
         ..Default::default()
@@ -232,7 +233,7 @@ async fn adr0084_i1_i2_i3_a1_a2_a3_gui_divider_drag_persist_and_restore(
     save_config(&cfg_path, &VoxidConfig::default()).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -302,8 +303,9 @@ async fn adr0084_i1_i2_i3_a1_a2_a3_gui_divider_drag_persist_and_restore(
 
     // Launch a new VoxidApp instance from the saved config and verify restoration.
     let dir_restore = temp_dir("gui-restore");
-    let app_restored =
-        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir_restore));
+    let app_restored = cx.new(|cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir_restore)
+    });
     app_restored.update(cx, |this, _cx| {
         assert!((this.inspector_height_px - persisted_height).abs() < 1e-3);
     });
@@ -313,7 +315,7 @@ async fn adr0084_i1_i2_i3_a1_a2_a3_gui_divider_drag_persist_and_restore(
     let small_cfg_path = small_dir.join("config.toml");
     save_config(&small_cfg_path, &VoxidConfig::default()).unwrap();
     let small_window = cx.open_window(size(px(1280.0), px(540.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, small_cfg_path, small_dir)
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, small_cfg_path, small_dir)
     });
     let mut small_vcx = VisualTestContext::from_window(small_window.into(), cx);
     small_vcx.run_until_parked();

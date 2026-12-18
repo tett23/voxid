@@ -109,7 +109,7 @@ fn adr0113_i1_a1_driver_install_restarts_io_driver_async_and_recovers(
 
     let installed_bundle = write_valid_installed_bundle(&hal_dir);
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app.update(cx, |this, _cx| {
         this.bridge_mut().unwrap().set_preflight_environment(
             Platform::MacOs,

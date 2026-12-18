@@ -104,7 +104,7 @@ fn adr0077_i3_bridge_set_input_channel_mode_and_runtime_effect() {
     let rt_dir = dir.join("run");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     assert_eq!(bridge.mode(), RuntimeMode::EmbeddedInGui);
     assert_eq!(
         bridge.config().inputs[0].channel_mode,
@@ -177,7 +177,7 @@ fn adr0077_i3_a2_bridge_and_gui_inspector_and_node_editor_switch(cx: &mut gpui::
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir)
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir)
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

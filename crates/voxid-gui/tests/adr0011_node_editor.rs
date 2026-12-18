@@ -42,7 +42,7 @@ fn adr0011_a1_a2_a3_a4_a5_gui_bridge_node_editor_workflow() {
     let rt_dir = dir.join("run");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir.clone()).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir.clone()).unwrap();
 
     // 1. Add a GainPan intermediate node (auto-converts legacy sends to graph if None)
     let mut params = BTreeMap::new();
@@ -121,7 +121,7 @@ fn adr0011_a1_a2_a3_a4_a5_gui_bridge_node_editor_workflow() {
     // 6. Shutdown and reload from config.toml -> identical graph state
     bridge.shutdown().unwrap();
 
-    let reloaded = GuiEngineBridge::startup(cfg_path, rt_dir).unwrap();
+    let reloaded = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     let g = reloaded.config().graph.as_ref().expect("graph persisted");
     let moved = g.nodes.iter().find(|n| n.id == "node-gain").unwrap();
     assert_eq!(moved.position, NodePosition { x: 320.0, y: 180.0 });

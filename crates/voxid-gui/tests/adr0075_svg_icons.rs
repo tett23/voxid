@@ -186,7 +186,7 @@ fn adr0075_i3_a3_icon_buttons_meet_wcag_target_size(cx: &mut gpui::TestAppContex
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

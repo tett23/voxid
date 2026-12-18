@@ -144,7 +144,7 @@ async fn adr0046_i1_a1_right_pane_layout_and_add_vc(cx: &mut gpui::TestAppContex
     vfs::save_config(&cfg_path, &base_io_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -249,7 +249,7 @@ async fn adr0046_i1_multi_vc_and_i2_left_inspector_separation(cx: &mut gpui::Tes
     vfs::save_config(&cfg_path, &two_vc_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

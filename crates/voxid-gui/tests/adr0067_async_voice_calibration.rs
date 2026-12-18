@@ -106,8 +106,9 @@ async fn adr0067_i1_i3_a1_async_calibration_polls_and_applies_live(cx: &mut gpui
     cfg.active_profile = Some("prof-1".to_string());
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx
-        .new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.join("rt1")));
+    let app = cx.new(|cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("rt1"))
+    });
 
     // 1. Valid SpeakerBaseline: <500ms tick_loading=false, >=500ms tick_loading=true, send -> applies & saves.
     let (tx_ok, rx_ok) = mpsc::channel();
@@ -245,7 +246,7 @@ async fn adr0067_i1_i3_a1_async_calibration_polls_and_applies_live(cx: &mut gpui
         }
     });
 
-    let mut attached = GuiEngineBridge::startup(cfg_att_path, rt_dir_att).unwrap();
+    let mut attached = GuiEngineBridge::startup_for_test(cfg_att_path, rt_dir_att).unwrap();
     assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
     recorded.lock().unwrap().clear();
 
@@ -307,7 +308,7 @@ async fn adr0067_i1_i3_a1_real_thread_calibration_completes_nonblocking(
     vfs::save_config(&cfg_path, &vc_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -376,7 +377,7 @@ async fn adr0067_i2_a2_reentry_guard_and_disabled_button_ui(cx: &mut gpui::TestA
     vfs::save_config(&cfg_path, &vc_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -472,8 +473,9 @@ async fn adr0067_i4_a3_sync_fallback_and_missing_bridge(cx: &mut gpui::TestAppCo
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &vc_config()).unwrap();
 
-    let app =
-        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone()));
+    let app = cx.new(|cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
+    });
 
     app.update(cx, |this, _cx| {
         this.set_sync_voice_calibration_for_test(true);

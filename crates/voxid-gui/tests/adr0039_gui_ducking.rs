@@ -40,7 +40,7 @@ fn adr0039_a3_gui_ducking_controls_persist_and_sync() {
     let rt_dir = dir.join("run");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), rt_dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let bus_cid = ChannelId(OUTPUT_CHANNEL_ID_OFFSET);
     let bgm_cid = ChannelId(0); // normalized order: "bgm" (0), "mic" (1)
 

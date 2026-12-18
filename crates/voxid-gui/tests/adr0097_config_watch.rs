@@ -79,8 +79,9 @@ fn adr0097_i1_a1_a5_os_watcher_handles_atomic_rename_without_polling_thread(
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app =
-        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone()));
+    let app = cx.new(|cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
+    });
     app.update(cx, |this, _cx| {
         assert!(
             this.bridge_for_test().is_some(),
@@ -156,7 +157,7 @@ fn adr0097_i2_a2_self_write_is_ignored_without_reload_loop() {
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path.clone(), dir).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), dir).unwrap();
     let (tx, rx) = mpsc::channel();
     bridge.inject_config_watch_rx_for_test(rx);
 
@@ -205,7 +206,8 @@ fn adr0097_i3_a3_invalid_toml_preserves_state_and_recovers(cx: &mut gpui::TestAp
     initial.ui_layout.graph_zoom = 1.25;
     save_config(&cfg_path, &initial).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir));
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir));
 
     app.update(cx, |this, _cx| {
         assert!(
@@ -254,7 +256,8 @@ fn adr0097_i4_a4_ui_layout_and_legacy_migration_reload(cx: &mut gpui::TestAppCon
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir));
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir));
 
     app.update(cx, |this, _cx| {
         assert!(

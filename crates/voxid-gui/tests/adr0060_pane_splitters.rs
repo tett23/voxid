@@ -171,7 +171,8 @@ buffer_frames = 256
     };
     save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir));
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir));
     app.update(cx, |this, _cx| {
         assert_eq!(this.split_ratio, SPLIT_RATIO_MAX);
         assert_eq!(this.eq_panel_height_px, EQ_PANEL_HEIGHT_MIN_PX);
@@ -183,7 +184,7 @@ buffer_frames = 256
     let dir2 = temp_dir("persist");
     let cfg_path2 = dir2.join("config.toml");
     let rt_dir2 = dir2.join("run");
-    let mut bridge = GuiEngineBridge::startup(cfg_path2.clone(), rt_dir2).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path2.clone(), rt_dir2).unwrap();
     assert!(!bridge.has_pending_save());
 
     bridge.set_ui_layout(UiLayoutConfig {
