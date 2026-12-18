@@ -98,6 +98,48 @@ fn next_unit_signed(state: &mut u32) -> f32 {
     u * 2.0 - 1.0
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct StftModeTables {
+    fft_size: usize,
+    hop_size: usize,
+    window: Vec<f32>,
+    window_ola_sq: Vec<f32>,
+    half_bit_rev: Vec<usize>,
+    half_twiddle_cos: Vec<f32>,
+    half_twiddle_sin: Vec<f32>,
+    twiddle_cos: Vec<f32>,
+    twiddle_sin: Vec<f32>,
+}
+
+impl StftModeTables {
+    fn new(fft_size: usize) -> Self {
+        let hop_size = fft_size / 4;
+        let ola_norm = 2.0 / 3.0;
+        let mut window = vec![0.0; fft_size];
+        let mut window_ola_sq = vec![0.0; fft_size];
+        for (i, w) in window.iter_mut().enumerate() {
+            let v = 0.5 * (1.0 - (TAU * i as f32 / fft_size as f32).cos());
+            *w = v;
+            window_ola_sq[i] = v * v * ola_norm;
+        }
+        let half_n = fft_size / 2;
+        let half_bit_rev = build_bit_rev_table(half_n);
+        let (half_twiddle_cos, half_twiddle_sin) = build_twiddle_tables(half_n);
+        let (twiddle_cos, twiddle_sin) = build_twiddle_tables(fft_size);
+        Self {
+            fft_size,
+            hop_size,
+            window,
+            window_ola_sq,
+            half_bit_rev,
+            half_twiddle_cos,
+            half_twiddle_sin,
+            twiddle_cos,
+            twiddle_sin,
+        }
+    }
+}
+
 /// Pre-allocated, zero-allocation real-time voice conversion processor (ADR 0038).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoiceConversionProcessor {
@@ -173,6 +215,7 @@ pub struct VoiceConversionProcessor {
     half_twiddle_sin: Vec<f32>,
     twiddle_cos: Vec<f32>,
     twiddle_sin: Vec<f32>,
+    alt_tables: Box<StftModeTables>,
 
     // Click-free enable/bypass transition state (ADR 0133)
     ramp_samples: usize,
@@ -200,38 +243,23 @@ impl VoiceConversionProcessor {
         latency_mode: VoiceConversionLatencyMode,
     ) -> Self {
         let sr = sample_rate_hz.max(8_000);
-        let fft_size = match latency_mode {
-            VoiceConversionLatencyMode::Standard => {
-                if sr > 48_000 {
-                    HIGH_SR_FFT_SIZE
-                } else {
-                    DEFAULT_FFT_SIZE
-                }
-            }
-            VoiceConversionLatencyMode::LowLatency => {
-                if sr > 48_000 {
-                    HIGH_SR_LOW_LATENCY_FFT_SIZE
-                } else {
-                    LOW_LATENCY_FFT_SIZE
-                }
-            }
+        let std_fft_size = if sr > 48_000 {
+            HIGH_SR_FFT_SIZE
+        } else {
+            DEFAULT_FFT_SIZE
         };
-        let hop_size = fft_size / 4;
-        let half_bins = fft_size / 2 + 1;
-
-        let ola_norm = 2.0 / 3.0;
-        let mut window = vec![0.0; fft_size];
-        let mut window_ola_sq = vec![0.0; fft_size];
-        for (i, w) in window.iter_mut().enumerate() {
-            let v = 0.5 * (1.0 - (TAU * i as f32 / fft_size as f32).cos());
-            *w = v;
-            window_ola_sq[i] = v * v * ola_norm;
-        }
-
-        let half_n = fft_size / 2;
-        let half_bit_rev = build_bit_rev_table(half_n);
-        let (half_twiddle_cos, half_twiddle_sin) = build_twiddle_tables(half_n);
-        let (twiddle_cos, twiddle_sin) = build_twiddle_tables(fft_size);
+        let low_fft_size = if sr > 48_000 {
+            HIGH_SR_LOW_LATENCY_FFT_SIZE
+        } else {
+            LOW_LATENCY_FFT_SIZE
+        };
+        let (active_fft_size, alt_fft_size) = match latency_mode {
+            VoiceConversionLatencyMode::Standard => (std_fft_size, low_fft_size),
+            VoiceConversionLatencyMode::LowLatency => (low_fft_size, std_fft_size),
+        };
+        let active_tables = StftModeTables::new(active_fft_size);
+        let alt_tables = Box::new(StftModeTables::new(alt_fft_size));
+        let max_half_bins = std_fft_size / 2 + 1;
         let yin_bit_rev = build_bit_rev_table(YIN_WINDOW_SIZE);
         let (yin_twiddle_cos, yin_twiddle_sin) = build_twiddle_tables(YIN_WINDOW_SIZE);
 
@@ -244,8 +272,8 @@ impl VoiceConversionProcessor {
 
         Self {
             sample_rate_hz: sr,
-            fft_size,
-            hop_size,
+            fft_size: active_tables.fft_size,
+            hop_size: active_tables.hop_size,
             mode: VoiceTuningMode::Manual,
             params,
             effective_params: params,
@@ -256,11 +284,11 @@ impl VoiceConversionProcessor {
             live_voiced_prob: 0.0,
             live_pitch_ema_st: 0.0,
             live_formant_ema_st: 0.0,
-            in_ring: vec![0.0; fft_size],
-            side_ring: vec![0.0; fft_size],
-            dry_ring_l: vec![0.0; fft_size],
-            dry_ring_r: vec![0.0; fft_size],
-            ola_ring: vec![0.0; fft_size],
+            in_ring: vec![0.0; std_fft_size],
+            side_ring: vec![0.0; std_fft_size],
+            dry_ring_l: vec![0.0; std_fft_size],
+            dry_ring_r: vec![0.0; std_fft_size],
+            ola_ring: vec![0.0; std_fft_size],
             ring_pos: 0,
             hop_counter: 0,
             yin_ring: vec![0.0; YIN_WINDOW_SIZE],
@@ -281,30 +309,31 @@ impl VoiceConversionProcessor {
             voicing_gate: 0.0,
             prev_frame_energy: 0.0,
             noise_rng: 0x9E37_79B9,
-            window,
-            window_ola_sq,
-            fft_re: vec![0.0; fft_size],
-            fft_im: vec![0.0; fft_size],
-            cep_re: vec![0.0; fft_size],
-            cep_im: vec![0.0; fft_size],
-            mag_buf: vec![0.0; half_bins],
-            phase_buf: vec![0.0; half_bins],
-            prev_in_phase: vec![0.0; half_bins],
-            sum_out_phase: vec![0.0; half_bins],
-            env_src: vec![1.0; half_bins],
-            env_log: vec![0.0; half_bins],
-            tilt_gain_buf: vec![1.0; half_bins],
+            window: active_tables.window,
+            window_ola_sq: active_tables.window_ola_sq,
+            fft_re: vec![0.0; std_fft_size],
+            fft_im: vec![0.0; std_fft_size],
+            cep_re: vec![0.0; std_fft_size],
+            cep_im: vec![0.0; std_fft_size],
+            mag_buf: vec![0.0; max_half_bins],
+            phase_buf: vec![0.0; max_half_bins],
+            prev_in_phase: vec![0.0; max_half_bins],
+            sum_out_phase: vec![0.0; max_half_bins],
+            env_src: vec![1.0; max_half_bins],
+            env_log: vec![0.0; max_half_bins],
+            tilt_gain_buf: vec![1.0; max_half_bins],
             cached_tilt_db: 0.0,
-            out_mag: vec![0.0; half_bins],
-            out_phase: vec![0.0; half_bins],
-            peak_bins: vec![0; half_bins],
-            bin_peak: vec![0; half_bins],
-            peak_out_phase: vec![0.0; half_bins],
-            half_bit_rev,
-            half_twiddle_cos,
-            half_twiddle_sin,
-            twiddle_cos,
-            twiddle_sin,
+            out_mag: vec![0.0; max_half_bins],
+            out_phase: vec![0.0; max_half_bins],
+            peak_bins: vec![0; max_half_bins],
+            bin_peak: vec![0; max_half_bins],
+            peak_out_phase: vec![0.0; max_half_bins],
+            half_bit_rev: active_tables.half_bit_rev,
+            half_twiddle_cos: active_tables.half_twiddle_cos,
+            half_twiddle_sin: active_tables.half_twiddle_sin,
+            twiddle_cos: active_tables.twiddle_cos,
+            twiddle_sin: active_tables.twiddle_sin,
+            alt_tables,
             ramp_samples: smoothing_samples_for_rate(sr),
             last_enabled: true,
             last_bypass: false,
@@ -458,6 +487,28 @@ impl VoiceConversionProcessor {
             }
             GraphNodeParamKey::VoiceTuningMode => {
                 self.mode = VoiceTuningMode::from_param_f32(value);
+            }
+            GraphNodeParamKey::LatencyMode => {
+                let next_mode = VoiceConversionLatencyMode::from_param_f32(value);
+                if next_mode != self.params.latency_mode {
+                    self.params.latency_mode = next_mode;
+                    core::mem::swap(&mut self.fft_size, &mut self.alt_tables.fft_size);
+                    core::mem::swap(&mut self.hop_size, &mut self.alt_tables.hop_size);
+                    core::mem::swap(&mut self.window, &mut self.alt_tables.window);
+                    core::mem::swap(&mut self.window_ola_sq, &mut self.alt_tables.window_ola_sq);
+                    core::mem::swap(&mut self.half_bit_rev, &mut self.alt_tables.half_bit_rev);
+                    core::mem::swap(
+                        &mut self.half_twiddle_cos,
+                        &mut self.alt_tables.half_twiddle_cos,
+                    );
+                    core::mem::swap(
+                        &mut self.half_twiddle_sin,
+                        &mut self.alt_tables.half_twiddle_sin,
+                    );
+                    core::mem::swap(&mut self.twiddle_cos, &mut self.alt_tables.twiddle_cos);
+                    core::mem::swap(&mut self.twiddle_sin, &mut self.alt_tables.twiddle_sin);
+                    self.reset_dsp_state();
+                }
             }
             GraphNodeParamKey::TargetF0Hz if value > 0.0 => {
                 self.target_f0_hz = value;
@@ -841,8 +892,8 @@ impl VoiceConversionProcessor {
 
         real_fft_forward(
             &self.cep_re[..fft_n],
-            &mut self.fft_re,
-            &mut self.fft_im,
+            &mut self.fft_re[..fft_n],
+            &mut self.fft_im[..fft_n],
             &self.half_bit_rev,
             &self.half_twiddle_cos,
             &self.half_twiddle_sin,
@@ -892,9 +943,9 @@ impl VoiceConversionProcessor {
             self.cep_im[..half_bins].fill(0.0);
 
             real_fft_inverse(
-                &mut self.cep_re,
-                &mut self.cep_im,
-                &mut self.fft_re,
+                &mut self.cep_re[..fft_n],
+                &mut self.cep_im[..fft_n],
+                &mut self.fft_re[..fft_n],
                 &self.half_bit_rev,
                 &self.half_twiddle_cos,
                 &self.half_twiddle_sin,
@@ -929,8 +980,8 @@ impl VoiceConversionProcessor {
 
             real_fft_forward(
                 &self.fft_re[..fft_n],
-                &mut self.cep_re,
-                &mut self.cep_im,
+                &mut self.cep_re[..fft_n],
+                &mut self.cep_im[..fft_n],
                 &self.half_bit_rev,
                 &self.half_twiddle_cos,
                 &self.half_twiddle_sin,
@@ -1064,9 +1115,9 @@ impl VoiceConversionProcessor {
         }
 
         real_fft_inverse(
-            &mut self.fft_re,
-            &mut self.fft_im,
-            &mut self.cep_re,
+            &mut self.fft_re[..fft_n],
+            &mut self.fft_im[..fft_n],
+            &mut self.cep_re[..fft_n],
             &self.half_bit_rev,
             &self.half_twiddle_cos,
             &self.half_twiddle_sin,

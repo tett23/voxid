@@ -153,6 +153,9 @@ pub struct CaptureSlotConfig {
     pub source_sample_rate_hz: u32,
     pub ring_capacity_frames: usize,
     pub asrc: AsrcConfig,
+    pub enabled: bool,
+    pub startup_fade: bool,
+    pub prime_wait: bool,
 }
 
 impl CaptureSlotConfig {
@@ -169,6 +172,9 @@ impl CaptureSlotConfig {
             source_sample_rate_hz: source_sample_rate_hz.max(1),
             ring_capacity_frames: cap,
             asrc: AsrcConfig::for_block_frames(128, cap),
+            enabled: true,
+            startup_fade: false,
+            prime_wait: false,
         }
     }
 
@@ -185,11 +191,36 @@ impl CaptureSlotConfig {
             source_sample_rate_hz: source_sample_rate_hz.max(1),
             ring_capacity_frames: ring_capacity_frames.max(64),
             asrc,
+            enabled: true,
+            startup_fade: false,
+            prime_wait: false,
         }
+    }
+
+    /// Sets whether the input slot is enabled (ADR 0140).
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Sets whether the capture producer applies a startup fade-in (ADR 0134, ADR 0140).
+    #[must_use]
+    pub const fn with_startup_fade(mut self, startup_fade: bool) -> Self {
+        self.startup_fade = startup_fade;
+        self
+    }
+
+    /// Sets whether the capture pool waits for ring priming and fades in (ADR 0134, ADR 0140).
+    #[must_use]
+    pub const fn with_prime_wait(mut self, prime_wait: bool) -> Self {
+        self.prime_wait = prime_wait;
+        self
     }
 }
 
 /// Producer handle used by OS capture callbacks (single-producer thread).
+#[derive(Clone)]
 pub struct CaptureProducer {
     ring: Arc<OwnedSharedRing>,
     source_sample_rate_hz: u32,
@@ -379,6 +410,9 @@ struct CaptureSlot {
     _id: String,
     source_sample_rate_hz: u32,
     asrc: AsrcConfig,
+    enabled: bool,
+    startup_fade: bool,
+    prime_wait: bool,
     ring: Arc<OwnedSharedRing>,
     read_scratch: Vec<f32>,
     stereo_scratch: Vec<StereoFrame>,
@@ -409,13 +443,20 @@ impl CaptureBridgePool {
                     _id: cfg.id.clone(),
                     source_sample_rate_hz: cfg.source_sample_rate_hz,
                     asrc: cfg.asrc,
+                    enabled: cfg.enabled,
+                    startup_fade: cfg.startup_fade,
+                    prime_wait: cfg.prime_wait,
                     ring,
                     read_scratch: vec![0.0_f32; cap_frames * 2],
                     stereo_scratch: vec![[0.0, 0.0]; cap_frames],
                     state: DeviceLifecycleState::Enabled,
                     initialized: false,
                     primed_frames_waited: 0,
-                    prime_fade: SmoothedParam::new(0.0),
+                    prime_fade: SmoothedParam::new(if cfg.asrc.enabled && cfg.prime_wait {
+                        0.0
+                    } else {
+                        1.0
+                    }),
                 }
             })
             .collect();
@@ -430,8 +471,13 @@ impl CaptureBridgePool {
     #[must_use]
     pub fn producer(&self, index: usize) -> Option<CaptureProducer> {
         self.slots.get(index).map(|slot| {
-            let mut startup_fade = SmoothedParam::new(0.0);
-            startup_fade.set_target(1.0, startup_fade_samples_for_rate(SAMPLE_RATE_HZ));
+            let startup_fade = if slot.startup_fade {
+                let mut fade = SmoothedParam::new(0.0);
+                fade.set_target(1.0, startup_fade_samples_for_rate(SAMPLE_RATE_HZ));
+                fade
+            } else {
+                SmoothedParam::new(1.0)
+            };
             CaptureProducer {
                 ring: Arc::clone(&slot.ring),
                 source_sample_rate_hz: slot.source_sample_rate_hz,
@@ -454,7 +500,7 @@ impl CaptureBridgePool {
         self.slots.get(index).map(|s| s.state)
     }
 
-    /// Returns the maximum target ASRC fill frames across active non-direct slots (ADR 0108).
+    /// Returns the maximum target ASRC fill frames across active non-direct slots (ADR 0108, ADR 0140).
     #[must_use]
     pub fn asrc_buffer_frames(&self, direct_slots: &[bool]) -> u32 {
         let frames = self
@@ -462,7 +508,9 @@ impl CaptureBridgePool {
             .iter()
             .enumerate()
             .filter(|(idx, slot)| {
-                slot.asrc.enabled && !direct_slots.get(*idx).copied().unwrap_or(false)
+                slot.enabled
+                    && slot.asrc.enabled
+                    && !direct_slots.get(*idx).copied().unwrap_or(false)
             })
             .map(|(_, slot)| slot.asrc.target_fill_frames)
             .max()
@@ -515,28 +563,33 @@ impl CaptureBridgePool {
                 continue;
             }
             if !slot.initialized {
-                let target_before_read = if slot.asrc.enabled {
-                    slot.asrc.target_fill_frames.saturating_add(n)
+                if slot.asrc.enabled {
+                    let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
+                    let avail = view.available_frames();
+                    if slot.prime_wait
+                        && avail < target_before_read
+                        && slot.primed_frames_waited < MAX_PRIME_WAIT_FRAMES
+                    {
+                        slot.primed_frames_waited = slot.primed_frames_waited.saturating_add(n);
+                        slot.stereo_scratch[..n].fill([0.0, 0.0]);
+                        slot.state = DeviceLifecycleState::Enabled;
+                        continue;
+                    }
+                    if avail > slot.asrc.high_watermark_frames && avail > target_before_read {
+                        view.discard_frames(avail - target_before_read);
+                    }
+                    slot.initialized = true;
+                    if slot.prime_wait {
+                        slot.prime_fade = SmoothedParam::new(0.0);
+                        slot.prime_fade
+                            .set_target(1.0, smoothing_samples_for_rate(SAMPLE_RATE_HZ));
+                    } else {
+                        slot.prime_fade = SmoothedParam::new(1.0);
+                    }
                 } else {
-                    n
-                };
-                let avail = view.available_frames();
-                if avail < target_before_read && slot.primed_frames_waited < MAX_PRIME_WAIT_FRAMES {
-                    slot.primed_frames_waited = slot.primed_frames_waited.saturating_add(n);
-                    slot.stereo_scratch[..n].fill([0.0, 0.0]);
-                    slot.state = DeviceLifecycleState::Enabled;
-                    continue;
+                    slot.initialized = true;
+                    slot.prime_fade = SmoothedParam::new(1.0);
                 }
-                if slot.asrc.enabled
-                    && avail > slot.asrc.high_watermark_frames
-                    && avail > target_before_read
-                {
-                    view.discard_frames(avail - target_before_read);
-                }
-                slot.initialized = true;
-                slot.prime_fade = SmoothedParam::new(0.0);
-                slot.prime_fade
-                    .set_target(1.0, smoothing_samples_for_rate(SAMPLE_RATE_HZ));
             } else if slot.asrc.enabled {
                 let avail = view.available_frames();
                 let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);

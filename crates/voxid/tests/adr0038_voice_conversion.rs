@@ -196,8 +196,10 @@ fn adr0038_i2_a1_algorithmic_latency_within_15ms_and_bypass() {
         vc.process_block(&input, &mut output, false, false);
         assert!(output.iter().all(|&f| f == [0.0, 0.0]));
 
-        // Bypass -> sanitized passthrough
-        vc.process_block(&input, &mut output, true, true);
+        // Bypass -> sanitized passthrough once enable ramp settles (ADR 0133)
+        for _ in 0..3 {
+            vc.process_block(&input, &mut output, true, true);
+        }
         assert_eq!(output[10], [0.0, 0.5]);
         assert_eq!(output[11], [0.25, -0.25]);
     }

@@ -50,13 +50,8 @@ fn adr0025_i1_rate_adjust_clamped_within_bounds() {
     let block_frames = 128;
     let ring_capacity = 1024;
     let mut asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
-    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 2;
-    let slot_cfg = CaptureSlotConfig {
-        id: "mic-1".to_string(),
-        source_sample_rate_hz: 48_000,
-        ring_capacity_frames: ring_capacity,
-        asrc,
-    };
+    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 3;
+    let slot_cfg = CaptureSlotConfig::with_asrc("mic-1", 48_000, ring_capacity, asrc);
 
     let mut pool = CaptureBridgePool::new(&[slot_cfg], block_frames);
     let producer = pool.producer(0).expect("producer");
@@ -145,13 +140,8 @@ fn run_drift_simulation(source_sample_rate_hz: u32, drift_ppm: f64) {
     let block_frames = 128;
     let ring_capacity = 2048;
     let mut asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
-    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 2;
-    let slot_cfg = CaptureSlotConfig {
-        id: "mic-1".to_string(),
-        source_sample_rate_hz,
-        ring_capacity_frames: ring_capacity,
-        asrc,
-    };
+    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 3;
+    let slot_cfg = CaptureSlotConfig::with_asrc("mic-1", source_sample_rate_hz, ring_capacity, asrc);
 
     let cfg = make_test_config("mic-1");
     let (_cmd_tx, cmd_rx) =
@@ -249,13 +239,8 @@ fn adr0025_i4_initial_overfill_and_overrun_reset_to_target_fill() {
     let block_frames = 128;
     let ring_capacity = 2048;
     let mut asrc = AsrcConfig::for_block_frames(block_frames, ring_capacity);
-    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 2;
-    let slot_cfg = CaptureSlotConfig {
-        id: "mic-1".to_string(),
-        source_sample_rate_hz: 48_000,
-        ring_capacity_frames: ring_capacity,
-        asrc,
-    };
+    asrc.high_watermark_frames = asrc.target_fill_frames + block_frames * 3;
+    let slot_cfg = CaptureSlotConfig::with_asrc("mic-1", 48_000, ring_capacity, asrc);
 
     let cfg = make_test_config("mic-1");
     let (_cmd_tx, cmd_rx) =

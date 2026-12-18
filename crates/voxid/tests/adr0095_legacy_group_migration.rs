@@ -474,7 +474,7 @@ bypass = false
         assert!((f[1] - in_buf[i][1]).abs() < 1e-6);
     }
 
-    // OFF: silences output
+    // OFF: bypasses input (ADR 0104, ADR 0140)
     cfg.graph.as_mut().unwrap().node_groups[0].bypass = false;
     cfg.graph.as_mut().unwrap().node_groups[0].enabled = false;
     let mut compiled_off = CompiledAudioGraph::compile(&cfg, 64).expect("compile off");
@@ -483,5 +483,8 @@ bypass = false
         let mut outputs: [&mut [[f32; 2]]; 1] = [&mut out_buf];
         compiled_off.process_block(&inputs, &mut outputs, 64);
     }
-    assert!(out_buf.iter().all(|f| f[0] == 0.0 && f[1] == 0.0));
+    for (i, f) in out_buf.iter().enumerate() {
+        assert!((f[0] - in_buf[i][0]).abs() < 1e-6);
+        assert!((f[1] - in_buf[i][1]).abs() < 1e-6);
+    }
 }

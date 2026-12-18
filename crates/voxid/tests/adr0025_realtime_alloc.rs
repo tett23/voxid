@@ -61,18 +61,8 @@ fn adr0025_i5_a2_asrc_producer_and_consumer_zero_alloc() {
     let mut graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).unwrap();
     let mut pool = CaptureBridgePool::new(
         &[
-            CaptureSlotConfig {
-                id: "mic-44k".to_string(),
-                source_sample_rate_hz: 44_100,
-                ring_capacity_frames: ring_capacity,
-                asrc,
-            },
-            CaptureSlotConfig {
-                id: "app-48k".to_string(),
-                source_sample_rate_hz: 48_000,
-                ring_capacity_frames: ring_capacity,
-                asrc,
-            },
+            CaptureSlotConfig::with_asrc("mic-44k", 44_100, ring_capacity, asrc),
+            CaptureSlotConfig::with_asrc("app-48k", 48_000, ring_capacity, asrc),
         ],
         block_frames,
     );

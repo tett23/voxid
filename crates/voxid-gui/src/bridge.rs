@@ -2083,6 +2083,9 @@ impl GuiEngineBridge {
             enabled,
         );
         self.mark_dirty();
+        if let Some(driver) = &mut self.io_driver {
+            let _ = driver.set_input_enabled(idx, enabled);
+        }
         self.dispatch_command(EngineCommand::SetInputEnabled {
             id: InputId(id.0),
             enabled,
@@ -4151,10 +4154,14 @@ impl GuiEngineBridge {
         node_index: usize,
         profile: &VoiceProfileConfig,
     ) -> Result<(), EngineError> {
-        let mut params = Vec::with_capacity(9);
+        let mut params = Vec::with_capacity(10);
         params.push((
             voxid::engine::GraphNodeParamKey::VoiceTuningMode,
             profile.mode.to_param_f32(),
+        ));
+        params.push((
+            voxid::engine::GraphNodeParamKey::LatencyMode,
+            profile.params.latency_mode.to_param_f32(),
         ));
         params.push((
             voxid::engine::GraphNodeParamKey::PitchSemitones,
@@ -4483,6 +4490,9 @@ impl GuiEngineBridge {
                     if let Some(idx) = self.config.inputs.iter().position(|d| d.id == dev_id)
                         && let Ok(input_idx) = u32::try_from(idx)
                     {
+                        if let Some(driver) = &mut self.io_driver {
+                            let _ = driver.set_input_enabled(idx, enabled);
+                        }
                         self.dispatch_command(EngineCommand::SetInputEnabled {
                             id: InputId(input_idx),
                             enabled,
@@ -4493,6 +4503,9 @@ impl GuiEngineBridge {
                     if let Some(idx) = self.config.outputs.iter().position(|d| d.id == dev_id)
                         && let Ok(bus_idx) = u32::try_from(idx)
                     {
+                        if let Some(driver) = &mut self.io_driver {
+                            let _ = driver.set_output_enabled(idx, enabled);
+                        }
                         let muted = !enabled || self.config.outputs[idx].mute;
                         self.dispatch_command(EngineCommand::SetBusMute {
                             id: EngineBusId(bus_idx),
@@ -4539,6 +4552,11 @@ impl GuiEngineBridge {
                 && let toml::Value::String(ref mode_str) = value
             {
                 VoiceTuningMode::parse(mode_str).map(VoiceTuningMode::to_param_f32)
+            } else if param_key == Some(voxid::engine::GraphNodeParamKey::LatencyMode)
+                && let toml::Value::String(ref mode_str) = value
+            {
+                voxid::config::VoiceConversionLatencyMode::parse(mode_str)
+                    .map(voxid::config::VoiceConversionLatencyMode::to_param_f32)
             } else if param_key == Some(voxid::engine::GraphNodeParamKey::BinauralMode)
                 && let toml::Value::String(ref mode_str) = value
             {

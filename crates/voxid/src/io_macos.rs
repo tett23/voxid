@@ -1712,6 +1712,8 @@ struct FullDuplexCallbackState {
     stop: Arc<AtomicBool>,
     fade_out_requested: Arc<AtomicBool>,
     fade_out_done: Arc<AtomicBool>,
+    render_error_count: Arc<AtomicU64>,
+    last_render_status: Arc<std::sync::atomic::AtomicI32>,
     input_scratch: [StereoFrame; MAX_CAPTURE_FRAMES],
 }
 
@@ -1762,6 +1764,8 @@ unsafe extern "C" fn full_duplex_render_callback(
         )
     };
     if status != 0 {
+        state.render_error_count.fetch_add(1, Ordering::Relaxed);
+        state.last_render_status.store(status, Ordering::Relaxed);
         state.input_scratch[..frames].fill([0.0, 0.0]);
     }
     if state.fade_out_requested.load(Ordering::Acquire) {
@@ -1785,6 +1789,22 @@ pub struct MacOsFullDuplexStream {
     unit: AudioUnit,
     state: Option<Box<FullDuplexCallbackState>>,
     latency_metrics: DeviceLatencyMetrics,
+    render_error_count: Arc<AtomicU64>,
+    last_render_status: Arc<std::sync::atomic::AtomicI32>,
+}
+
+/// Returns `true` when `MacOsFullDuplexStream` must fall back to `OutputCallbackDirect`
+/// because the physical device native sample rate differs from `SAMPLE_RATE_HZ` (ADR 0140).
+#[must_use]
+pub const fn should_fallback_full_duplex_for_sample_rate(dev_rate_hz: u32) -> bool {
+    dev_rate_hz != 0 && dev_rate_hz != SAMPLE_RATE_HZ
+}
+
+/// Queries the native sample rate in Hz for the resolved full-duplex output device `uid`.
+#[must_use]
+pub(crate) fn full_duplex_device_sample_rate_hz(uid: Option<&str>) -> Option<u32> {
+    let dev_id = resolve_exact_audio_object_id(uid, false)?;
+    Some(device_sample_rate(dev_id))
 }
 
 unsafe impl Send for MacOsFullDuplexStream {}
@@ -1847,7 +1867,7 @@ pub const fn build_full_duplex_auhal_setup_steps(
         FullDuplexAuhalSetupStep::SetStreamFormat {
             scope: K_AUDIO_UNIT_SCOPE_INPUT,
             element: 0,
-            sample_rate_hz: SAMPLE_RATE_HZ,
+            sample_rate_hz: bus1_rate,
         },
         FullDuplexAuhalSetupStep::SetRenderCallback {
             scope: K_AUDIO_UNIT_SCOPE_INPUT,
@@ -1974,17 +1994,29 @@ impl MacOsFullDuplexStream {
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, true);
         latency_metrics.input_device_latency_frames = in_metrics.device_latency_frames;
         let dev_rate_hz = device_sample_rate(dev_id);
+        if should_fallback_full_duplex_for_sample_rate(dev_rate_hz) {
+            return Err((
+                processor,
+                EngineError::Ipc(format!(
+                    "CoreAudio AUHAL full-duplex native sample rate {dev_rate_hz} Hz != {SAMPLE_RATE_HZ} Hz; fallback required"
+                )),
+            ));
+        }
         let unit = match new_hal_unit() {
             Ok(u) => u,
             Err(err) => return Err((processor, err)),
         };
 
+        let render_error_count = Arc::new(AtomicU64::new(0));
+        let last_render_status = Arc::new(std::sync::atomic::AtomicI32::new(0));
         let mut state = Box::new(FullDuplexCallbackState {
             unit,
             processor,
             stop: Arc::new(AtomicBool::new(false)),
             fade_out_requested: Arc::new(AtomicBool::new(false)),
             fade_out_done: Arc::new(AtomicBool::new(false)),
+            render_error_count: Arc::clone(&render_error_count),
+            last_render_status: Arc::clone(&last_render_status),
             input_scratch: [[0.0, 0.0]; MAX_CAPTURE_FRAMES],
         });
         let ref_con = (&raw mut *state).cast::<c_void>();
@@ -2005,7 +2037,21 @@ impl MacOsFullDuplexStream {
             unit,
             state: Some(state),
             latency_metrics,
+            render_error_count,
+            last_render_status,
         })
+    }
+
+    /// Returns the number of `AudioUnitRender` errors observed on the full-duplex input bus.
+    #[must_use]
+    pub fn render_error_count(&self) -> u64 {
+        self.render_error_count.load(Ordering::Relaxed)
+    }
+
+    /// Returns the last non-zero `OSStatus` returned by `AudioUnitRender`, if any.
+    #[must_use]
+    pub fn last_render_status(&self) -> i32 {
+        self.last_render_status.load(Ordering::Relaxed)
     }
 
     /// Returns the measured hardware buffer size and device latency metrics (ADR 0023).

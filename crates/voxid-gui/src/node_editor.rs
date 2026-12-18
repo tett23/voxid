@@ -16,7 +16,8 @@ use voxid::config::{
     AudioGraphConfig, BINAURAL_MAX_DISTANCE_M, BINAURAL_MAX_ELEVATION_DEG, BINAURAL_MIN_DISTANCE_M,
     BINAURAL_MIN_ELEVATION_DEG, BUILT_IN_VOICE_PRESETS, BinauralDirectionPreset, BinauralMode,
     BuiltInVoicePreset, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
-    NodeGroupConfig, NodePosition, VoiceTuningMode, binaural_preset_target_azimuth,
+    NodeGroupConfig, NodePosition, VoiceConversionLatencyMode, VoiceTuningMode,
+    binaural_preset_target_azimuth,
     effective_binaural_azimuth_deg, wrap_azimuth_deg,
 };
 use voxid::engine::EngineError;
@@ -4563,6 +4564,50 @@ impl VoxidApp {
             );
         box_el = box_el.child(mode_row);
 
+        let current_latency = node_voice_latency_mode(node);
+        let latency_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Latency"))
+            .child(
+                div().flex().gap_1().children(
+                    [
+                        (
+                            VoiceConversionLatencyMode::Standard,
+                            "Std 512",
+                            "vc-latency-standard",
+                        ),
+                        (
+                            VoiceConversionLatencyMode::LowLatency,
+                            "Low 256",
+                            "vc-latency-low-latency",
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label, btn_id)| {
+                        let nid = node.id.clone();
+                        let active = current_latency == mode;
+                        let full_id = format!("{id_prefix}{btn_id}");
+                        let dbg_id = full_id.clone();
+                        pill_button(full_id, label, active)
+                            .debug_selector(move || dbg_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let _ = b.set_graph_node_param(
+                                        &nid,
+                                        "latency_mode",
+                                        toml::Value::String(mode.as_str().to_string()),
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            );
+        box_el = box_el.child(latency_row);
+
         let specs = [
             ("Pitch", "pitch_semitones", 0.0, 0.5, "st", 1, true),
             ("Formant", "formant_shift_st", 0.0, 0.5, "st", 1, true),
@@ -4678,6 +4723,50 @@ impl VoxidApp {
                 ),
             );
         box_el = box_el.child(mode_row);
+
+        let current_latency = node_voice_latency_mode(node);
+        let latency_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Latency"))
+            .child(
+                div().flex().gap_1().children(
+                    [
+                        (
+                            VoiceConversionLatencyMode::Standard,
+                            "Std 512",
+                            "vc-latency-standard",
+                        ),
+                        (
+                            VoiceConversionLatencyMode::LowLatency,
+                            "Low 256",
+                            "vc-latency-low-latency",
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label, btn_id)| {
+                        let nid = node.id.clone();
+                        let active = current_latency == mode;
+                        let full_id = format!("{id_prefix}{btn_id}");
+                        let dbg_id = full_id.clone();
+                        pill_button(full_id, label, active)
+                            .debug_selector(move || dbg_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.bridge {
+                                    let _ = b.set_graph_node_param(
+                                        &nid,
+                                        "latency_mode",
+                                        toml::Value::String(mode.as_str().to_string()),
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            );
+        box_el = box_el.child(latency_row);
 
         // 2. Mic-relative direction label + Set Mic Front button
         let set_front_nid = node.id.clone();
@@ -5298,6 +5387,17 @@ fn node_voice_mode(node: &GraphNodeConfig) -> VoiceTuningMode {
         Some(toml::Value::Float(f)) => VoiceTuningMode::from_param_f32(*f as f32),
         Some(toml::Value::Integer(i)) => VoiceTuningMode::from_param_f32(*i as f32),
         _ => VoiceTuningMode::Manual,
+    }
+}
+
+fn node_voice_latency_mode(node: &GraphNodeConfig) -> VoiceConversionLatencyMode {
+    match node.params.get("latency_mode") {
+        Some(toml::Value::String(s)) => {
+            VoiceConversionLatencyMode::parse(s).unwrap_or(VoiceConversionLatencyMode::Standard)
+        }
+        Some(toml::Value::Float(f)) => VoiceConversionLatencyMode::from_param_f32(*f as f32),
+        Some(toml::Value::Integer(i)) => VoiceConversionLatencyMode::from_param_f32(*i as f32),
+        _ => VoiceConversionLatencyMode::Standard,
     }
 }
 
