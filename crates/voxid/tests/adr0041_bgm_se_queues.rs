@@ -311,6 +311,7 @@ fn adr0041_i2_a2_se_queue_fifo_parallel_and_overflow() {
 }
 
 #[cfg(feature = "ipc")]
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0041_i4_a4_cli_ipc_and_loopback_bridge() {
     use std::io::{BufRead, BufReader, Read, Write};

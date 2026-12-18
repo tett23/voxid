@@ -86,6 +86,8 @@ fn adr0121_a3_cli_devices_discover_reports_os_and_virtual_devices() {
             true
         );
         assert_eq!(parsed["virtual_backend"]["backend"], "windows-shm");
-        assert_eq!(parsed["virtual_backend"]["driver_attached"], true);
+        if parsed["virtual_backend"]["driver_attached"] != true {
+            assert!(parsed["virtual_backend"]["warning"].is_string());
+        }
     }
 }

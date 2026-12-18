@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use voxid::backend::SAMPLE_RATE_HZ;
+#[cfg(target_os = "macos")]
 use voxid::backend::ring::OwnedSharedRing;
 use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputDevice,
