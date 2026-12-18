@@ -2805,7 +2805,7 @@ impl GuiEngineBridge {
 
         for node_id in vc_node_ids {
             if let Some(node_index) = self.resolve_graph_node_index(&node_id) {
-                let mut params = Vec::with_capacity(7);
+                let mut params = Vec::with_capacity(9);
                 params.push((
                     voxid::engine::GraphNodeParamKey::VoiceTuningMode,
                     profile.mode.to_param_f32(),
@@ -2825,6 +2825,14 @@ impl GuiEngineBridge {
                 params.push((
                     voxid::engine::GraphNodeParamKey::MixPct,
                     profile.params.mix_pct,
+                ));
+                params.push((
+                    voxid::engine::GraphNodeParamKey::BreathinessPct,
+                    profile.params.breathiness_pct,
+                ));
+                params.push((
+                    voxid::engine::GraphNodeParamKey::SpectralTiltDb,
+                    profile.params.spectral_tilt_db,
                 ));
                 if let Some(target_f0) = profile.target_f0_hz {
                     params.push((voxid::engine::GraphNodeParamKey::TargetF0Hz, target_f0));
@@ -3532,6 +3540,24 @@ fn voice_conversion_node_matches_profile(
         && approx_eq_f32(
             node.params.get("mix_pct").and_then(toml_f32),
             profile.params.mix_pct,
+        )
+        && approx_eq_f32(
+            Some(
+                node.params
+                    .get("breathiness_pct")
+                    .and_then(toml_f32)
+                    .unwrap_or(0.0),
+            ),
+            profile.params.breathiness_pct,
+        )
+        && approx_eq_f32(
+            Some(
+                node.params
+                    .get("spectral_tilt_db")
+                    .and_then(toml_f32)
+                    .unwrap_or(0.0),
+            ),
+            profile.params.spectral_tilt_db,
         )
         && profile
             .target_f0_hz

@@ -137,7 +137,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 
 設定はプレーンテキストの TOML で保存する。
 メイン設定ファイルは `config.toml` であり、スナップショットは `config.toml` と同じディレクトリの `snapshots/<id>.toml` に置く。
-プロファイルのパスは `profiles/<id>.toml` であり、声変換プロファイル（[ADR 0038](adr/0038-voice-conversion-engine-and-profile-management.md)）とビルトイン声変換プリセット `BuiltInVoicePreset::MoeVoice`（`moe-voice`、表示名「萌え声」、[ADR 0069](adr/0069-voice-profile-moe-preset.md)）を管理する。
+プロファイルのパスは `profiles/<id>.toml` であり、声変換プロファイル（[ADR 0038](adr/0038-voice-conversion-engine-and-profile-management.md)、[ADR 0085](adr/0085-voice-conversion-dsp-quality-and-moe-ikemen-tuning.md)）とビルトイン声変換プリセット `BuiltInVoicePreset::MoeVoice`（`moe-voice`、表示名「萌え声」、[ADR 0069](adr/0069-voice-profile-moe-preset.md)、[ADR 0085](adr/0085-voice-conversion-dsp-quality-and-moe-ikemen-tuning.md)）を管理する。`VoiceConversionParams` は `pitch_semitones`（`[-12.0, 12.0]` st）、`formant_shift_st`（`[-12.0, 12.0]` st）、`stereo_width_pct`（`[0.0, 200.0]` %）、`mix_pct`（`[0.0, 100.0]` %）に加え、旧 4 フィールド TOML との後方互換を保つ `breathiness_pct`（`[0.0, 100.0]` %、既定 `0.0`）および `spectral_tilt_db`（`[-6.0, 6.0]` dB、既定 `0.0`）を持ち、`MoeVoice` の初期値は `pitch_semitones = 5.0`、`formant_shift_st = 3.5`、`breathiness_pct = 10.0`、`spectral_tilt_db = 1.5` である。
 `<id>` に使える文字は英数字、`-`、`_`、`.` であり、先頭の `.` は使えない。
 
 `config.toml` のルートは次のキーを持つ。
@@ -229,8 +229,9 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid service install [--dry-run]` | Linux の systemd ユーザーユニットファイルを書き出して `systemctl --user daemon-reload` を実行する |
 | `voxid service uninstall [--dry-run]` | Linux の systemd ユーザーユニットファイルを削除して `systemctl --user daemon-reload` を実行する |
 | `voxid perf <status\|enable\|disable\|reset\|report\|bench>` | 組み込みプロファイラの状態確認・有効化制御・ホットスポット出力（`text`、`json`、`chrome-trace`、および `--snapshot` による `docs/benchmarks/` 保存）・`MemoryAudioBackend` オフラインベンチマークを実行する（[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md)） |
-| `voxid profile presets` | 利用可能なビルトイン声変換プリセット（`moe-voice` 等）の ID・表示名・モード・初期パラメータを表示する（[ADR 0069](adr/0069-voice-profile-moe-preset.md)） |
+| `voxid profile presets` | 利用可能なビルトイン声変換プリセット（`moe-voice` 等）の ID・表示名・モード・初期パラメータ（`breath` と `tilt` を含む）を表示する（[ADR 0069](adr/0069-voice-profile-moe-preset.md)、[ADR 0085](adr/0085-voice-conversion-dsp-quality-and-moe-ikemen-tuning.md)） |
 | `voxid profile create [<ID>] [--name <NAME>] [--mode <MODE>] [--preset <PRESET>]` | 新規声プロファイルを作成し、`--preset` 指定時はビルトインプリセットの初期値（`ID` 省略時はプリセット ID）で保存する（[ADR 0038](adr/0038-voice-conversion-engine-and-profile-management.md)、[ADR 0069](adr/0069-voice-profile-moe-preset.md)） |
+| `voxid profile set <ID> [--mode <MODE>] [--pitch <ST>] [--formant <ST>] [--width <PCT>] [--mix <PCT>] [--breathiness <PCT>] [--tilt <DB>]` | プロファイルのチューニングモードおよび声変換パラメータ（`--breathiness` と `--tilt` を含む）を更新し、アクティブプロファイル時は実行中エンジンへ同期する（[ADR 0038](adr/0038-voice-conversion-engine-and-profile-management.md)、[ADR 0085](adr/0085-voice-conversion-dsp-quality-and-moe-ikemen-tuning.md)） |
 
 設定ファイルが存在しないとき、`run` 以外のコマンドは既定の設定を使う。
 既定の設定は、`schema_version = 1`、`sample_rate = 48000`、`buffer_frames = 256` を持ち、デバイスを持たない。
@@ -298,6 +299,7 @@ macOS CoreAudio では、有効な物理入力とマスター物理出力が同�
 自動整列（`Auto Align`）は、単一行表示に制限したタイトル・パラメータバッジとポート数から算出したカード高さ（`node_card_height`）に対し、同一列内の隣接ノード間に背景視覚グリッド 1 マス分（`32.0` px）以上の縦方向ギャップを確保し、開始座標 `(32.0, 32.0)` と列間ピッチ `240.0` px を用いて全ノード座標をスナップグリッド（`16.0` px）の整数倍へ切り上げて配置する（[ADR 0065](adr/0065-node-editor-auto-layout-vertical-gap.md)）。
 また `Compressor`、`Limiter`、`NoiseGate`、および 3 バンド Biquad `Equalizer` は事前確保済みの固定長状態によりオーディオスレッド上でゼロアロケーションで処理され、ノードカード上のパラメータ要約表示、ダブルクリックおよび右クリックメニューの `Edit Parameters` による右インスペクタ展開、ならびに `EngineCommand::SetGraphNodeParam` を用いたリアルタイムのパラメータ更新を備える（[ADR 0037](adr/0037-node-editor-dsp-parameter-controls-and-processing.md)）。`Input` ノードのパラメータパネルでも `Stereo` / `Mono L` / `Mono R` / `Mono Sum` の入力チャンネルモードをインスペクタと同期して切り替えられる（[ADR 0077](adr/0077-input-mono-channel-routing-to-stereo.md)）。
 ノードエディタのインラインパネル、下端インスペクタ、および右ペインの DSP パラメータ編集行では、`GainPan`、`Delay`、`Compressor`、`Limiter`、`NoiseGate`、`Equalizer`、`NoiseSuppressor`、`VoiceConversion`、および `BinauralPanner` の数値パラメータに対して、ラベルと `-` / `+` / `Reset` ボタンの下段へ高さ `24.0` px（`WCAG_TARGET_MIN_PX`）以上の水平スライダー（`{id_prefix}dsp-{key}-slider`）を配置する（[ADR 0066](adr/0066-dsp-param-row-interactive-sliders.md)）。
+`VoiceConversion` ノード（`VoiceConversionProcessor`）は 15 ms 以下のアルゴリズム遅延とオーディオスレッドのゼロアロケーションを維持したまま、ケプストラムリフタリングによるスペクトル包絡抽出、全モード（`Manual`、`Sampled`、`LiveDynamic`）での無声子音保護（`voicing_gate`）と垂直位相ロックおよび過渡音リセット、YIN デシメーション（44.1/48 kHz 時 2 倍、88.2/96 kHz 時 4 倍）による低域 `~47 Hz` 追従、ならびに `breathiness_pct` と `spectral_tilt_db` のライブ調整を備える（[ADR 0085](adr/0085-voice-conversion-dsp-quality-and-moe-ikemen-tuning.md)）。
 各パラメータの範囲とステップ丸めは `dsp_node_param_range`、`dsp_param_slider_step`、`param_value_to_ratio`、および `ratio_to_param_value` で一元管理し、ポインタのプレスおよび水平ドラッグ中は Undo スタックを積まずに `EngineCommand::SetGraphNodeParam` 等でリアルタイム反映し、マウスボタンのリリース（`on_mouse_up` および `on_mouse_up_out`）時に値が開始前から変化している場合のみ 1 件の Undo 履歴を記録する。
 `BinauralPanner` ノードは、聴取者頭部中心原点の球面座標（`azimuth_deg`、`elevation_deg`、`distance_m`、`reference_yaw_deg`）に基づき、`ItdIld`（Woodworth 式小数遅延 ITD、頭部陰影・前後 ILD）および `Hrtf`（内蔵 64 タップ最小位相 HRIR テーブルの双線形補間畳み込み）の 2 方式と共通の距離減衰・近接効果・空気吸収フィルタをヒープ割り当てなしで処理する（[ADR 0064](adr/0064-binaural-spatialization-itd-ild-hrtf-distance.md)）。UI 上では `ITD+ILD` / `HRTF` モード切替、マイク正面基準の 8 方向ワンクリックプリセット、2D トップダウン空間パッド、仰角バー、および Undo/Redo 連携を提供する。
 グラフ構成は `VoxidConfig` のオプショナルな `[graph]` セクション（`AudioGraphConfig`）として ID 昇順の決定論的 TOML で保存され、未指定時は従来の `sends` から等価なグラフへ変換される。

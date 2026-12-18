@@ -1295,6 +1295,14 @@ pub fn apply_voice_profile_to_config(
                     "mix_pct".to_string(),
                     toml::Value::Float(f64::from(profile.params.mix_pct)),
                 );
+                node.params.insert(
+                    "breathiness_pct".to_string(),
+                    toml::Value::Float(f64::from(profile.params.breathiness_pct)),
+                );
+                node.params.insert(
+                    "spectral_tilt_db".to_string(),
+                    toml::Value::Float(f64::from(profile.params.spectral_tilt_db)),
+                );
                 if let Some(target_f0) = profile.target_f0_hz {
                     node.params.insert(
                         "target_f0_hz".to_string(),
@@ -1356,6 +1364,30 @@ pub fn update_voice_profile_params(
     stereo_width_pct: Option<f32>,
     mix_pct: Option<f32>,
 ) -> Result<VoiceProfileConfig, EditError> {
+    update_voice_profile_params_extended(
+        profile,
+        mode,
+        pitch_semitones,
+        formant_shift_st,
+        stereo_width_pct,
+        mix_pct,
+        None,
+        None,
+    )
+}
+
+/// Returns an updated, validated [`VoiceProfileConfig`] including expression parameters without mutating the input (ADR 0085).
+#[allow(clippy::too_many_arguments)]
+pub fn update_voice_profile_params_extended(
+    profile: &VoiceProfileConfig,
+    mode: Option<VoiceTuningMode>,
+    pitch_semitones: Option<f32>,
+    formant_shift_st: Option<f32>,
+    stereo_width_pct: Option<f32>,
+    mix_pct: Option<f32>,
+    breathiness_pct: Option<f32>,
+    spectral_tilt_db: Option<f32>,
+) -> Result<VoiceProfileConfig, EditError> {
     let mut next = profile.clone();
     if let Some(m) = mode {
         next.mode = m;
@@ -1371,6 +1403,12 @@ pub fn update_voice_profile_params(
     }
     if let Some(mx) = mix_pct {
         next.params.mix_pct = mx;
+    }
+    if let Some(b) = breathiness_pct {
+        next.params.breathiness_pct = b;
+    }
+    if let Some(t) = spectral_tilt_db {
+        next.params.spectral_tilt_db = t;
     }
     next.validate().map_err(EditError::Invalid)?;
     Ok(next)
