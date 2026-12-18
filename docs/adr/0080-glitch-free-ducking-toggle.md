@@ -1,6 +1,6 @@
 # ADR 0080: オーディオストリームを停止しないダッキング有効化のライブ切替
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
