@@ -142,6 +142,7 @@ unsafe extern "C" {
         buffer_size: isize,
         encoding: u32,
     ) -> Boolean;
+    fn CFUUIDGetUUIDBytes(uuid: *const c_void) -> CFUUIDBytes;
 }
 
 /// Host callback table passed to `AudioServerPlugInDriverInterface::initialize`.
@@ -668,12 +669,12 @@ static VTABLE: AudioServerPlugInDriverInterface = AudioServerPlugInDriverInterfa
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn voxid_hal_plugin_factory(
     _allocator: *mut c_void,
-    type_uuid: *const CFUUIDBytes,
+    type_uuid: *const c_void,
 ) -> *mut c_void {
     if type_uuid.is_null() {
         return core::ptr::null_mut();
     }
-    let uuid = unsafe { *type_uuid };
+    let uuid = unsafe { CFUUIDGetUUIDBytes(type_uuid) };
     if uuid.to_bytes() != K_AUDIO_SERVER_PLUGIN_TYPE_UUID {
         return core::ptr::null_mut();
     }

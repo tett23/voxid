@@ -27,6 +27,19 @@ use voxid_hal_driver::macos::{
     set_monitored_shm_name, voxid_hal_plugin_factory,
 };
 
+fn create_plugin_instance() -> *mut c_void {
+    let plugin_uuid = unsafe {
+        CFUUIDCreateFromUUIDBytes(
+            core::ptr::null(),
+            CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID),
+        )
+    };
+    assert!(!plugin_uuid.is_null());
+    let inst = unsafe { voxid_hal_plugin_factory(core::ptr::null_mut(), plugin_uuid) };
+    unsafe { CFRelease(plugin_uuid) };
+    inst
+}
+
 struct CountingAlloc;
 
 std::thread_local! {
@@ -59,6 +72,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    fn CFUUIDCreateFromUUIDBytes(alloc: *const c_void, bytes: CFUUIDBytes) -> *const c_void;
     fn CFRelease(cf: *const c_void);
     fn CFStringCreateWithBytes(
         alloc: *const c_void,
@@ -213,10 +227,7 @@ fn adr0106_i3_i4_i5_hal_plugin_exposes_distinct_ids_and_directions() {
     let _ = ShmArena::unlink(&shm_name);
     let mut backend = MacOsShmAudioBackend::open_named(&shm_name).unwrap();
 
-    let inst = unsafe {
-        let plugin_uuid = CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID);
-        voxid_hal_plugin_factory(core::ptr::null_mut(), &plugin_uuid)
-    };
+    let inst = create_plugin_instance();
     let vtable = unsafe {
         &*(inst
             .cast::<*const AudioServerPlugInDriverInterface>()
@@ -400,10 +411,7 @@ fn adr0106_a2_hal_monitor_auto_attaches_and_notifies_device_list() {
     let mut host = AudioServerPlugInHostInterface {
         properties_changed: Some(capture_properties_changed),
     };
-    let inst = unsafe {
-        let plugin_uuid = CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID);
-        voxid_hal_plugin_factory(core::ptr::null_mut(), &plugin_uuid)
-    };
+    let inst = create_plugin_instance();
     let vtable = unsafe {
         &*(inst
             .cast::<*const AudioServerPlugInDriverInterface>()
@@ -525,10 +533,7 @@ fn adr0106_i6_do_io_operation_zero_alloc_and_no_mutex() {
         })
         .unwrap();
 
-    let inst = unsafe {
-        let plugin_uuid = CFUUIDBytes::from_bytes(K_AUDIO_SERVER_PLUGIN_TYPE_UUID);
-        voxid_hal_plugin_factory(core::ptr::null_mut(), &plugin_uuid)
-    };
+    let inst = create_plugin_instance();
     let vtable = unsafe {
         &*(inst
             .cast::<*const AudioServerPlugInDriverInterface>()
