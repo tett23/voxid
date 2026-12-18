@@ -27,13 +27,13 @@ use voxid::ui_state::{
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
     BORDER_SUBTLE, DraggedAsset, DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_PRIMARY,
-    VoxidApp, WCAG_TARGET_MIN_PX, empty_state_card, normalize_layout_scale, on_off_toggle,
-    on_off_toggle_label, on_off_toggle_scaled, pill_button, pill_button_disabled,
-    pill_button_scaled, pill_button_with_icon, pill_icon_button, render_close_icon, small_toggle,
-    small_toggle_scaled, with_abbreviated_tooltip, with_truncated_tooltip,
+    VoxidApp, WCAG_TARGET_MIN_PX, ZoomControlIds, empty_state_card, normalize_layout_scale,
+    on_off_toggle, on_off_toggle_label, on_off_toggle_scaled, pill_button, pill_button_disabled,
+    pill_button_scaled, pill_button_with_icon, render_close_icon, render_zoom_controls,
+    small_toggle, small_toggle_scaled, with_abbreviated_tooltip, with_truncated_tooltip,
 };
 use crate::bridge::GuiEngineBridge;
-use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
+use crate::icons::{ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
 
 const NODE_WIDTH: f32 = 176.0;
 const NODE_HEADER_HEIGHT: f32 = 30.0;
@@ -2993,52 +2993,32 @@ impl VoxidApp {
                             },
                         )),
                     )
-                    .child(
-                        pill_icon_button(
-                            "zoom-out",
-                            render_svg_icon(IconKind::ZoomOut, ICON_SIZE_MD_PX, TEXT_PRIMARY),
-                            false,
-                        )
-                        .debug_selector(|| "zoom-out".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    .child(render_zoom_controls(
+                        ZoomControlIds {
+                            zoom_out: "zoom-out",
+                            label: "zoom-level-label",
+                            zoom_in: "zoom-in",
+                            reset: "zoom-reset",
+                        },
+                        zoom,
+                        cx,
+                        |this, _, cx| {
                             this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
                             this.persist_ui_layout();
                             cx.notify();
-                        })),
-                    )
-                    .child(
-                        div()
-                            .id("zoom-level-label")
-                            .debug_selector(|| "zoom-level-label".to_string())
-                            .flex_shrink_0()
-                            .px_1()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format!("{:.0}%", zoom * 100.0)),
-                    )
-                    .child(
-                        pill_icon_button(
-                            "zoom-in",
-                            render_svg_icon(IconKind::ZoomIn, ICON_SIZE_MD_PX, TEXT_PRIMARY),
-                            false,
-                        )
-                        .debug_selector(|| "zoom-in".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        },
+                        |this, _, cx| {
                             this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
                             this.persist_ui_layout();
                             cx.notify();
-                        })),
-                    )
-                    .child(
-                        pill_button("zoom-reset", "100%", false)
-                            .debug_selector(|| "zoom-reset".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.graph_zoom = 1.0;
-                                this.graph_pan = (0.0, 0.0);
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    ),
+                        },
+                        |this, _, cx| {
+                            this.graph_zoom = 1.0;
+                            this.graph_pan = (0.0, 0.0);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                    )),
             );
 
         // Precompute node screen rects for edge rendering.

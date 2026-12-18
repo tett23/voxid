@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::icons::{ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
+use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent,
@@ -2922,12 +2922,25 @@ impl VoxidApp {
         self.last_error = None;
     }
 
-    /// Toggles the OS default output device mute state (`kAudioDevicePropertyMute`),
-    /// falling back to `Mute OS Direct` (`CATapMuted`) on `SystemAudio` inputs when
-    /// the OS default output device does not support hardware mute (ADR 0132, ADR 0135).
+    /// Toggles OS output muting: prefers `Mute OS Direct` (`CATapMuted`) on `SystemAudio`
+    /// inputs when any `SystemAudio` input is present and hardware mute is not already active,
+    /// and otherwise toggles the OS default output device (`kAudioDevicePropertyMute`) with
+    /// automatic fallback to `Mute OS Direct` on unsupported devices (ADR 0132, ADR 0135, ADR 0150).
     pub fn toggle_os_output_mute(&mut self) {
         if self.os_mute_tap_fallback.active {
             self.restore_os_mute_tap_fallback();
+            return;
+        }
+        let has_system_audio = self.bridge.as_ref().is_some_and(|b| {
+            b.config()
+                .inputs
+                .iter()
+                .any(|dev| dev.source_kind == InputSourceKind::SystemAudio)
+        });
+        if !self.os_output_muted && has_system_audio {
+            self.try_enable_os_mute_tap_fallback(
+                "No System Audio input available for Mute OS Direct".to_string(),
+            );
             return;
         }
         let Some(uid) = self.os_output_mute_backend.default_output_uid() else {
@@ -10039,56 +10052,31 @@ impl VoxidApp {
                                 )),
                             ),
                     )
-                    .child(
-                        div()
-                            .max_w_full()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                pill_button("waveform-zoom-out", "-", false)
-                                    .flex_shrink_0()
-                                    .debug_selector(|| "waveform-zoom-out".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.waveform_zoom =
-                                            step_waveform_zoom(this.waveform_zoom, -0.25);
-                                        this.persist_ui_layout();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("waveform-zoom-label")
-                                    .debug_selector(|| "waveform-zoom-label".to_string())
-                                    .flex_shrink_0()
-                                    .px_1()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(format!("{:.0}%", waveform_zoom * 100.0)),
-                            )
-                            .child(
-                                pill_button("waveform-zoom-in", "+", false)
-                                    .flex_shrink_0()
-                                    .debug_selector(|| "waveform-zoom-in".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.waveform_zoom =
-                                            step_waveform_zoom(this.waveform_zoom, 0.25);
-                                        this.persist_ui_layout();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button("waveform-zoom-reset", "100%", false)
-                                    .flex_shrink_0()
-                                    .debug_selector(|| "waveform-zoom-reset".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
-                                        this.persist_ui_layout();
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
+                    .child(render_zoom_controls(
+                        ZoomControlIds {
+                            zoom_out: "waveform-zoom-out",
+                            label: "waveform-zoom-label",
+                            zoom_in: "waveform-zoom-in",
+                            reset: "waveform-zoom-reset",
+                        },
+                        waveform_zoom,
+                        cx,
+                        |this, _, cx| {
+                            this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, -0.25);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                        |this, _, cx| {
+                            this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, 0.25);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                        |this, _, cx| {
+                            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                    ))
                     .when(!is_browser_demo, |group| {
                         let mut selector = div()
                             .id("waveform-buffer-presets")
@@ -10336,24 +10324,39 @@ impl VoxidApp {
                     .items_stretch()
                     .gap_2()
                     .child(
-                        div().flex_1().h_full().child(
-                            canvas(
-                                move |_bounds, _window, _cx| buckets,
-                                move |bounds: Bounds<Pixels>,
-                                      buckets: Vec<WaveformBucket>,
-                                      window: &mut Window,
-                                      _cx: &mut App| {
-                                    paint_waveform_canvas(
-                                        bounds,
-                                        &buckets,
-                                        timebase,
-                                        waveform_zoom,
-                                        window,
-                                    );
-                                },
-                            )
-                            .size_full(),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .debug_selector(move || format!("waveform-canvas-{}", cid.0))
+                            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                                let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+                                if let Some(new_zoom) =
+                                    scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
+                                {
+                                    this.waveform_zoom = new_zoom;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                }
+                                cx.stop_propagation();
+                            }))
+                            .child(
+                                canvas(
+                                    move |_bounds, _window, _cx| buckets,
+                                    move |bounds: Bounds<Pixels>,
+                                          buckets: Vec<WaveformBucket>,
+                                          window: &mut Window,
+                                          _cx: &mut App| {
+                                        paint_waveform_canvas(
+                                            bounds,
+                                            &buckets,
+                                            timebase,
+                                            waveform_zoom,
+                                            window,
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            ),
                     )
                     .child(render_vertical_stereo_meters(meter_levels)),
             )
@@ -13798,6 +13801,79 @@ pub(crate) fn pill_icon_button(
         .px_2()
         .flex_shrink_0()
         .child(icon)
+}
+
+pub(crate) struct ZoomControlIds {
+    pub zoom_out: &'static str,
+    pub label: &'static str,
+    pub zoom_in: &'static str,
+    pub reset: &'static str,
+}
+
+pub(crate) fn render_zoom_controls(
+    ids: ZoomControlIds,
+    zoom: f32,
+    cx: &mut Context<VoxidApp>,
+    on_zoom_out: impl Fn(&mut VoxidApp, &mut Window, &mut Context<VoxidApp>) + 'static,
+    on_zoom_in: impl Fn(&mut VoxidApp, &mut Window, &mut Context<VoxidApp>) + 'static,
+    on_reset: impl Fn(&mut VoxidApp, &mut Window, &mut Context<VoxidApp>) + 'static,
+) -> gpui::Div {
+    div()
+        .max_w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(
+            pill_icon_button(
+                ids.zoom_out,
+                render_svg_icon(IconKind::ZoomOut, ICON_SIZE_MD_PX, TEXT_PRIMARY),
+                false,
+            )
+            .flex_shrink_0()
+            .cursor_pointer()
+            .debug_selector(move || ids.zoom_out.to_string())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_zoom_out(this, window, cx);
+                cx.stop_propagation();
+            })),
+        )
+        .child(
+            div()
+                .id(ids.label)
+                .debug_selector(move || ids.label.to_string())
+                .flex_shrink_0()
+                .min_w(px(36.0))
+                .font_family("Menlo")
+                .text_xs()
+                .text_center()
+                .text_color(rgb(TEXT_MUTED))
+                .child(format!("{:.0}%", zoom * 100.0)),
+        )
+        .child(
+            pill_icon_button(
+                ids.zoom_in,
+                render_svg_icon(IconKind::ZoomIn, ICON_SIZE_MD_PX, TEXT_PRIMARY),
+                false,
+            )
+            .flex_shrink_0()
+            .cursor_pointer()
+            .debug_selector(move || ids.zoom_in.to_string())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_zoom_in(this, window, cx);
+                cx.stop_propagation();
+            })),
+        )
+        .child(
+            pill_button(ids.reset, "100%", false)
+                .flex_shrink_0()
+                .cursor_pointer()
+                .debug_selector(move || ids.reset.to_string())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    on_reset(this, window, cx);
+                    cx.stop_propagation();
+                })),
+        )
 }
 
 pub(crate) fn pill_button_with_icon(
