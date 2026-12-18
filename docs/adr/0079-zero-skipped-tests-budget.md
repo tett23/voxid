@@ -1,6 +1,6 @@
 # ADR 0079: テストスキップ数ゼロの予算
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
