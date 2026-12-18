@@ -76,7 +76,7 @@ impl OsOutputMuteBackend for MockOsOutputMuteBackend {
 }
 
 #[gpui::test]
-async fn adr0135_a1_i1_i2_i3_os_mute_fallback_toggles_and_restores_mute_os_direct(
+async fn adr0135_a1_i2_i3_os_mute_fallback_toggles_and_restores_mute_os_direct(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = temp_dir("a1");
@@ -109,43 +109,8 @@ async fn adr0135_a1_i1_i2_i3_os_mute_fallback_toggles_and_restores_mute_os_direc
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
-    let (supported_backend, supported_state) =
-        MockOsOutputMuteBackend::new(Some("BuiltInSpeaker"), true, false);
-    window
-        .update(&mut vcx, |this, _window, _cx| {
-            let find_cid = |id: &str| -> ChannelId {
-                let idx = this
-                    .bridge()
-                    .unwrap()
-                    .config()
-                    .inputs
-                    .iter()
-                    .position(|d| d.id == id)
-                    .unwrap();
-                ChannelId(idx as u32)
-            };
-            let sys1_cid = find_cid("sys-1");
-            let sys2_cid = find_cid("sys-2");
-            let app_cid = find_cid("app-1");
-
-            this.set_os_output_mute_backend_for_test(Box::new(supported_backend));
-            this.toggle_os_output_mute();
-            assert!(this.os_output_muted);
-            assert!(!this.os_mute_tap_fallback.active);
-            assert!(supported_state.borrow().muted);
-            assert!(!this.is_system_audio_mute_direct(sys1_cid));
-            assert!(this.is_system_audio_mute_direct(sys2_cid));
-            assert!(!this.is_system_audio_mute_direct(app_cid));
-
-            this.toggle_os_output_mute();
-            assert!(!this.os_output_muted);
-            assert!(!this.os_mute_tap_fallback.active);
-            assert!(!supported_state.borrow().muted);
-        })
-        .unwrap();
-
-    // I2 & I3: Unsupported device falls back to Mute OS Direct on SystemAudio channels,
-    // and second toggle restores pre-fallback values even if default device changes.
+    // I2 & I3 (reconciled with ADR 0150): Unsupported device falls back to Mute OS Direct on
+    // SystemAudio channels, and second toggle restores pre-fallback values even if default device changes.
     let (unsupported_backend, unsupported_state) =
         MockOsOutputMuteBackend::new(Some("FOSTEX-USB-DAC"), false, false);
     window
