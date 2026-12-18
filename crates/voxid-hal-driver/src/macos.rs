@@ -1,8 +1,8 @@
 //! macOS `AudioServerPlugInDriverInterface` C-ABI vtable and factory symbol.
 //!
-//! CoreAudio property dispatch and `DoIOOperation` are wired to [`HalDriverState`];
-//! cross-process `shm_open`/`mmap` attachment and `CFPlugIn` registration are
-//! stubbed so the `cdylib` compiles without installing into `/Library`.
+//! CoreAudio property dispatch, automatic shared-memory attachment, and lock-free
+//! real-time `DoIOOperation` (docs/adr/0050-sync-virtual-device-name-to-os.md,
+//! docs/adr/0106-sync-virtual-devices-to-macos-hal-driver.md).
 
 use core::ffi::c_void;
 use core::mem::size_of;
@@ -15,8 +15,8 @@ use std::time::Duration;
 use crate::HalDriverState;
 use voxid::backend::{
     CHANNELS, DeviceDirection, DeviceId, RealtimeAudioSlice, SAMPLE_RATE_HZ, SHM_ARENA_INPUT_SLOTS,
-    SHM_ARENA_MAGIC, SHM_ARENA_TOTAL_SLOTS, SHM_DEVICE_NAME_MAX_BYTES, ShmArena,
-    truncate_utf8_bytes,
+    SHM_ARENA_MAGIC, SHM_ARENA_NAME, SHM_ARENA_OUTPUT_SLOTS, SHM_ARENA_TOTAL_SLOTS,
+    SHM_DEVICE_NAME_MAX_BYTES, SHM_SLOT_FRAMES, ShmArena, ShmArenaLayout, truncate_utf8_bytes,
 };
 use voxid::driver::SHM_PROTOCOL_VERSION;
 
@@ -35,13 +35,84 @@ pub const K_AUDIO_HARDWARE_BAD_OBJECT_SIZE_ERROR: OSStatus = 0x2173_697A; // '!s
 pub const S_OK: HRESULT = 0;
 pub const E_NOINTERFACE: HRESULT = -2_147_467_262;
 
+pub const K_AUDIO_OBJECT_UNKNOWN: AudioObjectID = 0;
 pub const K_AUDIO_OBJECT_PLUGIN_OBJECT: AudioObjectID = 1;
-pub const K_AUDIO_OBJECT_PROPERTY_NAME: UInt32 = u32::from_be_bytes(*b"lnam");
-pub const K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CF_STRING: UInt32 = u32::from_be_bytes(*b"lnam");
+pub const K_VOXID_INPUT_DEVICE_ID_BASE: AudioObjectID = 100;
+pub const K_VOXID_INPUT_STREAM_ID_BASE: AudioObjectID = 200;
+pub const K_VOXID_OUTPUT_DEVICE_ID_BASE: AudioObjectID = 1000;
+pub const K_VOXID_OUTPUT_STREAM_ID_BASE: AudioObjectID = 1100;
+
+// CoreAudio scopes & elements
 pub const K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL: UInt32 = u32::from_be_bytes(*b"glob");
+pub const K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT: UInt32 = u32::from_be_bytes(*b"inpt");
+pub const K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT: UInt32 = u32::from_be_bytes(*b"outp");
 pub const K_AUDIO_OBJECT_PROPERTY_SCOPE_WILDCARD: UInt32 = u32::from_be_bytes(*b"****");
 pub const K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN: UInt32 = 0;
+
+// CoreAudio classes
+pub const K_AUDIO_OBJECT_CLASS_ID: UInt32 = u32::from_be_bytes(*b"aobj");
+pub const K_AUDIO_PLUGIN_CLASS_ID: UInt32 = u32::from_be_bytes(*b"aplg");
+pub const K_AUDIO_DEVICE_CLASS_ID: UInt32 = u32::from_be_bytes(*b"adev");
+pub const K_AUDIO_STREAM_CLASS_ID: UInt32 = u32::from_be_bytes(*b"astr");
+
+// CoreAudio property selectors (verified against macOS SDK CoreAudio headers)
+pub const K_AUDIO_OBJECT_PROPERTY_BASE_CLASS: UInt32 = u32::from_be_bytes(*b"bcls");
+pub const K_AUDIO_OBJECT_PROPERTY_CLASS: UInt32 = u32::from_be_bytes(*b"clas");
+pub const K_AUDIO_OBJECT_PROPERTY_OWNER: UInt32 = u32::from_be_bytes(*b"stdv");
+pub const K_AUDIO_OBJECT_PROPERTY_NAME: UInt32 = u32::from_be_bytes(*b"lnam");
+pub const K_AUDIO_OBJECT_PROPERTY_MANUFACTURER: UInt32 = u32::from_be_bytes(*b"lmak");
+pub const K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS: UInt32 = u32::from_be_bytes(*b"ownd");
+
+pub const K_AUDIO_PLUGIN_PROPERTY_DEVICE_LIST: UInt32 = u32::from_be_bytes(*b"dev#");
+pub const K_AUDIO_PLUGIN_PROPERTY_TRANSLATE_UID_TO_DEVICE: UInt32 = u32::from_be_bytes(*b"uidd");
+pub const K_AUDIO_PLUGIN_PROPERTY_RESOURCE_BUNDLE: UInt32 = u32::from_be_bytes(*b"rsrc");
+
+pub const K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CF_STRING: UInt32 = u32::from_be_bytes(*b"lnam");
+pub const K_AUDIO_DEVICE_PROPERTY_DEVICE_UID: UInt32 = u32::from_be_bytes(*b"uid ");
+pub const K_AUDIO_DEVICE_PROPERTY_MODEL_UID: UInt32 = u32::from_be_bytes(*b"muid");
+pub const K_AUDIO_DEVICE_PROPERTY_MANUFACTURER: UInt32 = u32::from_be_bytes(*b"lmak");
+pub const K_AUDIO_DEVICE_PROPERTY_TRANSPORT_TYPE: UInt32 = u32::from_be_bytes(*b"tran");
+pub const K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE: UInt32 = u32::from_be_bytes(*b"livn");
+pub const K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_RUNNING: UInt32 = u32::from_be_bytes(*b"goin");
+pub const K_AUDIO_DEVICE_PROPERTY_DEVICE_CAN_BE_DEFAULT_DEVICE: UInt32 =
+    u32::from_be_bytes(*b"dflt");
+pub const K_AUDIO_DEVICE_PROPERTY_DEVICE_CAN_BE_DEFAULT_SYSTEM_DEVICE: UInt32 =
+    u32::from_be_bytes(*b"sflt");
+pub const K_AUDIO_DEVICE_PROPERTY_STREAMS: UInt32 = u32::from_be_bytes(*b"stm#");
+pub const K_AUDIO_DEVICE_PROPERTY_STREAM_CONFIGURATION: UInt32 = u32::from_be_bytes(*b"slay");
+pub const K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE: UInt32 = u32::from_be_bytes(*b"nsrt");
+pub const K_AUDIO_DEVICE_PROPERTY_AVAILABLE_NOMINAL_SAMPLE_RATES: UInt32 =
+    u32::from_be_bytes(*b"nsr#");
+pub const K_AUDIO_DEVICE_PROPERTY_SAFETY_OFFSET: UInt32 = u32::from_be_bytes(*b"saft");
+pub const K_AUDIO_DEVICE_PROPERTY_LATENCY: UInt32 = u32::from_be_bytes(*b"ltnc");
+pub const K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE: UInt32 = u32::from_be_bytes(*b"fsiz");
+pub const K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE_RANGE: UInt32 = u32::from_be_bytes(*b"fsz#");
+pub const K_AUDIO_DEVICE_PROPERTY_ZERO_TIME_STAMP_PERIOD: UInt32 = u32::from_be_bytes(*b"ring");
+pub const K_AUDIO_DEVICE_PROPERTY_CLOCK_DOMAIN: UInt32 = u32::from_be_bytes(*b"clkd");
+
+pub const K_AUDIO_STREAM_PROPERTY_IS_ACTIVE: UInt32 = u32::from_be_bytes(*b"sact");
+pub const K_AUDIO_STREAM_PROPERTY_DIRECTION: UInt32 = u32::from_be_bytes(*b"sdir");
+pub const K_AUDIO_STREAM_PROPERTY_TERMINAL_TYPE: UInt32 = u32::from_be_bytes(*b"term");
+pub const K_AUDIO_STREAM_PROPERTY_STARTING_CHANNEL: UInt32 = u32::from_be_bytes(*b"schn");
+pub const K_AUDIO_STREAM_PROPERTY_LATENCY: UInt32 = u32::from_be_bytes(*b"ltnc");
+pub const K_AUDIO_STREAM_PROPERTY_VIRTUAL_FORMAT: UInt32 = u32::from_be_bytes(*b"sfmt");
+pub const K_AUDIO_STREAM_PROPERTY_PHYSICAL_FORMAT: UInt32 = u32::from_be_bytes(*b"pft ");
+pub const K_AUDIO_STREAM_PROPERTY_AVAILABLE_VIRTUAL_FORMATS: UInt32 = u32::from_be_bytes(*b"sfma");
+pub const K_AUDIO_STREAM_PROPERTY_AVAILABLE_PHYSICAL_FORMATS: UInt32 = u32::from_be_bytes(*b"pfta");
+
+pub const K_AUDIO_DEVICE_TRANSPORT_TYPE_VIRTUAL: UInt32 = u32::from_be_bytes(*b"virt");
+pub const K_AUDIO_STREAM_TERMINAL_TYPE_SPEAKER: UInt32 = u32::from_be_bytes(*b"spkr");
+pub const K_AUDIO_STREAM_TERMINAL_TYPE_MICROPHONE: UInt32 = u32::from_be_bytes(*b"micr");
+
+pub const K_AUDIO_FORMAT_LINEAR_PCM: UInt32 = u32::from_be_bytes(*b"lpcm");
+pub const K_AUDIO_FORMAT_FLAG_IS_FLOAT: UInt32 = 1 << 0;
+pub const K_AUDIO_FORMAT_FLAG_IS_PACKED: UInt32 = 1 << 3;
+
+pub const K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT: UInt32 = u32::from_be_bytes(*b"read");
+pub const K_AUDIO_SERVER_PLUGIN_IO_OPERATION_WRITE_MIX: UInt32 = u32::from_be_bytes(*b"rite");
+
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const DEFAULT_BUFFER_FRAMES: UInt32 = 512;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -52,6 +123,12 @@ unsafe extern "C" {
         encoding: u32,
         is_external_representation: Boolean,
     ) -> *const c_void;
+    fn CFStringGetCString(
+        the_string: *const c_void,
+        buffer: *mut i8,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> Boolean;
 }
 
 /// Host callback table passed to `AudioServerPlugInDriverInterface::initialize`.
@@ -94,6 +171,49 @@ pub struct AudioObjectPropertyAddress {
     pub selector: UInt32,
     pub scope: UInt32,
     pub element: UInt32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioValueRange {
+    pub m_minimum: Float64,
+    pub m_maximum: Float64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioStreamBasicDescription {
+    pub m_sample_rate: Float64,
+    pub m_format_id: UInt32,
+    pub m_format_flags: UInt32,
+    pub m_bytes_per_packet: UInt32,
+    pub m_frames_per_packet: UInt32,
+    pub m_bytes_per_frame: UInt32,
+    pub m_channels_per_frame: UInt32,
+    pub m_bits_per_channel: UInt32,
+    pub m_reserved: UInt32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioStreamRangedDescription {
+    pub m_format: AudioStreamBasicDescription,
+    pub m_sample_rate_range: AudioValueRange,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioBuffer {
+    pub m_number_channels: UInt32,
+    pub m_data_byte_size: UInt32,
+    pub m_data: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioBufferList {
+    pub m_number_buffers: UInt32,
+    pub m_buffers: [AudioBuffer; 1],
 }
 
 #[repr(C)]
@@ -224,48 +344,203 @@ pub struct AudioServerPlugInDriverInterface {
 // SAFETY: `AudioServerPlugInDriverInterface` contains only immutable function pointers and a null reserved pointer.
 unsafe impl Sync for AudioServerPlugInDriverInterface {}
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HalObjectKind {
+    Plugin,
+    InputDevice(usize),
+    InputStream(usize),
+    OutputDevice(usize),
+    OutputStream(usize),
+}
+
+const fn slot_to_device_object_id(slot: usize) -> AudioObjectID {
+    if slot < SHM_ARENA_INPUT_SLOTS {
+        K_VOXID_INPUT_DEVICE_ID_BASE + (slot as AudioObjectID)
+    } else {
+        K_VOXID_OUTPUT_DEVICE_ID_BASE + ((slot - SHM_ARENA_INPUT_SLOTS) as AudioObjectID)
+    }
+}
+
+const fn slot_to_stream_object_id(slot: usize) -> AudioObjectID {
+    if slot < SHM_ARENA_INPUT_SLOTS {
+        K_VOXID_INPUT_STREAM_ID_BASE + (slot as AudioObjectID)
+    } else {
+        K_VOXID_OUTPUT_STREAM_ID_BASE + ((slot - SHM_ARENA_INPUT_SLOTS) as AudioObjectID)
+    }
+}
+
+const fn classify_object_id(object_id: AudioObjectID) -> Option<HalObjectKind> {
+    if object_id == K_AUDIO_OBJECT_PLUGIN_OBJECT {
+        return Some(HalObjectKind::Plugin);
+    }
+    if object_id >= K_VOXID_INPUT_DEVICE_ID_BASE
+        && object_id < K_VOXID_INPUT_DEVICE_ID_BASE + (SHM_ARENA_INPUT_SLOTS as u32)
+    {
+        return Some(HalObjectKind::InputDevice(
+            (object_id - K_VOXID_INPUT_DEVICE_ID_BASE) as usize,
+        ));
+    }
+    if object_id >= K_VOXID_INPUT_STREAM_ID_BASE
+        && object_id < K_VOXID_INPUT_STREAM_ID_BASE + (SHM_ARENA_INPUT_SLOTS as u32)
+    {
+        return Some(HalObjectKind::InputStream(
+            (object_id - K_VOXID_INPUT_STREAM_ID_BASE) as usize,
+        ));
+    }
+    if object_id >= K_VOXID_OUTPUT_DEVICE_ID_BASE
+        && object_id < K_VOXID_OUTPUT_DEVICE_ID_BASE + (SHM_ARENA_OUTPUT_SLOTS as u32)
+    {
+        return Some(HalObjectKind::OutputDevice(
+            SHM_ARENA_INPUT_SLOTS + ((object_id - K_VOXID_OUTPUT_DEVICE_ID_BASE) as usize),
+        ));
+    }
+    if object_id >= K_VOXID_OUTPUT_STREAM_ID_BASE
+        && object_id < K_VOXID_OUTPUT_STREAM_ID_BASE + (SHM_ARENA_OUTPUT_SLOTS as u32)
+    {
+        return Some(HalObjectKind::OutputStream(
+            SHM_ARENA_INPUT_SLOTS + ((object_id - K_VOXID_OUTPUT_STREAM_ID_BASE) as usize),
+        ));
+    }
+    None
+}
+
+fn device_uid_for_slot(slot: usize) -> String {
+    if slot < SHM_ARENA_INPUT_SLOTS {
+        format!("voxid-in-{slot}")
+    } else {
+        format!("voxid-out-{}", slot - SHM_ARENA_INPUT_SLOTS)
+    }
+}
+
+fn default_stream_asbd() -> AudioStreamBasicDescription {
+    let bytes_per_frame = (CHANNELS as UInt32) * (size_of::<f32>() as UInt32);
+    AudioStreamBasicDescription {
+        m_sample_rate: f64::from(SAMPLE_RATE_HZ),
+        m_format_id: K_AUDIO_FORMAT_LINEAR_PCM,
+        m_format_flags: K_AUDIO_FORMAT_FLAG_IS_FLOAT | K_AUDIO_FORMAT_FLAG_IS_PACKED,
+        m_bytes_per_packet: bytes_per_frame,
+        m_frames_per_packet: 1,
+        m_bytes_per_frame: bytes_per_frame,
+        m_channels_per_frame: UInt32::from(CHANNELS),
+        m_bits_per_channel: 32,
+        m_reserved: 0,
+    }
+}
+
+struct PollOutcome {
+    device_list_changed: bool,
+    renamed_devices: Vec<AudioObjectID>,
+}
+
 struct HalNonRtMetadata {
+    shm_name: String,
     display_names: BTreeMap<AudioObjectID, String>,
     shm_arena: Option<ShmArena>,
+    slot_present: [bool; SHM_ARENA_TOTAL_SLOTS],
+    slot_enabled: [bool; SHM_ARENA_TOTAL_SLOTS],
     observed_generations: [u64; SHM_ARENA_TOTAL_SLOTS],
+    last_engine_pid: u32,
+    last_peer_alive: bool,
 }
 
 impl HalNonRtMetadata {
     fn new() -> Self {
         Self {
+            shm_name: SHM_ARENA_NAME.to_string(),
             display_names: BTreeMap::new(),
             shm_arena: None,
+            slot_present: [false; SHM_ARENA_TOTAL_SLOTS],
+            slot_enabled: [false; SHM_ARENA_TOTAL_SLOTS],
             observed_generations: [0; SHM_ARENA_TOTAL_SLOTS],
+            last_engine_pid: 0,
+            last_peer_alive: false,
         }
     }
 
-    fn poll_shm_updates(&mut self) -> Vec<AudioObjectID> {
+    fn present_device_ids(&self) -> Vec<AudioObjectID> {
+        let mut ids = Vec::new();
+        for (idx, &present) in self.slot_present.iter().enumerate() {
+            if present {
+                ids.push(slot_to_device_object_id(idx));
+            }
+        }
+        ids
+    }
+
+    fn is_device_present(&self, slot: usize) -> bool {
+        self.slot_present.get(slot).copied().unwrap_or(false)
+    }
+
+    fn find_device_by_uid(&self, uid: &str) -> AudioObjectID {
+        for (idx, &present) in self.slot_present.iter().enumerate() {
+            if present && device_uid_for_slot(idx) == uid {
+                return slot_to_device_object_id(idx);
+            }
+        }
+        K_AUDIO_OBJECT_UNKNOWN
+    }
+
+    fn poll_shm_updates(&mut self) -> PollOutcome {
         let Some(arena) = &self.shm_arena else {
-            return Vec::new();
+            return PollOutcome {
+                device_list_changed: false,
+                renamed_devices: Vec::new(),
+            };
         };
         let hdr = arena.header();
         if hdr.magic != SHM_ARENA_MAGIC || hdr.protocol_version != SHM_PROTOCOL_VERSION {
-            return Vec::new();
+            return PollOutcome {
+                device_list_changed: false,
+                renamed_devices: Vec::new(),
+            };
         }
-        let mut changed = Vec::new();
+
+        let engine_pid = hdr.engine_pid.load(Ordering::Acquire);
+        let peer_alive = hdr.peer_alive.load(Ordering::Acquire);
+        if (self.last_engine_pid != 0 && self.last_engine_pid != engine_pid)
+            || (!self.last_peer_alive && peer_alive)
+        {
+            self.observed_generations = [0; SHM_ARENA_TOTAL_SLOTS];
+        }
+        self.last_engine_pid = engine_pid;
+        self.last_peer_alive = peer_alive;
+
+        let mut device_list_changed = false;
+        let mut renamed_devices = Vec::new();
+
         for (idx, observed) in self.observed_generations.iter_mut().enumerate() {
             let Some(slot) = arena.device_name_slot(idx) else {
                 continue;
             };
-            if let Some((generation, name)) = slot.read_name()
+            if let Some((generation, present, enabled, name)) = slot.read_device_meta()
                 && generation != *observed
             {
                 *observed = generation;
-                let object_id = if idx < SHM_ARENA_INPUT_SLOTS {
-                    (idx as AudioObjectID) + 1
+                let prev_present = self.slot_present[idx];
+                self.slot_present[idx] = present;
+                self.slot_enabled[idx] = enabled;
+                let device_id = slot_to_device_object_id(idx);
+
+                if present {
+                    let prev_name = self.display_names.insert(device_id, name.clone());
+                    if !prev_present {
+                        device_list_changed = true;
+                    } else if prev_name.as_deref() != Some(name.as_str()) {
+                        renamed_devices.push(device_id);
+                    }
                 } else {
-                    ((idx - SHM_ARENA_INPUT_SLOTS) as AudioObjectID) + 1001
-                };
-                self.display_names.insert(object_id, name);
-                changed.push(object_id);
+                    self.display_names.remove(&device_id);
+                    if prev_present {
+                        device_list_changed = true;
+                    }
+                }
             }
         }
-        changed
+
+        PollOutcome {
+            device_list_changed,
+            renamed_devices,
+        }
     }
 }
 
@@ -275,6 +550,7 @@ pub struct VoxidHalDriverInstance {
     ref_count: AtomicU32,
     state: HalDriverState,
     host: AtomicPtr<AudioServerPlugInHostInterface>,
+    rt_shm_arena: AtomicPtr<ShmArenaLayout>,
     non_rt: Mutex<HalNonRtMetadata>,
     stop_monitor: Arc<AtomicBool>,
     monitor_thread: Mutex<Option<JoinHandle<()>>>,
@@ -321,6 +597,7 @@ pub unsafe extern "C" fn voxid_hal_plugin_factory(
         ref_count: AtomicU32::new(1),
         state: HalDriverState::new(),
         host: AtomicPtr::new(core::ptr::null_mut()),
+        rt_shm_arena: AtomicPtr::new(core::ptr::null_mut()),
         non_rt: Mutex::new(HalNonRtMetadata::new()),
         stop_monitor: Arc::new(AtomicBool::new(false)),
         monitor_thread: Mutex::new(None),
@@ -365,18 +642,28 @@ unsafe extern "C" fn release(this: *mut c_void) -> ULONG {
         {
             let _ = handle.join();
         }
+        inst.rt_shm_arena
+            .store(core::ptr::null_mut(), Ordering::Release);
         drop(unsafe { Box::from_raw(this.cast::<VoxidHalDriverInstance>()) });
         return 0;
     }
     prev - 1
 }
 
+fn scope_matches(requested: UInt32, expected: UInt32) -> bool {
+    requested == expected || requested == K_AUDIO_OBJECT_PROPERTY_SCOPE_WILDCARD
+}
+
+fn scope_is_global_or_wildcard(scope: UInt32) -> bool {
+    scope == K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL || scope == K_AUDIO_OBJECT_PROPERTY_SCOPE_WILDCARD
+}
+
 fn is_name_property(address: &AudioObjectPropertyAddress) -> bool {
     let selector_ok = address.selector == K_AUDIO_OBJECT_PROPERTY_NAME
         || address.selector == K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CF_STRING;
-    let scope_ok = address.scope == K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL
-        || address.scope == K_AUDIO_OBJECT_PROPERTY_SCOPE_WILDCARD;
-    selector_ok && scope_ok && address.element == K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN
+    selector_ok
+        && scope_is_global_or_wildcard(address.scope)
+        && address.element == K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN
 }
 
 fn notify_properties_changed(host: *mut AudioServerPlugInHostInterface, object_id: AudioObjectID) {
@@ -408,6 +695,44 @@ fn notify_properties_changed(host: *mut AudioServerPlugInHostInterface, object_i
     }
 }
 
+fn notify_device_list_changed(host: *mut AudioServerPlugInHostInterface) {
+    if host.is_null() {
+        return;
+    }
+    let addresses = [
+        AudioObjectPropertyAddress {
+            selector: K_AUDIO_PLUGIN_PROPERTY_DEVICE_LIST,
+            scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+            element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        },
+        AudioObjectPropertyAddress {
+            selector: K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS,
+            scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+            element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        },
+    ];
+    // SAFETY: `host` was provided by CoreAudio in `initialize` and checked non-null.
+    if let Some(cb) = unsafe { (*host).properties_changed } {
+        unsafe {
+            let _ = cb(
+                host,
+                K_AUDIO_OBJECT_PLUGIN_OBJECT,
+                addresses.len() as UInt32,
+                addresses.as_ptr(),
+            );
+        }
+    }
+}
+
+fn emit_poll_notifications(host: *mut AudioServerPlugInHostInterface, outcome: &PollOutcome) {
+    if outcome.device_list_changed {
+        notify_device_list_changed(host);
+    }
+    for &object_id in &outcome.renamed_devices {
+        notify_properties_changed(host, object_id);
+    }
+}
+
 /// Attaches a shared-memory arena to the HAL driver's non-realtime metadata monitor.
 ///
 /// # Safety
@@ -424,22 +749,39 @@ pub unsafe fn attach_shm_monitor(
     }
     let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
     let arena = ShmArena::open_existing(shm_name)?;
-    let changed = {
+    let layout_ptr = arena.as_layout_ptr().cast_mut();
+    let outcome = {
         let mut guard = inst.non_rt.lock().map_err(|_| {
             voxid::backend::AudioBackendError::IpcError("non_rt lock poisoned".to_string())
         })?;
+        guard.shm_name = shm_name.to_string();
         guard.shm_arena = Some(arena);
         guard.observed_generations = [0; SHM_ARENA_TOTAL_SLOTS];
+        inst.rt_shm_arena.store(layout_ptr, Ordering::Release);
         guard.poll_shm_updates()
     };
     let host = inst.host.load(Ordering::Acquire);
-    for object_id in changed {
-        notify_properties_changed(host, object_id);
-    }
+    emit_poll_notifications(host, &outcome);
     Ok(())
 }
 
+/// Sets the shared-memory name monitored by the background thread when unattached.
+///
+/// # Safety
+///
+/// `this` must be a valid pointer returned by [`voxid_hal_plugin_factory`].
+pub unsafe fn set_monitored_shm_name(this: *mut c_void, shm_name: &str) {
+    if this.is_null() {
+        return;
+    }
+    let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+    if let Ok(mut guard) = inst.non_rt.lock() {
+        guard.shm_name = shm_name.to_string();
+    }
+}
+
 /// Polls the attached SHM arena once from a non-realtime context and emits `PropertiesChanged`.
+/// If not yet attached, attempts `ShmArena::open_existing` on the configured SHM name.
 ///
 /// # Safety
 ///
@@ -449,13 +791,31 @@ pub unsafe fn poll_shm_names_once(this: *mut c_void) -> Vec<AudioObjectID> {
         return Vec::new();
     }
     let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
-    let changed = match inst.non_rt.lock() {
-        Ok(mut guard) => guard.poll_shm_updates(),
-        Err(_) => Vec::new(),
+    let outcome = match inst.non_rt.lock() {
+        Ok(mut guard) => {
+            if guard.shm_arena.is_none()
+                && let Ok(arena) = ShmArena::open_existing(&guard.shm_name)
+            {
+                let hdr = arena.header();
+                if hdr.magic == SHM_ARENA_MAGIC && hdr.protocol_version == SHM_PROTOCOL_VERSION {
+                    let layout_ptr = arena.as_layout_ptr().cast_mut();
+                    guard.shm_arena = Some(arena);
+                    guard.observed_generations = [0; SHM_ARENA_TOTAL_SLOTS];
+                    inst.rt_shm_arena.store(layout_ptr, Ordering::Release);
+                }
+            }
+            guard.poll_shm_updates()
+        }
+        Err(_) => PollOutcome {
+            device_list_changed: false,
+            renamed_devices: Vec::new(),
+        },
     };
     let host = inst.host.load(Ordering::Acquire);
-    for &object_id in &changed {
-        notify_properties_changed(host, object_id);
+    emit_poll_notifications(host, &outcome);
+    let mut changed = outcome.renamed_devices;
+    if outcome.device_list_changed {
+        changed.push(K_AUDIO_OBJECT_PLUGIN_OBJECT);
     }
     changed
 }
@@ -498,8 +858,20 @@ unsafe extern "C" fn initialize(this: *mut c_void, host: *mut c_void) -> OSStatu
         if let Ok(handle) = std::thread::Builder::new()
             .name("voxid-hal-name-monitor".to_string())
             .spawn(move || {
+                let mut unattached_ticks: u8 = 0;
                 while !stop.load(Ordering::Acquire) {
-                    let _ = unsafe { poll_shm_names_once(inst_addr as *mut c_void) };
+                    let inst_ref =
+                        unsafe { &*((inst_addr as *mut c_void).cast::<VoxidHalDriverInstance>()) };
+                    let attached = !inst_ref.rt_shm_arena.load(Ordering::Acquire).is_null();
+                    if attached {
+                        unattached_ticks = 0;
+                        let _ = unsafe { poll_shm_names_once(inst_addr as *mut c_void) };
+                    } else {
+                        if unattached_ticks == 0 {
+                            let _ = unsafe { poll_shm_names_once(inst_addr as *mut c_void) };
+                        }
+                        unattached_ticks = (unattached_ticks + 1) % 10;
+                    }
                     std::thread::sleep(Duration::from_millis(50));
                 }
             })
@@ -557,6 +929,144 @@ unsafe extern "C" fn abort_device_configuration_change(
     K_AUDIO_HARDWARE_NO_ERROR
 }
 
+fn write_cf_string(
+    s: &str,
+    in_data_size: UInt32,
+    out_data_size: *mut UInt32,
+    out_data: *mut c_void,
+) -> OSStatus {
+    let required = size_of::<*const c_void>() as UInt32;
+    if out_data.is_null() || in_data_size < required {
+        unsafe {
+            *out_data_size = 0;
+        }
+        return K_AUDIO_HARDWARE_BAD_OBJECT_SIZE_ERROR;
+    }
+    let bytes = s.as_bytes();
+    let cf_str = unsafe {
+        CFStringCreateWithBytes(
+            core::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len() as isize,
+            K_CF_STRING_ENCODING_UTF8,
+            0,
+        )
+    };
+    if cf_str.is_null() {
+        unsafe {
+            *out_data_size = 0;
+        }
+        return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+    }
+    unsafe {
+        *out_data.cast::<*const c_void>() = cf_str;
+        *out_data_size = required;
+    }
+    K_AUDIO_HARDWARE_NO_ERROR
+}
+
+fn write_u32(
+    val: UInt32,
+    in_data_size: UInt32,
+    out_data_size: *mut UInt32,
+    out_data: *mut c_void,
+) -> OSStatus {
+    let required = size_of::<UInt32>() as UInt32;
+    if out_data.is_null() || in_data_size < required {
+        unsafe {
+            *out_data_size = 0;
+        }
+        return K_AUDIO_HARDWARE_BAD_OBJECT_SIZE_ERROR;
+    }
+    unsafe {
+        *out_data.cast::<UInt32>() = val;
+        *out_data_size = required;
+    }
+    K_AUDIO_HARDWARE_NO_ERROR
+}
+
+fn write_f64(
+    val: Float64,
+    in_data_size: UInt32,
+    out_data_size: *mut UInt32,
+    out_data: *mut c_void,
+) -> OSStatus {
+    let required = size_of::<Float64>() as UInt32;
+    if out_data.is_null() || in_data_size < required {
+        unsafe {
+            *out_data_size = 0;
+        }
+        return K_AUDIO_HARDWARE_BAD_OBJECT_SIZE_ERROR;
+    }
+    unsafe {
+        *out_data.cast::<Float64>() = val;
+        *out_data_size = required;
+    }
+    K_AUDIO_HARDWARE_NO_ERROR
+}
+
+fn write_pod<T: Copy>(
+    val: T,
+    in_data_size: UInt32,
+    out_data_size: *mut UInt32,
+    out_data: *mut c_void,
+) -> OSStatus {
+    let required = size_of::<T>() as UInt32;
+    if out_data.is_null() || in_data_size < required {
+        unsafe {
+            *out_data_size = 0;
+        }
+        return K_AUDIO_HARDWARE_BAD_OBJECT_SIZE_ERROR;
+    }
+    unsafe {
+        out_data.cast::<T>().write_unaligned(val);
+        *out_data_size = required;
+    }
+    K_AUDIO_HARDWARE_NO_ERROR
+}
+
+fn write_object_id_list(
+    ids: &[AudioObjectID],
+    in_data_size: UInt32,
+    out_data_size: *mut UInt32,
+    out_data: *mut c_void,
+) -> OSStatus {
+    let total_bytes = core::mem::size_of_val(ids) as UInt32;
+    if total_bytes == 0 {
+        unsafe {
+            *out_data_size = 0;
+        }
+        return K_AUDIO_HARDWARE_NO_ERROR;
+    }
+    if out_data.is_null() {
+        unsafe {
+            *out_data_size = 0;
+        }
+        return K_AUDIO_HARDWARE_BAD_OBJECT_SIZE_ERROR;
+    }
+    let count = (in_data_size as usize / size_of::<AudioObjectID>()).min(ids.len());
+    let written = (count * size_of::<AudioObjectID>()) as UInt32;
+    unsafe {
+        core::ptr::copy_nonoverlapping(ids.as_ptr(), out_data.cast::<AudioObjectID>(), count);
+        *out_data_size = written;
+    }
+    K_AUDIO_HARDWARE_NO_ERROR
+}
+
+fn device_stream_direction_scope(slot: usize) -> UInt32 {
+    if slot < SHM_ARENA_INPUT_SLOTS {
+        // voxid Virtual Input receives audio from external apps (CoreAudio Output)
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT
+    } else {
+        // voxid Virtual Output supplies audio to external apps (CoreAudio Input)
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT
+    }
+}
+
+fn device_has_stream_in_scope(slot: usize, scope: UInt32) -> bool {
+    scope_is_global_or_wildcard(scope) || scope == device_stream_direction_scope(slot)
+}
+
 unsafe extern "C" fn has_property(
     this: *mut c_void,
     object_id: AudioObjectID,
@@ -567,20 +1077,105 @@ unsafe extern "C" fn has_property(
         return 0;
     }
     let addr = unsafe { &*address };
-    if is_name_property(addr) {
-        if object_id == K_AUDIO_OBJECT_PLUGIN_OBJECT {
-            return 1;
+    if addr.element != K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN {
+        return 0;
+    }
+    match classify_object_id(object_id) {
+        Some(HalObjectKind::Plugin) => {
+            if !scope_is_global_or_wildcard(addr.scope) {
+                return 0;
+            }
+            u8::from(matches!(
+                addr.selector,
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS
+                    | K_AUDIO_OBJECT_PROPERTY_CLASS
+                    | K_AUDIO_OBJECT_PROPERTY_NAME
+                    | K_AUDIO_PLUGIN_PROPERTY_DEVICE_LIST
+                    | K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS
+                    | K_AUDIO_PLUGIN_PROPERTY_TRANSLATE_UID_TO_DEVICE
+                    | K_AUDIO_PLUGIN_PROPERTY_RESOURCE_BUNDLE
+            ))
         }
-        if !this.is_null() {
+        Some(HalObjectKind::InputDevice(slot) | HalObjectKind::OutputDevice(slot)) => {
+            if this.is_null() {
+                return 0;
+            }
             let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
-            if let Ok(guard) = inst.non_rt.lock()
-                && guard.display_names.contains_key(&object_id)
-            {
-                return 1;
+            let present = inst.non_rt.lock().is_ok_and(|g| g.is_device_present(slot));
+            if !present {
+                return 0;
+            }
+            match addr.selector {
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS
+                | K_AUDIO_OBJECT_PROPERTY_CLASS
+                | K_AUDIO_OBJECT_PROPERTY_OWNER
+                | K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS
+                | K_AUDIO_OBJECT_PROPERTY_NAME
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_UID
+                | K_AUDIO_DEVICE_PROPERTY_MODEL_UID
+                | K_AUDIO_DEVICE_PROPERTY_MANUFACTURER
+                | K_AUDIO_DEVICE_PROPERTY_TRANSPORT_TYPE
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_RUNNING
+                | K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE
+                | K_AUDIO_DEVICE_PROPERTY_AVAILABLE_NOMINAL_SAMPLE_RATES
+                | K_AUDIO_DEVICE_PROPERTY_SAFETY_OFFSET
+                | K_AUDIO_DEVICE_PROPERTY_LATENCY
+                | K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE
+                | K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE_RANGE
+                | K_AUDIO_DEVICE_PROPERTY_ZERO_TIME_STAMP_PERIOD
+                | K_AUDIO_DEVICE_PROPERTY_CLOCK_DOMAIN => {
+                    u8::from(scope_is_global_or_wildcard(addr.scope))
+                }
+                K_AUDIO_DEVICE_PROPERTY_DEVICE_CAN_BE_DEFAULT_DEVICE
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_CAN_BE_DEFAULT_SYSTEM_DEVICE
+                | K_AUDIO_DEVICE_PROPERTY_STREAMS
+                | K_AUDIO_DEVICE_PROPERTY_STREAM_CONFIGURATION => u8::from(
+                    scope_is_global_or_wildcard(addr.scope)
+                        || scope_matches(addr.scope, K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT)
+                        || scope_matches(addr.scope, K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT),
+                ),
+                _ => 0,
             }
         }
+        Some(HalObjectKind::InputStream(slot) | HalObjectKind::OutputStream(slot)) => {
+            if this.is_null() || !scope_is_global_or_wildcard(addr.scope) {
+                return 0;
+            }
+            let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+            let present = inst.non_rt.lock().is_ok_and(|g| g.is_device_present(slot));
+            if !present {
+                return 0;
+            }
+            u8::from(matches!(
+                addr.selector,
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS
+                    | K_AUDIO_OBJECT_PROPERTY_CLASS
+                    | K_AUDIO_OBJECT_PROPERTY_OWNER
+                    | K_AUDIO_STREAM_PROPERTY_IS_ACTIVE
+                    | K_AUDIO_STREAM_PROPERTY_DIRECTION
+                    | K_AUDIO_STREAM_PROPERTY_TERMINAL_TYPE
+                    | K_AUDIO_STREAM_PROPERTY_STARTING_CHANNEL
+                    | K_AUDIO_STREAM_PROPERTY_LATENCY
+                    | K_AUDIO_STREAM_PROPERTY_VIRTUAL_FORMAT
+                    | K_AUDIO_STREAM_PROPERTY_PHYSICAL_FORMAT
+                    | K_AUDIO_STREAM_PROPERTY_AVAILABLE_VIRTUAL_FORMATS
+                    | K_AUDIO_STREAM_PROPERTY_AVAILABLE_PHYSICAL_FORMATS
+            ))
+        }
+        None => {
+            // Backward compatibility for direct `set_object_display_name` test IDs.
+            if is_name_property(addr) && !this.is_null() {
+                let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+                if let Ok(guard) = inst.non_rt.lock()
+                    && guard.display_names.contains_key(&object_id)
+                {
+                    return 1;
+                }
+            }
+            0
+        }
     }
-    u8::from(object_id == K_AUDIO_OBJECT_PLUGIN_OBJECT)
 }
 
 unsafe extern "C" fn is_property_settable(
@@ -611,24 +1206,168 @@ unsafe extern "C" fn get_property_data_size(
         return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
     }
     let addr = unsafe { &*address };
-    if is_name_property(addr) {
-        let known = object_id == K_AUDIO_OBJECT_PLUGIN_OBJECT
-            || (!this.is_null()
+    if addr.element != K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN {
+        unsafe { *out_data_size = 0 };
+        return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+    }
+
+    match classify_object_id(object_id) {
+        Some(HalObjectKind::Plugin) => {
+            if !scope_is_global_or_wildcard(addr.scope) {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            match addr.selector {
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS
+                | K_AUDIO_OBJECT_PROPERTY_CLASS
+                | K_AUDIO_PLUGIN_PROPERTY_TRANSLATE_UID_TO_DEVICE => {
+                    unsafe { *out_data_size = size_of::<UInt32>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_OBJECT_PROPERTY_NAME | K_AUDIO_PLUGIN_PROPERTY_RESOURCE_BUNDLE => {
+                    unsafe { *out_data_size = size_of::<*const c_void>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_PLUGIN_PROPERTY_DEVICE_LIST | K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS => {
+                    let count = if this.is_null() {
+                        0
+                    } else {
+                        let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+                        inst.non_rt
+                            .lock()
+                            .map_or(0, |g| g.present_device_ids().len())
+                    };
+                    unsafe { *out_data_size = (count * size_of::<AudioObjectID>()) as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                _ => {
+                    unsafe { *out_data_size = 0 };
+                    K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
+                }
+            }
+        }
+        Some(HalObjectKind::InputDevice(slot) | HalObjectKind::OutputDevice(slot)) => {
+            if this.is_null() {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+            let present = inst.non_rt.lock().is_ok_and(|g| g.is_device_present(slot));
+            if !present {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            match addr.selector {
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS
+                | K_AUDIO_OBJECT_PROPERTY_CLASS
+                | K_AUDIO_OBJECT_PROPERTY_OWNER
+                | K_AUDIO_DEVICE_PROPERTY_TRANSPORT_TYPE
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_RUNNING
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_CAN_BE_DEFAULT_DEVICE
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_CAN_BE_DEFAULT_SYSTEM_DEVICE
+                | K_AUDIO_DEVICE_PROPERTY_SAFETY_OFFSET
+                | K_AUDIO_DEVICE_PROPERTY_LATENCY
+                | K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE
+                | K_AUDIO_DEVICE_PROPERTY_ZERO_TIME_STAMP_PERIOD
+                | K_AUDIO_DEVICE_PROPERTY_CLOCK_DOMAIN => {
+                    unsafe { *out_data_size = size_of::<UInt32>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_OBJECT_PROPERTY_NAME
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_UID
+                | K_AUDIO_DEVICE_PROPERTY_MODEL_UID
+                | K_AUDIO_DEVICE_PROPERTY_MANUFACTURER => {
+                    unsafe { *out_data_size = size_of::<*const c_void>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS => {
+                    unsafe { *out_data_size = size_of::<AudioObjectID>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_DEVICE_PROPERTY_STREAMS => {
+                    let count = usize::from(device_has_stream_in_scope(slot, addr.scope));
+                    unsafe { *out_data_size = (count * size_of::<AudioObjectID>()) as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_DEVICE_PROPERTY_STREAM_CONFIGURATION => {
+                    let bytes = if device_has_stream_in_scope(slot, addr.scope) {
+                        size_of::<AudioBufferList>() as UInt32
+                    } else {
+                        size_of::<UInt32>() as UInt32
+                    };
+                    unsafe { *out_data_size = bytes };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE => {
+                    unsafe { *out_data_size = size_of::<Float64>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_DEVICE_PROPERTY_AVAILABLE_NOMINAL_SAMPLE_RATES
+                | K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE_RANGE => {
+                    unsafe { *out_data_size = size_of::<AudioValueRange>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                _ => {
+                    unsafe { *out_data_size = 0 };
+                    K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
+                }
+            }
+        }
+        Some(HalObjectKind::InputStream(slot) | HalObjectKind::OutputStream(slot)) => {
+            if this.is_null() || !scope_is_global_or_wildcard(addr.scope) {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+            let present = inst.non_rt.lock().is_ok_and(|g| g.is_device_present(slot));
+            if !present {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            match addr.selector {
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS
+                | K_AUDIO_OBJECT_PROPERTY_CLASS
+                | K_AUDIO_OBJECT_PROPERTY_OWNER
+                | K_AUDIO_STREAM_PROPERTY_IS_ACTIVE
+                | K_AUDIO_STREAM_PROPERTY_DIRECTION
+                | K_AUDIO_STREAM_PROPERTY_TERMINAL_TYPE
+                | K_AUDIO_STREAM_PROPERTY_STARTING_CHANNEL
+                | K_AUDIO_STREAM_PROPERTY_LATENCY => {
+                    unsafe { *out_data_size = size_of::<UInt32>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_STREAM_PROPERTY_VIRTUAL_FORMAT
+                | K_AUDIO_STREAM_PROPERTY_PHYSICAL_FORMAT => {
+                    unsafe { *out_data_size = size_of::<AudioStreamBasicDescription>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                K_AUDIO_STREAM_PROPERTY_AVAILABLE_VIRTUAL_FORMATS
+                | K_AUDIO_STREAM_PROPERTY_AVAILABLE_PHYSICAL_FORMATS => {
+                    unsafe { *out_data_size = size_of::<AudioStreamRangedDescription>() as UInt32 };
+                    K_AUDIO_HARDWARE_NO_ERROR
+                }
+                _ => {
+                    unsafe { *out_data_size = 0 };
+                    K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
+                }
+            }
+        }
+        None => {
+            if is_name_property(addr)
+                && !this.is_null()
                 && unsafe { &*(this.cast::<VoxidHalDriverInstance>()) }
                     .non_rt
                     .lock()
-                    .is_ok_and(|g| g.display_names.contains_key(&object_id)));
-        if known {
-            unsafe {
-                *out_data_size = size_of::<*const c_void>() as UInt32;
+                    .is_ok_and(|g| g.display_names.contains_key(&object_id))
+            {
+                unsafe { *out_data_size = size_of::<*const c_void>() as UInt32 };
+                return K_AUDIO_HARDWARE_NO_ERROR;
             }
-            return K_AUDIO_HARDWARE_NO_ERROR;
+            unsafe { *out_data_size = 0 };
+            K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
         }
     }
-    unsafe {
-        *out_data_size = 0;
-    }
-    K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
 }
 
 unsafe extern "C" fn get_property_data(
@@ -636,8 +1375,8 @@ unsafe extern "C" fn get_property_data(
     object_id: AudioObjectID,
     _client_process_id: UInt32,
     address: *const AudioObjectPropertyAddress,
-    _qualifier_data_size: UInt32,
-    _qualifier_data: *const c_void,
+    qualifier_data_size: UInt32,
+    qualifier_data: *const c_void,
     in_data_size: UInt32,
     out_data_size: *mut UInt32,
     out_data: *mut c_void,
@@ -646,61 +1385,320 @@ unsafe extern "C" fn get_property_data(
         return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
     }
     let addr = unsafe { &*address };
-    if !is_name_property(addr) {
-        unsafe {
-            *out_data_size = 0;
-        }
+    if addr.element != K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN {
+        unsafe { *out_data_size = 0 };
         return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
     }
-    let required = size_of::<*const c_void>() as UInt32;
-    if out_data.is_null() || in_data_size < required {
-        unsafe {
-            *out_data_size = 0;
-        }
-        return K_AUDIO_HARDWARE_BAD_OBJECT_SIZE_ERROR;
-    }
-    let name = if !this.is_null() {
-        let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
-        let guard = inst.non_rt.lock().ok();
-        match guard.and_then(|g| g.display_names.get(&object_id).cloned()) {
-            Some(n) => n,
-            None if object_id == K_AUDIO_OBJECT_PLUGIN_OBJECT => "Voxid".to_string(),
-            None => {
-                unsafe {
-                    *out_data_size = 0;
-                }
+
+    match classify_object_id(object_id) {
+        Some(HalObjectKind::Plugin) => {
+            if !scope_is_global_or_wildcard(addr.scope) {
+                unsafe { *out_data_size = 0 };
                 return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
             }
+            match addr.selector {
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS => write_u32(
+                    K_AUDIO_OBJECT_CLASS_ID,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_OBJECT_PROPERTY_CLASS => write_u32(
+                    K_AUDIO_PLUGIN_CLASS_ID,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_OBJECT_PROPERTY_NAME => {
+                    write_cf_string("Voxid", in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_PLUGIN_PROPERTY_RESOURCE_BUNDLE => {
+                    write_cf_string("", in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_PLUGIN_PROPERTY_DEVICE_LIST | K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS => {
+                    let ids = if this.is_null() {
+                        Vec::new()
+                    } else {
+                        let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+                        inst.non_rt
+                            .lock()
+                            .map(|g| g.present_device_ids())
+                            .unwrap_or_default()
+                    };
+                    write_object_id_list(&ids, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_PLUGIN_PROPERTY_TRANSLATE_UID_TO_DEVICE => {
+                    let mut matched = K_AUDIO_OBJECT_UNKNOWN;
+                    if !this.is_null()
+                        && !qualifier_data.is_null()
+                        && (qualifier_data_size as usize) >= size_of::<*const c_void>()
+                    {
+                        let cf_uid = unsafe { *(qualifier_data.cast::<*const c_void>()) };
+                        if !cf_uid.is_null() {
+                            let mut buf = [0_i8; 128];
+                            if unsafe {
+                                CFStringGetCString(
+                                    cf_uid,
+                                    buf.as_mut_ptr(),
+                                    128,
+                                    K_CF_STRING_ENCODING_UTF8,
+                                )
+                            } != 0
+                                && let Ok(uid_str) =
+                                    unsafe { core::ffi::CStr::from_ptr(buf.as_ptr()) }.to_str()
+                            {
+                                let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+                                if let Ok(guard) = inst.non_rt.lock() {
+                                    matched = guard.find_device_by_uid(uid_str);
+                                }
+                            }
+                        }
+                    }
+                    write_u32(matched, in_data_size, out_data_size, out_data)
+                }
+                _ => {
+                    unsafe { *out_data_size = 0 };
+                    K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
+                }
+            }
         }
-    } else if object_id == K_AUDIO_OBJECT_PLUGIN_OBJECT {
-        "Voxid".to_string()
-    } else {
-        unsafe {
-            *out_data_size = 0;
+        Some(HalObjectKind::InputDevice(slot) | HalObjectKind::OutputDevice(slot)) => {
+            if this.is_null() {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+            let (present, name) = match inst.non_rt.lock() {
+                Ok(g) => (
+                    g.is_device_present(slot),
+                    g.display_names.get(&object_id).cloned(),
+                ),
+                Err(_) => (false, None),
+            };
+            if !present {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            let stream_id = slot_to_stream_object_id(slot);
+            match addr.selector {
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS => write_u32(
+                    K_AUDIO_OBJECT_CLASS_ID,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_OBJECT_PROPERTY_CLASS => write_u32(
+                    K_AUDIO_DEVICE_CLASS_ID,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_OBJECT_PROPERTY_OWNER => write_u32(
+                    K_AUDIO_OBJECT_PLUGIN_OBJECT,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_OBJECT_PROPERTY_OWNED_OBJECTS => {
+                    write_object_id_list(&[stream_id], in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_OBJECT_PROPERTY_NAME => {
+                    let display = name.unwrap_or_else(|| device_uid_for_slot(slot));
+                    write_cf_string(&display, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_DEVICE_PROPERTY_DEVICE_UID => write_cf_string(
+                    &device_uid_for_slot(slot),
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_DEVICE_PROPERTY_MODEL_UID => write_cf_string(
+                    "com.github.tett23.voxid.virtual-device",
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_DEVICE_PROPERTY_MANUFACTURER => {
+                    write_cf_string("voxid", in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_DEVICE_PROPERTY_TRANSPORT_TYPE => write_u32(
+                    K_AUDIO_DEVICE_TRANSPORT_TYPE_VIRTUAL,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE => {
+                    write_u32(1, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_RUNNING => {
+                    write_u32(0, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_DEVICE_PROPERTY_DEVICE_CAN_BE_DEFAULT_DEVICE
+                | K_AUDIO_DEVICE_PROPERTY_DEVICE_CAN_BE_DEFAULT_SYSTEM_DEVICE => {
+                    let can_default = u32::from(device_has_stream_in_scope(slot, addr.scope));
+                    write_u32(can_default, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_DEVICE_PROPERTY_STREAMS => {
+                    if device_has_stream_in_scope(slot, addr.scope) {
+                        write_object_id_list(&[stream_id], in_data_size, out_data_size, out_data)
+                    } else {
+                        write_object_id_list(&[], in_data_size, out_data_size, out_data)
+                    }
+                }
+                K_AUDIO_DEVICE_PROPERTY_STREAM_CONFIGURATION => {
+                    if device_has_stream_in_scope(slot, addr.scope) {
+                        let list = AudioBufferList {
+                            m_number_buffers: 1,
+                            m_buffers: [AudioBuffer {
+                                m_number_channels: UInt32::from(CHANNELS),
+                                m_data_byte_size: 0,
+                                m_data: core::ptr::null_mut(),
+                            }],
+                        };
+                        write_pod(list, in_data_size, out_data_size, out_data)
+                    } else {
+                        write_u32(0, in_data_size, out_data_size, out_data)
+                    }
+                }
+                K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE => write_f64(
+                    f64::from(SAMPLE_RATE_HZ),
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_DEVICE_PROPERTY_AVAILABLE_NOMINAL_SAMPLE_RATES => write_pod(
+                    AudioValueRange {
+                        m_minimum: f64::from(SAMPLE_RATE_HZ),
+                        m_maximum: f64::from(SAMPLE_RATE_HZ),
+                    },
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_DEVICE_PROPERTY_SAFETY_OFFSET | K_AUDIO_DEVICE_PROPERTY_LATENCY => {
+                    write_u32(0, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE => {
+                    write_u32(DEFAULT_BUFFER_FRAMES, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE_RANGE => write_pod(
+                    AudioValueRange {
+                        m_minimum: 64.0,
+                        m_maximum: 4096.0,
+                    },
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_DEVICE_PROPERTY_ZERO_TIME_STAMP_PERIOD => write_u32(
+                    SHM_SLOT_FRAMES as UInt32,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_DEVICE_PROPERTY_CLOCK_DOMAIN => {
+                    write_u32(0, in_data_size, out_data_size, out_data)
+                }
+                _ => {
+                    unsafe { *out_data_size = 0 };
+                    K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
+                }
+            }
         }
-        return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
-    };
-    let bytes = name.as_bytes();
-    let cf_str = unsafe {
-        CFStringCreateWithBytes(
-            core::ptr::null(),
-            bytes.as_ptr(),
-            bytes.len() as isize,
-            K_CF_STRING_ENCODING_UTF8,
-            0,
-        )
-    };
-    if cf_str.is_null() {
-        unsafe {
-            *out_data_size = 0;
+        Some(HalObjectKind::InputStream(slot) | HalObjectKind::OutputStream(slot)) => {
+            if this.is_null() || !scope_is_global_or_wildcard(addr.scope) {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+            let present = inst.non_rt.lock().is_ok_and(|g| g.is_device_present(slot));
+            if !present {
+                unsafe { *out_data_size = 0 };
+                return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+            }
+            let is_coreaudio_input = slot >= SHM_ARENA_INPUT_SLOTS;
+            let asbd = default_stream_asbd();
+            match addr.selector {
+                K_AUDIO_OBJECT_PROPERTY_BASE_CLASS => write_u32(
+                    K_AUDIO_OBJECT_CLASS_ID,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_OBJECT_PROPERTY_CLASS => write_u32(
+                    K_AUDIO_STREAM_CLASS_ID,
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_OBJECT_PROPERTY_OWNER => write_u32(
+                    slot_to_device_object_id(slot),
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_STREAM_PROPERTY_IS_ACTIVE => {
+                    write_u32(1, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_STREAM_PROPERTY_DIRECTION => write_u32(
+                    u32::from(is_coreaudio_input),
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                K_AUDIO_STREAM_PROPERTY_TERMINAL_TYPE => {
+                    let term = if is_coreaudio_input {
+                        K_AUDIO_STREAM_TERMINAL_TYPE_MICROPHONE
+                    } else {
+                        K_AUDIO_STREAM_TERMINAL_TYPE_SPEAKER
+                    };
+                    write_u32(term, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_STREAM_PROPERTY_STARTING_CHANNEL => {
+                    write_u32(1, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_STREAM_PROPERTY_LATENCY => {
+                    write_u32(0, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_STREAM_PROPERTY_VIRTUAL_FORMAT
+                | K_AUDIO_STREAM_PROPERTY_PHYSICAL_FORMAT => {
+                    write_pod(asbd, in_data_size, out_data_size, out_data)
+                }
+                K_AUDIO_STREAM_PROPERTY_AVAILABLE_VIRTUAL_FORMATS
+                | K_AUDIO_STREAM_PROPERTY_AVAILABLE_PHYSICAL_FORMATS => write_pod(
+                    AudioStreamRangedDescription {
+                        m_format: asbd,
+                        m_sample_rate_range: AudioValueRange {
+                            m_minimum: f64::from(SAMPLE_RATE_HZ),
+                            m_maximum: f64::from(SAMPLE_RATE_HZ),
+                        },
+                    },
+                    in_data_size,
+                    out_data_size,
+                    out_data,
+                ),
+                _ => {
+                    unsafe { *out_data_size = 0 };
+                    K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
+                }
+            }
         }
-        return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
+        None => {
+            if is_name_property(addr) && !this.is_null() {
+                let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+                if let Some(name) = inst
+                    .non_rt
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.display_names.get(&object_id).cloned())
+                {
+                    return write_cf_string(&name, in_data_size, out_data_size, out_data);
+                }
+            }
+            unsafe { *out_data_size = 0 };
+            K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR
+        }
     }
-    unsafe {
-        *out_data.cast::<*const c_void>() = cf_str;
-        *out_data_size = required;
-    }
-    K_AUDIO_HARDWARE_NO_ERROR
 }
 
 unsafe extern "C" fn set_property_data(
@@ -757,12 +1755,14 @@ unsafe extern "C" fn will_do_io_operation(
     _this: *mut c_void,
     _device_id: AudioObjectID,
     _client_id: UInt32,
-    _operation_id: UInt32,
+    operation_id: UInt32,
     out_will_do: *mut Boolean,
     out_will_do_in_place: *mut Boolean,
 ) -> OSStatus {
+    let supported = operation_id == K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT
+        || operation_id == K_AUDIO_SERVER_PLUGIN_IO_OPERATION_WRITE_MIX;
     if !out_will_do.is_null() {
-        unsafe { *out_will_do = 1 };
+        unsafe { *out_will_do = u8::from(supported) };
     }
     if !out_will_do_in_place.is_null() {
         unsafe { *out_will_do_in_place = 1 };
@@ -787,7 +1787,7 @@ unsafe extern "C" fn do_io_operation(
     device_id: AudioObjectID,
     _stream_id: AudioObjectID,
     _client_id: UInt32,
-    _operation_id: UInt32,
+    operation_id: UInt32,
     io_buffer_frame_size: UInt32,
     _io_cycle_info: *const AudioServerPlugInIOCycleInfo,
     io_main_buffer: *mut c_void,
@@ -800,6 +1800,57 @@ unsafe extern "C" fn do_io_operation(
     let sample_count = (io_buffer_frame_size as usize) * (CHANNELS as usize);
     let samples =
         unsafe { core::slice::from_raw_parts_mut(io_main_buffer.cast::<f32>(), sample_count) };
+
+    let arena_ptr = inst.rt_shm_arena.load(Ordering::Acquire);
+    if !arena_ptr.is_null() {
+        // SAFETY: `arena_ptr` points to a mapped `ShmArenaLayout` kept alive by `non_rt.shm_arena`
+        // until after `release` clears `rt_shm_arena`. All reads use atomic operations.
+        let layout = unsafe { &*arena_ptr };
+        if layout.header.magic != SHM_ARENA_MAGIC
+            || layout.header.protocol_version != SHM_PROTOCOL_VERSION
+            || !layout.header.peer_alive.load(Ordering::Acquire)
+        {
+            samples.fill(0.0_f32);
+            return K_AUDIO_HARDWARE_NO_ERROR;
+        }
+        let slot_idx = match classify_object_id(device_id) {
+            Some(HalObjectKind::InputDevice(slot)) => Some((slot, DeviceDirection::Input)),
+            Some(HalObjectKind::OutputDevice(slot)) => Some((slot, DeviceDirection::Output)),
+            _ => None,
+        };
+        let Some((slot_idx, dir)) = slot_idx else {
+            samples.fill(0.0_f32);
+            return K_AUDIO_HARDWARE_NO_ERROR;
+        };
+        let name_slot = &layout.device_names[slot_idx];
+        if !name_slot.present.load(Ordering::Acquire) || !name_slot.enabled.load(Ordering::Acquire)
+        {
+            samples.fill(0.0_f32);
+            return K_AUDIO_HARDWARE_NO_ERROR;
+        }
+        let ring_slot = &layout.slots[slot_idx];
+        match dir {
+            DeviceDirection::Output => {
+                // voxid Virtual Output supplies audio into CoreAudio ReadInput
+                if operation_id == K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT
+                    || operation_id == 0
+                {
+                    let _ = ring_slot.read_frames_or_silence(samples);
+                } else {
+                    samples.fill(0.0_f32);
+                }
+            }
+            DeviceDirection::Input => {
+                // voxid Virtual Input receives audio from CoreAudio WriteMix
+                if operation_id == K_AUDIO_SERVER_PLUGIN_IO_OPERATION_WRITE_MIX || operation_id == 0
+                {
+                    let _ = ring_slot.write_frames(samples);
+                }
+            }
+        }
+        return K_AUDIO_HARDWARE_NO_ERROR;
+    }
+
     let mut slice = RealtimeAudioSlice {
         id: DeviceId(device_id),
         direction: DeviceDirection::Output,

@@ -15,11 +15,12 @@ pub use ring::{
     OwnedSharedRing, SHARED_RING_MAGIC, SHARED_RING_VERSION, SharedRing, SharedRingHeader,
 };
 #[cfg(unix)]
-pub use shm::ShmArena;
+pub use shm::{MacOsShmAudioBackend, ShmArena};
 pub use shm::{
-    SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_OUTPUT_SLOTS, SHM_ARENA_TOTAL_SLOTS,
-    SHM_DEVICE_NAME_MAX_BYTES, SHM_SLOT_FRAMES, ShmArenaHeader, ShmArenaLayout, ShmDeviceNameSlot,
-    ShmSlotRegion, shm_name_for_uid, shm_slot_index, truncate_utf8_bytes,
+    SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_NAME, SHM_ARENA_OUTPUT_SLOTS,
+    SHM_ARENA_TOTAL_SLOTS, SHM_DEVICE_NAME_MAX_BYTES, SHM_SLOT_FRAMES, ShmArenaHeader,
+    ShmArenaLayout, ShmDeviceNameSlot, ShmSlotRegion, shm_name_for_uid, shm_slot_index,
+    truncate_utf8_bytes,
 };
 
 /// Required sample rate in Hz (48 kHz).

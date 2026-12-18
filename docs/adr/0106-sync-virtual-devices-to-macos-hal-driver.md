@@ -1,6 +1,6 @@
 # ADR 0106: 仮想入出力デバイスの macOS CoreAudio HAL ドライバおよび共有メモリ同期の統合
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

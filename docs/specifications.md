@@ -42,7 +42,7 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid::edit` モジュールは、デバイスの追加、削除、有効化、無効化、ゲインの変更、およびスナップショットの適用を、新しい設定を返す純粋な関数として提供する。
 各関数は結果の設定を検証し、検証に失敗したときはエラーを返す。
 `voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
-`voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、および `MemoryAudioBackend` を提供する。
+`voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、`MemoryAudioBackend`、および macOS 共有メモリバックエンド `MacOsShmAudioBackend` を提供する。
 `voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、SPSC ロックフリーリングバッファ `WaveformRing`、チャンネルごとの 2D 波形履歴 `TrackWaveformHistory`、500 ms しきい値付き非ブロッキングローディング追跡器 `LoadingTracker`、およびユーザー同意確認専用モーダル状態 `ConsentPromptState` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)）。
 `voxid::metering` モジュールは、48 kHz ステレオ音声の Peak、RMS、True Peak、Momentary ラウドネス、および Short-term ラウドネスを計算する `LevelMeter` を提供する（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
 `voxid::engine` モジュールは、`AudioEngineRuntime`、6 段階のリアルタイム音声グラフ `AudioGraph`、SPSC 指令キュー `EngineCommandQueue`、サンプル単位平滑化 `SmoothedParam`、およびネイティブ向け単一インスタンスロックとローカル IPC を提供する（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)）。
@@ -131,7 +131,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 | --- | --- | --- |
 | `voxid::backend::MemoryAudioBackend` | テストおよび WASI | 実装済みであり、単体テストで不変条件とゼロアロケーションを検証している |
 | `voxid::backend::web_audio::WebAudioBackend` | ブラウザ（`wasm32` かつ `web-audio` フィーチャー） | コンパイル可能だが、実ブラウザでの動作は未確認である |
-| `voxid-hal-driver` | macOS（`AudioServerPlugIn` の `cdylib`） | POSIX `shm_open` と `mmap` による `/voxid-shm-<uid>-v1`（31 バイト未満）の共有メモリアリーナ接続と `scripts/macos/build-driver-bundle.sh` を実装済みである（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。実機 `coreaudiod` への導入と署名公証は未実施である |
+| `voxid-hal-driver` | macOS（`AudioServerPlugIn` の `cdylib`） | POSIX `shm_open`（`0o666` + `fchmod`）と `mmap` による `/voxid-shm-v1`（`SHM_PROTOCOL_VERSION = 3`）への自動接続、`MacOsShmAudioBackend` 経由での `GuiEngineBridge::new` / `voxid run` 同期、`AudioObjectID` 空間分離（プラグイン `1`、入力デバイス `100..=131` / ストリーム `200..=231`、出力デバイス `1000..=1031` / ストリーム `1100..=1131`）、CoreAudio 必須プロパティ応答と `PropertiesChanged` 通知、および `scripts/macos/build-driver-bundle.sh` を実装済みである（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)、[ADR 0106](adr/0106-sync-virtual-devices-to-macos-hal-driver.md)） |
 | `voxid-pipewire` | Linux（`target_os = "linux"`） | スロット管理と `media.class` 対応付けを持つが、Linux 実機および `pipewire-rs` 連携は未確認である |
 
 ## 設定ファイル

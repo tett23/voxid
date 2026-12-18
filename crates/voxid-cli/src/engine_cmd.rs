@@ -127,6 +127,20 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     };
 
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
+    #[cfg(target_os = "macos")]
+    {
+        match voxid::backend::MacOsShmAudioBackend::open_default() {
+            Ok(backend) => {
+                runtime.attach_virtual_backend(Box::new(backend));
+                for warning in runtime.take_backend_warnings() {
+                    eprintln!("voxid: warning: {warning}");
+                }
+            }
+            Err(err) => {
+                eprintln!("voxid: warning: failed to attach macOS SHM virtual backend: {err}");
+            }
+        }
+    }
     for (id, err) in runtime.load_file_sources(&WavFileDecoder) {
         eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
     }
