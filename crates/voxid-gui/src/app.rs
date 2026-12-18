@@ -183,6 +183,11 @@ pub fn effective_panel_height(
     desired_px.max(safe_min).min(max_allowed)
 }
 
+/// Formats the waveform card header `dBTP | LUFS` readout with fixed 6-char width fields (ADR 0143).
+pub(crate) fn format_meter_readout(true_peak: f32, lufs: f32) -> String {
+    format!("{true_peak:>6.1} dBTP | {lufs:>6.1} LUFS")
+}
+
 fn bounds_tracker(bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
     div().absolute().inset_0().child(
         canvas(
@@ -10193,9 +10198,11 @@ impl VoxidApp {
                             .gap_3()
                             .child(
                                 div()
+                                    .debug_selector(move || format!("meter-readout-{}", cid.0))
+                                    .font_family("Menlo")
                                     .text_xs()
                                     .text_color(rgb(TEXT_MUTED))
-                                    .child(format!("{true_peak:.1} dBTP | {lufs:.1} LUFS")),
+                                    .child(format_meter_readout(true_peak, lufs)),
                             )
                             .child(
                                 div()
@@ -15333,6 +15340,137 @@ mod tests {
                 assert_eq!(this.state.audio_status.block_size_frames, 128);
             })
             .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0143_i1_i2_format_meter_readout_fixed_width_and_label_offsets() {
+        let cases = [
+            ((-120.0, -120.0), "-120.0 dBTP | -120.0 LUFS"),
+            ((-60.0, -60.0), " -60.0 dBTP |  -60.0 LUFS"),
+            ((-19.8, -14.2), " -19.8 dBTP |  -14.2 LUFS"),
+            ((-1.0, 0.0), "  -1.0 dBTP |    0.0 LUFS"),
+            ((6.0, 6.0), "   6.0 dBTP |    6.0 LUFS"),
+        ];
+        for ((tp, lufs), expected) in cases {
+            let actual = super::format_meter_readout(tp, lufs);
+            assert_eq!(actual, expected, "tp={tp}, lufs={lufs}");
+            assert_eq!(
+                actual.len(),
+                25,
+                "I1: length must be 25 bytes for ({tp}, {lufs})"
+            );
+            assert_eq!(
+                actual.find("dBTP"),
+                Some(7),
+                "I2: dBTP offset for ({tp}, {lufs})"
+            );
+            assert_eq!(
+                actual.find('|'),
+                Some(12),
+                "I2: | offset for ({tp}, {lufs})"
+            );
+            assert_eq!(
+                actual.find("LUFS"),
+                Some(21),
+                "I2: LUFS offset for ({tp}, {lufs})"
+            );
+        }
+
+        let samples = [-120.0_f32, -60.0, -19.8, -1.0, 0.0, 6.0];
+        for &tp in &samples {
+            for &lufs in &samples {
+                let s = super::format_meter_readout(tp, lufs);
+                assert_eq!(
+                    s.len(),
+                    25,
+                    "I1: length must be 25 bytes for ({tp}, {lufs})"
+                );
+                assert_eq!(
+                    s.find("dBTP"),
+                    Some(7),
+                    "I2: dBTP offset for ({tp}, {lufs})"
+                );
+                assert_eq!(s.find('|'), Some(12), "I2: | offset for ({tp}, {lufs})");
+                assert_eq!(
+                    s.find("LUFS"),
+                    Some(21),
+                    "I2: LUFS offset for ({tp}, {lufs})"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn adr0143_i3_a1_a2_waveform_header_meter_readout_monospace_width_stable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = adr0119_temp_dir("adr0143-meter");
+        let cfg_path = dir.join("config.toml");
+        let runtime_dir = dir.join("runtime");
+        voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
+        let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir(
+                cx,
+                cfg_path.clone(),
+                runtime_dir.clone(),
+            )
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        let cid = window
+            .read_with(&vcx, |this, _| {
+                this.state
+                    .visible_waveform_channels()
+                    .first()
+                    .expect("expected at least one waveform channel")
+                    .id
+            })
+            .unwrap();
+        assert_eq!(cid.0, 0, "expected first waveform channel to have id 0");
+        let selector: &'static str = "meter-readout-0";
+
+        let samples = [
+            (-120.0_f32, -120.0_f32),
+            (-60.0, -60.0),
+            (-19.8, -14.2),
+            (-1.0, 0.0),
+            (6.0, 6.0),
+        ];
+        let mut widths = Vec::with_capacity(samples.len());
+        for (tp, lufs) in samples {
+            window
+                .update(&mut vcx, |this, _, cx| {
+                    let hist = this
+                        .state
+                        .histories
+                        .entry(cid)
+                        .or_insert_with(|| super::TrackWaveformHistory::new(cid));
+                    hist.true_peak_hold_dbtp = tp;
+                    hist.lufs_display = lufs;
+                    cx.notify();
+                })
+                .unwrap();
+            vcx.run_until_parked();
+
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing debug_bounds for `{selector}`"));
+            let width: f32 = bounds.size.width.into();
+            assert!(width > 0.0, "meter readout width must be positive");
+            widths.push(((tp, lufs), width));
+        }
+
+        let baseline = widths[0].1;
+        for ((tp, lufs), width) in &widths {
+            let diff = (*width - baseline).abs();
+            assert!(
+                diff < 1e-3,
+                "I3/A2: meter readout width changed for ({tp}, {lufs}): width={width}, baseline={baseline}, diff={diff}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
