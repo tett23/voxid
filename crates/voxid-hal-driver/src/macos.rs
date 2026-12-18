@@ -963,11 +963,11 @@ pub unsafe fn set_monitored_shm_name(this: *mut c_void, shm_name: &str) {
 
 fn try_open_shm_arena(shm_name: &str) -> Result<(ShmArena, bool), String> {
     if shm_name == SHM_ARENA_NAME {
-        match ShmArena::open_existing_file(SHM_FILE_FALLBACK_PATH) {
-            Ok(arena) => Ok((arena, true)),
-            Err(file_err) => ShmArena::open_existing(shm_name)
-                .map(|arena| (arena, false))
-                .map_err(|shm_err| format!("file_fallback={file_err}; shm_open={shm_err}")),
+        match ShmArena::open_existing(shm_name) {
+            Ok(arena) => Ok((arena, false)),
+            Err(shm_err) => ShmArena::open_existing_file(SHM_FILE_FALLBACK_PATH)
+                .map(|arena| (arena, true))
+                .map_err(|file_err| format!("shm_open={shm_err}; file_fallback={file_err}")),
         }
     } else {
         ShmArena::open_existing(shm_name)
@@ -1003,7 +1003,7 @@ unsafe fn poll_shm_names_inner(this: *mut c_void, emit_notifications: bool) -> V
                     && hdr.engine_pid.load(Ordering::Acquire) != guard.last_engine_pid;
                 let path_switched = guard.shm_name == SHM_ARENA_NAME
                     && guard.attached_via_file
-                        != std::path::Path::new(SHM_FILE_FALLBACK_PATH).exists();
+                    && !std::path::Path::new(SHM_FILE_FALLBACK_PATH).exists();
                 invalid_header || peer_dead || pid_changed || path_switched
             } else {
                 false
@@ -2995,5 +2995,24 @@ mod tests {
         drop(backend2);
         drop(drv);
         teardown_shm(&shm_name);
+    }
+
+    #[test]
+    fn adr0147_i3_a3_hal_driver_try_open_shm_arena_prefers_posix() {
+        let backend =
+            MacOsShmAudioBackend::open_named(SHM_ARENA_NAME).expect("open_named POSIX SHM");
+        let (arena, attached_via_file) =
+            try_open_shm_arena(SHM_ARENA_NAME).expect("try_open_shm_arena");
+        assert!(
+            !attached_via_file,
+            "try_open_shm_arena(SHM_ARENA_NAME) must attach via POSIX SHM (attached_via_file == false)"
+        );
+        assert_eq!(arena.header().magic, SHM_ARENA_MAGIC);
+        assert_eq!(
+            arena.header().engine_pid.load(Ordering::Acquire),
+            std::process::id()
+        );
+        drop(arena);
+        drop(backend);
     }
 }
