@@ -69,11 +69,11 @@ flowchart LR
 | 遅延要素 | 現行（`85305cd`）frames / ms | `ADR 0108` 適用後 frames / ms | モード差・GUI 表示計上 | 根拠 |
 | --- | ---: | ---: | --- | --- |
 | ハードウェアバッファ (`actual_buffer_frames`) | 512 / **10.667 ms** | 512 / **10.667 ms** | 共通 / 計上済み | `io_macos.rs:376,403` [P1] |
-| 非ダイレクト入力 ASRC (`target_fill_frames`) | 1024 / **21.333 ms** (上限 2048 / 42.667 ms) | 512 / **10.667 ms** (上限 1024 / 21.333 ms) | `OutputCallbackDirect` のみ（`FullDuplex` は **0 ms**）/ 現行未計上→ADR 0108 で計上 | `capture.rs:47-66`, `io.rs:18-32` [P2][P3][P7] |
-| グラフ遅延 (`VoiceConversion` STFT/OLA) | 512 / **10.667 ms** | 512 / **10.667 ms** | VC 有効時（NS/EQ/Comp/Lim は 0）/ 現行 `0` 固定→ADR 0108 で計上 | `voice_conversion.rs:14,138,270-278`, `io_macos.rs:406` [P1][P4][P7] |
+| 非ダイレクト入力 ASRC (`target_fill_frames`) | 1024 / **21.333 ms** (上限 2048 / 42.667 ms) | 512 / **10.667 ms** (上限 1024 / 21.333 ms) | `OutputCallbackDirect` のみ（`FullDuplex` は **0 ms**）/ 現行未計上→[ADR 0108](../adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md) で計上 | `capture.rs:47-66`, `io.rs:18-32` [P2][P3][P7] |
+| グラフ遅延 (`VoiceConversion` STFT/OLA) | 512 / **10.667 ms** | 512 / **10.667 ms** | VC 有効時（NS/EQ/Comp/Lim は 0）/ 現行 `0` 固定→[ADR 0108](../adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md) で計上 | `voice_conversion.rs:14,138,270-278`, `io_macos.rs:406` [P1][P4][P7] |
 | 出力デバイス遅延 (`device_latency_frames`) | 依存（AirPods Pro 時 7680 / **160.000 ms**） | 同左（`> 10 ms` で有線切替警告） | 共通 / 計上済み | `io_macos.rs:382-391` [P1][P7] |
 | 出力 safety offset (`safety_offset_frames`) | 依存（デバイス固有） | 同左 | 共通 / 計上済み | `io_macos.rs:392-401` [P1] |
-| 入力デバイス遅延 (`input_device_latency_frames`) | 依存（現行未取得） | 依存（ADR 0108 で計上） | 共通 / 現行未計上→ADR 0108 で計上 | `io_macos.rs:362-408` [P1][P7] |
+| 入力デバイス遅延 (`input_device_latency_frames`) | 依存（現行未取得） | 依存（[ADR 0108](../adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md) で計上） | 共通 / 現行未計上→[ADR 0108](../adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md) で計上 | `io_macos.rs:362-408` [P1][P7] |
 | **小計（有線・デバイス遅延 0 仮定、`OutputCallbackDirect` + VC）** | **2048 / 42.667 ms** | **1536 / 32.000 ms** | **`-10.667 ms` 削減** | [P1][P2][P4][P7] |
 | **小計（有線・デバイス遅延 0 仮定、`FullDuplexCallback` + VC）** | **1024 / 21.333 ms** | **1024 / 21.333 ms** | ASRC 回避によりさらに **`-10.667 ms`** | [P3][P4][P7] |
 
@@ -88,7 +88,7 @@ flowchart LR
 ### B. `Buf = 512` 特有のボトルネックと最適化余地
 
 1. **ASRC `target_fill_frames` の固定倍率による過剰滞留**（`crates/voxid/src/capture.rs:52`、`crates/voxid/src/io.rs:19`）:
-   `for_block_frames` は `2 * block_frames`（ADR 0108 でも `1 * block_frames`）を既定としており、`ring_capacity = block_frames * 16`（`512` 時は `8192 frames = 170.67 ms`）に対して上限キャップがない [P2][P3]。`512 frames`（`10.67 ms`）は OS コールバック間隔として十分に長いため、ジッタ吸収に必要な ASRC 余裕を「`block_frames` の固定倍率」ではなく「`min(block_frames, 256)` 相当の時間上限（例: `5.33 ms`）または実測ジッタ適応値」に抑えれば、`OutputCallbackDirect` 時の `Buf = 512` 遅延をさらに削減できる。
+   `for_block_frames` は `2 * block_frames`（[ADR 0108](../adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md) でも `1 * block_frames`）を既定としており、`ring_capacity = block_frames * 16`（`512` 時は `8192 frames = 170.67 ms`）に対して上限キャップがない [P2][P3]。`512 frames`（`10.67 ms`）は OS コールバック間隔として十分に長いため、ジッタ吸収に必要な ASRC 余裕を「`block_frames` の固定倍率」ではなく「`min(block_frames, 256)` 相当の時間上限（例: `5.33 ms`）または実測ジッタ適応値」に抑えれば、`OutputCallbackDirect` 時の `Buf = 512` 遅延をさらに削減できる。
 2. **`VoiceConversionStft` の `4 hop/block` 集中実行とバーストオーバーラン**:
    `VoiceConversionProcessor::process_block`（`voice_conversion.rs:455-459`）は `hop_size = 128` 固定で動作するため、`Buf = 512` では 1 回のコールバック内で `process_hop()` が 4 回連続実行される [P4]。実測では `40,000` ホップの合計が `40.073 s`（平均 `1.002 ms/hop`、`4.007 ms/block`）、`CompiledAudioGraph::process_block` の p99 が `6.647 ms` となり、10,000 ブロック中 `701` 回（`7.01%`）が `10.667 ms` 予算を超過した [P6]。
    `ADR 0108` のアルゴリズム最適化（無音・無変換バイパス、YIN 間引き、実数 FFT 対称性活用）は全バッファサイズに効くが、特に `512 frames` の 4 ホップ集中による CPU バーストとオーバーランの抑止に直結する [P7]。
@@ -108,4 +108,4 @@ flowchart LR
 - [P4] 声変換 DSP 実装: [crates/voxid/src/engine/voice_conversion.rs](../../crates/voxid/src/engine/voice_conversion.rs#L14-L16), [crates/voxid/src/engine/voice_conversion.rs](../../crates/voxid/src/engine/voice_conversion.rs#L138), [crates/voxid/src/engine/voice_conversion.rs](../../crates/voxid/src/engine/voice_conversion.rs#L270-L278), [crates/voxid/src/engine/voice_conversion.rs](../../crates/voxid/src/engine/voice_conversion.rs#L455-L602)（コミット `85305cd`）。
 - [P5] `voxid perf bench` 実測出力（2026-12-18、`--features voxid/profiling`, `48000 Hz`, `512 / 256 / 128 frames`, `10000 blocks`）。
 - [P6] 複合 DSP ベンチマーク（`scratch/bench_dsp`）実測出力（2026-12-18、`MemoryAudioBackend`, `NS+EQ+VC+Comp+Lim`, `48000 Hz`, `512 / 256 / 128 frames`, `10000 blocks`）。
-- [P7] ADR 0108 仕様: [.worktrees/adr-0108/docs/adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md](../../.worktrees/adr-0108/docs/adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md#L1-L156)（2026-12-18 参照）。
+- [P7] [ADR 0108](../adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md) 仕様: [.worktrees/adr-0108/docs/adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md](../../.worktrees/adr-0108/docs/adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md#L1-L156)（2026-12-18 参照）。
