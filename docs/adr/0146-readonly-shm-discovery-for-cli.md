@@ -1,6 +1,6 @@
 # ADR 0146: `voxid devices discover` の非破壊 read-only SHM 観測化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
