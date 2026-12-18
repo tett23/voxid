@@ -1,5 +1,6 @@
 //! Unit tests for ADR 0070: Recorded audio asset registration and directory scanning
 //! (docs/adr/0070-register-recorded-audio-into-assets.md).
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::fs;
 use std::path::PathBuf;

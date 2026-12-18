@@ -1,4 +1,5 @@
 //! Integration tests for ADR 0063: Foley Waveform Editor, Trim, and Offline EQ Export.
+#![cfg(not(target_arch = "wasm32"))]
 
 #[cfg(feature = "fs")]
 use std::fs;

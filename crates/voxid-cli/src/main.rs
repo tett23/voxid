@@ -956,7 +956,7 @@ fn discover_devices(json: bool) -> CliResult<()> {
         let (backend, warning) = voxid_pipewire::linux::PipeWireBackend::open_default();
         VirtualBackendReport {
             backend: "pipewire",
-            driver_attached: backend.is_driver_attached(),
+            driver_attached: backend.is_daemon_connected(),
             warning,
             devices: map_specs(backend.list_devices()),
         }

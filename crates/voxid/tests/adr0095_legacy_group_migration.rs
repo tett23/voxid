@@ -1,5 +1,6 @@
 //! Tests for ADR 0095: legacy ADR 0061 Input-member node group and direct-edge migration
 //! (docs/adr/0095-migrate-legacy-adr0061-input-node-groups.md).
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::BTreeMap;
 #[cfg(feature = "fs")]

@@ -1,4 +1,5 @@
 //! Tests for ADR 0074: Recording Target Filter, Display Names, and Inactive Target Fallback.
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

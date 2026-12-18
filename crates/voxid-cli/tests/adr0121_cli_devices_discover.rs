@@ -15,7 +15,9 @@ fn adr0121_a3_cli_devices_discover_reports_os_and_virtual_devices() {
         "help failed: {}",
         String::from_utf8_lossy(&help_out.stderr)
     );
-    let help_stdout = String::from_utf8(help_out.stdout).unwrap();
+    let help_stdout = String::from_utf8(help_out.stdout)
+        .unwrap()
+        .replace("Usage: voxid.exe ", "Usage: voxid ");
     assert!(help_stdout.contains("Usage: voxid devices discover [OPTIONS]"));
     assert!(help_stdout.contains("--json"));
 

@@ -54,7 +54,9 @@ fn run_with_config(config: &Path, args: &[&str]) -> Output {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
+    String::from_utf8(output.stdout.clone())
+        .unwrap()
+        .replace("Usage: voxid.exe ", "Usage: voxid ")
 }
 
 fn assert_success(output: &Output) {
