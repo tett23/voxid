@@ -33,10 +33,10 @@ fn extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
 fn adr0068_i3_a3_eq_panel_axis_strip_preserves_curve_bounds_and_paint_quad(
     _cx: &mut gpui::TestAppContext,
 ) {
-    let app_rs = include_str!("../src/app.rs");
+    let app_rs = include_str!("../src/app/views/eq.rs");
 
     // 1. render_eq_panel places eq-freq-axis outside eq-curve-box using plan_eq_freq_axis_labels.
-    let render_fn = extract_fn_body(app_rs, "fn render_eq_panel(");
+    let render_fn = extract_fn_body(app_rs, "pub(in crate::app) fn render_eq_panel(");
     assert!(
         render_fn.contains("\"eq-curve-box\""),
         "render_eq_panel must contain `eq-curve-box`"
@@ -64,7 +64,7 @@ fn adr0068_i3_a3_eq_panel_axis_strip_preserves_curve_bounds_and_paint_quad(
     );
 
     // 2. paint_eq_curve_canvas uses EQ_FREQ_AXIS_TICKS and eq_freq_to_norm_x with window.paint_quad only.
-    let paint_fn = extract_fn_body(app_rs, "fn paint_eq_curve_canvas(");
+    let paint_fn = extract_fn_body(app_rs, "pub(in crate::app) fn paint_eq_curve_canvas(");
     assert!(
         paint_fn.contains("EQ_FREQ_AXIS_TICKS"),
         "paint_eq_curve_canvas must reference EQ_FREQ_AXIS_TICKS"

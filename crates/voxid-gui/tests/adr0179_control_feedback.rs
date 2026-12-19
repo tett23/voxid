@@ -197,34 +197,54 @@ fn adr0179_i3_palettes_meet_wcag_aa_contrast() {
 
 #[test]
 fn adr0179_i4_a2_helpers_and_interactive_sites_apply_single_feedback() {
-    let app_rs = include_str!("../src/app.rs");
-    let node_rs = include_str!("../src/node_editor.rs");
+    fn read_tree(dir: &std::path::Path, out: &mut String) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                read_tree(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
+            {
+                out.push_str(&fs::read_to_string(&path).unwrap());
+                out.push('\n');
+            }
+        }
+    }
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let controls_rs = include_str!("../src/ui/controls.rs");
+    let mut app_combined = String::new();
+    let mut node_combined = String::new();
+    read_tree(&src_dir.join("app"), &mut app_combined);
+    read_tree(&src_dir.join("node_editor"), &mut node_combined);
+    let app_rs = app_combined.as_str();
+    let node_rs = node_combined.as_str();
+    let node_render_rs = include_str!("../src/node_editor/render.rs");
     let chain_rs = include_str!("../src/chain_ui.rs");
     let foley_rs = include_str!("../src/foley_editor.rs");
 
-    // 1. apply_interactive_feedback registers cursor_pointer, hover, active exactly once each.
-    let apply_body = fn_body(app_rs, "pub(crate) fn apply_interactive_feedback(");
+    // 1. apply_button_feedback registers cursor_pointer, hover, active exactly once each.
+    let apply_body = fn_body(controls_rs, "pub fn apply_button_feedback(");
     assert_eq!(apply_body.matches(".cursor_pointer()").count(), 1);
     assert_eq!(apply_body.matches(".hover(").count(), 1);
     assert_eq!(apply_body.matches(".active(").count(), 1);
 
     // 2. apply_disabled_feedback sets cursor_default + opacity(0.5) and never registers hover/active.
-    let disabled_body = fn_body(app_rs, "pub(crate) fn apply_disabled_feedback(");
+    let disabled_body = fn_body(controls_rs, "pub fn apply_disabled_feedback(");
     assert_eq!(disabled_body.matches(".cursor_default()").count(), 1);
     assert_eq!(disabled_body.matches(".opacity(0.5)").count(), 1);
     assert_eq!(disabled_body.matches(".hover(").count(), 0);
     assert_eq!(disabled_body.matches(".active(").count(), 0);
 
-    // 3. Common helpers delegate to apply_interactive_feedback / apply_disabled_feedback.
+    // 3. Common helpers delegate to apply_button_feedback / apply_disabled_feedback.
     for sig in [
-        "fn pill_button_container_scaled(",
-        "pub(crate) fn small_icon_toggle(",
-        "fn small_toggle_container_scaled(",
+        "pub fn button_scaled(",
+        "pub fn icon_button(",
+        "pub fn toggle_button(",
     ] {
-        let body = fn_body(app_rs, sig);
+        let body = fn_body(controls_rs, sig);
         assert!(
-            body.contains("apply_interactive_feedback("),
-            "{sig} must delegate to apply_interactive_feedback (I4)"
+            body.contains("apply_button_feedback("),
+            "{sig} must delegate to apply_button_feedback (I4)"
         );
         assert_eq!(
             body.matches(".hover(").count(),
@@ -233,33 +253,31 @@ fn adr0179_i4_a2_helpers_and_interactive_sites_apply_single_feedback() {
         );
     }
 
-    let small_icon_body = fn_body(app_rs, "pub(crate) fn small_icon_toggle(");
+    let icon_body = fn_body(controls_rs, "pub fn icon_button(");
     assert!(
-        small_icon_body.contains(".border_1()"),
-        "small_icon_toggle must set .border_1() to prevent 2px shift"
+        icon_body.contains(".border_1()"),
+        "icon_button must set .border_1() to prevent 2px shift"
     );
 
-    for sig in [
-        "pub(crate) fn pill_button_disabled(",
-        "pub(crate) fn small_toggle_disabled(",
-    ] {
-        let body = fn_body(app_rs, sig);
+    for sig in ["pub fn button_disabled(", "pub fn small_toggle_disabled("] {
+        let body = fn_body(controls_rs, sig);
         assert!(
-            body.contains("apply_disabled_feedback("),
-            "{sig} must call apply_disabled_feedback (I2)"
+            body.contains("apply_disabled_feedback(")
+                || body.contains("ControlVisualKind::Disabled"),
+            "{sig} must use disabled feedback (I2)"
         );
         assert_eq!(body.matches(".hover(").count(), 0);
         assert_eq!(body.matches(".active(").count(), 0);
     }
 
-    // 4. Only apply_interactive_feedback and the vertical/horizontal splitter may call .hover( across all 4 files.
-    let total_hovers = [app_rs, node_rs, chain_rs, foley_rs]
+    // 4. Only apply_button_feedback and the vertical/horizontal splitter may call .hover( across all UI/feature modules.
+    let total_hovers = [controls_rs, app_rs, node_rs, chain_rs, foley_rs]
         .into_iter()
         .map(|s| s.matches(".hover(").count())
         .sum::<usize>();
     assert_eq!(
         total_hovers, 2,
-        "only apply_interactive_feedback and pane splitter should call .hover( directly; found {total_hovers} (I4)"
+        "only apply_button_feedback and pane splitter should call .hover( directly; found {total_hovers} (I4)"
     );
     assert_eq!(node_rs.matches(".hover(").count(), 0);
     assert_eq!(chain_rs.matches(".hover(").count(), 0);
@@ -294,7 +312,7 @@ fn adr0179_i4_a2_helpers_and_interactive_sites_apply_single_feedback() {
         "inline-graph-param-close must use small_icon_toggle (A2)"
     );
 
-    let port_chip_body = fn_body(node_rs, "    fn render_graph_port_chip(");
+    let port_chip_body = fn_body(node_render_rs, "    pub(super) fn render_graph_port_chip(");
     assert!(port_chip_body.contains(".border_1()"));
     assert!(port_chip_body.contains("apply_interactive_feedback("));
 
@@ -374,7 +392,7 @@ fn adr0179_i5_a2_consent_confirm_and_disabled_buttons_render(cx: &mut gpui::Test
     assert_eq!(demo.active_bg_color, demo.bg_color);
     assert_eq!(demo.active_border_color, demo.border_color);
 
-    let app_rs = include_str!("../src/app.rs");
+    let app_rs = include_str!("../src/app/views/bgm_se.rs");
     let se_pad_idx = app_rs
         .find(".id(format!(\"se-pad-{}\", btn.id))")
         .expect("SE pad rendering must exist");

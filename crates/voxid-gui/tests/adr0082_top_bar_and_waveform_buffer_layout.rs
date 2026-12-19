@@ -66,9 +66,10 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
 
 #[test]
 fn adr0082_i1_i2_a1_a2_structural_top_bar_and_waveform_buffer_separation() {
-    let app_rs = include_str!("../src/app.rs");
-    let top_bar_fn = extract_fn_body(app_rs, "fn render_top_bar(");
-    let center_fn = extract_fn_body(app_rs, "fn render_center_pane(");
+    let top_bar_rs = include_str!("../src/app/views/top_bar.rs");
+    let waveform_rs = include_str!("../src/app/views/waveform.rs");
+    let top_bar_fn = extract_fn_body(top_bar_rs, "pub(in crate::app) fn render_top_bar(");
+    let center_fn = extract_fn_body(waveform_rs, "pub(in crate::app) fn render_center_pane(");
 
     assert!(
         !top_bar_fn.contains("\"Buf:\""),

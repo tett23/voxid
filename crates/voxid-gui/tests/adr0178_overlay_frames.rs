@@ -686,7 +686,23 @@ fn extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
 #[test]
 fn adr0178_i2_a1_static_overlay_contract_and_no_legacy_backdrops() {
     let overlay_rs = include_str!("../src/ui/overlay.rs");
-    let app_rs = include_str!("../src/app.rs");
+    let app_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app");
+    fn read_rs_tree(dir: &std::path::Path, out: &mut String) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                read_rs_tree(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
+            {
+                out.push_str(&fs::read_to_string(&path).unwrap());
+                out.push('\n');
+            }
+        }
+    }
+    let mut app_combined = String::new();
+    read_rs_tree(&app_dir, &mut app_combined);
+    let app_rs = app_combined.as_str();
     let chain_rs = include_str!("../src/chain_ui.rs");
     let foley_rs = include_str!("../src/foley_editor.rs");
 
@@ -726,37 +742,37 @@ fn adr0178_i2_a1_static_overlay_contract_and_no_legacy_backdrops() {
         (
             "app.rs",
             app_rs,
-            "fn render_settings_panel(",
+            "pub(in crate::app) fn render_settings_panel(",
             "ModalFrame::new(",
         ),
         (
             "app.rs",
             app_rs,
-            "fn render_config_profile_manage_modal(",
+            "pub(in crate::app) fn render_config_profile_manage_modal(",
             "ModalFrame::new(",
         ),
         (
             "app.rs",
             app_rs,
-            "fn render_degraded_diagnosis_modal(",
+            "pub(in crate::app) fn render_degraded_diagnosis_modal(",
             "ModalFrame::new(",
         ),
         (
             "app.rs",
             app_rs,
-            "fn render_restart_confirmation_modal(",
+            "pub(in crate::app) fn render_restart_confirmation_modal(",
             "ConfirmDialogFrame::new(",
         ),
         (
             "app.rs",
             app_rs,
-            "fn render_quit_confirmation_modal(",
+            "pub(in crate::app) fn render_quit_confirmation_modal(",
             "ConfirmDialogFrame::new(",
         ),
         (
             "app.rs",
             app_rs,
-            "fn render_consent_modal(",
+            "pub(in crate::app) fn render_consent_modal(",
             "ConfirmDialogFrame::new(",
         ),
         (

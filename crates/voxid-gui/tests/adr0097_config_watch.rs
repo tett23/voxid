@@ -63,8 +63,28 @@ fn adr0097_i1_a1_a5_os_watcher_handles_atomic_rename_without_polling_thread(
     );
 
     // I1: no custom polling loop calling `modified()` in `crates/voxid-gui/src/`.
-    let bridge_src = include_str!("../src/bridge.rs");
-    let app_src = include_str!("../src/app.rs");
+    fn collect_dir_sources(dir: &std::path::Path, out: &mut String) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect_dir_sources(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
+            {
+                out.push_str(&fs::read_to_string(&path).unwrap());
+                out.push('\n');
+            }
+        }
+    }
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut bridge_src = String::new();
+    let mut app_src = String::new();
+    collect_dir_sources(&src_dir.join("bridge"), &mut bridge_src);
+    collect_dir_sources(&src_dir.join("app"), &mut app_src);
     assert!(
         !bridge_src.contains(".modified()") && !app_src.contains(".modified()"),
         "must not poll file mtime with .modified()"

@@ -52,8 +52,8 @@ fn adr0034_i3_a3_waveform_quad_rendering_compiles_for_native_and_wasm(
 ) {
     // 1. Structural verification (I3, A3): paint_waveform_canvas and render_vertical_stereo_meters
     //    must use window.paint_quad only and must not use PathBuilder or paint_path.
-    let app_rs = include_str!("../src/app.rs");
-    let waveform_fn = extract_fn_body(app_rs, "fn paint_waveform_canvas(");
+    let app_rs = include_str!("../src/app/views/waveform.rs");
+    let waveform_fn = extract_fn_body(app_rs, "pub(in crate::app) fn paint_waveform_canvas(");
     assert!(
         waveform_fn.contains("window.paint_quad("),
         "paint_waveform_canvas must paint via window.paint_quad"
@@ -63,7 +63,10 @@ fn adr0034_i3_a3_waveform_quad_rendering_compiles_for_native_and_wasm(
         "paint_waveform_canvas must not use PathBuilder or paint_path"
     );
 
-    let vertical_fn = extract_fn_body(app_rs, "fn render_vertical_stereo_meters(");
+    let vertical_fn = extract_fn_body(
+        app_rs,
+        "pub(in crate::app) fn render_vertical_stereo_meters(",
+    );
     assert!(
         vertical_fn.contains("paint_quad") || vertical_fn.contains("paint_meter_bar_segments"),
         "render_vertical_stereo_meters must use quad-based meter rendering"

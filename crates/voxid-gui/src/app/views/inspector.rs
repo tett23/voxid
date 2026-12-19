@@ -1,0 +1,1738 @@
+//! `views/inspector` submodule of `VoxidApp` (root ADR 0178).
+
+use crate::app::*;
+
+/// Minimum height reserved for the center main pane body + toolbar (ADR 0060).
+pub const MAIN_PANE_MIN_HEIGHT_PX: f32 = 120.0;
+
+/// Thickness of horizontal pane height splitters in logical pixels (ADR 0060).
+pub const PANE_DIVIDER_HEIGHT_PX: f32 = 6.0;
+
+/// Active splitter target during a vertical pane-height drag (ADR 0060, ADR 0084).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneHeightDragTarget {
+    SplitRatio,
+    EqPanelHeight,
+    BottomDeckHeight,
+    InspectorHeight,
+}
+
+/// Snapshot of pointer and container state at the start of a splitter drag (ADR 0060).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaneHeightDragState {
+    pub target: PaneHeightDragTarget,
+    pub start_mouse_y: f32,
+    pub start_value: f32,
+    pub container_height_px: f32,
+}
+
+/// Clamps `split_ratio` into `[0.2, 0.8]` (ADR 0060).
+#[must_use]
+pub fn clamp_split_ratio(ratio: f32) -> f32 {
+    UiLayoutConfig::clamp_split_ratio(ratio)
+}
+
+/// Clamps `eq_panel_height_px` into `[160.0, 420.0]` (ADR 0060).
+#[must_use]
+pub fn clamp_eq_panel_height(height_px: f32) -> f32 {
+    UiLayoutConfig::clamp_eq_panel_height_px(height_px)
+}
+
+/// Clamps `deck_height_px` into `[96.0, 320.0]` (ADR 0060).
+#[must_use]
+pub fn clamp_deck_height(height_px: f32) -> f32 {
+    UiLayoutConfig::clamp_deck_height_px(height_px)
+}
+
+/// Clamps `inspector_height_px` into `[280.0, 720.0]` (ADR 0084).
+#[must_use]
+pub fn clamp_inspector_height(height_px: f32) -> f32 {
+    UiLayoutConfig::clamp_inspector_height_px(height_px)
+}
+
+/// Computes the next clamped splitter value from a drag state and pointer Y coordinate (ADR 0060).
+#[must_use]
+pub fn apply_pane_height_drag(drag: PaneHeightDragState, current_mouse_y: f32) -> f32 {
+    if !current_mouse_y.is_finite()
+        || !drag.start_mouse_y.is_finite()
+        || !drag.start_value.is_finite()
+    {
+        return match drag.target {
+            PaneHeightDragTarget::SplitRatio => clamp_split_ratio(drag.start_value),
+            PaneHeightDragTarget::EqPanelHeight => clamp_eq_panel_height(drag.start_value),
+            PaneHeightDragTarget::BottomDeckHeight => clamp_deck_height(drag.start_value),
+            PaneHeightDragTarget::InspectorHeight => clamp_inspector_height(drag.start_value),
+        };
+    }
+    let dy = current_mouse_y - drag.start_mouse_y;
+    match drag.target {
+        PaneHeightDragTarget::SplitRatio => {
+            if !drag.container_height_px.is_finite() || drag.container_height_px <= 0.0 {
+                return clamp_split_ratio(drag.start_value);
+            }
+            clamp_split_ratio(drag.start_value + dy / drag.container_height_px)
+        }
+        PaneHeightDragTarget::EqPanelHeight => clamp_eq_panel_height(drag.start_value - dy),
+        PaneHeightDragTarget::BottomDeckHeight => clamp_deck_height(drag.start_value - dy),
+        PaneHeightDragTarget::InspectorHeight => {
+            let raw = clamp_inspector_height(drag.start_value - dy);
+            if drag.container_height_px.is_finite() && drag.container_height_px > 0.0 {
+                let container_cap = (drag.container_height_px - SIDEBAR_LIST_MIN_HEIGHT_PX)
+                    .max(INSPECTOR_HEIGHT_MIN_PX);
+                raw.min(container_cap)
+            } else {
+                raw
+            }
+        }
+    }
+}
+
+/// Constrains a collapsible/resizable panel's effective height so the main region retains at least
+/// `min_main_px` within `available_px` (ADR 0060).
+#[must_use]
+pub fn effective_panel_height(
+    desired_px: f32,
+    min_px: f32,
+    available_px: f32,
+    min_main_px: f32,
+) -> f32 {
+    if !desired_px.is_finite() || !available_px.is_finite() || available_px <= 0.0 {
+        return 0.0;
+    }
+    let safe_min_main = if min_main_px.is_finite() {
+        min_main_px.max(0.0)
+    } else {
+        0.0
+    };
+    let safe_min = if min_px.is_finite() {
+        min_px.max(0.0)
+    } else {
+        0.0
+    };
+    let max_allowed = (available_px - safe_min_main).max(0.0);
+    desired_px.max(safe_min).min(max_allowed)
+}
+
+impl VoxidApp {
+    pub(crate) fn render_input_channel_mode_row(
+        &self,
+        cid: ChannelId,
+        current_mode: InputChannelMode,
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let buttons = [
+            (InputChannelMode::Stereo, "Stereo", "stereo"),
+            (InputChannelMode::MonoL, "Mono L", "monol"),
+            (InputChannelMode::MonoR, "Mono R", "monor"),
+            (InputChannelMode::MonoSum, "Mono Sum", "monosum"),
+        ]
+        .into_iter()
+        .map(|(mode, label, suffix)| {
+            let btn_id = format!("{id_prefix}{suffix}");
+            let dbg_id = btn_id.clone();
+            pill_button(btn_id, label, current_mode == mode)
+                .debug_selector(move || dbg_id.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_channel_mode(cid, mode);
+                    cx.notify();
+                }))
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Input Mode"),
+            )
+            .child(div().flex().flex_wrap().gap_1().children(buttons))
+    }
+
+    pub(in crate::app) fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut content = div().flex().flex_col().gap_2();
+
+        match self.state.selected_target {
+            Some(SelectionTarget::Channel(cid)) => {
+                if let Some(ch) = self.state.channel(cid) {
+                    let is_output = ch.direction == IoDirection::Output;
+                    let role_tag = if is_output { "Virtual Output" } else { "Input" };
+                    let file_source_info = if !is_output {
+                        self.input_source_info(cid)
+                    } else {
+                        None
+                    };
+                    let target = SelectionTarget::Channel(cid);
+                    let editing = self.inline_rename.as_ref().filter(|r| r.target == target);
+                    let header = if let Some(rename) = editing {
+                        self.render_inline_rename_row(rename, cx).into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("insp-title-dev")
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, window, cx| {
+                                            if event.click_count() >= 2 {
+                                                this.begin_inline_rename(target, window, cx);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .child(format!("{role_tag}: {}", ch.name)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        small_toggle("insp-rename-dev", "Rename", false).on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.begin_inline_rename(target, window, cx);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle("insp-remove-dev", "Remove", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.request_delete_channel_consent(cid);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .into_any_element()
+                    };
+                    content = content
+                        .child(header)
+                        .when_some(
+                            file_source_info,
+                            |col, (str_id, kind, path_opt)| match kind {
+                                InputSourceKind::LoopAudio => {
+                                    let playing = self
+                                        .file_loop_playing
+                                        .get(&str_id)
+                                        .copied()
+                                        .unwrap_or(false);
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                                    format!(
+                                                        "Loop WAV: {}",
+                                                        path_opt.as_deref().unwrap_or("(none)")
+                                                    ),
+                                                ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap_1()
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-loop-play",
+                                                            if playing { "Stop" } else { "Play" },
+                                                            playing,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_loop_channel(cid);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-loop-mode",
+                                                            "Loop",
+                                                            true,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_file_loop_mode(
+                                                                    cid, false,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    ),
+                                            ),
+                                    )
+                                }
+                                InputSourceKind::OneShotAudio => {
+                                    let id_for_pad = str_id.clone();
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                                    format!(
+                                                        "One-Shot WAV: {}",
+                                                        path_opt.as_deref().unwrap_or("(none)")
+                                                    ),
+                                                ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap_1()
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-sfx-trig",
+                                                            "Trigger",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.trigger_one_shot_channel(cid);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-add-to-se-pad",
+                                                            "Add to SE Pad",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.add_oneshot_input_as_se_button(
+                                                                    &id_for_pad,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-oneshot-loop",
+                                                            "Loop",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_file_loop_mode(
+                                                                    cid, true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-sfx-stop",
+                                                            "Stop",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.stop_file_channel(cid);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    ),
+                                            ),
+                                    )
+                                }
+                                InputSourceKind::SeQueue => {
+                                    let status = self
+                                        .cached_se_queue_statuses
+                                        .iter()
+                                        .find(|q| q.queue_id == str_id);
+                                    let summary = status.as_ref().map_or_else(
+                                        || format!("SE Queue: {str_id} (0 active, 0 queued)"),
+                                        |q| {
+                                            format!(
+                                                "SE Queue: {} ({} active, {} queued)",
+                                                q.name, q.active, q.queued
+                                            )
+                                        },
+                                    );
+                                    let qid = str_id.clone();
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child(summary),
+                                            )
+                                            .child(
+                                                small_toggle("insp-se-clr", "Clear", false)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.clear_se_queue(&qid);
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                }
+                                InputSourceKind::SystemAudio => {
+                                    let mute_direct = self.is_system_audio_mute_direct(cid);
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child("System Audio"),
+                                            )
+                                            .child(
+                                                small_toggle(
+                                                    "insp-sys-mute-direct",
+                                                    "Mute OS Direct",
+                                                    mute_direct,
+                                                )
+                                                .debug_selector(|| {
+                                                    "insp-sys-mute-direct".to_string()
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_system_audio_mute_direct(cid);
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    )
+                                }
+                                _ => col,
+                            },
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(format!("Gain: {:+.1} dB", ch.gain_db)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(small_toggle("insp-gain-m", "-3", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db - 3.0;
+                                                    this.apply_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-gain-m1", "-1", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db - 1.0;
+                                                    this.apply_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-gain-0", "0", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.apply_channel_gain_db(cid, 0.0);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-gain-p1", "+1", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db + 1.0;
+                                                    this.apply_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(small_toggle("insp-gain-p", "+3", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(c) = this.state.channel(cid) {
+                                                    let v = c.gain_db + 3.0;
+                                                    this.apply_channel_gain_db(cid, v);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(self.render_gain_bar(
+                            format!("insp-fader-{}", cid.0),
+                            cid,
+                            ch.gain_db,
+                            14.0,
+                            ACCENT_BLUE,
+                            cx,
+                        ))
+                        .when(self.channel_has_active_legacy_eq(cid), |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_WARN_SURFACE))
+                                    .border_1()
+                                    .border_color(rgb(ACCENT_AMBER))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_WARN))
+                                            .child("Legacy Device EQ Active"),
+                                    )
+                                    .child(
+                                        small_toggle("insp-clear-device-eq", "Clear EQ", false)
+                                            .debug_selector(|| "insp-clear-device-eq".to_string())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.clear_channel_legacy_eq_with_undo(cid);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        });
+
+                    if !is_output {
+                        content = content
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child(format!("Pan: {:+.2}", ch.pan)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_1()
+                                            .child(with_abbreviated_tooltip(
+                                                small_toggle("insp-pan-l", "L", false).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(c) = this.state.channel(cid) {
+                                                            let v = c.pan - 0.25;
+                                                            this.apply_channel_pan(cid, v);
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ),
+                                                "insp-pan-l",
+                                                "L",
+                                                cx,
+                                            ))
+                                            .child(with_abbreviated_tooltip(
+                                                small_toggle("insp-pan-r", "R", false).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(c) = this.state.channel(cid) {
+                                                            let v = c.pan + 0.25;
+                                                            this.apply_channel_pan(cid, v);
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ),
+                                                "insp-pan-r",
+                                                "R",
+                                                cx,
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child(format!("Delay: {:.1} ms", ch.delay_ms)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_1()
+                                            .child(
+                                                small_toggle("insp-del-m", "-5ms", false).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(c) = this.state.channel(cid) {
+                                                            let v = c.delay_ms - 5.0;
+                                                            this.apply_channel_delay_ms(cid, v);
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ),
+                                            )
+                                            .child(
+                                                small_toggle("insp-del-p", "+5ms", false).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(c) = this.state.channel(cid) {
+                                                            let v = c.delay_ms + 5.0;
+                                                            this.apply_channel_delay_ms(cid, v);
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        pill_button("insp-phi", "Phase φ", ch.phase_inverted)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let cur = this
+                                                    .state
+                                                    .channel(cid)
+                                                    .is_some_and(|c| c.phase_inverted);
+                                                this.apply_channel_phase_inverted(cid, !cur);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        pill_button("insp-byp", "Bypass", ch.conversion_bypass)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let cur = this
+                                                    .state
+                                                    .channel(cid)
+                                                    .is_some_and(|c| c.conversion_bypass);
+                                                this.apply_channel_conversion_bypass(cid, !cur);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(self.render_input_channel_mode_row(
+                                cid,
+                                ch.channel_mode,
+                                "insp-chmode-",
+                                cx,
+                            ));
+
+                        // Output Routing from this Input
+                        content = content.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Route to Virtual Outputs:"),
+                        );
+                        let outputs: Vec<(usize, ChannelId, String)> = self
+                            .state
+                            .channels
+                            .iter()
+                            .filter(|c| c.direction == IoDirection::Output)
+                            .enumerate()
+                            .map(|(idx, c)| (idx, c.id, c.name.clone()))
+                            .collect();
+                        if outputs.is_empty() {
+                            content = content.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child("No virtual or physical output targets yet."),
+                                    )
+                                    .child(
+                                        pill_button_with_icon(
+                                            "insp-sends-add-out",
+                                            render_svg_icon(
+                                                IconKind::Plus,
+                                                ICON_SIZE_SM_PX,
+                                                TEXT_PRIMARY,
+                                            ),
+                                            "Output",
+                                            self.active_picker == Some(PickerKind::OutputTarget),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.open_picker(PickerKind::OutputTarget);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            );
+                        } else {
+                            for (bus_idx, _out_cid, out_name) in outputs {
+                                let bus_id = BusId(bus_idx as u32);
+                                let existing = ch.bus_sends.iter().find(|s| s.bus_id == bus_id);
+                                let connected = existing.is_some_and(|s| s.enabled);
+                                let level_db = existing.map_or(0.0, |s| s.level_db);
+                                let mode = existing.map_or(PrePostMode::PostFader, |s| s.mode);
+                                let tap_label = match mode {
+                                    PrePostMode::PreFader => "Pre",
+                                    PrePostMode::PostFader => "Post",
+                                };
+                                content = content.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(if connected {
+                                                    TEXT_PRIMARY
+                                                } else {
+                                                    TEXT_MUTED
+                                                }))
+                                                .child(out_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("in-route-{}-{bus_idx}", cid.0),
+                                                        if connected { "ON" } else { "OFF" },
+                                                        connected,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.apply_send_update(
+                                                            cid, bus_id, level_db, mode, !connected,
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .when(connected, |row| {
+                                                    let tap_id =
+                                                        format!("in-tap-{}-{bus_idx}", cid.0);
+                                                    row.child(with_abbreviated_tooltip(
+                                                        small_toggle(
+                                                            tap_id.clone(),
+                                                            tap_label,
+                                                            mode == PrePostMode::PreFader,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                let next_mode = match mode {
+                                                                    PrePostMode::PreFader => {
+                                                                        PrePostMode::PostFader
+                                                                    }
+                                                                    PrePostMode::PostFader => {
+                                                                        PrePostMode::PreFader
+                                                                    }
+                                                                };
+                                                                this.apply_send_update(
+                                                                    cid, bus_id, level_db,
+                                                                    next_mode, true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                        tap_id,
+                                                        tap_label,
+                                                        cx,
+                                                    ))
+                                                    .child(
+                                                        small_toggle(
+                                                            format!(
+                                                                "in-send-m-{}-{bus_idx}",
+                                                                cid.0
+                                                            ),
+                                                            "-3",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.apply_send_update(
+                                                                    cid,
+                                                                    bus_id,
+                                                                    level_db - 3.0,
+                                                                    mode,
+                                                                    true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            format!(
+                                                                "in-send-p-{}-{bus_idx}",
+                                                                cid.0
+                                                            ),
+                                                            "+3",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.apply_send_update(
+                                                                    cid,
+                                                                    bus_id,
+                                                                    level_db + 3.0,
+                                                                    mode,
+                                                                    true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                }),
+                                        ),
+                                );
+                            }
+                        }
+                    } else {
+                        // Virtual Output selected: choose which inputs connect to this output
+                        let bus_idx = self
+                            .state
+                            .channels
+                            .iter()
+                            .filter(|c| c.direction == IoDirection::Output)
+                            .position(|c| c.id == cid)
+                            .unwrap_or(0);
+                        let bus_id = BusId(bus_idx as u32);
+                        content = content.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Connected Inputs (Routing):"),
+                        );
+                        let inputs: Vec<(ChannelId, String, Option<BusSend>)> = self
+                            .state
+                            .channels
+                            .iter()
+                            .filter(|c| c.direction == IoDirection::Input)
+                            .map(|c| {
+                                let send = c.bus_sends.iter().find(|s| s.bus_id == bus_id).cloned();
+                                (c.id, c.name.clone(), send)
+                            })
+                            .collect();
+                        if inputs.is_empty() {
+                            content = content.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child("No inputs connected to this output yet."),
+                                    )
+                                    .child(
+                                        pill_button_with_icon(
+                                            "insp-routing-add-in",
+                                            render_svg_icon(
+                                                IconKind::Plus,
+                                                ICON_SIZE_SM_PX,
+                                                TEXT_PRIMARY,
+                                            ),
+                                            "Input",
+                                            self.active_picker == Some(PickerKind::InputSource),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.open_picker(PickerKind::InputSource);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            );
+                        } else {
+                            for (in_cid, in_name, existing) in inputs {
+                                let connected = existing.as_ref().is_some_and(|s| s.enabled);
+                                let level_db = existing.as_ref().map_or(0.0, |s| s.level_db);
+                                let mode =
+                                    existing.as_ref().map_or(PrePostMode::PostFader, |s| s.mode);
+                                let tap_label = match mode {
+                                    PrePostMode::PreFader => "Pre",
+                                    PrePostMode::PostFader => "Post",
+                                };
+                                content = content.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(if connected {
+                                                    TEXT_PRIMARY
+                                                } else {
+                                                    TEXT_MUTED
+                                                }))
+                                                .child(in_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("out-route-{bus_idx}-{}", in_cid.0),
+                                                        if connected { "ON" } else { "OFF" },
+                                                        connected,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.apply_send_update(
+                                                            in_cid, bus_id, level_db, mode,
+                                                            !connected,
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .when(connected, |row| {
+                                                    let tap_id =
+                                                        format!("out-tap-{bus_idx}-{}", in_cid.0);
+                                                    row.child(with_abbreviated_tooltip(
+                                                        small_toggle(
+                                                            tap_id.clone(),
+                                                            tap_label,
+                                                            mode == PrePostMode::PreFader,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                let next_mode = match mode {
+                                                                    PrePostMode::PreFader => {
+                                                                        PrePostMode::PostFader
+                                                                    }
+                                                                    PrePostMode::PostFader => {
+                                                                        PrePostMode::PreFader
+                                                                    }
+                                                                };
+                                                                this.apply_send_update(
+                                                                    in_cid, bus_id, level_db,
+                                                                    next_mode, true,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                        tap_id,
+                                                        tap_label,
+                                                        cx,
+                                                    ))
+                                                }),
+                                        ),
+                                );
+                            }
+                        }
+                    }
+
+                    // Sidechain Ducking section for selected Input or OutputBus
+                    let duck_rules = self.channel_ducking_rules(cid);
+                    let has_eligible_trigger = self
+                        .bridge
+                        .as_ref()
+                        .is_some_and(|b| !b.eligible_ducking_triggers(cid).is_empty());
+                    content = content.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Sidechain Ducking:"),
+                            )
+                            .when(has_eligible_trigger, |row| {
+                                row.child(
+                                    small_toggle_with_icon(
+                                        format!("insp-duck-add-{}", cid.0),
+                                        render_svg_icon(
+                                            IconKind::Plus,
+                                            ICON_SIZE_XS_PX,
+                                            TEXT_PRIMARY,
+                                        ),
+                                        "Duck",
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.add_ducking_rule_for_channel(cid);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            }),
+                    );
+                    for rule in duck_rules {
+                        let rule_id = rule.id.clone();
+                        let r_toggle = rule_id.clone();
+                        let r_cycle = rule_id.clone();
+                        let r_del = rule_id.clone();
+                        let r_th_m = rule_id.clone();
+                        let r_th_p = rule_id.clone();
+                        let r_rg_m = rule_id.clone();
+                        let r_rg_p = rule_id.clone();
+                        let r_rt_m = rule_id.clone();
+                        let r_rt_p = rule_id.clone();
+                        let r_at_m = rule_id.clone();
+                        let r_at_p = rule_id.clone();
+                        let r_hd_m = rule_id.clone();
+                        let r_hd_p = rule_id.clone();
+                        let r_rl_m = rule_id.clone();
+                        let r_rl_p = rule_id.clone();
+                        let enabled = rule.enabled;
+                        let thresh = rule.threshold_db;
+                        let range = rule.range_db;
+                        let ratio = rule.ratio;
+                        let attack = rule.attack_ms;
+                        let hold = rule.hold_ms;
+                        let release = rule.release_ms;
+
+                        content = content.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .p_1()
+                                .rounded_sm()
+                                .bg(rgb(BG_PANEL))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            small_toggle(
+                                                format!("insp-duck-trig-{rule_id}"),
+                                                format!("Trig: {}", rule.trigger_source_id),
+                                                false,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.cycle_ducking_trigger(cid, &r_cycle);
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-en-{rule_id}"),
+                                                        if enabled { "ON" } else { "OFF" },
+                                                        enabled,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.toggle_ducking_rule_enabled(
+                                                            &r_toggle, !enabled,
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_icon_toggle(
+                                                        format!("insp-duck-rm-{rule_id}"),
+                                                        render_svg_icon(
+                                                            IconKind::Close,
+                                                            ICON_SIZE_XS_PX,
+                                                            TEXT_PRIMARY,
+                                                        ),
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.remove_ducking_rule(&r_del);
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child(format!("Thresh {thresh:+.0}dB")),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-thm-{rule_id}"),
+                                                        "-",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_th_m,
+                                                            DuckingRuleUpdate {
+                                                                threshold_db: Some(
+                                                                    (thresh - 3.0).clamp(
+                                                                        DUCKING_THRESHOLD_DB_MIN,
+                                                                        DUCKING_THRESHOLD_DB_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    small_toggle(
+                                                        format!("insp-duck-thp-{rule_id}"),
+                                                        "+",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_th_p,
+                                                            DuckingRuleUpdate {
+                                                                threshold_db: Some(
+                                                                    (thresh + 3.0).clamp(
+                                                                        DUCKING_THRESHOLD_DB_MIN,
+                                                                        DUCKING_THRESHOLD_DB_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                                format!("Range {range:+.0}dB | {ratio:.1}:1"),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-rgm-{rule_id}"),
+                                                        "-R",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rg_m,
+                                                            DuckingRuleUpdate {
+                                                                range_db: Some(
+                                                                    (range - 3.0).clamp(
+                                                                        DUCKING_RANGE_DB_MIN,
+                                                                        DUCKING_RANGE_DB_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-rgm-{rule_id}"),
+                                                    "-R",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-rgp-{rule_id}"),
+                                                        "+R",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rg_p,
+                                                            DuckingRuleUpdate {
+                                                                range_db: Some(
+                                                                    (range + 3.0).clamp(
+                                                                        DUCKING_RANGE_DB_MIN,
+                                                                        DUCKING_RANGE_DB_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-rgp-{rule_id}"),
+                                                    "+R",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-rtm-{rule_id}"),
+                                                        "-:",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rt_m,
+                                                            DuckingRuleUpdate {
+                                                                ratio: Some((ratio - 1.0).clamp(
+                                                                    DUCKING_RATIO_MIN,
+                                                                    DUCKING_RATIO_MAX,
+                                                                )),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-rtm-{rule_id}"),
+                                                    "-:",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-rtp-{rule_id}"),
+                                                        "+:",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rt_p,
+                                                            DuckingRuleUpdate {
+                                                                ratio: Some((ratio + 1.0).clamp(
+                                                                    DUCKING_RATIO_MIN,
+                                                                    DUCKING_RATIO_MAX,
+                                                                )),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-rtp-{rule_id}"),
+                                                    "+:",
+                                                    cx,
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                            format!("A:{attack:.0} H:{hold:.0} R:{release:.0}ms"),
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1()
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-atm-{rule_id}"),
+                                                        "-A",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_at_m,
+                                                            DuckingRuleUpdate {
+                                                                attack_ms: Some(
+                                                                    (attack - 5.0).clamp(
+                                                                        DUCKING_ATTACK_MS_MIN,
+                                                                        DUCKING_ATTACK_MS_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-atm-{rule_id}"),
+                                                    "-A",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-atp-{rule_id}"),
+                                                        "+A",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_at_p,
+                                                            DuckingRuleUpdate {
+                                                                attack_ms: Some(
+                                                                    (attack + 5.0).clamp(
+                                                                        DUCKING_ATTACK_MS_MIN,
+                                                                        DUCKING_ATTACK_MS_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-atp-{rule_id}"),
+                                                    "+A",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-hdm-{rule_id}"),
+                                                        "-H",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_hd_m,
+                                                            DuckingRuleUpdate {
+                                                                hold_ms: Some((hold - 25.0).clamp(
+                                                                    DUCKING_HOLD_MS_MIN,
+                                                                    DUCKING_HOLD_MS_MAX,
+                                                                )),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-hdm-{rule_id}"),
+                                                    "-H",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-hdp-{rule_id}"),
+                                                        "+H",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_hd_p,
+                                                            DuckingRuleUpdate {
+                                                                hold_ms: Some((hold + 25.0).clamp(
+                                                                    DUCKING_HOLD_MS_MIN,
+                                                                    DUCKING_HOLD_MS_MAX,
+                                                                )),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-hdp-{rule_id}"),
+                                                    "+H",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-rlm-{rule_id}"),
+                                                        "-R",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rl_m,
+                                                            DuckingRuleUpdate {
+                                                                release_ms: Some(
+                                                                    (release - 50.0).clamp(
+                                                                        DUCKING_RELEASE_MS_MIN,
+                                                                        DUCKING_RELEASE_MS_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-rlm-{rule_id}"),
+                                                    "-R",
+                                                    cx,
+                                                ))
+                                                .child(with_abbreviated_tooltip(
+                                                    small_toggle(
+                                                        format!("insp-duck-rlp-{rule_id}"),
+                                                        "+R",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.update_ducking_rule_param(
+                                                            &r_rl_p,
+                                                            DuckingRuleUpdate {
+                                                                release_ms: Some(
+                                                                    (release + 50.0).clamp(
+                                                                        DUCKING_RELEASE_MS_MIN,
+                                                                        DUCKING_RELEASE_MS_MAX,
+                                                                    ),
+                                                                ),
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                    format!("insp-duck-rlp-{rule_id}"),
+                                                    "+R",
+                                                    cx,
+                                                )),
+                                        ),
+                                ),
+                        );
+                    }
+                }
+            }
+            Some(SelectionTarget::Group(gid)) => {
+                if let Some(grp) = self.state.group(gid) {
+                    let target = SelectionTarget::Group(gid);
+                    let editing = self.inline_rename.as_ref().filter(|r| r.target == target);
+                    let header = if let Some(rename) = editing {
+                        self.render_inline_rename_row(rename, cx).into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("insp-title-grp")
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, window, cx| {
+                                            if event.click_count() >= 2 {
+                                                this.begin_inline_rename(target, window, cx);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .child(format!("Group Inspector: {}", grp.name)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        small_toggle("insp-rename-grp", "Rename", false).on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.begin_inline_rename(target, window, cx);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small_toggle("insp-remove-grp", "Remove", false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.request_delete_group_consent(gid);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .into_any_element()
+                    };
+                    content = content
+                        .child(header)
+                        .when(grp.direction == IoDirection::Output, |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(with_abbreviated_tooltip(
+                                        on_off_toggle("insp-grp-en", grp.enabled).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                let cur = this
+                                                    .state
+                                                    .group(gid)
+                                                    .is_some_and(|g| g.enabled);
+                                                this.apply_group_enabled(gid, !cur);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                        "insp-grp-en",
+                                        on_off_toggle_label(grp.enabled),
+                                        cx,
+                                    ))
+                                    .child(
+                                        small_toggle("insp-grp-mon", "Monitor", grp.monitor)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let cur = this
+                                                    .state
+                                                    .group(gid)
+                                                    .is_some_and(|g| g.monitor);
+                                                this.apply_group_monitor(gid, !cur);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("Group Gain: {:+.1} dB", grp.gain_db)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(small_toggle("grp-gain-m", "-3 dB", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(g) = this.state.group(gid) {
+                                            let v = g.gain_db - 3.0;
+                                            this.apply_group_gain_db(gid, v);
+                                            cx.notify();
+                                        }
+                                    }),
+                                ))
+                                .child(small_toggle("grp-gain-p", "+3 dB", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(g) = this.state.group(gid) {
+                                            let v = g.gain_db + 3.0;
+                                            this.apply_group_gain_db(gid, v);
+                                            cx.notify();
+                                        }
+                                    }),
+                                )),
+                        );
+                }
+            }
+            None => match self.state.inspector_empty_state() {
+                InspectorEmptyState::NoDevicesConfigured => {
+                    content = content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("Get started"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Add an input or output device first to inspect and adjust mixer parameters."),
+                            )
+                            .child(self.render_io_picker_buttons("insp-empty", cx)),
+                    );
+                }
+                InspectorEmptyState::NothingSelected | InspectorEmptyState::Selected => {
+                    content =
+                        content.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                            "Select a channel or group from the left list to inspect details.",
+                        ));
+                }
+            },
+        }
+
+        let desired_h = clamp_inspector_height(self.inspector_height_px);
+        let effective_h = match *self.sidebar_body_bounds.borrow() {
+            Some(b) => {
+                let available_px = (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0);
+                effective_panel_height(
+                    desired_h,
+                    INSPECTOR_HEIGHT_MIN_PX,
+                    available_px,
+                    SIDEBAR_LIST_MIN_HEIGHT_PX,
+                )
+            }
+            None => desired_h,
+        };
+
+        div()
+            .id("inspector-scroll")
+            .debug_selector(|| "inspector-scroll".to_string())
+            .h(px(effective_h))
+            .flex_shrink_0()
+            .p_2()
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_CARD))
+            .overflow_y_scroll()
+            .child(content)
+    }
+
+    pub(in crate::app) fn begin_pane_height_drag(
+        &mut self,
+        target: PaneHeightDragTarget,
+        start_mouse_y: f32,
+    ) {
+        let (start_value, container_height_px) = match target {
+            PaneHeightDragTarget::SplitRatio => (
+                self.split_ratio,
+                self.split_body_bounds
+                    .borrow()
+                    .map(|b| (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0))
+                    .unwrap_or(0.0),
+            ),
+            PaneHeightDragTarget::EqPanelHeight => (
+                self.eq_panel_height_px,
+                self.center_pane_bounds
+                    .borrow()
+                    .map(|b| f32::from(b.size.height))
+                    .unwrap_or(0.0),
+            ),
+            PaneHeightDragTarget::BottomDeckHeight => (
+                self.deck_height_px,
+                self.window_root_bounds
+                    .borrow()
+                    .map(|b| f32::from(b.size.height))
+                    .unwrap_or(0.0),
+            ),
+            PaneHeightDragTarget::InspectorHeight => {
+                let container_height_px = self
+                    .sidebar_body_bounds
+                    .borrow()
+                    .map(|b| (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0))
+                    .unwrap_or(0.0);
+                let start_value = if container_height_px > 0.0 {
+                    effective_panel_height(
+                        self.inspector_height_px,
+                        INSPECTOR_HEIGHT_MIN_PX,
+                        container_height_px,
+                        SIDEBAR_LIST_MIN_HEIGHT_PX,
+                    )
+                    .max(INSPECTOR_HEIGHT_MIN_PX)
+                } else {
+                    clamp_inspector_height(self.inspector_height_px)
+                };
+                (start_value, container_height_px)
+            }
+        };
+        self.pane_height_drag = Some(PaneHeightDragState {
+            target,
+            start_mouse_y,
+            start_value,
+            container_height_px,
+        });
+    }
+
+    pub(in crate::app) fn update_pane_height_drag(&mut self, current_mouse_y: f32) -> bool {
+        let Some(drag) = self.pane_height_drag else {
+            return false;
+        };
+        let next = apply_pane_height_drag(drag, current_mouse_y);
+        match drag.target {
+            PaneHeightDragTarget::SplitRatio => self.split_ratio = next,
+            PaneHeightDragTarget::EqPanelHeight => self.eq_panel_height_px = next,
+            PaneHeightDragTarget::BottomDeckHeight => self.deck_height_px = next,
+            PaneHeightDragTarget::InspectorHeight => self.inspector_height_px = next,
+        }
+        true
+    }
+
+    pub(crate) fn persist_ui_layout(&mut self) {
+        let layout = UiLayoutConfig {
+            split_ratio: self.split_ratio,
+            eq_panel_height_px: self.eq_panel_height_px,
+            deck_height_px: self.deck_height_px,
+            inspector_height_px: self.inspector_height_px,
+            center_pane_mode: self.state.center_pane_mode,
+            right_pane_collapsed: self.state.right_pane_collapsed,
+            sidebar_tab: self.sidebar_tab,
+            show_eq_panel: self.show_eq_panel,
+            se_panel_collapsed: self.se_panel_collapsed,
+            se_selected_queue_id: self.se_selected_queue_id.clone(),
+            waveform_scope: self.state.waveform_scope,
+            timebase: self.state.timebase,
+            graph_zoom: self.graph_zoom,
+            graph_pan_x: self.graph_pan.0,
+            graph_pan_y: self.graph_pan.1,
+            waveform_zoom: self.waveform_zoom,
+            waveform_time_zoom: self.waveform_time_zoom,
+        };
+        if let Some(bridge) = &mut self.bridge {
+            bridge.set_ui_layout(layout);
+            self.sync_desired_from_bridge();
+        }
+    }
+
+    pub(in crate::app) fn finish_pane_height_drag(&mut self) -> bool {
+        let Some(_) = self.pane_height_drag.take() else {
+            return false;
+        };
+        self.persist_ui_layout();
+        true
+    }
+
+    pub(in crate::app) fn render_pane_height_divider(
+        &self,
+        id: &'static str,
+        target: PaneHeightDragTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .w_full()
+            .h(px(PANE_DIVIDER_HEIGHT_PX))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_row_resize()
+            .bg(rgb(BG_WINDOW))
+            .hover(|s| s.bg(rgb(BORDER_SUBTLE)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_pane_height_drag(target, event.position.y.into());
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(36.0))
+                    .h(px(2.0))
+                    .rounded_full()
+                    .bg(rgb(BORDER_SUBTLE)),
+            )
+    }
+
+    /// Returns the active states `(waveform, node_editor, eq_panel, split)` of the center toolbar buttons (ADR 0102).
+    #[must_use]
+    pub const fn center_toolbar_active_states(&self) -> (bool, bool, bool, bool) {
+        (
+            self.state.center_pane_mode.is_waveform_visible(),
+            self.state.center_pane_mode.is_node_editor_visible(),
+            self.show_eq_panel,
+            matches!(self.state.center_pane_mode, CenterPaneMode::Split),
+        )
+    }
+}
