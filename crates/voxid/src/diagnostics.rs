@@ -771,8 +771,21 @@ impl DiagnosticLogWriter {
 
     fn rotate_main_log(&mut self) -> io::Result<()> {
         if self.policy.max_files <= 1 {
-            self.file.set_len(0)?;
-            self.file.flush()?;
+            // Reopen with write+truncate: Windows denies `set_len(0)` on `append(true)`-only handles.
+            let mut opts = OpenOptions::new();
+            opts.create(true).write(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let truncated = opts.open(&self.paths.main_log)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                truncated.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            drop(truncated);
             self.file = open_private_append_file(&self.paths.main_log)?;
             self.current_size = 0;
             return Ok(());

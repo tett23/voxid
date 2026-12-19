@@ -813,7 +813,8 @@ impl CaptureBridgePool {
                         } else {
                             0
                         };
-                        self.counters.record_discard(old_read.saturating_add(discarded));
+                        self.counters
+                            .record_discard(old_read.saturating_add(discarded));
                         if old_read > 0 {
                             slot.discard_xfade_len = old_read;
                             slot.discard_xfade_pos = 0;
