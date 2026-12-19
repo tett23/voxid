@@ -1174,6 +1174,14 @@ const fn encode_graph_node_param_key(key: GraphNodeParamKey) -> u8 {
         GraphNodeParamKey::PreDelayMs => 30,
         GraphNodeParamKey::LowCutHz => 31,
         GraphNodeParamKey::StereoWidth => 32,
+        GraphNodeParamKey::VoiceIsolationPreset => 33,
+        GraphNodeParamKey::NsEnabled => 34,
+        GraphNodeParamKey::NsStrength => 35,
+        GraphNodeParamKey::AecEnabled => 36,
+        GraphNodeParamKey::AecStrength => 37,
+        GraphNodeParamKey::AecDelayMs => 38,
+        GraphNodeParamKey::ResidualEchoSuppression => 39,
+        GraphNodeParamKey::VoiceGateThresholdDb => 40,
     }
 }
 
@@ -1212,6 +1220,14 @@ fn decode_graph_node_param_key(v: u8) -> Result<GraphNodeParamKey, EngineError> 
         30 => Ok(GraphNodeParamKey::PreDelayMs),
         31 => Ok(GraphNodeParamKey::LowCutHz),
         32 => Ok(GraphNodeParamKey::StereoWidth),
+        33 => Ok(GraphNodeParamKey::VoiceIsolationPreset),
+        34 => Ok(GraphNodeParamKey::NsEnabled),
+        35 => Ok(GraphNodeParamKey::NsStrength),
+        36 => Ok(GraphNodeParamKey::AecEnabled),
+        37 => Ok(GraphNodeParamKey::AecStrength),
+        38 => Ok(GraphNodeParamKey::AecDelayMs),
+        39 => Ok(GraphNodeParamKey::ResidualEchoSuppression),
+        40 => Ok(GraphNodeParamKey::VoiceGateThresholdDb),
         other => Err(EngineError::Ipc(format!(
             "invalid GraphNodeParamKey tag {other}"
         ))),

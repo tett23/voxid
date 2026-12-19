@@ -16,9 +16,9 @@ use voxid::config::{
     AudioGraphConfig, BINAURAL_MAX_DISTANCE_M, BINAURAL_MAX_ELEVATION_DEG, BINAURAL_MIN_DISTANCE_M,
     BINAURAL_MIN_ELEVATION_DEG, BUILT_IN_VOICE_PRESETS, BinauralDirectionPreset, BinauralMode,
     BuiltInVoicePreset, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
-    NodeGroupConfig, NodeGroupKind, NodePosition, VoiceConversionLatencyMode, VoiceTuningMode,
-    binaural_preset_target_azimuth, classify_node_group, effective_binaural_azimuth_deg,
-    wrap_azimuth_deg,
+    NodeGroupConfig, NodeGroupKind, NodePosition, VoiceConversionLatencyMode, VoiceIsolationPreset,
+    VoiceTuningMode, binaural_preset_target_azimuth, classify_node_group,
+    effective_binaural_azimuth_deg, wrap_azimuth_deg,
 };
 use voxid::engine::EngineError;
 use voxid::ui_state::{
@@ -190,7 +190,10 @@ pub fn build_graph_after_node_delete_with_reconnect(
     let incoming: Vec<&GraphEdgeConfig> = graph
         .edges
         .iter()
-        .filter(|e| e.to.node_id == node_id)
+        .filter(|e| {
+            e.to.node_id == node_id
+                && (target.kind != GraphNodeKind::VoiceIsolation || e.to.port == "in")
+        })
         .collect();
     let outgoing: Vec<&GraphEdgeConfig> = graph
         .edges
@@ -803,7 +806,7 @@ pub fn clamp_context_menu_position(
 
 /// Single-input/single-output intermediate node kinds that can be inserted
 /// directly onto an existing edge via the edge context menu (ADR 0051).
-pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 10] = [
+pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 11] = [
     GraphNodeKind::GainPan,
     GraphNodeKind::Delay,
     GraphNodeKind::NoiseGate,
@@ -814,6 +817,7 @@ pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 10] = [
     GraphNodeKind::VoiceConversion,
     GraphNodeKind::VoiceProfile,
     GraphNodeKind::Reverb,
+    GraphNodeKind::VoiceIsolation,
 ];
 
 /// Result of computing an edge node insertion without mutating engine state.
@@ -872,6 +876,9 @@ fn default_intermediate_node_params(kind: GraphNodeKind) -> BTreeMap<String, tom
             params.insert("low_cut_hz".to_string(), toml::Value::Float(80.0));
             params.insert("stereo_width".to_string(), toml::Value::Float(1.0));
             params.insert("mix_pct".to_string(), toml::Value::Float(25.0));
+        }
+        GraphNodeKind::VoiceIsolation => {
+            params = VoiceIsolationPreset::Standard.to_params_map(0.0);
         }
         _ => {}
     }
@@ -3313,6 +3320,7 @@ impl VoxidApp {
             GraphNodeKind::VoiceProfile,
             GraphNodeKind::BinauralPanner,
             GraphNodeKind::Reverb,
+            GraphNodeKind::VoiceIsolation,
             GraphNodeKind::Splitter,
             GraphNodeKind::Mixer,
         ] {
@@ -4037,7 +4045,7 @@ impl VoxidApp {
                 ports_row
             });
 
-            let param_badge = dsp_node_param_summary(node);
+            let param_badge = dsp_node_param_summary_for_graph(node, &graph);
             let card_debug_id = format!("graph-node-{}", node.id);
             let badge_debug_id = format!("node-param-badge-{}", node.id);
             let card = div()
@@ -4865,9 +4873,189 @@ impl VoxidApp {
                     ));
                 }
             }
+            GraphNodeKind::VoiceIsolation => {
+                box_el = box_el.child(self.render_voice_isolation_controls(node, id_prefix, cx));
+            }
             _ => {}
         }
         box_el
+    }
+
+    fn render_voice_isolation_controls(
+        &self,
+        node: &GraphNodeConfig,
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let current_preset = node_voice_isolation_preset(node);
+        let ns_enabled = node_param_bool(node, "ns_enabled", current_preset.defaults().ns_enabled);
+        let aec_enabled =
+            node_param_bool(node, "aec_enabled", current_preset.defaults().aec_enabled);
+        let ref_connected = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.config().graph.as_ref())
+            .is_some_and(|g| node_has_ref_in_edge(g, &node.id));
+        let cur_delay = node_param_f64(node, "aec_delay_ms", 0.0);
+
+        let mut presets_row = div().flex().flex_wrap().items_center().gap_1();
+        for preset in VoiceIsolationPreset::ALL {
+            let active = current_preset == preset;
+            let btn_id = format!("{id_prefix}vi-preset-{}-{}", node.id, preset.as_str());
+            let dbg_id = btn_id.clone();
+            let nid = node.id.clone();
+            presets_row = presets_row.child(
+                small_toggle(btn_id, preset.display_name(), active)
+                    .debug_selector(move || dbg_id.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ =
+                            this.apply_voice_isolation_preset_with_undo(&nid, preset, cur_delay);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let ns_toggle_id = format!("{id_prefix}vi-ns-enabled-{}", node.id);
+        let ns_dbg_id = ns_toggle_id.clone();
+        let nid_ns = node.id.clone();
+        let aec_toggle_id = format!("{id_prefix}vi-aec-enabled-{}", node.id);
+        let aec_dbg_id = aec_toggle_id.clone();
+        let nid_aec = node.id.clone();
+
+        let toggles_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                small_toggle(ns_toggle_id, "Noise Suppression", ns_enabled)
+                    .debug_selector(move || ns_dbg_id.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dispatch_with_undo(
+                            crate::state_actions::StateAction::SetGraphNodeParam {
+                                node_id: nid_ns.clone(),
+                                key: "ns_enabled".to_string(),
+                                value: toml::Value::Boolean(!ns_enabled),
+                            },
+                        );
+                        cx.notify();
+                    })),
+            )
+            .child(
+                small_toggle(aec_toggle_id, "Echo Cancel (AEC)", aec_enabled)
+                    .debug_selector(move || aec_dbg_id.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dispatch_with_undo(
+                            crate::state_actions::StateAction::SetGraphNodeParam {
+                                node_id: nid_aec.clone(),
+                                key: "aec_enabled".to_string(),
+                                value: toml::Value::Boolean(!aec_enabled),
+                            },
+                        );
+                        cx.notify();
+                    })),
+            );
+
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Preset"))
+            .child(presets_row)
+            .child(toggles_row);
+
+        if !ref_connected {
+            let hint_id = format!("{id_prefix}vi-ref-hint-{}", node.id);
+            let hint_dbg = hint_id.clone();
+            col = col.child(
+                div()
+                    .id(hint_id)
+                    .debug_selector(move || hint_dbg.clone())
+                    .text_xs()
+                    .text_color(rgb(ACCENT_AMBER))
+                    .child("スピーカー音を消すには System Audio 等を ref_in へ接続"),
+            );
+        }
+
+        let defaults = VoiceIsolationPreset::Standard.defaults();
+        let specs = [
+            (
+                "NS Strength",
+                "ns_strength",
+                f64::from(defaults.ns_strength),
+                0.05,
+                "",
+                2,
+            ),
+            (
+                "AEC Strength",
+                "aec_strength",
+                f64::from(defaults.aec_strength),
+                0.05,
+                "",
+                2,
+            ),
+            (
+                "RES",
+                "residual_echo_suppression",
+                f64::from(defaults.residual_echo_suppression),
+                0.05,
+                "",
+                2,
+            ),
+            ("Delay (ms)", "aec_delay_ms", 0.0, 5.0, "ms", 0),
+            (
+                "Voice Gate (dB)",
+                "voice_gate_threshold_db",
+                f64::from(defaults.voice_gate_threshold_db),
+                2.0,
+                "dB",
+                0,
+            ),
+        ];
+        for (label, key, default, step, unit, decimals) in specs {
+            let val = node_param_f64(node, key, default);
+            let display = if unit.is_empty() {
+                format!("{label}: {val:.decimals$}")
+            } else {
+                format!("{label}: {val:.decimals$} {unit}")
+            };
+            col = col.child(self.render_dsp_param_row(
+                &node.id, node.kind, id_prefix, key, display, val, step, default, cx,
+            ));
+        }
+
+        let latency_id = format!("{id_prefix}vi-latency-{}", node.id);
+        let latency_dbg = latency_id.clone();
+        col.child(
+            div()
+                .id(latency_id)
+                .debug_selector(move || latency_dbg.clone())
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child("Algorithmic Latency: 10.0 ms (480 frames @ 48 kHz)"),
+        )
+    }
+
+    /// Applies a [`VoiceIsolationPreset`] atomically via `StateAction::SetGraph`
+    /// as a single Undo step (root ADR 0193 §4).
+    pub fn apply_voice_isolation_preset_with_undo(
+        &mut self,
+        node_id: &str,
+        preset: VoiceIsolationPreset,
+        aec_delay_ms: f64,
+    ) -> bool {
+        let Some(mut graph) = self.current_graph_snapshot() else {
+            return false;
+        };
+        let Some(node) = graph.nodes.iter_mut().find(|n| n.id == node_id) else {
+            return false;
+        };
+        if node.kind != GraphNodeKind::VoiceIsolation {
+            return false;
+        }
+        node.params = preset.to_params_map(aec_delay_ms);
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph { graph })
     }
 
     fn render_voice_profile_controls(
@@ -6045,6 +6233,12 @@ fn dsp_node_param_range_opt(kind: GraphNodeKind, key: &str) -> Option<(f64, f64)
         (GraphNodeKind::Reverb, "pre_delay_ms") => Some((0.0, 200.0)),
         (GraphNodeKind::Reverb, "low_cut_hz") => Some((20.0, 500.0)),
         (GraphNodeKind::Reverb, "mix_pct") => Some((0.0, 100.0)),
+        (
+            GraphNodeKind::VoiceIsolation,
+            "ns_strength" | "aec_strength" | "residual_echo_suppression",
+        ) => Some((0.0, 1.0)),
+        (GraphNodeKind::VoiceIsolation, "aec_delay_ms") => Some((0.0, 200.0)),
+        (GraphNodeKind::VoiceIsolation, "voice_gate_threshold_db") => Some((-90.0, -20.0)),
         _ => None,
     }
 }
@@ -6085,6 +6279,11 @@ pub fn dsp_param_slider_step(kind: GraphNodeKind, key: &str) -> f64 {
         (GraphNodeKind::Reverb, "room_size" | "damping" | "stereo_width") => 0.01,
         (GraphNodeKind::Reverb, "pre_delay_ms" | "mix_pct") => 1.0,
         (GraphNodeKind::Reverb, "low_cut_hz") => 5.0,
+        (
+            GraphNodeKind::VoiceIsolation,
+            "ns_strength" | "aec_strength" | "residual_echo_suppression",
+        ) => 0.01,
+        (GraphNodeKind::VoiceIsolation, "aec_delay_ms" | "voice_gate_threshold_db") => 1.0,
         _ => 0.01,
     }
 }
@@ -6223,8 +6422,77 @@ pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
             let mix_pct = node_param_f64(node, "mix_pct", 25.0);
             Some(format!("R{:.0}% M{:.0}%", room_size * 100.0, mix_pct))
         }
+        GraphNodeKind::VoiceIsolation => Some(format_voice_isolation_summary(node, false)),
         _ => None,
     }
+}
+
+/// Returns `true` if `node_id` has an enabled incoming edge targeting its `ref_in` port.
+#[must_use]
+pub fn node_has_ref_in_edge(graph: &AudioGraphConfig, node_id: &str) -> bool {
+    graph
+        .edges
+        .iter()
+        .any(|e| e.enabled && e.to.node_id == node_id && e.to.port == "ref_in")
+}
+
+/// Graph-aware parameter summary badge that reflects `ref_in` wiring for `VoiceIsolation`.
+#[must_use]
+pub fn dsp_node_param_summary_for_graph(
+    node: &GraphNodeConfig,
+    graph: &AudioGraphConfig,
+) -> Option<String> {
+    if node.kind == GraphNodeKind::VoiceIsolation {
+        let ref_connected = node_has_ref_in_edge(graph, &node.id);
+        return Some(format_voice_isolation_summary(node, ref_connected));
+    }
+    dsp_node_param_summary(node)
+}
+
+fn node_voice_isolation_preset(node: &GraphNodeConfig) -> VoiceIsolationPreset {
+    match node.params.get("preset") {
+        Some(toml::Value::String(s)) => {
+            VoiceIsolationPreset::parse(s).unwrap_or(VoiceIsolationPreset::Standard)
+        }
+        Some(val) => {
+            let v = match val {
+                toml::Value::Integer(i) => *i as f32,
+                toml::Value::Float(f) => *f as f32,
+                _ => return VoiceIsolationPreset::Standard,
+            };
+            VoiceIsolationPreset::from_param_f32(v)
+        }
+        None => VoiceIsolationPreset::Standard,
+    }
+}
+
+fn node_param_bool(node: &GraphNodeConfig, key: &str, default: bool) -> bool {
+    match node.params.get(key) {
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(toml::Value::Integer(0)) => false,
+        Some(toml::Value::Integer(1)) => true,
+        _ => default,
+    }
+}
+
+fn format_voice_isolation_summary(node: &GraphNodeConfig, ref_connected: bool) -> String {
+    let preset = node_voice_isolation_preset(node);
+    let defaults = preset.defaults();
+    let ns_enabled = node_param_bool(node, "ns_enabled", defaults.ns_enabled);
+    let aec_enabled = node_param_bool(node, "aec_enabled", defaults.aec_enabled);
+    let ns_pct = (node_param_f64(node, "ns_strength", f64::from(defaults.ns_strength)) * 100.0)
+        .round() as i32;
+    let aec_pct = (node_param_f64(node, "aec_strength", f64::from(defaults.aec_strength)) * 100.0)
+        .round() as i32;
+    let mut parts = vec![preset.short_label().to_string()];
+    if ns_enabled {
+        parts.push(format!("NS{ns_pct}%"));
+    }
+    if aec_enabled && ref_connected {
+        parts.push(format!("AEC{aec_pct}%"));
+    }
+    parts.push("10ms".to_string());
+    parts.join(" ")
 }
 
 fn kind_slug(kind: GraphNodeKind) -> &'static str {
@@ -6237,6 +6505,7 @@ fn kind_slug(kind: GraphNodeKind) -> &'static str {
         GraphNodeKind::VoiceProfile => "vp",
         GraphNodeKind::BinauralPanner => "binaural",
         GraphNodeKind::Reverb => "reverb",
+        GraphNodeKind::VoiceIsolation => "voice-isolation",
         GraphNodeKind::NoiseGate => "gate",
         GraphNodeKind::NoiseSuppressor => "ns",
         GraphNodeKind::Equalizer => "eq",

@@ -455,6 +455,7 @@ pub const fn kind_display_name_ja(kind: GraphNodeKind) -> &'static str {
         GraphNodeKind::Mixer => "ミキサー",
         GraphNodeKind::BinauralPanner => "バイノーラルパンナー",
         GraphNodeKind::Reverb => "リバーブ",
+        GraphNodeKind::VoiceIsolation => "音声分離 (NS+AEC)",
     }
 }
 

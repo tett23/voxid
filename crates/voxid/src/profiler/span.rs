@@ -46,9 +46,10 @@ pub const SPAN_DSP_NOISE_SUPPRESSOR: SpanId = SpanId(24);
 pub const SPAN_DSP_DUCKING: SpanId = SpanId(25);
 pub const SPAN_DSP_VOICE_CONVERSION_STFT: SpanId = SpanId(26);
 pub const SPAN_DSP_BGM_SE_DECK: SpanId = SpanId(27);
+pub const SPAN_DSP_VOICE_ISOLATION: SpanId = SpanId(28);
 
-/// Total number of reserved + built-in span IDs (`SpanId(0)` ..= `SpanId(27)`).
-pub const SPAN_ID_COUNT: usize = 28;
+/// Total number of reserved + built-in span IDs (`SpanId(0)` ..= `SpanId(28)`).
+pub const SPAN_ID_COUNT: usize = 29;
 
 static PROFILING_ENABLED: AtomicBool = AtomicBool::new(false);
 static DROPPED_SAMPLES: AtomicU64 = AtomicU64::new(0);
@@ -162,6 +163,7 @@ const fn init_span_table() -> [SpanSlot; MAX_SPANS] {
         "dsp",
     );
     table[27] = SpanSlot::builtin(SPAN_DSP_BGM_SE_DECK, "DSP::BgmSeDeck", "dsp");
+    table[28] = SpanSlot::builtin(SPAN_DSP_VOICE_ISOLATION, "DSP::VoiceIsolation", "dsp");
     table
 }
 

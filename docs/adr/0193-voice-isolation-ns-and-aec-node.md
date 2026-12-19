@@ -1,6 +1,6 @@
 # ADR 0193: ニューラルノイズ抑制と音響エコーキャンセラ統合ノード（VoiceIsolation）の追加
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

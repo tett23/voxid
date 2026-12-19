@@ -21,7 +21,7 @@ use crate::profiler::span::{
     SPAN_COMPILED_GRAPH_BLOCK, SPAN_COMPILED_NODE_CONVERSION, SPAN_COMPILED_NODE_DELAY,
     SPAN_COMPILED_NODE_GAIN_PAN, SPAN_COMPILED_NODE_INPUT, SPAN_COMPILED_NODE_OUTPUT,
     SPAN_COMPILED_NODE_SPLITTER, SPAN_COMPILED_NODE_SUM, SPAN_DSP_DUCKING,
-    SPAN_DSP_NOISE_SUPPRESSOR, SPAN_DSP_PARAMETRIC_EQ,
+    SPAN_DSP_NOISE_SUPPRESSOR, SPAN_DSP_PARAMETRIC_EQ, SPAN_DSP_VOICE_ISOLATION,
 };
 
 use super::EngineError;
@@ -29,6 +29,7 @@ use super::binaural::BinauralPannerProcessor;
 use super::reverb::ReverbProcessor;
 use super::smoothing::{SmoothedParam, crossfade_wet_dry, smoothing_samples_for_rate};
 use super::voice_conversion::VoiceConversionProcessor;
+use super::voice_isolation::VoiceIsolationProcessor;
 
 /// Default capacity of the SPSC queue returning replaced graphs to the control thread.
 pub const DEFAULT_GRAPH_RETURN_CAPACITY: usize = 32;
@@ -154,6 +155,14 @@ pub enum GraphNodeParamKey {
     PreDelayMs,
     LowCutHz,
     StereoWidth,
+    VoiceIsolationPreset,
+    NsEnabled,
+    NsStrength,
+    AecEnabled,
+    AecStrength,
+    AecDelayMs,
+    ResidualEchoSuppression,
+    VoiceGateThresholdDb,
 }
 
 impl GraphNodeParamKey {
@@ -194,6 +203,14 @@ impl GraphNodeParamKey {
             "pre_delay_ms" => Some(Self::PreDelayMs),
             "low_cut_hz" => Some(Self::LowCutHz),
             "stereo_width" => Some(Self::StereoWidth),
+            "preset" => Some(Self::VoiceIsolationPreset),
+            "ns_enabled" => Some(Self::NsEnabled),
+            "ns_strength" => Some(Self::NsStrength),
+            "aec_enabled" => Some(Self::AecEnabled),
+            "aec_strength" => Some(Self::AecStrength),
+            "aec_delay_ms" => Some(Self::AecDelayMs),
+            "residual_echo_suppression" => Some(Self::ResidualEchoSuppression),
+            "voice_gate_threshold_db" => Some(Self::VoiceGateThresholdDb),
             _ => None,
         }
     }
@@ -235,6 +252,14 @@ impl GraphNodeParamKey {
             Self::PreDelayMs => "pre_delay_ms",
             Self::LowCutHz => "low_cut_hz",
             Self::StereoWidth => "stereo_width",
+            Self::VoiceIsolationPreset => "preset",
+            Self::NsEnabled => "ns_enabled",
+            Self::NsStrength => "ns_strength",
+            Self::AecEnabled => "aec_enabled",
+            Self::AecStrength => "aec_strength",
+            Self::AecDelayMs => "aec_delay_ms",
+            Self::ResidualEchoSuppression => "residual_echo_suppression",
+            Self::VoiceGateThresholdDb => "voice_gate_threshold_db",
         }
     }
 }
@@ -1133,6 +1158,7 @@ struct CompiledNode {
     device_index: Option<usize>,
     channel_mode: InputChannelMode,
     input_sources: Vec<SignalSource>,
+    ref_sources: Vec<SignalSource>,
     output_buffer: Vec<StereoFrame>,
     gain_db: f32,
     pan: f32,
@@ -1143,6 +1169,7 @@ struct CompiledNode {
     voice_conversion: Option<VoiceConversionProcessor>,
     binaural: Option<Box<BinauralPannerProcessor>>,
     reverb: Option<Box<ReverbProcessor>>,
+    voice_isolation: Option<Box<VoiceIsolationProcessor>>,
     group_index: Option<usize>,
     group_kind: Option<NodeGroupKind>,
     enable_gain: SmoothedParam,
@@ -1175,6 +1202,7 @@ pub struct CompiledAudioGraph {
     node_groups: Vec<CompiledNodeGroup>,
     steps: Vec<CompiledStep>,
     scratch: Vec<StereoFrame>,
+    ref_scratch: Vec<StereoFrame>,
     ducking_rules: Vec<CompiledDuckingRule>,
     input_duck_gains: Vec<Vec<f32>>,
     output_duck_gains: Vec<Vec<f32>>,
@@ -1328,6 +1356,13 @@ impl CompiledAudioGraph {
             } else {
                 None
             };
+            let voice_isolation = if cfg.kind == GraphNodeKind::VoiceIsolation {
+                let mut vi = VoiceIsolationProcessor::from_params(&cfg.params, sample_rate_hz);
+                vi.sync_enable_bypass_state(cfg.enabled, cfg.bypass);
+                Some(Box::new(vi))
+            } else {
+                None
+            };
 
             let channel_mode = if cfg.kind == GraphNodeKind::Input {
                 device_index
@@ -1348,6 +1383,7 @@ impl CompiledAudioGraph {
                 device_index,
                 channel_mode,
                 input_sources: Vec::new(),
+                ref_sources: Vec::new(),
                 output_buffer: vec![[0.0, 0.0]; alloc_frames],
                 gain_db,
                 pan,
@@ -1358,6 +1394,7 @@ impl CompiledAudioGraph {
                 voice_conversion,
                 binaural,
                 reverb,
+                voice_isolation,
                 group_index: None,
                 group_kind: None,
                 enable_gain: SmoothedParam::new(if cfg.enabled { 1.0 } else { 0.0 }),
@@ -1392,6 +1429,9 @@ impl CompiledAudioGraph {
                     }
                     if let Some(ref mut rev) = nodes[m_idx].reverb {
                         rev.sync_enable_bypass_state(true, eff_bypass);
+                    }
+                    if let Some(ref mut vi) = nodes[m_idx].voice_isolation {
+                        vi.sync_enable_bypass_state(true, eff_bypass);
                     }
                 }
             }
@@ -1435,7 +1475,11 @@ impl CompiledAudioGraph {
             };
 
             if let Some(&to_n) = node_index_by_id.get(edge.to.node_id.as_str()) {
-                nodes[to_n].input_sources.push(from_src);
+                if nodes[to_n].kind == GraphNodeKind::VoiceIsolation && edge.to.port == "ref_in" {
+                    nodes[to_n].ref_sources.push(from_src);
+                } else {
+                    nodes[to_n].input_sources.push(from_src);
+                }
             } else if let Some(&to_g) = group_index_by_id.get(edge.to.node_id.as_str()) {
                 node_groups[to_g].input_sources.push(from_src);
             }
@@ -1480,6 +1524,7 @@ impl CompiledAudioGraph {
             node_groups,
             steps,
             scratch: vec![[0.0, 0.0]; alloc_frames],
+            ref_scratch: vec![[0.0, 0.0]; alloc_frames],
             ducking_rules,
             input_duck_gains,
             output_duck_gains,
@@ -1492,7 +1537,7 @@ impl CompiledAudioGraph {
     /// Returns the minimum preallocated length across all internal work buffers.
     #[must_use]
     pub fn min_work_buffer_len(&self) -> usize {
-        let mut min_len = self.scratch.len();
+        let mut min_len = self.scratch.len().min(self.ref_scratch.len());
         for node in &self.nodes {
             min_len = min_len.min(node.output_buffer.len());
         }
@@ -1512,12 +1557,16 @@ impl CompiledAudioGraph {
     #[must_use]
     pub fn work_buffer_capacities_and_ptrs(&self) -> Vec<(usize, usize)> {
         let mut out = Vec::with_capacity(
-            1 + self.nodes.len()
+            2 + self.nodes.len()
                 + self.node_groups.len()
                 + self.input_duck_gains.len()
                 + self.output_duck_gains.len(),
         );
         out.push((self.scratch.capacity(), self.scratch.as_ptr() as usize));
+        out.push((
+            self.ref_scratch.capacity(),
+            self.ref_scratch.as_ptr() as usize,
+        ));
         for node in &self.nodes {
             out.push((
                 node.output_buffer.capacity(),
@@ -1568,6 +1617,14 @@ impl CompiledAudioGraph {
             .and_then(|n| n.voice_conversion.as_ref())
     }
 
+    /// Returns a reference to the preallocated [`VoiceIsolationProcessor`] for `node_index`, if any.
+    #[must_use]
+    pub fn voice_isolation_processor(&self, node_index: usize) -> Option<&VoiceIsolationProcessor> {
+        self.nodes
+            .get(node_index)
+            .and_then(|n| n.voice_isolation.as_deref())
+    }
+
     /// Returns the maximum cumulative algorithmic latency across the active graph paths in frames (ADR 0108).
     #[must_use]
     pub fn latency_frames(&self) -> u32 {
@@ -1594,6 +1651,10 @@ impl CompiledAudioGraph {
                     node.binaural.as_ref().map_or(0, |b| b.latency_samples())
                 }
                 GraphNodeKind::Reverb => 0,
+                GraphNodeKind::VoiceIsolation => node
+                    .voice_isolation
+                    .as_ref()
+                    .map_or(0, |vi| vi.latency_samples()),
                 GraphNodeKind::Delay => node.delay_samples,
                 _ => 0,
             }
@@ -1865,6 +1926,11 @@ impl CompiledAudioGraph {
                     rev.set_param(key, value);
                 }
             }
+            (GraphNodeKind::VoiceIsolation, _) => {
+                if let Some(ref mut vi) = node.voice_isolation {
+                    vi.set_param(key, value);
+                }
+            }
             _ => {}
         }
     }
@@ -1967,9 +2033,22 @@ impl CompiledAudioGraph {
                         &mut self.scratch,
                         n,
                     );
+                    let ref_in = if !self.nodes[idx].ref_sources.is_empty() {
+                        sum_signal_sources(
+                            &self.nodes[idx].ref_sources,
+                            &self.nodes,
+                            &self.node_groups,
+                            &mut self.ref_scratch,
+                            n,
+                        );
+                        Some(&self.ref_scratch[..n])
+                    } else {
+                        None
+                    };
                     process_compiled_node(
                         &mut self.nodes[idx],
                         &self.scratch,
+                        ref_in,
                         self.sample_rate_hz,
                         inputs,
                         outputs,
@@ -2077,6 +2156,7 @@ impl CompiledAudioGraph {
                                 process_compiled_node(
                                     &mut self.nodes[m_idx],
                                     &self.scratch,
+                                    None,
                                     self.sample_rate_hz,
                                     inputs,
                                     outputs,
@@ -2146,6 +2226,7 @@ impl CompiledAudioGraph {
                         process_compiled_node(
                             &mut self.nodes[m_idx],
                             &self.scratch,
+                            None,
                             self.sample_rate_hz,
                             inputs,
                             outputs,
@@ -2231,6 +2312,7 @@ fn sum_signal_sources(
 fn process_compiled_node(
     node: &mut CompiledNode,
     scratch: &[StereoFrame],
+    ref_in: Option<&[StereoFrame]>,
     sample_rate_hz: u32,
     inputs: &[&[StereoFrame]],
     outputs: &mut [&mut [StereoFrame]],
@@ -2526,6 +2608,30 @@ fn process_compiled_node(
                 }
             }
         }
+        GraphNodeKind::VoiceIsolation => {
+            profile_scope!(SPAN_DSP_VOICE_ISOLATION);
+            let (eff_enabled, eff_bypass) = effective_enable_bypass(node);
+            if let Some(ref mut vi) = node.voice_isolation {
+                vi.process_block(
+                    &scratch[..n],
+                    ref_in,
+                    &mut node.output_buffer[..n],
+                    eff_enabled,
+                    eff_bypass,
+                );
+            } else if !try_output_settled_node(node, scratch, n) {
+                for i in 0..n {
+                    let dry = [
+                        sanitize_sample(scratch[i][0]),
+                        sanitize_sample(scratch[i][1]),
+                    ];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry(dry, dry, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+                }
+            }
+        }
         GraphNodeKind::NoiseSuppressor => {
             profile_scope!(SPAN_DSP_NOISE_SUPPRESSOR);
             if !try_output_settled_node(node, scratch, n) {
@@ -2564,6 +2670,9 @@ fn reset_compiled_node_state(node: &mut CompiledNode) {
     }
     if let Some(ref mut rev) = node.reverb {
         rev.reset_dsp_state();
+    }
+    if let Some(ref mut vi) = node.voice_isolation {
+        vi.reset_dsp_state();
     }
 }
 
