@@ -70,11 +70,28 @@ impl ConsentPromptState {
     /// ドライバ削除の同意確認プロンプトを生成する (ADR 0189)。
     #[must_use]
     pub fn uninstall_driver() -> Self {
+        Self::uninstall_driver_for(crate::driver::Platform::MacOs)
+    }
+
+    /// プラットフォームに応じたドライバ削除の同意確認プロンプトを生成する (ADR 0189, ADR 0191)。
+    #[must_use]
+    pub fn uninstall_driver_for(platform: crate::driver::Platform) -> Self {
+        let message = match platform {
+            crate::driver::Platform::Windows => {
+                "Uninstall the Voxid Windows virtual audio driver? Virtual audio devices will stop working until reinstalled."
+            }
+            crate::driver::Platform::Linux => {
+                "Remove the Voxid virtual audio driver integration? Virtual audio devices will stop working until reinstalled."
+            }
+            crate::driver::Platform::MacOs | crate::driver::Platform::Other => {
+                "Remove /Library/Audio/Plug-Ins/HAL/Voxid.driver? coreaudiod will restart, briefly interrupting audio, and virtual audio devices will stop working."
+            }
+        };
         Self {
             reason: UiBlockingReason::UserConsentRequired,
             action: ConsentAction::UninstallDriver,
             title: "Uninstall Driver".to_string(),
-            message: "Remove /Library/Audio/Plug-Ins/HAL/Voxid.driver? coreaudiod will restart, briefly interrupting audio, and virtual audio devices will stop working.".to_string(),
+            message: message.to_string(),
             confirm_label: "Uninstall".to_string(),
             cancel_label: "Cancel".to_string(),
         }

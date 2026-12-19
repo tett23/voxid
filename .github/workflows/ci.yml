@@ -225,6 +225,8 @@ jobs:
         run: cargo check -p voxid-gui --features system-tray
       - name: Run voxid and voxid-cli tests on Windows
         run: cargo test -p voxid -p voxid-cli
+      - name: Run voxid-gui ADR 0191 terminal-free tests on Windows
+        run: cargo test -p voxid-gui --test adr0191_windows_terminal_free
 
   ci:
     needs: [changes, adr, lint, build-and-test, test-gui, wasm-web, wasi-test, windows-test]

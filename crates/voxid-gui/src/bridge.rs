@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(any(all(unix, not(target_family = "wasm")), target_os = "windows"))]
 use std::sync::Arc;
 #[cfg(all(unix, not(target_family = "wasm")))]
 use std::time::{Duration, Instant};
@@ -29,12 +29,18 @@ use voxid::config::{
     SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode,
     VoxidConfig,
 };
+#[cfg(not(target_family = "wasm"))]
+use voxid::driver::WindowsDriverProbe;
+#[cfg(not(target_family = "wasm"))]
+use voxid::driver::inspect::collect_status_with_windows_bridge;
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::driver::inspect::{
     MacOsSystemSettingsOpener, OsascriptDriverInstaller, SystemAudioPermissionDetector,
-    SystemMicrophonePermissionProvider, collect_status,
+    SystemMicrophonePermissionProvider,
 };
-#[cfg(not(all(unix, not(target_family = "wasm"))))]
+#[cfg(target_os = "windows")]
+use voxid::driver::inspect::{Win32WindowsDriverProbe, WindowsDriverInstaller};
+#[cfg(target_family = "wasm")]
 use voxid::driver::{Compatibility, DriverInstallState, SHM_PROTOCOL_VERSION};
 use voxid::driver::{
     DriverStatus, GuiDriverInstallOutcome, GuiDriverInstaller, GuiDriverUninstallOutcome,
@@ -297,6 +303,19 @@ fn resolve_shm_open_target(
     ShmOpenTarget::Default
 }
 
+#[cfg(any(all(unix, not(target_family = "wasm")), target_os = "windows"))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn new_io_driver_with_shared_shm(
+    buffer_frames: usize,
+    virtual_shm_arena: Option<&voxid::backend::SharedShmArena>,
+) -> voxid::io::PlatformAudioIoDriver {
+    let mut driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames);
+    if let Some(arena) = virtual_shm_arena {
+        driver.set_shared_shm_arena(arena.clone());
+    }
+    driver
+}
+
 #[cfg(all(unix, not(target_family = "wasm")))]
 fn new_io_driver_with_shm(
     buffer_frames: usize,
@@ -321,7 +340,7 @@ fn new_io_driver_with_shm(
     driver
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(any(all(unix, not(target_family = "wasm")), target_os = "windows"))]
 fn start_driver_with_fallback(
     driver: &mut voxid::io::PlatformAudioIoDriver,
     graph: voxid::engine::AudioGraph,
@@ -332,6 +351,22 @@ fn start_driver_with_fallback(
     let outcome = driver.start_with_config_and_fallback(graph, config, context_label);
     warnings.extend(outcome.warnings);
     outcome.unrecovered_graph
+}
+
+/// Ensures Windows child processes never spawn a console window (`CREATE_NO_WINDOW`).
+#[cfg(all(unix, not(target_family = "wasm")))]
+#[allow(dead_code)]
+fn apply_windows_no_window(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
 }
 
 /// Metadata collected from a freshly restarted resident daemon's `Hello` handshake (ADR 0174).
@@ -386,7 +421,9 @@ impl DaemonRestartController for CliDaemonRestartController {
         let candidates = voxid_cli_candidates();
         let mut last_err = String::from("voxid binary not found");
         for bin in candidates {
-            let output = std::process::Command::new(&bin)
+            let mut cmd = std::process::Command::new(&bin);
+            apply_windows_no_window(&mut cmd);
+            let output = cmd
                 .env("VOXID_RUNTIME_DIR", runtime_dir)
                 .arg("--config")
                 .arg(config_path)
@@ -588,6 +625,10 @@ pub struct GuiEngineBridge {
     virtual_shm_arena: Option<Arc<voxid::backend::ShmArena>>,
     #[cfg(target_os = "linux")]
     virtual_ring_arena: Option<Arc<voxid::backend::VirtualRingArena>>,
+    #[cfg(target_os = "windows")]
+    windows_io_driver: Option<voxid::io::PlatformAudioIoDriver>,
+    #[cfg(target_os = "windows")]
+    windows_shm_arena: Option<Arc<voxid::backend::WindowsShmArena>>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     monitor_switch_rx: Option<std::sync::mpsc::Receiver<MonitorSwitchOutcome>>,
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -621,6 +662,8 @@ pub struct GuiEngineBridge {
     driver_installer: Box<dyn GuiDriverInstaller>,
     settings_opener: Box<dyn SystemSettingsOpener>,
     log_opener: Box<dyn DaemonLogOpener>,
+    #[cfg(not(target_family = "wasm"))]
+    windows_probe: Option<Box<dyn WindowsDriverProbe>>,
     profiles: Vec<VoiceProfileConfig>,
     config_profiles: Vec<ConfigProfile>,
     backend_warnings: Vec<String>,
@@ -934,6 +977,7 @@ fn spawn_default_detached_daemon(
     let mut last_err = None;
     for bin in candidates {
         let mut cmd = std::process::Command::new(&bin);
+        apply_windows_no_window(&mut cmd);
         cmd.arg("--config")
             .arg(config_path)
             .arg("run")
@@ -1129,6 +1173,7 @@ impl GuiEngineBridge {
             driver_installer: Box::new(OsascriptDriverInstaller),
             settings_opener: Box::new(MacOsSystemSettingsOpener),
             log_opener: Box::new(OsDaemonLogOpener),
+            windows_probe: None,
             profiles,
             config_profiles,
             backend_warnings: Vec::new(),
@@ -1337,6 +1382,7 @@ impl GuiEngineBridge {
             driver_installer: Box::new(OsascriptDriverInstaller),
             settings_opener: Box::new(MacOsSystemSettingsOpener),
             log_opener: Box::new(OsDaemonLogOpener),
+            windows_probe: None,
             profiles,
             config_profiles,
             backend_warnings,
@@ -1365,10 +1411,36 @@ impl GuiEngineBridge {
 
         let profiles = vfs::list_profiles(&config_path).unwrap_or_default();
         let config_profiles = vfs::list_config_profiles(&config_path).unwrap_or_default();
-        let runtime =
+        let mut runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::EmbeddedInGui)?;
+        let mut backend_warnings = Vec::new();
+        let (backend, win_warn) = voxid::backend::WindowsVirtualAudioBackend::open_default();
+        if let Some(w) = win_warn {
+            backend_warnings.push(w);
+        }
+        let windows_shm_arena = backend.shared_arena();
+        runtime.attach_virtual_backend(Box::new(backend));
+        backend_warnings.extend(runtime.take_backend_warnings());
+        let shared_arena = windows_shm_arena
+            .as_ref()
+            .map(|arena| voxid::backend::SharedShmArena::Windows(Arc::clone(arena)));
+        let mut windows_io_driver = new_io_driver_with_shared_shm(
+            config.audio.buffer_frames as usize,
+            shared_arena.as_ref(),
+        );
+        if let Some(graph) = runtime.take_graph()
+            && let Some(unrecovered) = start_driver_with_fallback(
+                &mut windows_io_driver,
+                graph,
+                &config,
+                "Windows audio driver startup",
+                &mut backend_warnings,
+            )
+        {
+            runtime.restore_graph(unrecovered);
+        }
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
-        let mut bridge = Self {
+        let bridge = Self {
             mode: RuntimeMode::EmbeddedInGui,
             daemon_lifecycle_state: crate::tray::DaemonLifecycleState::Embedded,
             config_path,
@@ -1384,25 +1456,26 @@ impl GuiEngineBridge {
             shut_down: false,
             config_revision: 0,
             runtime: Some(runtime),
+            windows_io_driver: Some(windows_io_driver),
+            windows_shm_arena,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
             last_catalog: None,
             platform: Platform::current(),
-            hal_dir: PathBuf::from(HAL_PLUGIN_DIR),
+            hal_dir: PathBuf::new(),
             mic_provider: Box::new(WasmNoopMicProvider),
             sys_audio_provider: Box::new(WasmNoopSysAudioProvider),
-            driver_installer: Box::new(WasmNoopDriverInstaller),
+            driver_installer: Box::new(WindowsDriverInstaller::from_env()),
             settings_opener: Box::new(WasmNoopSettingsOpener),
             log_opener: Box::new(OsDaemonLogOpener),
+            windows_probe: Some(Box::new(Win32WindowsDriverProbe)),
             profiles,
             config_profiles,
-            backend_warnings: Vec::new(),
+            backend_warnings,
             recent_io_warnings: std::collections::VecDeque::new(),
             obs_warnings: Vec::new(),
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
         };
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        bridge.attach_default_virtual_backend();
         Ok(bridge)
     }
 
@@ -1471,6 +1544,10 @@ impl GuiEngineBridge {
             virtual_shm_arena: None,
             #[cfg(target_os = "linux")]
             virtual_ring_arena: None,
+            #[cfg(target_os = "windows")]
+            windows_io_driver: None,
+            #[cfg(target_os = "windows")]
+            windows_shm_arena: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             monitor_switch_rx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -1503,6 +1580,8 @@ impl GuiEngineBridge {
             driver_installer: Box::new(WasmNoopDriverInstaller),
             settings_opener: Box::new(WasmNoopSettingsOpener),
             log_opener: Box::new(WasmNoopDaemonLogOpener),
+            #[cfg(not(target_family = "wasm"))]
+            windows_probe: None,
             profiles: Vec::new(),
             config_profiles: Vec::new(),
             backend_warnings: Vec::new(),
@@ -1862,31 +1941,38 @@ impl GuiEngineBridge {
         self.settings_opener = settings_opener;
     }
 
+    /// Injects or clears the Windows driver installation probe (ADR 0191).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_windows_driver_probe(&mut self, probe: Option<Box<dyn WindowsDriverProbe>>) {
+        self.windows_probe = probe;
+    }
+
     /// Returns the configured target [`Platform`] for this bridge (ADR 0189).
     #[must_use]
     pub fn platform(&self) -> Platform {
         self.platform
     }
 
-    /// Returns the full read-only [`DriverStatus`] snapshot for this bridge (ADR 0189).
+    /// Returns the full read-only [`DriverStatus`] snapshot for this bridge (ADR 0189, ADR 0191).
     #[must_use]
     pub fn driver_status(&self) -> DriverStatus {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let pipewire = if self.platform == Platform::Linux {
                 voxid::driver::inspect::inspect_pipewire_status()
             } else {
                 None
             };
-            collect_status(
+            collect_status_with_windows_bridge(
                 self.platform,
                 &self.hal_dir,
                 self.mic_provider.as_ref(),
                 self.sys_audio_provider.as_ref(),
                 pipewire,
+                self.windows_probe.as_deref(),
             )
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             DriverStatus {
                 platform: self.platform,
@@ -1904,12 +1990,12 @@ impl GuiEngineBridge {
     /// Evaluates current driver installation and OS TCC permission state without prompting.
     #[must_use]
     pub fn refresh_preflight(&self) -> PreflightReport {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let status = self.driver_status();
             evaluate_preflight(&status, &self.config)
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             let _ = evaluate_preflight;
             PreflightReport {
@@ -3556,6 +3642,21 @@ impl GuiEngineBridge {
             }
             RuntimeMode::HeadlessDaemon | RuntimeMode::WasmInProcess => {}
         }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(driver) = &mut self.windows_io_driver
+                && let Ok(Some(graph)) = voxid::io::AudioIoDriver::stop(driver)
+                && let Some(rt) = &mut self.runtime
+            {
+                rt.restore_graph(graph);
+            }
+            if let Some(rt) = &mut self.runtime {
+                rt.stop();
+            }
+            let _ = self.runtime.take();
+            let _ = self.windows_shm_arena.take();
+            self.flush_pending_save()?;
+        }
         self.shut_down = true;
         self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Stopped;
         Ok(())
@@ -4708,7 +4809,11 @@ impl GuiEngineBridge {
         {
             self.io_driver.is_some()
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_os = "windows")]
+        {
+            self.windows_io_driver.is_some()
+        }
+        #[cfg(not(any(all(unix, not(target_family = "wasm")), target_os = "windows")))]
         {
             false
         }
@@ -5499,6 +5604,10 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if let Some(driver) = &mut self.io_driver {
+            self.backend_warnings.extend(driver.take_warnings());
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(driver) = &mut self.windows_io_driver {
             self.backend_warnings.extend(driver.take_warnings());
         }
         let warnings = core::mem::take(&mut self.backend_warnings);

@@ -2709,7 +2709,7 @@ impl VoxidApp {
         if self.is_driver_operation_in_progress() {
             return;
         }
-        self.state.consent_prompt = Some(ConsentPromptState::uninstall_driver());
+        self.state.consent_prompt = Some(ConsentPromptState::uninstall_driver_for(self.platform));
     }
 
     pub fn handle_install_or_update_driver(&mut self) {

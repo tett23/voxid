@@ -30,6 +30,12 @@ pub const PREVIOUS_BUNDLE_NAME: &str = ".Voxid.driver.previous";
 /// Standard macOS HAL plugin directory.
 pub const HAL_PLUGIN_DIR: &str = "/Library/Audio/Plug-Ins/HAL";
 
+/// Preferred signed Windows installer package filename (ADR 0191).
+pub const WINDOWS_INSTALLER_MSI_NAME: &str = "VoxidSetup.msi";
+
+/// Fallback signed Windows GUI driver helper executable filename (ADR 0191).
+pub const WINDOWS_DRIVER_HELPER_NAME: &str = "voxid-driver-helper.exe";
+
 /// Exit code for invalid bundle data (`EX_DATAERR`).
 pub const EXIT_DATAERR: u8 = 65;
 
@@ -416,6 +422,87 @@ pub trait SystemSettingsOpener {
     fn open_pane(&mut self, pane: SystemSettingsPane) -> Result<(), String>;
 }
 
+/// Read-only probe for the Windows virtual audio driver installation state (ADR 0191).
+pub trait WindowsDriverProbe: Send + Sync {
+    fn probe_install_state(&self) -> DriverInstallState;
+}
+
+/// Production Windows driver probe that queries the control device interface when present.
+pub struct Win32WindowsDriverProbe;
+
+impl WindowsDriverProbe for Win32WindowsDriverProbe {
+    fn probe_install_state(&self) -> DriverInstallState {
+        #[cfg(target_os = "windows")]
+        {
+            // Phase 1: kernel driver (VoxidAudio.sys) is Phase 2; report NotInstalled until
+            // the control device interface responds to IOCTL_VOXID_GET_VERSION.
+            driver_install_state_from_version(None)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            DriverInstallState::NotApplicable
+        }
+    }
+}
+
+/// Deterministic mock [`WindowsDriverProbe`] for automated tests and CI.
+pub struct MockWindowsDriverProbe {
+    pub state: DriverInstallState,
+}
+
+impl WindowsDriverProbe for MockWindowsDriverProbe {
+    fn probe_install_state(&self) -> DriverInstallState {
+        self.state.clone()
+    }
+}
+
+/// Maps a Windows driver `IOCTL_VOXID_GET_VERSION` response into [`DriverInstallState`] (ADR 0191).
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn driver_install_state_from_version(
+    info: Option<&crate::backend::windows::VoxidDriverVersionInfo>,
+) -> DriverInstallState {
+    match info {
+        Some(v) => DriverInstallState::Installed(DriverBundleInfo {
+            path: PathBuf::from(WINDOWS_INSTALLER_MSI_NAME),
+            bundle_id: "com.github.tett23.voxid.windows-driver".to_string(),
+            version: format!("{}.{}.{}", v.driver_major, v.driver_minor, v.driver_patch),
+            protocol_version: v.protocol_version,
+        }),
+        None => DriverInstallState::NotInstalled,
+    }
+}
+
+/// Action requested through Windows UAC elevation (ADR 0191).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevationAction {
+    Install,
+    Update,
+    Uninstall,
+}
+
+/// Sanitized request passed to [`WindowsElevationLauncher`] (ADR 0191).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElevationLaunchRequest {
+    pub action: ElevationAction,
+    pub executable: PathBuf,
+    pub arguments: String,
+    pub hide_window: bool,
+}
+
+/// Outcome returned by [`WindowsElevationLauncher`] (ADR 0191).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElevationLaunchOutcome {
+    Succeeded(PathBuf),
+    Cancelled,
+    Failed(String),
+}
+
+/// Abstracts Windows UAC elevation (`ShellExecuteExW` with `"runas"`) for production vs. mocks.
+pub trait WindowsElevationLauncher: Send {
+    fn launch_elevated(&mut self, req: &ElevationLaunchRequest) -> ElevationLaunchOutcome;
+}
+
 /// Computes driver-engine compatibility from the installation state.
 #[must_use]
 pub const fn compatibility_for(
@@ -797,11 +884,17 @@ pub fn format_preflight_warning_for(platform: Platform, warning: &PreflightWarni
         (Platform::MacOs, PreflightWarning::DriverNotInstalled) => {
             "voxid: warning: Voxid.driver is not installed; use Install Driver in the Voxid app (or Settings -> Driver) to enable CoreAudio virtual devices".to_string()
         }
+        (Platform::Windows, PreflightWarning::DriverNotInstalled) => {
+            "voxid: warning: Windows virtual audio driver is not installed; use Install Driver in the Voxid app (or Settings -> Driver) to enable Windows virtual devices".to_string()
+        }
         (_, PreflightWarning::DriverNotInstalled) => {
             "voxid: warning: virtual audio driver is not installed; use Install Driver in the Voxid app (or Settings -> Driver) to enable virtual audio devices".to_string()
         }
         (Platform::MacOs, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
             "voxid: warning: Voxid.driver protocol version {driver} mismatches engine {engine}; use Update Driver in the Voxid app (or Settings -> Driver) to update"
+        ),
+        (Platform::Windows, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
+            "voxid: warning: Windows virtual audio driver protocol version {driver} mismatches engine {engine}; use Update Driver in the Voxid app (or Settings -> Driver) to update"
         ),
         (_, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
             "voxid: warning: virtual audio driver protocol version {driver} mismatches engine {engine}; use Update Driver in the Voxid app (or Settings -> Driver) to update"
@@ -841,11 +934,17 @@ pub fn format_preflight_warning_for_gui(platform: Platform, warning: &PreflightW
         (Platform::MacOs, PreflightWarning::DriverNotInstalled) => {
             "Voxid.driver is not installed. Click Install Driver below (or open Settings -> Driver) to enable CoreAudio virtual devices.".to_string()
         }
+        (Platform::Windows, PreflightWarning::DriverNotInstalled) => {
+            "Windows virtual audio driver is not installed. Click Install Driver below (or open Settings -> Driver) to enable Windows virtual devices.".to_string()
+        }
         (_, PreflightWarning::DriverNotInstalled) => {
             "Virtual audio driver is not installed. Click Install Driver below (or open Settings -> Driver) to enable virtual audio devices.".to_string()
         }
         (Platform::MacOs, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
             "Voxid.driver protocol version {driver} does not match engine {engine}. Click Update Driver below (or open Settings -> Driver) to update."
+        ),
+        (Platform::Windows, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
+            "Windows virtual audio driver protocol version {driver} does not match engine {engine}. Click Update Driver below (or open Settings -> Driver) to update."
         ),
         (_, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
             "Virtual audio driver protocol version {driver} does not match engine {engine}. Click Update Driver below (or open Settings -> Driver) to update."
