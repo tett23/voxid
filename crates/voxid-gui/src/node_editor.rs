@@ -40,7 +40,31 @@ const NODE_HEADER_HEIGHT: f32 = 30.0;
 const PORT_ROW_HEIGHT: f32 = 24.0;
 const NODE_GRID_SNAP_PX: f32 = 16.0;
 const CANVAS_GRID_STEP_PX: f32 = 32.0;
+pub const CANVAS_GRID_MAX_LINES_PER_AXIS: usize = 40;
 pub(crate) const CANVAS_CLICK_DRAG_THRESHOLD_PX: f32 = 4.0;
+
+/// Computes a grid spacing that keeps rendered grid lines at or below
+/// [`CANVAS_GRID_MAX_LINES_PER_AXIS`] on each axis (ADR 0181).
+#[must_use]
+pub fn compute_canvas_grid_step(bw: f32, bh: f32, zoom: f32) -> f32 {
+    let safe_zoom = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+    let mut step = (CANVAS_GRID_STEP_PX * safe_zoom).max(12.0);
+    let max_span = bw.max(bh);
+    if !max_span.is_finite() || max_span <= 0.0 {
+        return step;
+    }
+    while (max_span / step).ceil() as usize > CANVAS_GRID_MAX_LINES_PER_AXIS {
+        step *= 2.0;
+        if !step.is_finite() {
+            return max_span;
+        }
+    }
+    step
+}
 const GROUP_DROP_EDGE_TOLERANCE_PX: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -873,9 +897,142 @@ pub struct EdgeObstacleRect {
     pub rect: (f32, f32, f32, f32), // (x, y, width, height) in canvas-local px
 }
 
-type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
+pub(crate) type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
 type RectF32 = (f32, f32, f32, f32);
-type EdgeExclusionMap = BTreeMap<(String, String), Vec<String>>;
+pub(crate) type EdgeExclusionMap = BTreeMap<(String, String), Vec<String>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NodeGraphCacheKey {
+    pub graph_revision: u64,
+    pub zoom_bits: u32,
+    pub pan_x_bits: u32,
+    pub pan_y_bits: u32,
+}
+
+impl NodeGraphCacheKey {
+    pub(crate) fn new(graph_revision: u64, zoom: f32, pan: (f32, f32)) -> Self {
+        Self {
+            graph_revision,
+            zoom_bits: zoom.to_bits(),
+            pan_x_bits: pan.0.to_bits(),
+            pan_y_bits: pan.1.to_bits(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GraphRenderCache {
+    #[allow(dead_code)]
+    pub endpoint_rects: BTreeMap<String, (f32, f32, f32)>,
+    #[allow(dead_code)]
+    pub edge_obstacles: Vec<EdgeObstacleRect>,
+    #[allow(dead_code)]
+    pub edge_exclusions: EdgeExclusionMap,
+    pub routed_edges: BTreeMap<(String, String), Vec<BezierQuad>>,
+}
+
+impl GraphRenderCache {
+    pub(crate) fn build(graph: &AudioGraphConfig, pan: (f32, f32), zoom: f32) -> Self {
+        let mut endpoint_rects: BTreeMap<String, (f32, f32, f32)> = graph
+            .nodes
+            .iter()
+            .map(|n| {
+                (
+                    n.id.clone(),
+                    (
+                        (n.position.x + pan.0) * zoom,
+                        (n.position.y + pan.1) * zoom,
+                        NODE_WIDTH * zoom,
+                    ),
+                )
+            })
+            .collect();
+        for group in &graph.node_groups {
+            if let Some((gx_w, gy_w, gw_w, _)) = compute_group_bounds(group, &graph.nodes) {
+                endpoint_rects.insert(
+                    group.id.clone(),
+                    ((gx_w + pan.0) * zoom, (gy_w + pan.1) * zoom, gw_w * zoom),
+                );
+            }
+        }
+        let (edge_obstacles, edge_exclusions) =
+            build_edge_obstacles_and_exclusions(graph, pan, zoom);
+        let mut routed_edges = BTreeMap::new();
+        for edge in &graph.edges {
+            let (Some(&(fx, fy, fw)), Some(&(tx, ty, _))) = (
+                endpoint_rects.get(&edge.from.node_id),
+                endpoint_rects.get(&edge.to.node_id),
+            ) else {
+                continue;
+            };
+            let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
+            let excluded_refs: Vec<&str> = edge_exclusions
+                .get(&key)
+                .map(|ids| ids.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let segments = edge_routed_segments(
+                (fx, fy),
+                fw,
+                (tx, ty),
+                zoom,
+                &edge_obstacles,
+                &excluded_refs,
+            );
+            routed_edges.insert(key, segments);
+        }
+        Self {
+            endpoint_rects,
+            edge_obstacles,
+            edge_exclusions,
+            routed_edges,
+        }
+    }
+}
+
+pub(crate) fn hit_test_edge_with_cache(
+    cursor: (f32, f32),
+    edges: &[GraphEdgeConfig],
+    cache: &GraphRenderCache,
+) -> Option<(GraphEdgeConfig, (f32, f32))> {
+    let mut best_dist_sq = EDGE_HIT_THRESHOLD_PX * EDGE_HIT_THRESHOLD_PX;
+    let mut best: Option<(GraphEdgeConfig, (f32, f32))> = None;
+
+    for edge in edges {
+        let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
+        let Some(segments) = cache.routed_edges.get(&key) else {
+            continue;
+        };
+        if segments.is_empty() {
+            continue;
+        }
+        let mut min_d2 = f32::MAX;
+        for &(p0, p1, p2, p3) in segments {
+            for step in 0..=24 {
+                let t = step as f32 / 24.0;
+                let pt = eval_cubic_bezier(p0, p1, p2, p3, t);
+                let dx = pt.0 - cursor.0;
+                let dy = pt.1 - cursor.1;
+                min_d2 = min_d2.min(dx * dx + dy * dy);
+            }
+        }
+        if min_d2 <= best_dist_sq {
+            best_dist_sq = min_d2;
+            let mid = match segments.len() {
+                1 => {
+                    let (p0, p1, p2, p3) = segments[0];
+                    eval_cubic_bezier(p0, p1, p2, p3, 0.5)
+                }
+                2 => segments[0].3,
+                _ => {
+                    let (p0, p1, p2, p3) = segments[1];
+                    eval_cubic_bezier(p0, p1, p2, p3, 0.5)
+                }
+            };
+            best = Some((edge.clone(), mid));
+        }
+    }
+    best
+}
 
 pub fn edge_bezier_geometry_with_width(
     from: (f32, f32),
@@ -2131,6 +2288,7 @@ impl VoxidApp {
                         let _ = bridge.commit(prev_cfg.clone());
                     }
                     self.desired_config = prev_cfg;
+                    self.bump_graph_revision();
                     self.project_desired_config_into_state();
                 }
             }
@@ -2139,6 +2297,7 @@ impl VoxidApp {
                     let _ = bridge.commit(prev_cfg.clone());
                 }
                 self.desired_config = prev_cfg;
+                self.bump_graph_revision();
                 self.project_desired_config_into_state();
                 self.last_error = Some(err);
             }
@@ -2244,6 +2403,7 @@ impl VoxidApp {
                                 let _ = bridge.commit(prev_cfg.clone());
                             }
                             self.desired_config = prev_cfg;
+                            self.bump_graph_revision();
                             self.project_desired_config_into_state();
                         } else if let Some(bridge) = &mut self.bridge {
                             let _ = bridge.save_config_now();
@@ -2338,6 +2498,7 @@ impl VoxidApp {
                                 let _ = bridge.commit(prev_cfg.clone());
                             }
                             self.desired_config = prev_cfg;
+                            self.bump_graph_revision();
                             self.project_desired_config_into_state();
                         } else if let Some(bridge) = &mut self.bridge {
                             let _ = bridge.save_config_now();
@@ -2354,6 +2515,7 @@ impl VoxidApp {
                                 let _ = bridge.commit(prev_cfg.clone());
                             }
                             self.desired_config = prev_cfg;
+                            self.bump_graph_revision();
                             self.project_desired_config_into_state();
                         } else if let Some(bridge) = &mut self.bridge {
                             let _ = bridge.save_config_now();
@@ -3046,43 +3208,11 @@ impl VoxidApp {
                         )),
                 );
 
-        // Precompute node screen rects for edge rendering.
-        let node_positions: BTreeMap<String, (f32, f32, usize, usize)> = graph
-            .nodes
-            .iter()
-            .map(|n| {
-                let (ins, outs) = n.kind.ports();
-                (
-                    n.id.clone(),
-                    (
-                        (n.position.x + pan.0) * zoom,
-                        (n.position.y + pan.1) * zoom,
-                        ins.len(),
-                        outs.len(),
-                    ),
-                )
-            })
-            .collect();
-
-        let mut endpoint_rects: BTreeMap<String, (f32, f32, f32)> = node_positions
-            .iter()
-            .map(|(id, &(x, y, _, _))| (id.clone(), (x, y, NODE_WIDTH * zoom)))
-            .collect();
-        for group in &graph.node_groups {
-            if let Some((gx_w, gy_w, gw_w, _)) = compute_group_bounds(group, &graph.nodes) {
-                endpoint_rects.insert(
-                    group.id.clone(),
-                    ((gx_w + pan.0) * zoom, (gy_w + pan.1) * zoom, gw_w * zoom),
-                );
-            }
-        }
-
-        let (edge_obstacles, edge_exclusions) =
-            build_edge_obstacles_and_exclusions(&graph, pan, zoom);
-        let edges_for_canvas = graph.edges.clone();
-        let endpoint_rects_for_canvas = endpoint_rects.clone();
-        let obstacles_for_canvas = edge_obstacles.clone();
-        let exclusions_for_canvas = edge_exclusions.clone();
+        // Reuse cached node screen rects, obstacles, exclusions, and routed edges (ADR 0181).
+        let render_cache = self.get_or_build_graph_render_cache(&graph, pan, zoom);
+        let edges_shared: Rc<Vec<GraphEdgeConfig>> = Rc::new(graph.edges.clone());
+        let edges_for_canvas = Rc::clone(&edges_shared);
+        let render_cache_for_canvas = Rc::clone(&render_cache);
         let selected_for_canvas = selected.clone();
         let canvas_origin_cell = self.graph_canvas_origin.clone();
         let canvas_bounds_cell = self.canvas_bounds.clone();
@@ -3096,13 +3226,14 @@ impl VoxidApp {
                 let ox: f32 = bounds.origin.x.into();
                 let oy: f32 = bounds.origin.y.into();
                 canvas_origin_cell.set((ox, oy));
-                // Draw subtle grid dots/lines
+                // Draw subtle grid dots/lines capped per axis (ADR 0181).
                 let bw: f32 = bounds.size.width.into();
                 let bh: f32 = bounds.size.height.into();
                 canvas_bounds_cell.set((bw, bh));
-                let step = (CANVAS_GRID_STEP_PX * zoom).max(12.0);
+                let step = compute_canvas_grid_step(bw, bh, zoom);
                 let mut gx = ox;
-                while gx < ox + bw {
+                let mut gx_count = 0_usize;
+                while gx < ox + bw && gx_count < CANVAS_GRID_MAX_LINES_PER_AXIS {
                     window.paint_quad(quad(
                         gpui::Bounds {
                             origin: point(px(gx), bounds.origin.y),
@@ -3115,9 +3246,11 @@ impl VoxidApp {
                         gpui::BorderStyle::Solid,
                     ));
                     gx += step;
+                    gx_count += 1;
                 }
                 let mut gy = oy;
-                while gy < oy + bh {
+                let mut gy_count = 0_usize;
+                while gy < oy + bh && gy_count < CANVAS_GRID_MAX_LINES_PER_AXIS {
                     window.paint_quad(quad(
                         gpui::Bounds {
                             origin: point(bounds.origin.x, px(gy)),
@@ -3130,6 +3263,7 @@ impl VoxidApp {
                         gpui::BorderStyle::Solid,
                     ));
                     gy += step;
+                    gy_count += 1;
                 }
 
                 // Draw alignment snap guide lines when dragging a node
@@ -3162,27 +3296,12 @@ impl VoxidApp {
                     ));
                 }
 
-                // Draw directed edges as cubic bezier curves
-                for edge in &edges_for_canvas {
-                    let (Some(&(fx, fy, fw)), Some(&(tx, ty, _))) = (
-                        endpoint_rects_for_canvas.get(&edge.from.node_id),
-                        endpoint_rects_for_canvas.get(&edge.to.node_id),
-                    ) else {
+                // Draw directed edges from cached bezier segments (ADR 0181).
+                for edge in edges_for_canvas.iter() {
+                    let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
+                    let Some(segments) = render_cache_for_canvas.routed_edges.get(&key) else {
                         continue;
                     };
-                    let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
-                    let excluded_refs: Vec<&str> = exclusions_for_canvas
-                        .get(&key)
-                        .map(|ids| ids.iter().map(String::as_str).collect())
-                        .unwrap_or_default();
-                    let segments = edge_routed_segments(
-                        (fx, fy),
-                        fw,
-                        (tx, ty),
-                        zoom,
-                        &obstacles_for_canvas,
-                        &excluded_refs,
-                    );
                     let Some(first_seg) = segments.first() else {
                         continue;
                     };
@@ -3205,7 +3324,7 @@ impl VoxidApp {
                         bounds.origin.x + px(first_seg.0.0),
                         bounds.origin.y + px(first_seg.0.1),
                     ));
-                    for &(_, p1, p2, p3) in &segments {
+                    for &(_, p1, p2, p3) in segments {
                         let ctrl1 = point(bounds.origin.x + px(p1.0), bounds.origin.y + px(p1.1));
                         let ctrl2 = point(bounds.origin.x + px(p2.0), bounds.origin.y + px(p2.1));
                         let end = point(bounds.origin.x + px(p3.0), bounds.origin.y + px(p3.1));
@@ -3237,14 +3356,10 @@ impl VoxidApp {
         )
         .size_full();
 
-        let edges_for_left_hit = graph.edges.clone();
-        let endpoint_rects_for_left_hit = endpoint_rects.clone();
-        let obstacles_for_left_hit = edge_obstacles.clone();
-        let exclusions_for_left_hit = edge_exclusions.clone();
-        let edges_for_right_hit = graph.edges.clone();
-        let endpoint_rects_for_right_hit = endpoint_rects;
-        let obstacles_for_right_hit = edge_obstacles;
-        let exclusions_for_right_hit = edge_exclusions;
+        let edges_for_left_hit = Rc::clone(&edges_shared);
+        let render_cache_for_left_hit = Rc::clone(&render_cache);
+        let edges_for_right_hit = edges_shared;
+        let render_cache_for_right_hit = render_cache;
 
         let mut canvas_area = div()
             .id("node-editor-canvas")
@@ -3279,13 +3394,10 @@ impl VoxidApp {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         let (ox, oy) = this.graph_canvas_origin.get();
-                        if let Some((edge, _)) = hit_test_edge_with_obstacles(
+                        if let Some((edge, _)) = hit_test_edge_with_cache(
                             (px_x - ox, px_y - oy),
                             &edges_for_left_hit,
-                            &endpoint_rects_for_left_hit,
-                            &obstacles_for_left_hit,
-                            &exclusions_for_left_hit,
-                            this.graph_zoom,
+                            &render_cache_for_left_hit,
                         ) {
                             this.selected_graph_group = None;
                             this.selected_graph_nodes.clear();
@@ -3319,13 +3431,10 @@ impl VoxidApp {
                     let (ox, oy) = this.graph_canvas_origin.get();
                     let lx = px_x - ox;
                     let ly = px_y - oy;
-                    if let Some((edge, _)) = hit_test_edge_with_obstacles(
+                    if let Some((edge, _)) = hit_test_edge_with_cache(
                         (lx, ly),
                         &edges_for_right_hit,
-                        &endpoint_rects_for_right_hit,
-                        &obstacles_for_right_hit,
-                        &exclusions_for_right_hit,
-                        this.graph_zoom,
+                        &render_cache_for_right_hit,
                     ) {
                         this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
                             from: edge.from.clone(),
@@ -3407,13 +3516,16 @@ impl VoxidApp {
                         let (snapped, gx, gy) =
                             snap_endpoint_position(raw, Some(endpoint_id), &graph);
                         this.active_snap_guides = (gx, gy);
-                        match &target {
+                        let moved_ok = match &target {
                             EndpointDragTarget::Node(node_id) => {
-                                let _ = bridge.move_graph_node(node_id, snapped);
+                                bridge.move_graph_node(node_id, snapped).is_ok()
                             }
                             EndpointDragTarget::Group(group_id) => {
-                                let _ = bridge.move_node_group(group_id, snapped);
+                                bridge.move_node_group(group_id, snapped).is_ok()
                             }
+                        };
+                        if moved_ok {
+                            this.bump_graph_revision();
                         }
                     }
                     this.dragging_endpoint = Some((target, cur_x, cur_y));
