@@ -1507,6 +1507,47 @@ impl GuiEngineBridge {
         (cached.recording_active, cached.recording_elapsed_ms)
     }
 
+    /// Probes the resident daemon once with `IpcRequest::Status` without draining
+    /// waveform buckets or applying internal throttling (ADR 0185).
+    ///
+    /// Returns the refreshed [`AudioEngineStatus`] on success while preserving any
+    /// known daemon PID, or `None` after forwarding IPC errors through
+    /// `observe_ipc_error`. Throttling (1000 ms) is enforced by `VoxidApp::poll_tray_backend`.
+    pub fn refresh_tray_status_lightweight(&mut self) -> Option<AudioEngineStatus> {
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            None
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if self.mode != RuntimeMode::AttachedClient
+                || self.shut_down
+                || matches!(
+                    self.daemon_lifecycle_state,
+                    crate::tray::DaemonLifecycleState::Restarting
+                )
+            {
+                return None;
+            }
+            match self.send_attached_request(&IpcRequest::Status) {
+                Ok(IpcResponse::Status(status)) => {
+                    let existing_pid = match self.daemon_lifecycle_state {
+                        crate::tray::DaemonLifecycleState::Running { pid } => pid,
+                        _ => None,
+                    };
+                    self.daemon_lifecycle_state =
+                        crate::tray::DaemonLifecycleState::Running { pid: existing_pid };
+                    Some(status)
+                }
+                Err(err) => {
+                    self.observe_ipc_error(&err);
+                    None
+                }
+                Ok(_) => None,
+            }
+        }
+    }
+
     #[cfg(all(unix, not(target_family = "wasm")))]
     fn observe_ipc_error(&mut self, err: &EngineError) {
         if self.mode != RuntimeMode::AttachedClient

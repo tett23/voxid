@@ -56,10 +56,28 @@ use crate::bridge::{ConfigReloadOutcome, GuiEngineBridge};
 pub use crate::foley_editor::{FOLEY_EDIT_UNDO_LIMIT, WaveformEditSnapshot, WaveformEditorSession};
 pub use crate::quit_guard::{
     DEFAULT_QUIT_GUARD_PREDICATES, QuitConfirmationChoice, QuitConfirmationPlan,
-    QuitConfirmationState, QuitGuardContext, QuitGuardPredicate, QuitGuardReason,
-    QuitRequestOutcome, QuitRequestSource, QuitTargetMode, build_quit_confirmation_plan,
-    evaluate_quit_guards, is_quit_shortcut, resolve_quit_target_mode,
+    QuitConfirmationState, QuitExecutionAction, QuitGuardContext, QuitGuardPredicate,
+    QuitGuardReason, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
+    build_quit_confirmation_plan, evaluate_quit_guards, is_quit_shortcut,
+    resolve_quit_execution_action, resolve_quit_target_mode,
 };
+
+/// Interval between lightweight `IpcRequest::Status` probes while the GUI window is hidden (ADR 0185).
+pub const TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS: u64 = 1_000;
+
+/// Hides the GUI window for tray-resident mode, switching macOS to `ActivationPolicy::Accessory` (ADR 0185).
+pub fn apply_tray_resident_hide(cx: &mut gpui::App) {
+    #[cfg(target_os = "macos")]
+    cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+    cx.hide();
+}
+
+/// Restores the GUI window from tray-resident mode, switching macOS back to `ActivationPolicy::Regular` (ADR 0185).
+pub fn apply_tray_resident_show(cx: &mut gpui::App) {
+    #[cfg(target_os = "macos")]
+    cx.set_activation_policy(gpui::ActivationPolicy::Regular);
+    cx.activate(true);
+}
 pub use voxid::ui_state::SidebarTab;
 
 /// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
@@ -1611,6 +1629,9 @@ pub struct VoxidApp {
     pub os_output_mute_supported: bool,
     os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
     pub window_visible: bool,
+    pub tray_resident: bool,
+    pub tray_active: bool,
+    last_hidden_status_poll_ms: Option<u64>,
     pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
     pub quit_confirmation: Option<QuitConfirmationState>,
     pub stop_engine_on_exit: bool,
@@ -2088,6 +2109,9 @@ impl VoxidApp {
             os_output_mute_supported,
             os_output_mute_backend,
             window_visible: true,
+            tray_resident: false,
+            tray_active: false,
+            last_hidden_status_poll_ms: None,
             restart_confirmation: None,
             quit_confirmation: None,
             stop_engine_on_exit: false,
@@ -2240,6 +2264,14 @@ impl VoxidApp {
     /// Runs one periodic UI tick (waveform, loading, and recording clock checks)
     /// and returns `true` when the view should be redrawn (`cx.notify()`).
     pub fn tick_ui(&mut self) -> bool {
+        if !self.window_visible {
+            let _ = self.poll_daemon_restart();
+            let _ = self.poll_config_watch();
+            if let Some(bridge) = &mut self.bridge {
+                let _ = bridge.flush_debounced_save();
+            }
+            return false;
+        }
         let mut dirty = self.tick_waveform();
         dirty |= self.tick_loading();
         dirty |= self.poll_daemon_restart();
@@ -5230,7 +5262,22 @@ impl VoxidApp {
         });
     }
 
-    /// Builds [`crate::tray::TrayStatusInputs`] from the current `VoxidApp` state (ADR 0164, ADR 0174).
+    /// Restores window visibility from hidden or tray-resident mode, discarding
+    /// stale waveform buckets accumulated while hidden and refreshing preflight (ADR 0185).
+    pub fn restore_window_from_hidden(&mut self) {
+        let was_hidden = !self.window_visible || self.tray_resident;
+        self.window_visible = true;
+        self.tray_resident = false;
+        self.last_hidden_status_poll_ms = None;
+        if was_hidden {
+            if let Some(bridge) = &mut self.bridge {
+                bridge.drain_waveform_buckets(|_| {});
+            }
+            self.refresh_preflight();
+        }
+    }
+
+    /// Builds [`crate::tray::TrayStatusInputs`] from the current `VoxidApp` state (ADR 0164, ADR 0174, ADR 0185).
     #[must_use]
     pub fn tray_status_inputs(&self) -> crate::tray::TrayStatusInputs<'_> {
         let (daemon_connected, runtime_mode, daemon_lifecycle) = match &self.bridge {
@@ -5253,6 +5300,7 @@ impl VoxidApp {
             master_bypass: self.state.master_bypass,
             os_muted,
             window_visible: self.window_visible,
+            tray_resident: self.tray_resident,
             runtime_mode,
             status: Some(&self.state.audio_status),
             cpu_usage_pct: self.state.cpu_usage_pct,
@@ -5388,15 +5436,23 @@ impl VoxidApp {
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.flush_pending_save();
         }
-        self.stop_engine_on_exit = mode == QuitTargetMode::StopEngine;
-        match mode {
-            QuitTargetMode::StopEngine => {
+        match resolve_quit_execution_action(mode, self.tray_active) {
+            QuitExecutionAction::EnterTrayResident => {
+                self.window_visible = false;
+                self.tray_resident = true;
+                self.last_hidden_status_poll_ms = None;
+                self.quit_confirmation = None;
+                return Ok(());
+            }
+            QuitExecutionAction::StopEngineAndExitProcess => {
+                self.stop_engine_on_exit = true;
                 self.restore_os_output_mute_on_exit();
                 if let Some(bridge) = &mut self.bridge {
                     let _ = bridge.stop_engine_and_shutdown();
                 }
             }
-            QuitTargetMode::DetachKeepDaemon => {
+            QuitExecutionAction::DetachAndExitProcess => {
+                self.stop_engine_on_exit = false;
                 if let Some(bridge) = &mut self.bridge {
                     let _ = bridge.shutdown();
                 }
@@ -5427,7 +5483,9 @@ impl VoxidApp {
             return QuitRequestOutcome::ProceedQuit(mode);
         }
         if let Some(existing) = &self.quit_confirmation {
-            return QuitRequestOutcome::ShowConfirmation(existing.plan.target_mode);
+            let mode = existing.plan.target_mode;
+            self.restore_window_from_hidden();
+            return QuitRequestOutcome::ShowConfirmation(mode);
         }
         let runtime_mode = self
             .bridge_mode()
@@ -5443,7 +5501,7 @@ impl VoxidApp {
         let reasons = evaluate_quit_guards(predicates, &self.quit_guard_context());
         if let Some(plan) = build_quit_confirmation_plan(target_mode, reasons) {
             self.quit_confirmation = Some(QuitConfirmationState { source, plan });
-            self.window_visible = true;
+            self.restore_window_from_hidden();
             return QuitRequestOutcome::ShowConfirmation(target_mode);
         }
         if self.execute_quit(target_mode, false).is_ok() {
@@ -5502,8 +5560,20 @@ impl VoxidApp {
                 crate::tray::TrayDispatchOutcome::None
             }
             crate::tray::TrayAction::ToggleWindowVisibility => {
-                self.window_visible = !self.window_visible;
-                crate::tray::TrayDispatchOutcome::SetWindowVisible(self.window_visible)
+                if self.window_visible {
+                    self.window_visible = false;
+                    self.tray_resident = false;
+                    self.last_hidden_status_poll_ms = None;
+                    crate::tray::TrayDispatchOutcome::SetWindowVisible(false)
+                } else {
+                    let was_tray_resident = self.tray_resident;
+                    self.restore_window_from_hidden();
+                    if was_tray_resident {
+                        crate::tray::TrayDispatchOutcome::ShowWindowFromTray
+                    } else {
+                        crate::tray::TrayDispatchOutcome::SetWindowVisible(true)
+                    }
+                }
             }
             crate::tray::TrayAction::RestartDaemon => {
                 let Some(bridge) = &self.bridge else {
@@ -5518,7 +5588,7 @@ impl VoxidApp {
                     self.restart_confirmation = Some(crate::tray::RestartConfirmationState {
                         recording_elapsed_ms,
                     });
-                    self.window_visible = true;
+                    self.restore_window_from_hidden();
                     return crate::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording;
                 }
                 if self.start_daemon_restart_now() {
@@ -5533,8 +5603,18 @@ impl VoxidApp {
                     QuitRequestOutcome::ShowConfirmation(_) => {
                         crate::tray::TrayDispatchOutcome::ShowQuitConfirmation
                     }
-                    QuitRequestOutcome::ProceedQuit(_) => {
-                        crate::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
+                    QuitRequestOutcome::ProceedQuit(mode) => {
+                        match resolve_quit_execution_action(mode, self.tray_active) {
+                            QuitExecutionAction::EnterTrayResident => {
+                                crate::tray::TrayDispatchOutcome::EnterTrayResident
+                            }
+                            QuitExecutionAction::DetachAndExitProcess => {
+                                crate::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
+                            }
+                            QuitExecutionAction::StopEngineAndExitProcess => {
+                                crate::tray::TrayDispatchOutcome::StopEngineAndQuit
+                            }
+                        }
                     }
                 }
             }
@@ -5552,7 +5632,7 @@ impl VoxidApp {
         }
     }
 
-    /// Drains pending actions from `backend`, applies them to `VoxidApp`, and pushes the updated snapshot (ADR 0164, ADR 0174).
+    /// Drains pending actions from `backend`, applies them to `VoxidApp`, and pushes the updated snapshot (ADR 0164, ADR 0174, ADR 0185).
     pub fn poll_tray_backend<B: crate::tray::TrayBackend + ?Sized>(
         &mut self,
         backend: &mut B,
@@ -5562,6 +5642,20 @@ impl VoxidApp {
             outcomes.push(self.dispatch_tray_action(action));
         }
         let _ = self.poll_daemon_restart();
+        if !self.window_visible {
+            let now_ms = self.now_ms();
+            let should_poll = self.last_hidden_status_poll_ms.is_none_or(|last| {
+                now_ms.saturating_sub(last) >= TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS
+            });
+            if should_poll {
+                self.last_hidden_status_poll_ms = Some(now_ms);
+                if let Some(bridge) = &mut self.bridge
+                    && let Some(status) = bridge.refresh_tray_status_lightweight()
+                {
+                    self.state.audio_status = status;
+                }
+            }
+        }
         backend.apply_snapshot(&self.tray_menu_snapshot());
         outcomes
     }
@@ -13033,8 +13127,31 @@ impl Render for VoxidApp {
                 };
                 app.update(cx, |this, cx| {
                     let outcome = this.request_quit(QuitRequestSource::WindowClose);
-                    cx.notify();
-                    matches!(outcome, QuitRequestOutcome::ProceedQuit(_))
+                    match outcome {
+                        QuitRequestOutcome::ProceedQuit(mode) => {
+                            match resolve_quit_execution_action(mode, this.tray_active) {
+                                QuitExecutionAction::EnterTrayResident => {
+                                    apply_tray_resident_hide(cx);
+                                    cx.notify();
+                                    false
+                                }
+                                QuitExecutionAction::DetachAndExitProcess
+                                | QuitExecutionAction::StopEngineAndExitProcess => {
+                                    cx.quit();
+                                    true
+                                }
+                            }
+                        }
+                        QuitRequestOutcome::ShowConfirmation(_) => {
+                            apply_tray_resident_show(cx);
+                            cx.notify();
+                            false
+                        }
+                        QuitRequestOutcome::Ignored => {
+                            cx.notify();
+                            false
+                        }
+                    }
                 })
             });
             cx.observe_window_activation(window, |this, window, cx| {
@@ -13112,8 +13229,22 @@ impl Render for VoxidApp {
                     let outcome = this.request_quit(QuitRequestSource::CmdQ);
                     cx.notify();
                     cx.stop_propagation();
-                    if matches!(outcome, QuitRequestOutcome::ProceedQuit(_)) {
-                        cx.quit();
+                    match outcome {
+                        QuitRequestOutcome::ProceedQuit(mode) => {
+                            match resolve_quit_execution_action(mode, this.tray_active) {
+                                QuitExecutionAction::EnterTrayResident => {
+                                    apply_tray_resident_hide(cx);
+                                }
+                                QuitExecutionAction::DetachAndExitProcess
+                                | QuitExecutionAction::StopEngineAndExitProcess => {
+                                    cx.quit();
+                                }
+                            }
+                        }
+                        QuitRequestOutcome::ShowConfirmation(_) => {
+                            apply_tray_resident_show(cx);
+                        }
+                        QuitRequestOutcome::Ignored => {}
                     }
                     return;
                 }
@@ -15635,8 +15766,22 @@ impl VoxidApp {
                     let outcome = this.request_quit(QuitRequestSource::CmdQ);
                     cx.notify();
                     cx.stop_propagation();
-                    if matches!(outcome, QuitRequestOutcome::ProceedQuit(_)) {
-                        cx.quit();
+                    match outcome {
+                        QuitRequestOutcome::ProceedQuit(mode) => {
+                            match resolve_quit_execution_action(mode, this.tray_active) {
+                                QuitExecutionAction::EnterTrayResident => {
+                                    apply_tray_resident_hide(cx);
+                                }
+                                QuitExecutionAction::DetachAndExitProcess
+                                | QuitExecutionAction::StopEngineAndExitProcess => {
+                                    cx.quit();
+                                }
+                            }
+                        }
+                        QuitRequestOutcome::ShowConfirmation(_) => {
+                            apply_tray_resident_show(cx);
+                        }
+                        QuitRequestOutcome::Ignored => {}
                     }
                     return;
                 }
@@ -16508,13 +16653,20 @@ impl VoxidApp {
             actions = actions.child(
                 pill_button("quit-confirm-keep-btn", keep_label, false).on_click(cx.listener(
                     |this, _, _, cx| {
-                        if matches!(
-                            this.resolve_quit_confirmation(
-                                QuitConfirmationChoice::QuitKeepDaemonRunning
-                            ),
-                            QuitRequestOutcome::ProceedQuit(_)
-                        ) {
-                            cx.quit();
+                        if let QuitRequestOutcome::ProceedQuit(mode) = this
+                            .resolve_quit_confirmation(
+                                QuitConfirmationChoice::QuitKeepDaemonRunning,
+                            )
+                        {
+                            match resolve_quit_execution_action(mode, this.tray_active) {
+                                QuitExecutionAction::EnterTrayResident => {
+                                    apply_tray_resident_hide(cx);
+                                }
+                                QuitExecutionAction::DetachAndExitProcess
+                                | QuitExecutionAction::StopEngineAndExitProcess => {
+                                    cx.quit();
+                                }
+                            }
                         }
                         cx.notify();
                     },
@@ -16524,11 +16676,18 @@ impl VoxidApp {
         actions = actions.child(
             pill_button_danger("quit-confirm-stop-btn", plan.stop_and_quit_label).on_click(
                 cx.listener(|this, _, _, cx| {
-                    if matches!(
-                        this.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit),
-                        QuitRequestOutcome::ProceedQuit(_)
-                    ) {
-                        cx.quit();
+                    if let QuitRequestOutcome::ProceedQuit(mode) =
+                        this.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit)
+                    {
+                        match resolve_quit_execution_action(mode, this.tray_active) {
+                            QuitExecutionAction::EnterTrayResident => {
+                                apply_tray_resident_hide(cx);
+                            }
+                            QuitExecutionAction::DetachAndExitProcess
+                            | QuitExecutionAction::StopEngineAndExitProcess => {
+                                cx.quit();
+                            }
+                        }
                     }
                     cx.notify();
                 }),

@@ -19,6 +19,35 @@ pub enum QuitTargetMode {
     StopEngine,
 }
 
+/// Execution strategy chosen for an approved quit operation (ADR 0185).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitExecutionAction {
+    /// Keep daemon connection and tray icon alive while hiding the window in low-CPU mode.
+    EnterTrayResident,
+    /// Shut down bridge and exit process (when `system-tray` is unavailable or disabled).
+    DetachAndExitProcess,
+    /// Restore OS output mute, stop engine/daemon, and exit process completely.
+    StopEngineAndExitProcess,
+}
+
+/// Resolves the [`QuitExecutionAction`] from `target_mode` and whether the native tray is active (ADR 0185).
+#[must_use]
+pub const fn resolve_quit_execution_action(
+    target_mode: QuitTargetMode,
+    tray_active: bool,
+) -> QuitExecutionAction {
+    match target_mode {
+        QuitTargetMode::StopEngine => QuitExecutionAction::StopEngineAndExitProcess,
+        QuitTargetMode::DetachKeepDaemon => {
+            if tray_active {
+                QuitExecutionAction::EnterTrayResident
+            } else {
+                QuitExecutionAction::DetachAndExitProcess
+            }
+        }
+    }
+}
+
 /// Reasons that block an immediate unconfirmed quit (ADR 0175).
 ///
 /// Marked `#[non_exhaustive]` so rc3 network transmission guards (ADRs 0169 / 0172)
