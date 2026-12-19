@@ -421,27 +421,14 @@ impl crate::app::VoxidApp {
             return Ok(());
         }
 
-        if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.commit(candidate.clone()) {
-                let msg = err.to_string();
-                self.desired_config = prev;
-                if let Some(p) = self.chain_import.preview.as_mut() {
-                    p.apply_error = Some(msg.clone());
-                }
-                self.last_error = Some(msg.clone());
-                return Err(msg);
+        if let Err(msg) = self.commit_config_snapshot(candidate, true) {
+            if let Some(p) = self.chain_import.preview.as_mut() {
+                p.apply_error = Some(msg.clone());
             }
-            self.desired_config = bridge.committed_config().clone();
-        } else {
-            self.desired_config = candidate;
+            return Err(msg);
         }
-
-        self.save_non_conflicting_embedded_profiles(&preview.preset);
-        if prev != self.desired_config {
-            self.push_config_undo(prev);
-        }
-        self.project_desired_config_into_state();
-        self.drain_bridge_warnings();
+        let _ = prev;
+        let profile_save_err = self.save_non_conflicting_embedded_profiles(&preview.preset);
         self.chain_import.preview = None;
         if matches!(
             self.ui.overlay,
@@ -449,7 +436,9 @@ impl crate::app::VoxidApp {
         ) {
             self.ui.close_overlay();
         }
-        self.last_error = None;
+        if let Some(err) = profile_save_err {
+            self.last_error = Some(err);
+        }
         self.chain_toast = Some(ChainToastState {
             message: format!("Imported chain `{}`", preview.preset.metadata.name),
             can_undo: true,
@@ -457,12 +446,21 @@ impl crate::app::VoxidApp {
         Ok(())
     }
 
-    fn save_non_conflicting_embedded_profiles(&mut self, preset: &PortableChainPreset) {
+    fn save_non_conflicting_embedded_profiles(
+        &mut self,
+        preset: &PortableChainPreset,
+    ) -> Option<String> {
+        let mut first_err = None;
         if let Some(bridge) = &mut self.bridge {
             for embedded in &preset.embedded_voice_profiles {
-                let _ = bridge.save_embedded_voice_profile_if_missing(embedded);
+                if let Err(err) = bridge.save_embedded_voice_profile_if_missing(embedded)
+                    && first_err.is_none()
+                {
+                    first_err = Some(err.to_string());
+                }
             }
         }
+        first_err
     }
 
     /// Reverts the most recent portable chain import in one undo step (ADR 0170 I5).

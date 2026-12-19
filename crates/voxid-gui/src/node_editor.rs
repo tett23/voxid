@@ -2464,8 +2464,10 @@ impl crate::app::VoxidApp {
         };
         let dx = (cur_x - last_x) / self.graph_zoom;
         let dy = (cur_y - last_y) / self.graph_zoom;
-        if let Some(bridge) = &mut self.bridge
-            && let Some(graph) = bridge.config().graph.as_ref().cloned()
+        if let Some(mut graph) = self
+            .drag_preview_graph
+            .clone()
+            .or_else(|| self.desired_config.graph.clone())
         {
             let base = self.dragging_endpoint_raw.unwrap_or_else(|| {
                 endpoint_position(&graph, &target).unwrap_or(NodePosition { x: 0.0, y: 0.0 })
@@ -2480,15 +2482,34 @@ impl crate::app::VoxidApp {
             };
             let (snapped, gx, gy) = snap_endpoint_position(raw, Some(endpoint_id), &graph);
             self.active_snap_guides = (gx, gy);
-            let moved_ok = match &target {
-                EndpointDragTarget::Node(node_id) => {
-                    bridge.move_graph_node(node_id, snapped).is_ok()
+            let moved_ok = if snapped.x.is_finite() && snapped.y.is_finite() {
+                match &target {
+                    EndpointDragTarget::Node(node_id) => {
+                        if let Some(node) = graph.nodes.iter_mut().find(|n| &n.id == node_id) {
+                            node.position = snapped;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    EndpointDragTarget::Group(group_id) => {
+                        if let Some(group) =
+                            graph.node_groups.iter_mut().find(|g| &g.id == group_id)
+                        {
+                            group.position = snapped;
+                            let group_cloned = group.clone();
+                            layout_group_members(&group_cloned, &mut graph.nodes);
+                            true
+                        } else {
+                            false
+                        }
+                    }
                 }
-                EndpointDragTarget::Group(group_id) => {
-                    bridge.move_node_group(group_id, snapped).is_ok()
-                }
+            } else {
+                false
             };
             if moved_ok {
+                self.drag_preview_graph = Some(graph);
                 self.bump_graph_revision();
             }
         }
@@ -2548,19 +2569,16 @@ impl crate::app::VoxidApp {
 
     fn commit_graph_drop_mutation(
         &mut self,
-        prev: AudioGraphConfig,
+        _prev: AudioGraphConfig,
         next: AudioGraphConfig,
         mutation_res: Result<(), String>,
     ) {
-        let mut prev_cfg = self.desired_config.clone();
-        prev_cfg.graph = Some(prev.clone());
         match mutation_res {
             Ok(()) => {
                 let should_clear_pending = self
                     .pending_wire_from
                     .as_ref()
                     .is_some_and(|p| is_node_in_any_group(&p.node_id, &next.node_groups));
-                self.desired_config = prev_cfg.clone();
                 if self
                     .dispatch_with_undo(crate::state_actions::StateAction::SetGraph { graph: next })
                 {
@@ -2568,19 +2586,11 @@ impl crate::app::VoxidApp {
                         self.pending_wire_from = None;
                     }
                 } else {
-                    if let Some(bridge) = &mut self.bridge {
-                        let _ = bridge.commit(prev_cfg.clone());
-                    }
-                    self.desired_config = prev_cfg;
                     self.bump_graph_revision();
                     self.project_desired_config_into_state();
                 }
             }
             Err(err) => {
-                if let Some(bridge) = &mut self.bridge {
-                    let _ = bridge.commit(prev_cfg.clone());
-                }
-                self.desired_config = prev_cfg;
                 self.bump_graph_revision();
                 self.project_desired_config_into_state();
                 self.last_error = Some(err);
@@ -2652,12 +2662,11 @@ impl crate::app::VoxidApp {
         }
         let dragged_endpoint = self.dragging_endpoint.take().map(|(target, _, _)| target);
         self.dragging_endpoint_raw = None;
-        let _ = self.drag_start_config_snapshot.take();
-        if let Some(prev) = self.drag_start_graph_snapshot.take()
-            && let Some(curr) = self.current_graph_snapshot()
+        let preview_graph = self.drag_preview_graph.take();
+        if let Some(prev_cfg) = self.drag_start_config_snapshot.take()
+            && let Some(prev) = prev_cfg.graph
+            && let Some(curr) = preview_graph.or_else(|| self.current_graph_snapshot())
         {
-            let mut prev_cfg = self.desired_config.clone();
-            prev_cfg.graph = Some(prev.clone());
             let moved = prev.nodes.iter().any(|pn| {
                 curr.nodes
                     .iter()
@@ -2679,18 +2688,13 @@ impl crate::app::VoxidApp {
                                 || (cg.position.y - pg.position.y).abs() > f32::EPSILON
                         });
                     if group_moved {
-                        self.desired_config = prev_cfg.clone();
                         if !self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph {
                             graph: curr,
                         }) {
-                            if let Some(bridge) = &mut self.bridge {
-                                let _ = bridge.commit(prev_cfg.clone());
-                            }
-                            self.desired_config = prev_cfg;
                             self.bump_graph_revision();
                             self.project_desired_config_into_state();
-                        } else if let Some(bridge) = &mut self.bridge {
-                            let _ = bridge.save_config_now();
+                        } else {
+                            let _ = self.dispatch_effect(crate::app::BridgeEffect::SaveConfigNow);
                         }
                     }
                 }
@@ -2793,18 +2797,14 @@ impl crate::app::VoxidApp {
                                 self.commit_graph_drop_mutation(prev, curr, Err(reason));
                             }
                             None if moved => {
-                                self.desired_config = prev_cfg.clone();
                                 if !self.dispatch_with_undo(
                                     crate::state_actions::StateAction::SetGraph { graph: curr },
                                 ) {
-                                    if let Some(bridge) = &mut self.bridge {
-                                        let _ = bridge.commit(prev_cfg.clone());
-                                    }
-                                    self.desired_config = prev_cfg;
                                     self.bump_graph_revision();
                                     self.project_desired_config_into_state();
-                                } else if let Some(bridge) = &mut self.bridge {
-                                    let _ = bridge.save_config_now();
+                                } else {
+                                    let _ = self
+                                        .dispatch_effect(crate::app::BridgeEffect::SaveConfigNow);
                                 }
                             }
                             None => {}
@@ -2813,18 +2813,13 @@ impl crate::app::VoxidApp {
                 }
                 None => {
                     if moved {
-                        self.desired_config = prev_cfg.clone();
                         if !self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph {
                             graph: curr,
                         }) {
-                            if let Some(bridge) = &mut self.bridge {
-                                let _ = bridge.commit(prev_cfg.clone());
-                            }
-                            self.desired_config = prev_cfg;
                             self.bump_graph_revision();
                             self.project_desired_config_into_state();
-                        } else if let Some(bridge) = &mut self.bridge {
-                            let _ = bridge.save_config_now();
+                        } else {
+                            let _ = self.dispatch_effect(crate::app::BridgeEffect::SaveConfigNow);
                         }
                     }
                 }
@@ -3333,9 +3328,9 @@ impl crate::app::VoxidApp {
     pub(crate) fn render_node_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_NODE_EDITOR);
         let graph: AudioGraphConfig = self
-            .bridge
-            .as_ref()
-            .and_then(|b| b.config().graph.clone())
+            .drag_preview_graph
+            .clone()
+            .or_else(|| self.bridge.as_ref().and_then(|b| b.config().graph.clone()))
             .unwrap_or_default();
 
         let zoom = self.graph_zoom;
@@ -3846,7 +3841,9 @@ impl crate::app::VoxidApp {
                 );
                 evaluate_drop_target_group_at(
                     &graph,
-                    self.drag_start_graph_snapshot.as_ref(),
+                    self.drag_start_config_snapshot
+                        .as_ref()
+                        .and_then(|c| c.graph.as_ref()),
                     nid,
                     Some(pointer_world),
                     zoom,
@@ -3862,7 +3859,9 @@ impl crate::app::VoxidApp {
             let Some((gx_w, gy_w, gw_w, gh_w)) = rendered_group_bounds(
                 group,
                 &graph,
-                self.drag_start_graph_snapshot.as_ref(),
+                self.drag_start_config_snapshot
+                    .as_ref()
+                    .and_then(|c| c.graph.as_ref()),
                 dragging_node_id,
             ) else {
                 continue;
@@ -3928,13 +3927,13 @@ impl crate::app::VoxidApp {
                             }
                             let px_x: f32 = ev.position.x.into();
                             let px_y: f32 = ev.position.y.into();
-                            this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                            this.drag_preview_graph = None;
                             this.drag_start_config_snapshot = Some(this.desired_config.clone());
                             let target = EndpointDragTarget::Group(gid_sel.clone());
                             this.dragging_endpoint_raw = this
-                                .bridge
+                                .desired_config
+                                .graph
                                 .as_ref()
-                                .and_then(|b| b.config().graph.as_ref())
                                 .and_then(|g| endpoint_position(g, &target));
                             this.dragging_endpoint = Some((target, px_x, px_y));
                             this.select_graph_group_on_left_click(&gid_sel);
@@ -4114,13 +4113,13 @@ impl crate::app::VoxidApp {
                         this.group_context_menu = None;
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
-                        this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                        this.drag_preview_graph = None;
                         this.drag_start_config_snapshot = Some(this.desired_config.clone());
                         let target = EndpointDragTarget::Node(node_id_drag.clone());
                         this.dragging_endpoint_raw = this
-                            .bridge
+                            .desired_config
+                            .graph
                             .as_ref()
-                            .and_then(|b| b.config().graph.as_ref())
                             .and_then(|g| endpoint_position(g, &target));
                         this.dragging_endpoint = Some((target, px_x, px_y));
                         this.select_graph_node_on_left_click(&node_id, ev.modifiers.shift);
@@ -5520,7 +5519,6 @@ impl crate::app::VoxidApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.drag_start_graph_snapshot = this.current_graph_snapshot();
                     this.drag_start_config_snapshot = Some(this.desired_config.clone());
                     this.binaural_dragging_node = Some((pad_nid_down.clone(), is_inline));
                     this.apply_binaural_pad_drag(&pad_nid_down, is_inline, event.position);
@@ -5598,7 +5596,6 @@ impl crate::app::VoxidApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.drag_start_graph_snapshot = this.current_graph_snapshot();
                     this.drag_start_config_snapshot = Some(this.desired_config.clone());
                     this.binaural_elev_dragging_node = Some((elev_nid_down.clone(), is_inline));
                     this.apply_binaural_elev_drag(&elev_nid_down, is_inline, event.position);
@@ -5752,7 +5749,6 @@ impl crate::app::VoxidApp {
     fn finish_binaural_drag(&mut self) {
         self.binaural_dragging_node = None;
         self.binaural_elev_dragging_node = None;
-        let _ = self.drag_start_graph_snapshot.take();
         let _ = self.finish_config_drag();
     }
 
@@ -5887,7 +5883,6 @@ impl crate::app::VoxidApp {
                             if width <= 1.0 {
                                 return;
                             }
-                            this.drag_start_graph_snapshot = this.current_graph_snapshot();
                             this.drag_start_config_snapshot = Some(this.desired_config.clone());
                             let pos_x: f32 = event.position.x.into();
                             let r = ((pos_x - left_x) / width).clamp(0.0, 1.0) as f64;
@@ -7761,7 +7756,7 @@ mod tests {
 
         window
             .update(&mut vcx, |this, _, cx| {
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint =
                     Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
                 let target_pos = NodePosition { x: 800.0, y: 400.0 };
@@ -7827,7 +7822,7 @@ mod tests {
 
         window
             .update(&mut vcx, |this, _, cx| {
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint = Some((
                     EndpointDragTarget::Node("n-gain".to_string()),
                     n_gain.position.x,
@@ -7901,7 +7896,7 @@ mod tests {
 
         window
             .update(&mut vcx, |this, _, cx| {
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint =
                     Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
                 // Move n-gain outside grp-a and intersecting grp-b above n-eq
@@ -7972,7 +7967,7 @@ mod tests {
         window
             .update(&mut vcx, |this, _, cx| {
                 // 1. Edge-intersect empty group (node center is outside grp-empty x=400, but rect right edge x=410 >= 400)
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint = Some((
                     EndpointDragTarget::Node("n-gain-empty".to_string()),
                     20.0,
@@ -7993,7 +7988,7 @@ mod tests {
                 this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
 
                 // 2. Intersect nonempty group above n-eq
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint = Some((
                     EndpointDragTarget::Node("n-gain-nonempty".to_string()),
                     20.0,
@@ -8011,7 +8006,7 @@ mod tests {
                     ("n-split", NodePosition { x: 410.0, y: 110.0 }),
                     ("n-in", NodePosition { x: 610.0, y: 420.0 }),
                 ] {
-                    this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                    this.drag_start_config_snapshot = Some(this.desired_config.clone());
                     this.dragging_endpoint =
                         Some((EndpointDragTarget::Node(nid.to_string()), 20.0, 400.0));
                     this.bridge
@@ -8082,7 +8077,7 @@ mod tests {
         window
             .update(&mut vcx, |this, _, cx| {
                 // 1. Detach from grp-a, then Undo in 1 step
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint =
                     Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
                 this.bridge
@@ -8124,7 +8119,7 @@ mod tests {
                 );
 
                 // 2. Move from grp-a to grp-b, then Undo in 1 step
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint =
                     Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
                 this.bridge
@@ -8481,7 +8476,7 @@ mod tests {
         window
             .update(&mut vcx, |this, _, cx| {
                 let prev = this.current_graph_snapshot().unwrap();
-                this.drag_start_graph_snapshot = Some(prev.clone());
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint =
                     Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
                 // Node left=355 still overlaps grp-1 (right=360), while center=355+112=467 is inside grp-2 (340..600)
@@ -8568,7 +8563,7 @@ mod tests {
 
         window
             .update(&mut vcx, |this, _, cx| {
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint =
                     Some((EndpointDragTarget::Node("n-free".to_string()), 118.0, 250.0));
                 this.bridge
@@ -8930,7 +8925,7 @@ mod tests {
                 this.graph_zoom = 1.0;
 
                 // 1. Ungrouped node rect stays outside grp-2, pointer touches grp-2 left edge (-2px)
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint =
                     Some((EndpointDragTarget::Node("n-free".to_string()), 220.0, 60.0));
                 let ev_insert = gpui::MouseUpEvent {
@@ -8950,7 +8945,7 @@ mod tests {
                 assert!(g2.node_ids.contains(&"n-free".to_string()));
 
                 // 2. Grouped node n-gain stays in grp-1 rect, pointer touches inside grp-2
-                this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
                 this.dragging_endpoint =
                     Some((EndpointDragTarget::Node("n-gain".to_string()), 318.0, 206.0));
                 let ev_move = gpui::MouseUpEvent {

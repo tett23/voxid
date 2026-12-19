@@ -555,9 +555,7 @@ impl crate::app::VoxidApp {
 
     /// Closes the foley waveform editor modal and stops any active preview playback.
     pub fn close_foley_editor_force(&mut self) {
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.stop_foley_preview();
-        }
+        let _ = self.dispatch_effect(crate::app::BridgeEffect::StopFoleyPreview);
         self.foley_editor = None;
         if matches!(
             self.ui.overlay,
@@ -587,8 +585,11 @@ impl crate::app::VoxidApp {
             return;
         };
         if session.preview_playing {
-            let _ = bridge.stop_foley_preview();
+            let stop_err = bridge.stop_foley_preview().err();
             session.preview_playing = false;
+            if let Some(err) = stop_err {
+                self.last_error = Some(err.to_string());
+            }
             return;
         }
         if let Some((clip, offset)) = session.build_preview_clip() {

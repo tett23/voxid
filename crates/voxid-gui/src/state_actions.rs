@@ -163,6 +163,37 @@ fn clamp_config_pan(pan: f32) -> f32 {
     }
 }
 
+/// Runtime audio control state outside [`VoxidConfig`], managed by the pure reducer
+/// (root ADR 0178, invariant `I4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SessionAudioState {
+    pub master_bypass: bool,
+}
+
+/// Pure reducer producing the next validated & normalized `(VoxidConfig, SessionAudioState)`
+/// pair from `(config, session)` and `action` (root ADR 0178, invariant `I4`).
+pub fn reduce_with_session(
+    config: &VoxidConfig,
+    session: &SessionAudioState,
+    action: StateAction,
+) -> Result<(VoxidConfig, SessionAudioState), EngineError> {
+    match action {
+        StateAction::SetMasterBypass { bypass } => {
+            let next_cfg = validate_and_normalize(config.clone())?;
+            Ok((
+                next_cfg,
+                SessionAudioState {
+                    master_bypass: bypass,
+                },
+            ))
+        }
+        other => {
+            let next_cfg = reduce(config, other)?;
+            Ok((next_cfg, *session))
+        }
+    }
+}
+
 /// Pure reducer producing the next validated & normalized [`VoxidConfig`] from `current` and `action` (ADR 0158).
 ///
 /// Enforces ADR 0109 invariants: toggling an input/output device `enabled` also toggles

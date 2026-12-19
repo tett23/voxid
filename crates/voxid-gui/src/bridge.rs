@@ -1211,7 +1211,7 @@ impl GuiEngineBridge {
         {
             *guard = Some(status);
         }
-        let _ = bridge.refresh_io_diagnostics();
+        bridge.refresh_io_diagnostics();
         bridge
     }
 
@@ -2597,7 +2597,7 @@ impl GuiEngineBridge {
             self.ipc_server = Some(server);
         }
         if let Some(bridge) = self.local_bridge.take() {
-            let _ = bridge.poll(|req| self.handle_embedded_ipc(req));
+            bridge.poll(|req| self.handle_embedded_ipc(req));
             self.local_bridge = Some(bridge);
         }
         self.poll_obs_events();
@@ -7446,37 +7446,20 @@ impl GuiEngineBridge {
         self.apply_structural_config_impl(next, true)
     }
 
-    fn can_swap_compiled_graph_in_place(current: &VoxidConfig, next: &VoxidConfig) -> bool {
-        current.schema_version == next.schema_version
-            && current.audio == next.audio
-            && current.active_snapshot == next.active_snapshot
-            && current.active_profile == next.active_profile
-            && current.monitor_device == next.monitor_device
-            && current.inputs == next.inputs
-            && current.input_order == next.input_order
-            && current.outputs == next.outputs
-            && current.output_order == next.output_order
-            && current.groups == next.groups
-            && current.sends == next.sends
-            && current.assets == next.assets
-            && current.howling_guard == next.howling_guard
-            && current.recording == next.recording
-            && current.master_eq == next.master_eq
-            && current.bgm_deck == next.bgm_deck
-            && current.se_queues == next.se_queues
-            && current.se_buttons == next.se_buttons
-            && current.local_bridge == next.local_bridge
-    }
-
     fn apply_structural_config_impl(
         &mut self,
         next: VoxidConfig,
         _persist_to_disk: bool,
     ) -> Result<(), EngineError> {
-        next.validate()
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let plan = voxid::engine::EngineReconciler::diff(&self.config, &next)?;
         let norm = next.normalized();
-        let stream_preserving_swap = Self::can_swap_compiled_graph_in_place(&self.config, &norm);
+        let stream_preserving_swap = !matches!(
+            plan,
+            voxid::engine::ReconcilePlan::Structural {
+                requires_stream_rebuild: true,
+                ..
+            }
+        );
         #[cfg(test)]
         if !stream_preserving_swap {
             self.structural_rebuilds = self.structural_rebuilds.saturating_add(1);
@@ -8153,7 +8136,20 @@ mod tests {
             "DevicesMute, BusMute, and GroupEnabled must not trigger structural rebuilds"
         );
 
-        // ReloadConfig MUST still trigger apply_structural_config
+        // ReloadConfig reconciles disk state via EngineReconciler: mute/enabled diffs stay stream-preserving.
+        assert!(matches!(
+            bridge.handle_embedded_ipc(IpcRequest::ReloadConfig),
+            IpcResponse::Ok
+        ));
+        assert!(!bridge.config().inputs[0].mute);
+        assert!(!bridge.config().outputs[0].mute);
+        assert!(bridge.config().groups[0].enabled);
+        assert_eq!(bridge.structural_rebuilds, 0);
+
+        // ReloadConfig with a stream-format change triggers a stream rebuild.
+        let mut format_cfg = cfg.clone();
+        format_cfg.audio.buffer_frames = 128;
+        vfs::save_config(bridge.config_path(), &format_cfg).unwrap();
         assert!(matches!(
             bridge.handle_embedded_ipc(IpcRequest::ReloadConfig),
             IpcResponse::Ok
