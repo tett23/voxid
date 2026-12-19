@@ -377,7 +377,11 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             }
         }
 
-        std::thread::sleep(Duration::from_millis(10));
+        let wait_timeout = compute_daemon_wait_timeout(pending_reload_at, Instant::now());
+        if let Err(err) = server.wait_for_readiness(wait_timeout, None) {
+            eprintln!("voxid: warning: IPC wait failed: {err}");
+            std::thread::sleep(wait_timeout);
+        }
     }
 
     if let Some(rx) = io_restart_rx.take()
@@ -398,6 +402,16 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     drop(server);
     println!("voxid: stopped");
     Ok(())
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn compute_daemon_wait_timeout(pending_reload_at: Option<Instant>, now: Instant) -> Duration {
+    match pending_reload_at {
+        Some(deadline) => deadline
+            .saturating_duration_since(now)
+            .min(voxid::engine::DEFAULT_DAEMON_WAIT_TIMEOUT),
+        None => voxid::engine::DEFAULT_DAEMON_WAIT_TIMEOUT,
+    }
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -1309,6 +1323,30 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
     use voxid::backend::MacOsShmAudioBackend;
+
+    #[test]
+    fn adr0176_a5_compute_daemon_wait_timeout_caps_and_shrinks_for_reload_debounce() {
+        let now = Instant::now();
+        assert_eq!(
+            compute_daemon_wait_timeout(None, now),
+            voxid::engine::DEFAULT_DAEMON_WAIT_TIMEOUT
+        );
+        // Far-future deadline caps at DEFAULT_DAEMON_WAIT_TIMEOUT (10 ms).
+        assert_eq!(
+            compute_daemon_wait_timeout(Some(now + Duration::from_millis(50)), now),
+            voxid::engine::DEFAULT_DAEMON_WAIT_TIMEOUT
+        );
+        // Near-term deadline shrinks wait timeout to remaining duration.
+        assert_eq!(
+            compute_daemon_wait_timeout(Some(now + Duration::from_millis(3)), now),
+            Duration::from_millis(3)
+        );
+        // Past deadline saturates to zero.
+        assert_eq!(
+            compute_daemon_wait_timeout(Some(now - Duration::from_millis(5)), now),
+            Duration::ZERO
+        );
+    }
 
     #[test]
     fn adr0173_i2_a1_prepare_daemon_io_driver_attaches_shared_arena() {

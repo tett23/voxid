@@ -89,7 +89,10 @@ pub use compiled_graph::{
 pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 #[cfg(all(unix, feature = "ipc"))]
-pub use ipc::{IpcClient, IpcServer, PersistentIpcClient, read_peer_credentials, send_ipc_request};
+pub use ipc::{
+    DEFAULT_DAEMON_WAIT_TIMEOUT, IpcClient, IpcServer, IpcWaitOutcome, PersistentIpcClient,
+    WakeupPipe, read_peer_credentials, send_ipc_request,
+};
 #[cfg(feature = "ipc")]
 pub use ipc_wire::{
     AckPayload, HelloRespPayload, IPC_FRAME_HEADER_BYTES, IPC_FRAME_MAGIC, IPC_FRAME_VERSION,
