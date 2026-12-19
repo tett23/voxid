@@ -328,6 +328,9 @@ fn resolve_initial_window_bounds(
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "native-window"))]
+gpui::actions!(voxid, [QuitVoxid]);
+
 #[cfg(all(not(target_family = "wasm"), feature = "native-window"))]
 fn main() {
     use gpui::{AppContext, WindowBounds, WindowOptions};
@@ -348,8 +351,38 @@ fn main() {
         voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         cx.activate(true);
         #[cfg(target_os = "macos")]
-        set_macos_dock_icon();
+        let quit_app_slot: std::rc::Rc<std::cell::RefCell<Option<gpui::Entity<VoxidApp>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        #[cfg(target_os = "macos")]
+        {
+            set_macos_dock_icon();
+            cx.bind_keys([gpui::KeyBinding::new("cmd-q", QuitVoxid, None)]);
+            cx.set_menus([
+                gpui::Menu::new("voxid").items([gpui::MenuItem::action("Quit voxid", QuitVoxid)])
+            ]);
+            let quit_slot = std::rc::Rc::clone(&quit_app_slot);
+            cx.on_action(move |_: &QuitVoxid, cx| {
+                let Some(app_entity) = quit_slot.borrow().clone() else {
+                    return;
+                };
+                let outcome = app_entity.update(cx, |app, cx| {
+                    let outcome =
+                        app.request_quit(voxid_gui::quit_guard::QuitRequestSource::MenuQuit);
+                    cx.notify();
+                    outcome
+                });
+                match outcome {
+                    voxid_gui::quit_guard::QuitRequestOutcome::ProceedQuit(_) => cx.quit(),
+                    voxid_gui::quit_guard::QuitRequestOutcome::ShowConfirmation(_) => {
+                        cx.activate(true);
+                    }
+                    voxid_gui::quit_guard::QuitRequestOutcome::Ignored => {}
+                }
+            });
+        }
         let placement = resolve_initial_window_bounds(&config_path, cx);
+        #[cfg(target_os = "macos")]
+        let open_quit_slot = std::rc::Rc::clone(&quit_app_slot);
         let window_handle = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(placement.bounds)),
@@ -358,7 +391,13 @@ fn main() {
             },
             move |_, cx| {
                 let path = config_path.clone();
-                cx.new(|cx| VoxidApp::new_with_config_and_policy(cx, path, attach_policy))
+                let entity =
+                    cx.new(|cx| VoxidApp::new_with_config_and_policy(cx, path, attach_policy));
+                #[cfg(target_os = "macos")]
+                {
+                    *open_quit_slot.borrow_mut() = Some(entity.clone());
+                }
+                entity
             },
         );
         #[cfg(target_os = "macos")]

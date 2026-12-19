@@ -5,6 +5,7 @@ pub mod cpu_usage;
 pub mod foley_editor;
 pub mod icons;
 pub mod node_editor;
+pub mod quit_guard;
 pub mod state_actions;
 pub mod tooltip;
 pub mod tray;
