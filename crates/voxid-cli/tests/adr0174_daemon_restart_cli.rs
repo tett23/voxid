@@ -36,7 +36,9 @@ fn adr0174_i6_a3_daemon_restart_refuses_root() {
         "unexpected restart help:\n{restart_help_text}"
     );
     assert!(
-        restart_help_text.contains("Usage: voxid daemon restart"),
+        restart_help_text
+            .replace("voxid.exe", "voxid")
+            .contains("Usage: voxid daemon restart"),
         "unexpected restart help usage:\n{restart_help_text}"
     );
     assert!(
