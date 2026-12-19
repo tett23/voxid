@@ -74,7 +74,8 @@ pub struct InputChannelConfig {
     pub conversion_bypass: bool,
     #[serde(default, skip_serializing_if = "InputChannelMode::is_default")]
     pub channel_mode: InputChannelMode,
-    /// Equal-power stereo position (-100.0 is left, 0.0 center, +100.0 right).
+    /// Linear stereo balance position (-100.0 is hard left `(1.0, 0.0)`,
+    /// 0.0 is center `(1.0, 1.0)`, +100.0 is hard right `(0.0, 1.0)`).
     pub pan: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<GroupId>,

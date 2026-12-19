@@ -265,9 +265,9 @@ fn adr0022_i4_a1_mixed_same_and_async_inputs_merge_in_full_duplex() {
     assert_eq!(processed, 128);
 
     // Mixed output sums direct (0.3, -0.1) and async (0.2, 0.2) => (0.5, 0.1),
-    // attenuated by equal-power center pan (1 / sqrt(2) ~= 0.7071).
-    let expected_l = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
-    let expected_r = 0.1 * std::f32::consts::FRAC_1_SQRT_2;
+    // with unity center pan (1.0, 1.0).
+    let expected_l = 0.5;
+    let expected_r = 0.1;
     let last = master_out[127];
     assert!(
         (last[0] - expected_l).abs() < 0.05 && (last[1] - expected_r).abs() < 0.05,

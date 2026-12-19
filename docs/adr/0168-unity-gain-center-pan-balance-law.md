@@ -1,6 +1,6 @@
 # ADR 0168: センターパンをユニティゲインとする線形ステレオバランス則への変更
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

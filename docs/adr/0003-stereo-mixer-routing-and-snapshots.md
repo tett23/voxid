@@ -1,6 +1,6 @@
 # ADR 0003: ステレオ音声ミキサー、ルーティングエンジンおよびスナップショットの設計
 
-Status: accepted
+Status: superseded [{"part":"不変条件 I3（等電力ステレオ定位）","by":["docs/adr/0168-unity-gain-center-pan-balance-law.md"],"kind":"replace"}]
 
 ## 文脈
 

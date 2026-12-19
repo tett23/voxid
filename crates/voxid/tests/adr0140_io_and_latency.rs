@@ -415,7 +415,7 @@ fn adr0140_i6_a1_deterministic_one_block_without_startup_attenuation() {
     let mut mon = [[0.0_f32, 0.0_f32]; 64];
     let _ = graph.process_block(&[&input[..]], &mut [&mut out[..]], &mut mon[..], 64);
 
-    let expected = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    let expected = 0.5;
     assert!(
         (out[0][0] - expected).abs() < 1e-4,
         "sample 0 must not be attenuated by AudioGraph startup fade, expected {expected}, got {}",
@@ -433,7 +433,7 @@ fn adr0140_i6_a1_deterministic_one_block_without_startup_attenuation() {
     let raw_frames = vec![[0.4_f32, 0.4_f32]; 64];
     assert_eq!(producer.push_stereo_frames(&raw_frames), 64);
     let _ = pool.process_graph_block(&mut graph, &mut [&mut out[..]], &mut mon[..], 64);
-    let expected_pool = 0.4 * std::f32::consts::FRAC_1_SQRT_2;
+    let expected_pool = 0.4;
     assert!(
         (out[0][0] - expected_pool).abs() < 1e-4,
         "non-ASRC CaptureBridgePool must not wait or fade sample 0, expected {expected_pool}, got {}",

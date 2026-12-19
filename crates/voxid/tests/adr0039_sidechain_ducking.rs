@@ -357,7 +357,7 @@ fn adr0039_i3_a2_ducking_attack_hold_release_and_range_bounds() {
     let mut graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).unwrap();
 
     let bgm_level = 0.5_f32;
-    let graph_unity = bgm_level * std::f32::consts::FRAC_1_SQRT_2;
+    let graph_unity = bgm_level;
     let bgm_buf = vec![[bgm_level, bgm_level]; 128];
     let silent_mic = vec![[0.0_f32, 0.0_f32]; 128];
     // -40 dB is below -30 dB threshold -> should not duck.

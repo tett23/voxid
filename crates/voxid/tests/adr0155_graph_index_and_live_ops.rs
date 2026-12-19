@@ -186,8 +186,8 @@ fn adr0155_i1_a1_sorted_node_ids_excludes_groups_and_matches_compiled_nodes() {
         let mut outs: [&mut [StereoFrame]; 1] = [&mut out_buf];
         ag.process_block(&inputs, &mut outs, &mut monitor, 128);
     }
-    // Bypassing `n-gain` skips both its -3 dB gain and its -3 dB center pan law.
-    let expected_bypassed_gain = baseline / std::f32::consts::FRAC_1_SQRT_2;
+    // Bypassing `n-gain` skips its -3 dB gain (center pan is unity 1.0).
+    let expected_bypassed_gain = baseline;
     assert!(
         (out_buf[127][0] - expected_bypassed_gain).abs() < 1e-2,
         "SetGraphNodeBypass(true) on n-gain expected {expected_bypassed_gain}, got {}",
@@ -436,10 +436,10 @@ fn adr0155_i5_a5_apply_snapshot_without_graph_syncs_input_sends() {
         ag.process_block(&inputs, &mut outs, &mut monitor, 128);
     }
     let post_fader_level = out0[127][0];
-    let expected_post_fader = std::f32::consts::FRAC_1_SQRT_2 * db_to_linear(-6.0);
+    let expected_post_fader = db_to_linear(-6.0);
     assert!(
         (post_fader_level - expected_post_fader).abs() < 1e-2,
-        "expected PostFader -6 dB with center pan law (~{expected_post_fader}), got {post_fader_level}"
+        "expected PostFader -6 dB with unity center pan (~{expected_post_fader}), got {post_fader_level}"
     );
 
     // Update send to PreFader and -3 dB via ApplySnapshot.

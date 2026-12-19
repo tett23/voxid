@@ -246,8 +246,8 @@ fn adr0089_i2_a3_audio_graph_output_group_gain_enable_and_monitor_sync() {
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui).unwrap();
     let out_gid: GroupId = rt.group_id("out-grp").expect("out-grp id");
 
-    // Baseline: both buses at 0 dB (center pan applies 1/sqrt(2) = ~0.35355), monitor off.
-    let base = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    // Baseline: both buses at 0 dB (unity center pan = 1.0), monitor off.
+    let base = 0.5;
     let (b1, b2, mon) = run_blocks_and_measure(&mut rt, 30, 128, [0.5, 0.5]);
     assert!((b1[0] - base).abs() < 1e-3, "b1={b1:?}");
     assert!((b2[0] - base).abs() < 1e-3, "b2={b2:?}");
@@ -432,7 +432,7 @@ fn adr0089_i3_legacy_config_roundtrip_and_existing_input_group_preservation() {
 
     let mut rt = AudioEngineRuntime::new_in_process(mixed, RuntimeMode::EmbeddedInGui).unwrap();
     let dca_gid = rt.group_id("dca-1").unwrap();
-    let expected_dca = 0.5 * std::f32::consts::FRAC_1_SQRT_2 * 0.5;
+    let expected_dca = 0.5 * 0.5;
     let (b1, _, mon) = run_blocks_and_measure(&mut rt, 30, 128, [0.5, 0.5]);
     assert!((b1[0] - expected_dca).abs() < 1e-2, "dca -6dB b1={b1:?}");
     assert!(mon[0].abs() < 1e-5);

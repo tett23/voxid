@@ -237,7 +237,7 @@ fn adr0077_i2_a1_a3_audio_graph_and_compiled_graph_routing() {
         }
         assert_eq!(thread_alloc_count(), 0);
         assert_eq!(thread_dealloc_count(), 0);
-        // Constant-power pan at 0.0 has sqrt(0.5) ~ 0.70710677
+        // Linear stereo balance pan at 0.0 is unity (1.0, 1.0)
         assert!(out_buf[64][0] > 0.3 && out_buf[64][1] > 0.3);
         assert!((out_buf[64][0] - out_buf[64][1]).abs() < 1e-5);
 
