@@ -830,6 +830,7 @@ impl VoxidApp {
         indented: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        #[cfg(test)]
         self.channel_row_build_count_for_test.set(
             self.channel_row_build_count_for_test
                 .get()

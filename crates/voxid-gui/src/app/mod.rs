@@ -19,34 +19,32 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::icons::{IconKind, render_svg_icon};
-pub use crate::ui::accessibility::{
-    ButtonTargetSpec, InteractiveButtonKind, ScaledButtonMetrics, button_target_spec,
-    normalize_layout_scale, scaled_button_metrics, wcag_contrast_ratio, wcag_relative_luminance,
+#[cfg(test)]
+pub(in crate::app) use crate::ui::accessibility::wcag_contrast_ratio;
+pub(in crate::app) use crate::ui::accessibility::{InteractiveButtonKind, button_target_spec};
+#[cfg(test)]
+pub(in crate::app) use crate::ui::controls::on_off_toggle_presentation;
+pub(in crate::app) use crate::ui::controls::{
+    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, ZoomControlIds,
+    audio_status_pill_palette, control_visual_palette, on_off_toggle_label,
 };
-pub use crate::ui::controls::{
-    ButtonVariant, ControlVisualKind, ControlVisualPalette, ControlVisualStyle,
-    OnOffTogglePresentation, ZoomControlIds, audio_status_pill_palette, control_visual_palette,
-    on_off_toggle_label, on_off_toggle_presentation, pill_button_colors,
-};
-pub use crate::ui::icons::{
-    ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
+pub(in crate::app) use crate::ui::icons::{
+    ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
 };
 use crate::ui::overlay::{
     ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, TooltipCard,
 };
-pub use crate::ui::primitives::{BadgeTone, empty_state_card};
-pub use crate::ui::tokens::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BACKDROP_MODAL, BG_CARD,
-    BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER,
-    BG_DROP_BLUE, BG_DROP_GREEN, BG_GHOST_ACTIVE, BG_GHOST_HOVER, BG_PANEL, BG_REC_ACTIVE_HOVER,
-    BG_REC_IDLE_ACTIVE, BG_REC_IDLE_HOVER, BG_ROW_SELECTED, BG_SELECTED, BG_SELECTED_ACTIVE,
-    BG_SELECTED_HOVER, BG_TOGGLE_OFF, BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK,
-    BG_WARN_SURFACE, BG_WINDOW, BORDER_DANGER_HOVER, BORDER_HOVER, BORDER_REC_DEMO,
-    BORDER_SELECTED_HOVER, BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_ACTIVE_FILL, EQ_CURVE_BYPASS,
-    EQ_CURVE_BYPASS_FILL, EQ_CURVE_STEP_PX, EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX,
-    SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_REC_DEMO,
-    TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L, WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R,
-    WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+pub(in crate::app) use crate::ui::primitives::empty_state_card;
+#[cfg(test)]
+pub(in crate::app) use crate::ui::tokens::WCAG_AA_MIN_CONTRAST_RATIO;
+pub(in crate::app) use crate::ui::tokens::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_DANGER_HOVER, BG_DROP_BLUE,
+    BG_DROP_GREEN, BG_PANEL, BG_REC_ACTIVE_HOVER, BG_REC_IDLE_ACTIVE, BG_REC_IDLE_HOVER,
+    BG_ROW_SELECTED, BG_TRACK, BG_WARN_SURFACE, BG_WINDOW, BORDER_DANGER_HOVER, BORDER_REC_DEMO,
+    BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_ACTIVE_FILL, EQ_CURVE_BYPASS, EQ_CURVE_BYPASS_FILL,
+    EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX, SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED,
+    TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_REC_DEMO, TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L,
+    WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R, WCAG_TARGET_MIN_PX,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -93,16 +91,16 @@ use voxid::web_trial::{
 };
 
 use crate::bridge::{ConfigReloadOutcome, GuiEngineBridge};
-pub use crate::degraded::{
-    DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DegradedReason, DiagnosisSeverity,
-    SAFE_BUFFER_FRAMES, diagnose_degraded_status, redact_diagnostic_text,
+pub(in crate::app) use crate::degraded::{
+    DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DiagnosisSeverity,
+    diagnose_degraded_status,
 };
 pub(crate) use crate::foley_editor::EqCurveCache;
 pub use crate::foley_editor::{
     EqCurveSample, FOLEY_EDIT_UNDO_LIMIT, MAX_EQ_CURVE_COLUMNS, WaveformEditSnapshot,
     WaveformEditorSession, eq_norm_x_to_freq, sample_eq_curve_columns, shape_waveform_sample,
 };
-pub use crate::node_editor::{DraggedAsset, DraggedChannel, DspParamDragState};
+pub(in crate::app) use crate::node_editor::{DraggedAsset, DraggedChannel, DspParamDragState};
 pub use crate::quit_guard::{
     DEFAULT_QUIT_GUARD_PREDICATES, QuitConfirmationChoice, QuitConfirmationPlan,
     QuitConfirmationState, QuitExecutionAction, QuitGuardContext, QuitGuardPredicate,
@@ -111,12 +109,10 @@ pub use crate::quit_guard::{
     resolve_quit_execution_action, resolve_quit_target_mode,
 };
 
-#[allow(unused_imports)]
 pub(crate) use crate::ui::controls::{
-    apply_disabled_feedback, apply_interactive_feedback, on_off_toggle, on_off_toggle_scaled,
-    pill_button, pill_button_danger, pill_button_disabled, pill_button_menu_item,
-    pill_button_scaled, pill_button_with_icon, pill_icon_button, render_zoom_controls,
-    small_icon_toggle, small_toggle, small_toggle_disabled, small_toggle_scaled,
+    apply_disabled_feedback, apply_interactive_feedback, on_off_toggle, pill_button,
+    pill_button_danger, pill_button_disabled, pill_button_menu_item, pill_button_with_icon,
+    render_zoom_controls, small_icon_toggle, small_toggle, small_toggle_disabled,
     small_toggle_with_icon,
 };
 
@@ -496,13 +492,13 @@ pub struct VoxidApp {
     >,
     waveform_scratch_buckets: Rc<RefCell<Vec<WaveformBucket>>>,
     waveform_scratch_cols: Rc<RefCell<Vec<DecimatedWaveformColumn>>>,
-    #[allow(dead_code)]
+    #[cfg(test)]
     se_queue_poll_count_for_test: usize,
-    #[allow(dead_code)]
+    #[cfg(test)]
     waveform_track_build_count_for_test: Cell<usize>,
-    #[allow(dead_code)]
+    #[cfg(test)]
     channel_row_build_count_for_test: Cell<usize>,
-    #[allow(dead_code)]
+    #[cfg(test)]
     graph_cache_rebuild_count_for_test: Cell<usize>,
 }
 
@@ -580,9 +576,9 @@ impl Render for VoxidApp {
                     && !this.is_text_input_focused()
                 {
                     let changed = if event.keystroke.modifiers.shift {
-                        this.redo_graph()
+                        this.redo_config()
                     } else {
-                        this.undo_graph()
+                        this.undo_config()
                     };
                     if changed {
                         cx.notify();
@@ -1329,9 +1325,13 @@ impl VoxidApp {
             graph_render_cache: RefCell::new(None),
             waveform_scratch_buckets: Rc::new(RefCell::new(Vec::new())),
             waveform_scratch_cols: Rc::new(RefCell::new(Vec::new())),
+            #[cfg(test)]
             se_queue_poll_count_for_test: 0,
+            #[cfg(test)]
             waveform_track_build_count_for_test: Cell::new(0),
+            #[cfg(test)]
             channel_row_build_count_for_test: Cell::new(0),
+            #[cfg(test)]
             graph_cache_rebuild_count_for_test: Cell::new(0),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
@@ -1602,40 +1602,32 @@ impl VoxidApp {
 }
 
 pub use self::driver_assets::OsMuteTapFallbackGuard;
-#[allow(unused_imports)]
-use self::driver_assets::resolve_trusted_binary_path;
 #[cfg(not(target_family = "wasm"))]
-#[allow(unused_imports)]
-use self::driver_assets::{format_import_skip_summary, pick_directory_via_system_dialog};
+pub(in crate::app) use self::driver_assets::pick_directory_via_system_dialog;
+#[cfg(test)]
+pub(in crate::app) use self::driver_assets::resolve_trusted_binary_path;
 pub use self::views::bgm_se::{
     DECK_COLUMN_GAP_PX, DECK_LEFT_COLUMN_WEIGHT, DECK_OUTER_PADDING_X_PX, DECK_OUTER_PADDING_Y_PX,
     DECK_RIGHT_COLUMN_WEIGHT, DECK_TWO_COLUMN_MIN_WIDTH_PX, SE_QUEUE_POLL_INTERVAL_MS,
 };
-#[allow(unused_imports)]
-use self::views::eq::paint_eq_curve_canvas;
 pub use self::views::eq::{
     EQ_AXIS_CHAR_WIDTH_PX, EQ_AXIS_LABEL_MIN_GAP_PX, EQ_CURVE_MIN_HEIGHT_PX,
     EQ_FREQ_AXIS_HEIGHT_PX, eq_band_uses_q_vertical_axis,
 };
 pub use self::views::inspector::{MAIN_PANE_MIN_HEIGHT_PX, PANE_DIVIDER_HEIGHT_PX};
+pub(in crate::app) use self::views::sidebar::DragAssetGhost;
 pub use self::views::sidebar::SIDEBAR_LIST_MIN_HEIGHT_PX;
-#[allow(unused_imports)]
-use self::views::sidebar::{DragAssetGhost, DragChannelGhost};
-#[allow(unused_imports)]
-use self::views::top_bar::{
-    gain_bar_ratio, gain_db_from_bar_x, render_loading_spinner, render_vox_monogram_icon,
-    vox_monogram_color_at,
-};
+pub(in crate::app) use self::views::top_bar::gain_db_from_bar_x;
+#[cfg(test)]
+pub(in crate::app) use self::views::top_bar::{gain_bar_ratio, vox_monogram_color_at};
 pub use self::views::waveform::{
     METER_CLIP_THRESHOLD_DB, METER_MAX_DB, METER_MIN_DB, METER_SCALE_TICKS_DB,
     WAVEFORM_COLUMN_STEP_COARSE_PX, WAVEFORM_COLUMN_STEP_DEFAULT_PX,
     WAVEFORM_COLUMN_STEP_DETAIL_PX, WAVEFORM_COLUMN_STEP_PX, WAVEFORM_FRAME_QUAD_BUDGET,
     WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX,
 };
-#[allow(unused_imports)]
-use self::views::waveform::{
+#[cfg(test)]
+pub(in crate::app) use self::views::waveform::{
     append_trailing_waveform_buckets, clamp_waveform_rms_height, format_meter_readout,
-    paint_meter_bar_segments, paint_peak_hold_tick, paint_waveform_canvas,
-    render_vertical_stereo_meters, scroll_waveform_time_zoom, scroll_waveform_zoom,
-    step_waveform_time_zoom, step_waveform_zoom, waveform_amplitude_ratio,
+    scroll_waveform_zoom, waveform_amplitude_ratio,
 };

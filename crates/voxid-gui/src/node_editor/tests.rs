@@ -1,3 +1,5 @@
+use super::geometry::{edge_bezier_geometry, eval_cubic_bezier};
+use super::layout::{find_drop_target_group_id, find_drop_target_group_id_at};
 use super::*;
 
 fn test_node(id: &str, x: f32, y: f32) -> GraphNodeConfig {
@@ -1591,7 +1593,7 @@ fn adr0105_i5_a1_undo_restores_group_membership_in_one_step(cx: &mut gpui::TestA
                     .is_empty()
             );
 
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             let restored_detach = this.current_graph_snapshot().unwrap();
             assert_eq!(
                 restored_detach
@@ -1633,7 +1635,7 @@ fn adr0105_i5_a1_undo_restores_group_membership_in_one_step(cx: &mut gpui::TestA
                 vec!["n-gain".to_string()]
             );
 
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             let restored_move = this.current_graph_snapshot().unwrap();
             assert_eq!(
                 restored_move
@@ -3317,7 +3319,7 @@ fn adr0136_i3_a1_enter_commits_trimmed_name_persists_and_supports_undo_redo(
     // Single-step Undo
     window
         .update(&mut vcx, |this, _, cx| {
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             cx.notify();
         })
         .unwrap();
@@ -3333,7 +3335,7 @@ fn adr0136_i3_a1_enter_commits_trimmed_name_persists_and_supports_undo_redo(
     // Single-step Redo
     window
         .update(&mut vcx, |this, _, cx| {
-            assert!(this.redo_graph());
+            assert!(this.redo_config());
             cx.notify();
         })
         .unwrap();

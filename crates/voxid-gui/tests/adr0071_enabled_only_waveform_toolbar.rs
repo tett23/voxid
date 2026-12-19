@@ -9,7 +9,8 @@ use gpui::{VisualTestContext, px, size};
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::{CenterPaneMode, ChannelId, SelectionTarget, WaveformScope};
-use voxid_gui::app::{PRIMARY_ACTION_MIN_HEIGHT_PX, VoxidApp, WCAG_TARGET_MIN_PX};
+use voxid_gui::app::VoxidApp;
+use voxid_gui::ui::tokens::{PRIMARY_ACTION_MIN_HEIGHT_PX, WCAG_TARGET_MIN_PX};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 

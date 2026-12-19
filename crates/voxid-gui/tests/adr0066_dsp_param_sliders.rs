@@ -16,7 +16,8 @@ use voxid::config::{
 };
 use voxid::fs as vfs;
 use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
-use voxid_gui::app::{VoxidApp, WCAG_TARGET_MIN_PX};
+use voxid_gui::app::VoxidApp;
+use voxid_gui::ui::tokens::WCAG_TARGET_MIN_PX;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -324,7 +325,7 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
     // 1 undo restores initial value
     window
         .update(&mut vcx, |app, _window, cx| {
-            assert!(app.undo_graph());
+            assert!(app.undo_config());
             cx.notify();
         })
         .unwrap();

@@ -588,7 +588,7 @@ pub(super) fn evaluate_drop_target_group_at(
     Some(evaluate_group_drop_compatibility(graph, target_group, node))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn find_drop_target_group_id_at(
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,
@@ -602,7 +602,7 @@ pub(super) fn find_drop_target_group_id_at(
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn find_drop_target_group_id(
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,

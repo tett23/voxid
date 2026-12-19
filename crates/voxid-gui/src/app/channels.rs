@@ -910,6 +910,7 @@ impl VoxidApp {
             graph, pan, zoom,
         ));
         *slot = Some((key, Rc::clone(&built)));
+        #[cfg(test)]
         self.graph_cache_rebuild_count_for_test.set(
             self.graph_cache_rebuild_count_for_test
                 .get()
@@ -964,14 +965,6 @@ impl VoxidApp {
             || self.desired_config.graph.clone(),
             |b| b.config().graph.clone(),
         )
-    }
-
-    pub fn undo_graph(&mut self) -> bool {
-        self.undo_config()
-    }
-
-    pub fn redo_graph(&mut self) -> bool {
-        self.redo_config()
     }
 
     pub fn set_graph_node_enabled_with_undo(&mut self, node_id: &str, enabled: bool) -> bool {
@@ -1101,46 +1094,6 @@ impl VoxidApp {
 
     pub fn cancel_stage_rename(&mut self) {
         self.stage_rename = None;
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn handle_stage_rename_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(rename) = self.stage_rename.as_mut() else {
-            return;
-        };
-        match event.keystroke.key.as_str() {
-            "enter" => {
-                self.commit_stage_rename();
-                cx.notify();
-            }
-            "escape" => {
-                self.cancel_stage_rename();
-                cx.notify();
-            }
-            "backspace" => {
-                rename.buffer.pop();
-                cx.notify();
-            }
-            "space" => {
-                rename.buffer.push(' ');
-                cx.notify();
-            }
-            _ => {
-                if !event.keystroke.modifiers.control
-                    && !event.keystroke.modifiers.platform
-                    && !event.keystroke.modifiers.alt
-                    && let Some(ch) = event.keystroke.key_char.as_deref()
-                    && !ch.chars().any(char::is_control)
-                {
-                    rename.buffer.push_str(ch);
-                    cx.notify();
-                }
-            }
-        }
     }
 
     pub(super) fn apply_howling_protection_mode(&mut self) {
@@ -1655,6 +1608,7 @@ impl VoxidApp {
         self.pending_recorded_paths.push(path);
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn apply_pending_recorded_paths(
         pending: &[PathBuf],
         catalog: &mut AudioAssetCatalog,

@@ -19,14 +19,14 @@ use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::file_source::DecodedAudioClip;
 use voxid::fs::save_config;
 use voxid_gui::app::{
-    ACCENT_AMBER, ACCENT_RED, BORDER_SUBTLE, QuitConfirmationState, QuitGuardReason,
-    QuitRequestSource, QuitTargetMode, VoxidApp, WaveformEditorSession,
-    build_quit_confirmation_plan,
+    QuitConfirmationState, QuitGuardReason, QuitRequestSource, QuitTargetMode, VoxidApp,
+    WaveformEditorSession, build_quit_confirmation_plan,
 };
 use voxid_gui::tray::RestartConfirmationState;
 use voxid_gui::ui::overlay::{
     ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, ToastBanner, TooltipCard,
 };
+use voxid_gui::ui::tokens::{ACCENT_AMBER, ACCENT_RED, BORDER_SUBTLE};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 

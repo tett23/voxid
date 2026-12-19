@@ -254,7 +254,7 @@ fn adr0122_i7_a5_undo_redo_voice_profile_selection(cx: &mut gpui::TestAppContext
             );
 
             // I7 / A5: single undo restores moe-voice + DSP params.
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             let node_undone = this
                 .bridge()
                 .unwrap()
@@ -282,7 +282,7 @@ fn adr0122_i7_a5_undo_redo_voice_profile_selection(cx: &mut gpui::TestAppContext
             );
 
             // Single redo reapplies ikemen-voice + DSP params.
-            assert!(this.redo_graph());
+            assert!(this.redo_config());
             let node_redone = this
                 .bridge()
                 .unwrap()

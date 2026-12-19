@@ -1547,6 +1547,7 @@ impl VoxidApp {
         visible_tracks: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        #[cfg(test)]
         self.waveform_track_build_count_for_test.set(
             self.waveform_track_build_count_for_test
                 .get()

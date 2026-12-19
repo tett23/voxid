@@ -1738,7 +1738,7 @@ impl EqCurveCache {
         &self.samples[..self.count]
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn compute_count(&self) -> usize {
         self.compute_count
     }

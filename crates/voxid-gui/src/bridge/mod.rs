@@ -26,11 +26,10 @@ use voxid::config::{
     AppAudioSelector, AudioAssetCategory, AudioAssetDirsConfig, AudioAssetLibraryConfig,
     AudioGraphConfig, BgmDeckConfig, BgmTransitionMode, BinauralMode, BuiltInVoicePreset,
     ConfigProfile, DEFAULT_SE_QUEUE_CAPACITY, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
-    GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputChannelMode, InputDevice,
-    InputSoloMode, InputSourceKind, MixerSend, NodePosition, OutputDevice, OutputTargetKind,
-    RecordingTarget, SeButtonConfig, SeQueueConfig, SendTap as ConfigSendTap,
-    SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode,
-    VoxidConfig,
+    GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputChannelMode, InputSoloMode,
+    InputSourceKind, MixerSend, NodePosition, OutputTargetKind, RecordingTarget, SeButtonConfig,
+    SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline,
+    UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(target_family = "wasm"))]
 use voxid::driver::WindowsDriverProbe;
@@ -98,35 +97,26 @@ pub use self::ipc::{DaemonReconnectInfo, DaemonRestartController, DaemonRestartO
 pub use self::mixer::{config_pan_to_ui_pan, ui_pan_to_config_pan};
 pub use self::startup::{DaemonAttachPolicy, resolve_daemon_attach_policy};
 
+#[cfg(target_os = "windows")]
+pub(in crate::bridge) use self::audio_io::new_io_driver_with_shared_shm;
+#[cfg(any(all(unix, not(target_family = "wasm")), target_os = "windows"))]
+pub(in crate::bridge) use self::audio_io::start_driver_with_fallback;
 #[cfg(all(unix, not(target_family = "wasm")))]
-#[allow(unused_imports)]
-use self::audio_io::{
+pub(in crate::bridge) use self::audio_io::{
     MonitorSwitchOutcome, current_coreaudio_restart_generation, new_io_driver_with_shm,
 };
 #[cfg(target_os = "macos")]
-#[allow(unused_imports)]
-use self::audio_io::{ShmOpenTarget, resolve_shm_open_target};
-#[cfg(any(all(unix, not(target_family = "wasm")), target_os = "windows"))]
-#[allow(unused_imports)]
-use self::audio_io::{new_io_driver_with_shared_shm, start_driver_with_fallback};
-#[allow(unused_imports)]
-use self::config_store::config_requires_audio_reload;
+pub(in crate::bridge) use self::audio_io::{ShmOpenTarget, resolve_shm_open_target};
 #[cfg(not(target_family = "wasm"))]
-#[allow(unused_imports)]
-use self::config_store::{save_config_and_record_parts, start_config_watcher};
+pub(in crate::bridge) use self::config_store::{
+    save_config_and_record_parts, start_config_watcher,
+};
 #[cfg(all(unix, not(target_family = "wasm")))]
-#[allow(unused_imports)]
-use self::ipc::{
+pub(in crate::bridge) use self::ipc::{
     DaemonRestartCompletion, apply_windows_no_window, fs_remove_if_exists, read_daemon_lock_pid,
-    run_daemon_restart_worker, socket_file_path_from_self, voxid_cli_candidates,
+    socket_file_path_from_self, voxid_cli_candidates,
 };
-#[allow(unused_imports)]
-use self::profiles::{
-    approx_eq_f32, node_voice_tuning_mode, toml_f32, voice_conversion_node_matches_profile,
-};
-#[cfg(all(unix, not(target_family = "wasm")))]
-#[allow(unused_imports)]
-use self::startup::{AttachedDaemonInfo, spawn_default_detached_daemon, try_attach_daemon};
+pub(in crate::bridge) use self::profiles::toml_f32;
 
 /// Outcome of [`GuiEngineBridge::reorder_channel`] (ADR 0078, ADR 0099).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -402,12 +392,6 @@ pub fn sync_config_into_shell_state(
         state.audio_status.howling_tripped = false;
         state.audio_status.current_attenuation_db = 0.0;
     }
-}
-
-// Keep unused imports silenced when building wasm32
-#[allow(dead_code)]
-fn _unused_markers() -> (Option<InputDevice>, Option<OutputDevice>) {
-    (None, None)
 }
 
 impl Drop for GuiEngineBridge {
@@ -830,6 +814,7 @@ impl GuiEngineBridge {
             return Ok(());
         }
 
+        #[cfg(any(test, all(unix, not(target_family = "wasm"))))]
         let requires_stream_rebuild = matches!(
             plan,
             voxid::engine::ReconcilePlan::Structural {

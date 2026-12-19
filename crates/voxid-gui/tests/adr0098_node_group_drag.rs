@@ -142,7 +142,7 @@ fn adr0098_i2_group_drag_mouseup_commits_and_pushes_undo(cx: &mut gpui::TestAppC
                 snap.node_groups[0].position,
                 NodePosition { x: 260.0, y: 120.0 }
             );
-            assert!(!this.undo_graph(), "click without move must not push undo");
+            assert!(!this.undo_config(), "click without move must not push undo");
         })
         .unwrap();
 
@@ -172,7 +172,7 @@ fn adr0098_i2_group_drag_mouseup_commits_and_pushes_undo(cx: &mut gpui::TestAppC
             assert_eq!(saved.unwrap().graph.unwrap().node_groups[0].position, pos);
 
             // Undo restores previous position
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             cx.notify();
         })
         .unwrap();

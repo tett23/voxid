@@ -374,7 +374,7 @@ impl crate::app::VoxidApp {
                         .child(
                             pill_button("graph-undo", "Undo", !self.undo_stack.is_empty())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.undo_graph() {
+                                    if this.undo_config() {
                                         cx.notify();
                                     }
                                 })),
@@ -382,7 +382,7 @@ impl crate::app::VoxidApp {
                         .child(
                             pill_button("graph-redo", "Redo", !self.redo_stack.is_empty())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.redo_graph() {
+                                    if this.redo_config() {
                                         cx.notify();
                                     }
                                 })),

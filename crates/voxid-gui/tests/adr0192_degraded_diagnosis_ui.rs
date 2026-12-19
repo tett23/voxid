@@ -21,16 +21,15 @@ use voxid::engine::{
 use voxid::fs as vfs;
 use voxid::io::CaptureStreamLatencyReport;
 use voxid::ui_state::{AudioEngineStatus, DeviceLatencyMetrics, IoClockMode};
-use voxid_gui::app::{
-    BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_GHOST_ACTIVE, BG_GHOST_HOVER, DegradedRecoveryFeedback,
-    QuitRequestSource, VoxidApp, audio_status_pill_palette,
-};
+use voxid_gui::app::{DegradedRecoveryFeedback, QuitRequestSource, VoxidApp};
 use voxid_gui::bridge::{DaemonAttachPolicy, DaemonLogOpener, GuiEngineBridge};
 use voxid_gui::degraded::{
     DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DegradedReason, DiagnosisSeverity,
     SAFE_BUFFER_FRAMES, diagnose_degraded_status, redact_diagnostic_text,
 };
 use voxid_gui::tray::{DaemonLifecycleState, TrayAction, TrayDispatchOutcome};
+use voxid_gui::ui::controls::audio_status_pill_palette;
+use voxid_gui::ui::tokens::{BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_GHOST_ACTIVE, BG_GHOST_HOVER};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
