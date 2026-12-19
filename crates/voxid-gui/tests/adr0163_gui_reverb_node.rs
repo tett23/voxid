@@ -216,7 +216,7 @@ fn adr0163_a4_gui_reverb_toolbar_summary_slider_clamp_and_drag_undo(cx: &mut gpu
                 "expected single Undo entry for entire slider drag"
             );
 
-            assert!(app.undo_graph());
+            assert!(app.undo_config());
             let graph_after = app.current_graph_snapshot().unwrap();
             let rev_after = graph_after.nodes.iter().find(|n| n.id == node_id).unwrap();
             assert_eq!(rev_after.params["room_size"].as_float(), Some(0.5));

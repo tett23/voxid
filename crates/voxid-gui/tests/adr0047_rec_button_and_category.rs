@@ -10,10 +10,11 @@ use voxid::config::{InputDevice, OutputDevice, RecordingTarget, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::web_trial::RuntimeTarget;
 use voxid_gui::app::{
-    ACCENT_RED, RecordingToggleStyle, SidebarTab, VoxidApp, recording_target_summary,
+    RecordingToggleStyle, SidebarTab, VoxidApp, recording_target_summary,
     recording_toggle_presentation,
 };
 use voxid_gui::icons::IconKind;
+use voxid_gui::ui::tokens::ACCENT_RED;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 

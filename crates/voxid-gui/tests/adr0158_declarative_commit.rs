@@ -561,7 +561,7 @@ fn adr0158_bridge_commit_failure_rollback_and_mixed_graph_mixer_undo(
         assert_eq!(this.undo_stack.len(), 3);
         assert!(this.undo_config());
         assert_eq!(this.desired_config, c2);
-        assert!(this.undo_graph());
+        assert!(this.undo_config());
         assert_eq!(this.desired_config, c1);
         assert!(this.undo_config());
         assert_eq!(this.desired_config, c0);
@@ -569,7 +569,7 @@ fn adr0158_bridge_commit_failure_rollback_and_mixed_graph_mixer_undo(
 
         assert!(this.redo_config());
         assert_eq!(this.desired_config, c1);
-        assert!(this.redo_graph());
+        assert!(this.redo_config());
         assert_eq!(this.desired_config, c2);
         assert!(this.redo_config());
         assert_eq!(this.desired_config, c3);

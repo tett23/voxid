@@ -6,11 +6,11 @@ use std::path::Path;
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid_gui::app::{
-    ACCENT_RED, InteractiveButtonKind, PRIMARY_ACTION_MIN_HEIGHT_PX, RecordingToggleStyle,
-    VoxidApp, WCAG_TARGET_MIN_PX, button_target_spec, recording_toggle_presentation,
-    right_pane_toggle_presentation,
+    RecordingToggleStyle, VoxidApp, recording_toggle_presentation, right_pane_toggle_presentation,
 };
 use voxid_gui::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind};
+use voxid_gui::ui::accessibility::{InteractiveButtonKind, button_target_spec};
+use voxid_gui::ui::tokens::{ACCENT_RED, PRIMARY_ACTION_MIN_HEIGHT_PX, WCAG_TARGET_MIN_PX};
 
 fn non_test_source(src: &str) -> &str {
     src.split("#[cfg(test)]").next().unwrap_or(src)

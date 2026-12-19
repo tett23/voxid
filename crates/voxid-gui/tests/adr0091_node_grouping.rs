@@ -126,9 +126,9 @@ fn adr0091_i4_a3_add_empty_group_toolbar_and_wire_ports_with_undo(cx: &mut gpui:
             assert_eq!(wired.edges.len(), 2);
 
             // Undo wires + empty group creation
-            assert!(this.undo_graph());
-            assert!(this.undo_graph());
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
+            assert!(this.undo_config());
+            assert!(this.undo_config());
             assert!(
                 this.current_graph_snapshot()
                     .unwrap()
@@ -137,7 +137,7 @@ fn adr0091_i4_a3_add_empty_group_toolbar_and_wire_ports_with_undo(cx: &mut gpui:
             );
 
             // Redo back
-            assert!(this.redo_graph());
+            assert!(this.redo_config());
             assert_eq!(this.current_graph_snapshot().unwrap().node_groups.len(), 1);
             cx.notify();
         })
@@ -220,7 +220,7 @@ fn adr0091_i4_a3_insert_nodes_into_empty_group_vertical_stack_and_undo(
             );
 
             // Undo delete restores group
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert_eq!(this.current_graph_snapshot().unwrap().node_groups.len(), 1);
         })
         .unwrap();

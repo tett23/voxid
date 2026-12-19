@@ -244,7 +244,7 @@ fn adr0109_i3_a4_undo_redo_syncs_sidebar_and_waveform(cx: &mut gpui::TestAppCont
                 vec![in_cid]
             );
 
-            assert!(app.undo_graph());
+            assert!(app.undo_config());
             let cfg = app.config_snapshot();
             assert!(cfg.outputs[0].enabled);
             assert!(
@@ -267,7 +267,7 @@ fn adr0109_i3_a4_undo_redo_syncs_sidebar_and_waveform(cx: &mut gpui::TestAppCont
                 vec![in_cid, out_cid]
             );
 
-            assert!(app.redo_graph());
+            assert!(app.redo_config());
             let cfg = app.config_snapshot();
             assert!(!cfg.outputs[0].enabled);
             assert!(

@@ -59,12 +59,8 @@ impl NodeGraphCacheKey {
 
 #[derive(Debug, Clone)]
 pub(crate) struct GraphRenderCache {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub endpoint_rects: BTreeMap<String, (f32, f32, f32)>,
-    #[allow(dead_code)]
-    pub edge_obstacles: Vec<EdgeObstacleRect>,
-    #[allow(dead_code)]
-    pub edge_exclusions: EdgeExclusionMap,
     pub routed_edges: BTreeMap<(String, String), Vec<BezierQuad>>,
 }
 
@@ -118,9 +114,8 @@ impl GraphRenderCache {
             routed_edges.insert(key, segments);
         }
         Self {
+            #[cfg(test)]
             endpoint_rects,
-            edge_obstacles,
-            edge_exclusions,
             routed_edges,
         }
     }

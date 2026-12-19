@@ -71,33 +71,21 @@ pub use self::params::{
     dsp_param_slider_step, node_has_ref_in_edge, param_value_to_ratio, ratio_to_param_value,
 };
 
+pub(in crate::node_editor) use self::geometry::EDGE_AVOID_MARGIN_PX;
 use self::geometry::screen_to_world_point;
-#[allow(unused_imports)]
-use self::geometry::{
-    BezierQuad, EDGE_AVOID_MARGIN_PX, EdgeExclusionMap, RectF32,
-    build_edge_obstacles_and_exclusions, edge_bezier_geometry, eval_cubic_bezier,
-    horizontal_tangent_quad, quad_intersects_rect, segment_intersects_rect,
-};
 pub(crate) use self::geometry::{
     GraphRenderCache, NodeGraphCacheKey, hit_test_edge_with_cache, is_canvas_empty_click,
 };
-#[allow(unused_imports)]
-use self::layout::ceil_to_grid;
-#[allow(unused_imports)]
-use self::layout::{
-    DropTargetEvaluation, EndpointZoomLayout, default_intermediate_node_params, derive_group_kind,
-    endpoint_position, evaluate_drop_target_group_at, evaluate_group_drop_compatibility,
-    find_drop_target_group_id, find_drop_target_group_id_at, group_frame_border_color,
-    insert_node_into_group, make_intermediate_node, next_node_group_id, node_group_category,
-    node_world_rect, point_in_rect, rects_intersect, rendered_group_bounds,
-    reorder_group_members_by_y, rewire_group_edges,
+pub(in crate::node_editor) use self::layout::{
+    DropTargetEvaluation, EndpointZoomLayout, derive_group_kind, endpoint_position,
+    evaluate_drop_target_group_at, group_frame_border_color, insert_node_into_group,
+    make_intermediate_node, next_node_group_id, node_world_rect, rects_intersect,
+    rendered_group_bounds, reorder_group_members_by_y, rewire_group_edges,
 };
 pub(crate) use self::layout::{EndpointDragTarget, PortChipDirection, layout_group_members};
-#[allow(unused_imports)]
-use self::params::{
-    dsp_node_param_range_opt, format_voice_isolation_summary, kind_slug, node_binaural_mode,
-    node_param_bool, node_param_f64, node_voice_isolation_preset, node_voice_latency_mode,
-    node_voice_mode, paint_binaural_elev_bar, paint_binaural_pad,
+pub(in crate::node_editor) use self::params::{
+    kind_slug, node_binaural_mode, node_param_bool, node_param_f64, node_voice_isolation_preset,
+    node_voice_latency_mode, node_voice_mode, paint_binaural_elev_bar, paint_binaural_pad,
 };
 
 /// Active drag state for a DSP parameter row slider (ADR 0066).

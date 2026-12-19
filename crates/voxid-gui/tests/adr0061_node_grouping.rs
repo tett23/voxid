@@ -162,16 +162,16 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
             );
 
             // Undo rename -> bypass -> enabled -> create
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert_eq!(
                 this.current_graph_snapshot().unwrap().node_groups[0].name,
                 "Dynamics"
             );
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert!(!this.current_graph_snapshot().unwrap().node_groups[0].bypass);
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert!(this.current_graph_snapshot().unwrap().node_groups[0].enabled);
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert!(
                 this.current_graph_snapshot()
                     .unwrap()
@@ -180,7 +180,7 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
             );
 
             // Redo create
-            assert!(this.redo_graph());
+            assert!(this.redo_config());
             assert_eq!(this.current_graph_snapshot().unwrap().node_groups.len(), 1);
 
             // Remove members one by one; removing last member retains empty group under ADR 0091
@@ -204,7 +204,7 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
             );
 
             // Undo ungroup restores empty group
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert_eq!(this.current_graph_snapshot().unwrap().node_groups.len(), 1);
         })
         .unwrap();
@@ -341,11 +341,11 @@ fn adr0155_i2_a2_node_group_toggle_dispatches_lightweight_command_without_swap(
             );
 
             // Undo/Redo restores group states.
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert!(!this.current_graph_snapshot().unwrap().node_groups[0].bypass);
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert!(this.current_graph_snapshot().unwrap().node_groups[0].enabled);
-            assert!(this.redo_graph());
+            assert!(this.redo_config());
             assert!(!this.current_graph_snapshot().unwrap().node_groups[0].enabled);
         })
         .unwrap();

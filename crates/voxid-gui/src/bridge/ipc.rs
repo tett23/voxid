@@ -4,7 +4,6 @@ use super::*;
 
 /// Ensures Windows child processes never spawn a console window (`CREATE_NO_WINDOW`).
 #[cfg(all(unix, not(target_family = "wasm")))]
-#[allow(dead_code)]
 pub(super) fn apply_windows_no_window(cmd: &mut std::process::Command) {
     #[cfg(target_os = "windows")]
     {

@@ -304,7 +304,7 @@ fn adr0193_a6_gui_voice_isolation_node_and_presets(cx: &mut gpui::TestAppContext
     // Single undo restores Standard preset atomically.
     window
         .update(&mut vcx, |app, _window, cx| {
-            assert!(app.undo_graph());
+            assert!(app.undo_config());
             cx.notify();
         })
         .unwrap();

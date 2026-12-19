@@ -9,7 +9,8 @@ use gpui::{AppContext, VisualTestContext, px, size};
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::CenterPaneMode;
-use voxid_gui::app::{VoxidApp, pill_button_colors};
+use voxid_gui::app::VoxidApp;
+use voxid_gui::ui::controls::pill_button_colors;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 

@@ -213,7 +213,7 @@ fn adr0053_i1_delete_node_records_single_undo_step(cx: &mut gpui::TestAppContext
     // One undo restores eq and both original edges.
     window
         .update(&mut vcx, |this, _, cx| {
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             cx.notify();
         })
         .unwrap();

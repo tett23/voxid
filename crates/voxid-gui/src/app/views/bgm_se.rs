@@ -379,7 +379,10 @@ impl VoxidApp {
             return false;
         }
         self.last_se_queue_poll_ms = Some(now_ms);
-        self.se_queue_poll_count_for_test = self.se_queue_poll_count_for_test.saturating_add(1);
+        #[cfg(test)]
+        {
+            self.se_queue_poll_count_for_test = self.se_queue_poll_count_for_test.saturating_add(1);
+        }
         self.refresh_se_queue_statuses()
     }
 

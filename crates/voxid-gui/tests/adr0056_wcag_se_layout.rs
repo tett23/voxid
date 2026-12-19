@@ -9,10 +9,13 @@ use voxid::config::{
     InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
 use voxid::fs::save_config;
-use voxid_gui::app::{
-    BG_CARD, BG_PANEL, BG_WINDOW, InteractiveButtonKind, PRIMARY_ACTION_MIN_HEIGHT_PX,
-    SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, VoxidApp, WCAG_AA_MIN_CONTRAST_RATIO,
-    WCAG_TARGET_MIN_PX, button_target_spec, plan_se_header_layout, wcag_contrast_ratio,
+use voxid_gui::app::{VoxidApp, plan_se_header_layout};
+use voxid_gui::ui::accessibility::{
+    InteractiveButtonKind, button_target_spec, wcag_contrast_ratio,
+};
+use voxid_gui::ui::tokens::{
+    BG_CARD, BG_PANEL, BG_WINDOW, PRIMARY_ACTION_MIN_HEIGHT_PX, SE_SEARCH_BOX_MIN_WIDTH_PX,
+    TEXT_MUTED, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);

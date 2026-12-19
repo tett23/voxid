@@ -9,14 +9,15 @@ use gpui::{VisualTestContext, px, size};
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::IoDirection;
-use voxid_gui::app::{
+use voxid_gui::app::{RecordingToggleStyle, VoxidApp, recording_toggle_presentation};
+use voxid_gui::ui::accessibility::wcag_contrast_ratio;
+use voxid_gui::ui::controls::{ControlVisualKind, control_visual_palette, pill_button_colors};
+use voxid_gui::ui::tokens::{
     ACCENT_RED, BG_CARD, BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE,
     BG_DANGER_HOVER, BG_GHOST_ACTIVE, BG_GHOST_HOVER, BG_REC_IDLE_ACTIVE, BG_SELECTED,
     BG_SELECTED_ACTIVE, BG_SELECTED_HOVER, BG_TOGGLE_OFF, BG_TOGGLE_OFF_ACTIVE,
     BG_TOGGLE_OFF_HOVER, BORDER_DANGER_HOVER, BORDER_HOVER, BORDER_SELECTED_HOVER,
-    ControlVisualKind, PRIMARY_ACTION_MIN_HEIGHT_PX, RecordingToggleStyle, TEXT_ON_ACCENT,
-    VoxidApp, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX, control_visual_palette,
-    pill_button_colors, recording_toggle_presentation, wcag_contrast_ratio,
+    PRIMARY_ACTION_MIN_HEIGHT_PX, TEXT_ON_ACCENT, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
 };
 
 const ACCENT_BLUE_HEX: u32 = 0x3b82f6;

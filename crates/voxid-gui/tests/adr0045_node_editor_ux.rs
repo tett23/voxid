@@ -100,12 +100,12 @@ fn adr0045_i1_undo_redo_caps_at_64_and_clears_redo_on_edit(cx: &mut gpui::TestAp
         .unwrap();
     vcx.run_until_parked();
 
-    // Empty undo stack: Cmd+Z / undo_graph is a no-op with no error.
+    // Empty undo stack: Cmd+Z / undo_config is a no-op with no error.
     window
         .update(&mut vcx, |this, _, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.last_error = None;
-            assert!(!this.undo_graph());
+            assert!(!this.undo_config());
             assert!(this.last_error.is_none());
             cx.notify();
         })
@@ -217,7 +217,7 @@ fn adr0045_i1_undo_redo_caps_at_64_and_clears_redo_on_edit(cx: &mut gpui::TestAp
     // Undo once, then perform a new edit: redo stack must be cleared.
     window
         .update(&mut vcx, |this, _, _| {
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             assert_eq!(this.redo_stack.len(), 1);
             assert!(this.set_graph_node_enabled_with_undo("n-comp", false));
             assert!(this.redo_stack.is_empty());
@@ -299,7 +299,7 @@ fn adr0045_i2_auto_align_is_undoable(cx: &mut gpui::TestAppContext) {
             assert!(pos(&aligned, "n-comp").x < pos(&aligned, "n-lim").x);
             assert!(pos(&aligned, "n-lim").x < pos(&aligned, "n-out").x);
 
-            assert!(this.undo_graph());
+            assert!(this.undo_config());
             let restored = this.current_graph_snapshot().unwrap();
             assert_eq!(pos(&restored, "n-in").x, pos(&before, "n-in").x);
             assert_eq!(pos(&restored, "n-out").x, pos(&before, "n-out").x);
