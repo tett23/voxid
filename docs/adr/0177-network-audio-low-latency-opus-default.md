@@ -1,6 +1,6 @@
 # ADR 0177: ネットワーク音声の既定 Opus 圧縮、低負荷低遅延プロファイル、および受信フォーマット自動検出
 
-Status: proposed {"depends":["docs/adr/0169-network-audio-server-and-remote-sources.md","docs/adr/0171-wan-collab-opus-fec-and-zero-config-traversal.md","docs/adr/0172-headless-server-audio-distribution-and-mix-minus.md"]}
+Status: accepted-pending {"depends":["docs/adr/0169-network-audio-server-and-remote-sources.md","docs/adr/0171-wan-collab-opus-fec-and-zero-config-traversal.md","docs/adr/0172-headless-server-audio-distribution-and-mix-minus.md"]}
 
 ## 文脈
 
