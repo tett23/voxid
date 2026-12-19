@@ -301,10 +301,22 @@ fn resolve_shm_open_target(
 fn new_io_driver_with_shm(
     buffer_frames: usize,
     virtual_shm_arena: Option<&Arc<voxid::backend::ShmArena>>,
+    #[cfg(target_os = "linux")] virtual_ring_arena: Option<&Arc<voxid::backend::VirtualRingArena>>,
+    #[cfg(target_os = "linux")] virtual_device_ids: &std::collections::BTreeMap<
+        (voxid::backend::DeviceDirection, String),
+        voxid::backend::DeviceId,
+    >,
 ) -> voxid::io::PlatformAudioIoDriver {
     let mut driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames);
     if let Some(arena) = virtual_shm_arena {
         driver.set_virtual_shm_arena(Arc::clone(arena));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(arena) = virtual_ring_arena {
+            driver.set_virtual_ring_arena(Arc::clone(arena));
+        }
+        driver.set_virtual_device_ids(virtual_device_ids.clone());
     }
     driver
 }
@@ -574,6 +586,8 @@ pub struct GuiEngineBridge {
     io_driver: Option<voxid::io::PlatformAudioIoDriver>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     virtual_shm_arena: Option<Arc<voxid::backend::ShmArena>>,
+    #[cfg(target_os = "linux")]
+    virtual_ring_arena: Option<Arc<voxid::backend::VirtualRingArena>>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     monitor_switch_rx: Option<std::sync::mpsc::Receiver<MonitorSwitchOutcome>>,
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -1092,6 +1106,8 @@ impl GuiEngineBridge {
             runtime: None,
             io_driver: None,
             virtual_shm_arena: None,
+            #[cfg(target_os = "linux")]
+            virtual_ring_arena: None,
             monitor_switch_rx: None,
             monitor_switch_pending_restart: false,
             io_stall_monitor: voxid::io::IoStallMonitor::new(0, 0, Instant::now()),
@@ -1199,9 +1215,24 @@ impl GuiEngineBridge {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = explicit_isolated_shm;
+        #[cfg(target_os = "linux")]
+        let (virtual_ring_arena, virtual_device_ids) = {
+            let (backend, warning) = voxid_pipewire::linux::PipeWireBackend::open_default();
+            let arena = backend.virtual_ring_arena();
+            if let Some(w) = warning {
+                backend_warnings.push(w);
+            }
+            runtime.attach_virtual_backend(Box::new(backend));
+            backend_warnings.extend(runtime.take_backend_warnings());
+            (Some(arena), runtime.virtual_backend_device_ids().clone())
+        };
         let mut io_driver = new_io_driver_with_shm(
             config.audio.buffer_frames as usize,
             virtual_shm_arena.as_ref(),
+            #[cfg(target_os = "linux")]
+            virtual_ring_arena.as_ref(),
+            #[cfg(target_os = "linux")]
+            &virtual_device_ids,
         );
         if let Some(graph) = runtime.take_graph()
             && let Some(unrecovered) = start_driver_with_fallback(
@@ -1248,6 +1279,7 @@ impl GuiEngineBridge {
         let initial_callbacks = voxid::io::AudioIoDriver::stats(&io_driver).callbacks_processed;
         let initial_generation = current_coreaudio_restart_generation();
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
+        #[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(unused_mut))]
         let mut bridge = Self {
             mode: RuntimeMode::EmbeddedInGui,
             daemon_lifecycle_state: crate::tray::DaemonLifecycleState::Embedded,
@@ -1278,6 +1310,8 @@ impl GuiEngineBridge {
             runtime: Some(runtime),
             io_driver: Some(io_driver),
             virtual_shm_arena,
+            #[cfg(target_os = "linux")]
+            virtual_ring_arena,
             monitor_switch_rx: None,
             monitor_switch_pending_restart: false,
             io_stall_monitor: voxid::io::IoStallMonitor::new(
@@ -1313,6 +1347,7 @@ impl GuiEngineBridge {
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
         };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         bridge.attach_default_virtual_backend();
         Ok(bridge)
     }
@@ -1366,6 +1401,7 @@ impl GuiEngineBridge {
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
         };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         bridge.attach_default_virtual_backend();
         Ok(bridge)
     }
@@ -1433,6 +1469,8 @@ impl GuiEngineBridge {
             io_driver: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             virtual_shm_arena: None,
+            #[cfg(target_os = "linux")]
+            virtual_ring_arena: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             monitor_switch_rx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -1835,12 +1873,17 @@ impl GuiEngineBridge {
     pub fn driver_status(&self) -> DriverStatus {
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
+            let pipewire = if self.platform == Platform::Linux {
+                voxid::driver::inspect::inspect_pipewire_status()
+            } else {
+                None
+            };
             collect_status(
                 self.platform,
                 &self.hal_dir,
                 self.mic_provider.as_ref(),
                 self.sys_audio_provider.as_ref(),
-                None,
+                pipewire,
             )
         }
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
@@ -2081,8 +2124,16 @@ impl GuiEngineBridge {
             if let Some(ref mut graph) = graph_opt {
                 graph.set_max_block_frames(buffer_frames as usize);
             }
-            let mut new_driver =
-                new_io_driver_with_shm(buffer_frames as usize, self.virtual_shm_arena.as_ref());
+            #[cfg(target_os = "linux")]
+            let virtual_device_ids = self.current_virtual_device_ids();
+            let mut new_driver = new_io_driver_with_shm(
+                buffer_frames as usize,
+                self.virtual_shm_arena.as_ref(),
+                #[cfg(target_os = "linux")]
+                self.virtual_ring_arena.as_ref(),
+                #[cfg(target_os = "linux")]
+                &virtual_device_ids,
+            );
             if let Some(graph) = graph_opt
                 && let Some(unrecovered) = start_driver_with_fallback(
                     &mut new_driver,
@@ -2139,6 +2190,10 @@ impl GuiEngineBridge {
             let prev_config = self.config.clone();
             let prev_frames = prev_config.audio.buffer_frames;
             let virtual_shm_arena = self.virtual_shm_arena.clone();
+            #[cfg(target_os = "linux")]
+            let virtual_ring_arena = self.virtual_ring_arena.clone();
+            #[cfg(target_os = "linux")]
+            let virtual_device_ids = self.current_virtual_device_ids();
             let (tx, rx) = std::sync::mpsc::channel::<BufferSwitchOutcome>();
 
             let handle = std::thread::Builder::new()
@@ -2163,6 +2218,10 @@ impl GuiEngineBridge {
                         let new_driver = new_io_driver_with_shm(
                             buffer_frames as usize,
                             virtual_shm_arena.as_ref(),
+                            #[cfg(target_os = "linux")]
+                            virtual_ring_arena.as_ref(),
+                            #[cfg(target_os = "linux")]
+                            &virtual_device_ids,
                         );
                         let _ = tx.send(BufferSwitchOutcome::Switched {
                             buffer_frames,
@@ -2172,8 +2231,14 @@ impl GuiEngineBridge {
                     };
 
                     graph.set_max_block_frames(buffer_frames as usize);
-                    let mut new_driver =
-                        new_io_driver_with_shm(buffer_frames as usize, virtual_shm_arena.as_ref());
+                    let mut new_driver = new_io_driver_with_shm(
+                        buffer_frames as usize,
+                        virtual_shm_arena.as_ref(),
+                        #[cfg(target_os = "linux")]
+                        virtual_ring_arena.as_ref(),
+                        #[cfg(target_os = "linux")]
+                        &virtual_device_ids,
+                    );
                     match new_driver.start_with_config_recoverable(graph, &next_config) {
                         Ok(()) => {
                             let _ = tx.send(BufferSwitchOutcome::Switched {
@@ -2186,6 +2251,10 @@ impl GuiEngineBridge {
                             let mut prev_driver = new_io_driver_with_shm(
                                 prev_frames as usize,
                                 virtual_shm_arena.as_ref(),
+                                #[cfg(target_os = "linux")]
+                                virtual_ring_arena.as_ref(),
+                                #[cfg(target_os = "linux")]
+                                &virtual_device_ids,
                             );
                             let recovered_driver = match prev_driver
                                 .start_with_config_recoverable(recovered_graph, &prev_config)
@@ -2195,6 +2264,10 @@ impl GuiEngineBridge {
                                     let mut fb_driver = new_io_driver_with_shm(
                                         prev_frames as usize,
                                         virtual_shm_arena.as_ref(),
+                                        #[cfg(target_os = "linux")]
+                                        virtual_ring_arena.as_ref(),
+                                        #[cfg(target_os = "linux")]
+                                        &virtual_device_ids,
                                     );
                                     if fb_driver
                                         .start_timer_fallback(fallback_graph, &prev_config)
@@ -3718,10 +3791,14 @@ impl GuiEngineBridge {
         #[cfg(all(unix, not(target_family = "wasm")))]
         if requires_stream_rebuild && self.runtime.is_some() {
             self.wait_for_monitor_device_switch();
-            if let Some(driver) = &mut self.io_driver
-                && let Some(ref arena) = self.virtual_shm_arena
-            {
-                driver.set_virtual_shm_arena(Arc::clone(arena));
+            if let Some(driver) = &mut self.io_driver {
+                if let Some(ref arena) = self.virtual_shm_arena {
+                    driver.set_virtual_shm_arena(Arc::clone(arena));
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(ref arena) = self.virtual_ring_arena {
+                    driver.set_virtual_ring_arena(Arc::clone(arena));
+                }
             }
         }
 
@@ -4504,10 +4581,30 @@ impl GuiEngineBridge {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn current_virtual_device_ids(
+        &self,
+    ) -> std::collections::BTreeMap<
+        (voxid::backend::DeviceDirection, String),
+        voxid::backend::DeviceId,
+    > {
+        self.runtime
+            .as_ref()
+            .map(|rt| rt.virtual_backend_device_ids().clone())
+            .unwrap_or_default()
+    }
+
     #[cfg(all(unix, not(target_family = "wasm")))]
     fn spawn_monitor_driver_restart(&mut self, mut driver: voxid::io::PlatformAudioIoDriver) {
         if let Some(ref arena) = self.virtual_shm_arena {
             driver.set_virtual_shm_arena(Arc::clone(arena));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(ref arena) = self.virtual_ring_arena {
+                driver.set_virtual_ring_arena(Arc::clone(arena));
+            }
+            driver.set_virtual_device_ids(self.current_virtual_device_ids());
         }
         let config_snapshot = self.config.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -7100,6 +7197,15 @@ impl GuiEngineBridge {
                 {
                     if let Some(ref arena) = self.virtual_shm_arena {
                         driver.set_virtual_shm_arena(Arc::clone(arena));
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        if let Some(ref arena) = self.virtual_ring_arena {
+                            driver.set_virtual_ring_arena(Arc::clone(arena));
+                        }
+                        if let Some(rt) = &self.runtime {
+                            driver.set_virtual_device_ids(rt.virtual_backend_device_ids().clone());
+                        }
                     }
                     if let Some(unrecovered) = start_driver_with_fallback(
                         driver,

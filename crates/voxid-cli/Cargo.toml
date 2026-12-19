@@ -10,6 +10,11 @@ repository.workspace = true
 name = "voxid"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enables native PipeWire dynamic virtual node support on Linux (ADR 0190).
+native-pipewire = ["voxid-pipewire/native-pipewire"]
+
 [dependencies]
 voxid = { workspace = true, features = ["fs", "ipc"] }
 clap.workspace = true

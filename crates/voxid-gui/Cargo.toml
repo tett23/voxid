@@ -18,6 +18,8 @@ native-window = ["dep:gpui_platform", "gpui_platform?/font-kit"]
 system-tray = ["dep:tray-icon"]
 # Embedded profiler instrumentation.
 profiling = ["voxid/profiling"]
+# Enables native PipeWire dynamic virtual node support on Linux (ADR 0190).
+native-pipewire = ["voxid-pipewire/native-pipewire"]
 
 [dependencies]
 voxid.workspace = true

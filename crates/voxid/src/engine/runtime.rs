@@ -657,7 +657,17 @@ impl AudioEngineRuntime {
 
     /// Drains non-fatal OS virtual device synchronization warnings.
     pub fn take_backend_warnings(&mut self) -> Vec<String> {
+        if let Some(backend) = self.virtual_backend.as_mut() {
+            self.backend_warnings.extend(backend.take_warnings());
+        }
         core::mem::take(&mut self.backend_warnings)
+    }
+
+    /// Returns the deterministic `(direction, config_id) -> DeviceId` map for virtual devices
+    /// registered with the attached backend (ADR 0190).
+    #[must_use]
+    pub fn virtual_backend_device_ids(&self) -> &BTreeMap<(DeviceDirection, String), DeviceId> {
+        &self.virtual_backend_devices
     }
 
     /// Returns the devices currently registered in the attached virtual backend, if any.
@@ -1364,6 +1374,8 @@ pub fn commit_config_on_runtime_with_crossfade(
                         ));
                     }
                     if let Some(graph) = runtime.take_graph() {
+                        #[cfg(target_os = "linux")]
+                        driver.set_virtual_device_ids(runtime.virtual_backend_device_ids().clone());
                         if let Err((graph, err)) =
                             driver.start_with_config_recoverable(graph, &norm)
                         {
