@@ -1,0 +1,598 @@
+//! Standardized button, toggle, and badge controls and ADR 0179 visual feedback palettes
+//! (root ADR 0056, root ADR 0151, root ADR 0178, root ADR 0179).
+
+use gpui::{
+    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div, px, rgb,
+};
+
+use crate::ui::accessibility::{InteractiveButtonKind, button_target_spec, scaled_button_metrics};
+use crate::ui::primitives::{BadgeTone, badge_colors};
+use crate::ui::tokens::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_CONTROL_ACTIVE,
+    BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER, BG_GHOST_ACTIVE,
+    BG_GHOST_HOVER, BG_SELECTED, BG_SELECTED_ACTIVE, BG_SELECTED_HOVER, BG_TOGGLE_OFF,
+    BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK, BORDER_DANGER_HOVER, BORDER_HOVER,
+    BORDER_SELECTED_HOVER, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
+};
+
+/// Visual variant for standardized buttons (root ADR 0178).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Primary,
+    Secondary,
+    Danger,
+    Ghost,
+}
+
+impl ButtonVariant {
+    /// Maps a [`ButtonVariant`] onto its corresponding ADR 0179 [`ControlVisualKind`].
+    #[must_use]
+    pub const fn to_control_visual_kind(self) -> ControlVisualKind {
+        match self {
+            ButtonVariant::Primary => ControlVisualKind::Selected,
+            ButtonVariant::Secondary => ControlVisualKind::Secondary,
+            ButtonVariant::Danger => ControlVisualKind::Danger,
+            ButtonVariant::Ghost => ControlVisualKind::MenuItem,
+        }
+    }
+}
+
+/// Visual category for interactive UI controls (ADR 0179).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlVisualKind {
+    Secondary,
+    Selected,
+    Danger,
+    SmallIconToggle { active: bool },
+    SmallToggle { active: bool },
+    MenuItem,
+    Disabled,
+}
+
+/// Colors for a single interactive state (`default`, `hover`, or `active`) (ADR 0179).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlVisualStyle {
+    pub bg_color: u32,
+    pub border_color: Option<u32>,
+    pub text_color: u32,
+}
+
+/// Full state palette applied to interactive controls (ADR 0179).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlVisualPalette {
+    pub default: ControlVisualStyle,
+    pub hover: ControlVisualStyle,
+    pub active: ControlVisualStyle,
+    pub is_disabled: bool,
+}
+
+/// Returns the standardized state palette for `kind` (ADR 0179).
+#[must_use]
+pub const fn control_visual_palette(kind: ControlVisualKind) -> ControlVisualPalette {
+    match kind {
+        ControlVisualKind::Secondary => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_PRIMARY,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_CONTROL_HOVER,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_CONTROL_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::Selected => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_SELECTED,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_SELECTED_HOVER,
+                border_color: Some(BORDER_SELECTED_HOVER),
+                text_color: TEXT_ON_ACCENT,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_SELECTED_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::Danger => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_DANGER,
+                border_color: Some(ACCENT_RED),
+                text_color: TEXT_ON_ACCENT,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_DANGER_HOVER,
+                border_color: Some(BORDER_DANGER_HOVER),
+                text_color: TEXT_ON_ACCENT,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_DANGER_ACTIVE,
+                border_color: Some(ACCENT_RED),
+                text_color: TEXT_ON_ACCENT,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::SmallIconToggle { active: false } => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_PRIMARY,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_CONTROL_HOVER,
+                border_color: Some(BORDER_HOVER),
+                text_color: TEXT_PRIMARY,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_CONTROL_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::SmallIconToggle { active: true } => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_SELECTED,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_SELECTED_HOVER,
+                border_color: Some(BORDER_SELECTED_HOVER),
+                text_color: TEXT_ON_ACCENT,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_SELECTED_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::SmallToggle { active: false } => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_TOGGLE_OFF,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_PRIMARY,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_TOGGLE_OFF_HOVER,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_TOGGLE_OFF_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::SmallToggle { active: true } => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: ACCENT_BLUE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            hover: ControlVisualStyle {
+                bg_color: ACCENT_BLUE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_SELECTED_HOVER,
+                border_color: Some(BORDER_SELECTED_HOVER),
+                text_color: TEXT_ON_ACCENT,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::MenuItem => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_TRACK,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_PRIMARY,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_GHOST_HOVER,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_GHOST_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::Disabled => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_MUTED,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_MUTED,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_MUTED,
+            },
+            is_disabled: true,
+        },
+    }
+}
+
+/// Returns the ADR 0179 / ADR 0192 interactive palette for the top-bar `audio-status-label` pill.
+#[must_use]
+pub const fn audio_status_pill_palette(running: bool, is_degraded: bool) -> ControlVisualPalette {
+    if running && !is_degraded {
+        ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_TRACK,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: ACCENT_GREEN,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_GHOST_HOVER,
+                border_color: Some(ACCENT_BLUE),
+                text_color: ACCENT_GREEN,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_GHOST_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: ACCENT_GREEN,
+            },
+            is_disabled: false,
+        }
+    } else {
+        ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_TRACK,
+                border_color: Some(ACCENT_AMBER),
+                text_color: ACCENT_AMBER,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_CONTROL_HOVER,
+                border_color: Some(ACCENT_AMBER),
+                text_color: ACCENT_AMBER,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_CONTROL_ACTIVE,
+                border_color: Some(ACCENT_AMBER),
+                text_color: ACCENT_AMBER,
+            },
+            is_disabled: false,
+        }
+    }
+}
+
+/// Returns `(border_color, bg_color)` for active/inactive pill buttons (ADR 0102).
+#[must_use]
+pub const fn pill_button_colors(active: bool) -> (u32, u32) {
+    (
+        if active { ACCENT_BLUE } else { BORDER_SUBTLE },
+        if active { BG_SELECTED } else { BG_CARD },
+    )
+}
+
+/// Element IDs passed to zoom control clusters (ADR 0151).
+pub struct ZoomControlIds {
+    pub zoom_out: &'static str,
+    pub label: &'static str,
+    pub zoom_in: &'static str,
+    pub reset: &'static str,
+}
+
+/// Visual presentation values for binary ON/OFF toggles (ADR 0110).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnOffTogglePresentation {
+    pub label: &'static str,
+    pub active: bool,
+    pub bg_color: u32,
+    pub hover_bg_color: u32,
+    pub border_color: u32,
+    pub text_color: u32,
+}
+
+/// Returns `"ON"` when `enabled`, otherwise `"OFF"` (ADR 0110).
+#[must_use]
+pub const fn on_off_toggle_label(enabled: bool) -> &'static str {
+    if enabled { "ON" } else { "OFF" }
+}
+
+/// Computes the presentation model for an ON/OFF toggle from `control_visual_palette`.
+#[must_use]
+pub const fn on_off_toggle_presentation(enabled: bool) -> OnOffTogglePresentation {
+    let palette = control_visual_palette(ControlVisualKind::SmallToggle { active: enabled });
+    let border_color = match palette.default.border_color {
+        Some(c) => c,
+        None => BORDER_SUBTLE,
+    };
+    OnOffTogglePresentation {
+        label: on_off_toggle_label(enabled),
+        active: enabled,
+        bg_color: palette.default.bg_color,
+        hover_bg_color: palette.hover.bg_color,
+        border_color,
+        text_color: palette.default.text_color,
+    }
+}
+
+/// Applies standardized pointer, hover, and active feedback to a `ui::controls` element.
+pub fn apply_button_feedback(
+    el: gpui::Stateful<gpui::Div>,
+    palette: ControlVisualPalette,
+) -> gpui::Stateful<gpui::Div> {
+    if palette.is_disabled {
+        return el.cursor_default().opacity(0.5);
+    }
+    el.cursor_pointer()
+        .hover(move |s| {
+            let s = s
+                .bg(rgb(palette.hover.bg_color))
+                .text_color(rgb(palette.hover.text_color));
+            match palette.hover.border_color {
+                Some(border_color) => s.border_color(rgb(border_color)),
+                None => s,
+            }
+        })
+        .active(move |s| {
+            let s = s
+                .bg(rgb(palette.active.bg_color))
+                .text_color(rgb(palette.active.text_color));
+            match palette.active.border_color {
+                Some(border_color) => s.border_color(rgb(border_color)),
+                None => s,
+            }
+        })
+}
+
+/// Builds the base layout shell for a pill-sized button scaled by `scale`.
+pub fn button_shell(
+    id: impl Into<SharedString>,
+    border_color: u32,
+    bg_color: u32,
+    text_color: u32,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let m = scaled_button_metrics(InteractiveButtonKind::PillButton, scale);
+    div()
+        .id(id.into())
+        .min_w(px(m.min_width_px))
+        .min_h(px(m.min_height_px))
+        .px(px(m.pad_x_px))
+        .py(px(m.pad_y_px))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(border_color))
+        .bg(rgb(bg_color))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(m.gap_px))
+        .text_size(px(m.font_size_px))
+        .text_color(rgb(text_color))
+}
+
+/// Builds an interactive text button styled by [`ButtonVariant`].
+pub fn button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+) -> gpui::Stateful<gpui::Div> {
+    button_scaled(id, label, variant, 1.0)
+}
+
+/// Builds a zoom-scaled interactive text button styled by [`ButtonVariant`].
+pub fn button_scaled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let palette = control_visual_palette(variant.to_control_visual_kind());
+    let el = button_shell(
+        id,
+        palette.default.border_color.unwrap_or(BORDER_SUBTLE),
+        palette.default.bg_color,
+        palette.default.text_color,
+        scale,
+    );
+    apply_button_feedback(el, palette).child(label.into())
+}
+
+/// Builds a disabled button with frozen ADR 0179 feedback.
+pub fn button_disabled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let palette = control_visual_palette(ControlVisualKind::Disabled);
+    apply_button_feedback(
+        button_shell(
+            id,
+            palette.default.border_color.unwrap_or(BORDER_SUBTLE),
+            palette.default.bg_color,
+            palette.default.text_color,
+            1.0,
+        ),
+        palette,
+    )
+    .child(label.into())
+}
+
+/// Builds a compact icon-only button meeting ADR 0056 minimum target dimensions.
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    variant: ButtonVariant,
+) -> gpui::Stateful<gpui::Div> {
+    let spec = button_target_spec(InteractiveButtonKind::SmallIconToggle);
+    let palette = control_visual_palette(variant.to_control_visual_kind());
+    apply_button_feedback(
+        div()
+            .id(id.into())
+            .min_w(px(spec.min_width_px))
+            .min_h(px(spec.min_height_px))
+            .flex_shrink_0()
+            .px_1()
+            .py(px(3.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+            .bg(rgb(palette.default.bg_color))
+            .text_color(rgb(palette.default.text_color))
+            .flex()
+            .items_center()
+            .justify_center(),
+        palette,
+    )
+    .child(icon)
+}
+
+/// Builds an interactive button containing a leading icon and text label.
+pub fn button_with_icon(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+) -> gpui::Stateful<gpui::Div> {
+    let palette = control_visual_palette(variant.to_control_visual_kind());
+    let el = button_shell(
+        id,
+        palette.default.border_color.unwrap_or(BORDER_SUBTLE),
+        palette.default.bg_color,
+        palette.default.text_color,
+        1.0,
+    );
+    apply_button_feedback(el, palette)
+        .child(icon)
+        .child(label.into())
+}
+
+/// Builds a zoom-scaled small toggle button styled by ADR 0179 `SmallToggle`.
+pub fn toggle_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let m = scaled_button_metrics(InteractiveButtonKind::SmallToggle, scale);
+    let palette = control_visual_palette(ControlVisualKind::SmallToggle { active });
+    apply_button_feedback(
+        div()
+            .id(id.into())
+            .min_w(px(m.min_width_px))
+            .min_h(px(m.min_height_px))
+            .px(px(m.pad_x_px))
+            .py(px(m.pad_y_px))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+            .bg(rgb(palette.default.bg_color))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(m.gap_px))
+            .text_size(px(m.font_size_px))
+            .text_color(rgb(palette.default.text_color)),
+        palette,
+    )
+    .child(label.into())
+}
+
+/// Builds a binary `"ON"` / `"OFF"` toggle button with a matching `debug_selector`.
+pub fn on_off_toggle_button(
+    id: impl Into<SharedString>,
+    enabled: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let dbg_id = id.to_string();
+    toggle_button(id, on_off_toggle_label(enabled), enabled, scale)
+        .debug_selector(move || dbg_id.clone())
+}
+
+/// Builds an identifiable status badge pill with a `debug_selector`.
+pub fn status_badge(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    tone: BadgeTone,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let dbg_id = id.to_string();
+    let (bg, border, text) = badge_colors(tone);
+    div()
+        .id(id)
+        .debug_selector(move || dbg_id.clone())
+        .px_1()
+        .rounded_sm()
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border))
+        .text_xs()
+        .text_color(rgb(text))
+        .child(label.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::accessibility::meets_wcag_aa;
+
+    #[test]
+    fn button_variant_maps_to_expected_control_visual_kind() {
+        assert_eq!(
+            ButtonVariant::Primary.to_control_visual_kind(),
+            ControlVisualKind::Selected
+        );
+        assert_eq!(
+            ButtonVariant::Secondary.to_control_visual_kind(),
+            ControlVisualKind::Secondary
+        );
+        assert_eq!(
+            ButtonVariant::Danger.to_control_visual_kind(),
+            ControlVisualKind::Danger
+        );
+        assert_eq!(
+            ButtonVariant::Ghost.to_control_visual_kind(),
+            ControlVisualKind::MenuItem
+        );
+    }
+
+    #[test]
+    fn all_button_variants_meet_wcag_aa_across_states() {
+        for variant in [
+            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
+            ButtonVariant::Danger,
+            ButtonVariant::Ghost,
+        ] {
+            let palette = control_visual_palette(variant.to_control_visual_kind());
+            assert!(!palette.is_disabled);
+            for (state, style) in [
+                ("default", palette.default),
+                ("hover", palette.hover),
+                ("active", palette.active),
+            ] {
+                assert!(
+                    meets_wcag_aa(style.text_color, style.bg_color),
+                    "{variant:?} {state} below WCAG AA"
+                );
+            }
+        }
+    }
+}

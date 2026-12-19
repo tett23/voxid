@@ -13,5 +13,6 @@ pub mod tooltip;
 pub mod tray;
 #[cfg(all(not(target_family = "wasm"), feature = "system-tray"))]
 pub mod tray_native;
+pub mod ui;
 #[cfg(target_family = "wasm")]
 pub mod web_bridge;
