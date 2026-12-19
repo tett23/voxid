@@ -145,6 +145,7 @@ pub enum GraphNodeKind {
     Mixer,
     BinauralPanner,
     Reverb,
+    VoiceIsolation,
 }
 
 impl GraphNodeKind {
@@ -167,6 +168,7 @@ impl GraphNodeKind {
             Self::Mixer => "Mixer",
             Self::BinauralPanner => "Binaural Panner",
             Self::Reverb => "Reverb",
+            Self::VoiceIsolation => "Voice Isolation",
         }
     }
 
@@ -178,6 +180,7 @@ impl GraphNodeKind {
             Self::Output => (&["in"], &[]),
             Self::Splitter => (&["in"], &["out", "out_a", "out_b"]),
             Self::Mixer => (&["in", "in_a", "in_b"], &["out"]),
+            Self::VoiceIsolation => (&["in", "ref_in"], &["out"]),
             Self::GainPan
             | Self::Delay
             | Self::VoiceConversion
@@ -209,6 +212,7 @@ impl GraphNodeKind {
             Self::Mixer,
             Self::BinauralPanner,
             Self::Reverb,
+            Self::VoiceIsolation,
         ]
     }
 }
@@ -1109,6 +1113,48 @@ pub(crate) fn validate_node_params(node: &GraphNodeConfig) -> Result<(), GraphVa
             validate_numeric_range(node, "low_cut_hz", 20.0, 500.0)?;
             validate_numeric_range(node, "stereo_width", 0.0, 1.0)?;
             validate_numeric_range(node, "mix_pct", 0.0, 100.0)?;
+        }
+        GraphNodeKind::VoiceIsolation => {
+            for bool_key in ["ns_enabled", "aec_enabled"] {
+                if let Some(val) = node.params.get(bool_key) {
+                    match val {
+                        toml::Value::Boolean(_) | toml::Value::Integer(0 | 1) => {}
+                        _ => {
+                            return Err(GraphValidationError::InvalidParameter {
+                                node_id: node.id.clone(),
+                                key: bool_key.to_string(),
+                                reason: "expected boolean or integer 0/1".to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some(val) = node.params.get("preset") {
+                match val {
+                    toml::Value::String(s) => {
+                        if crate::config::VoiceIsolationPreset::parse(s).is_none() {
+                            return Err(GraphValidationError::InvalidParameter {
+                                node_id: node.id.clone(),
+                                key: "preset".to_string(),
+                                reason: "unknown preset (expected \"off\", \"light\", \"standard\", or \"aggressive\")".to_string(),
+                            });
+                        }
+                    }
+                    toml::Value::Integer(0..=3) => {}
+                    _ => {
+                        return Err(GraphValidationError::InvalidParameter {
+                            node_id: node.id.clone(),
+                            key: "preset".to_string(),
+                            reason: "expected preset string or integer 0..=3".to_string(),
+                        });
+                    }
+                }
+            }
+            validate_numeric_range(node, "ns_strength", 0.0, 1.0)?;
+            validate_numeric_range(node, "aec_strength", 0.0, 1.0)?;
+            validate_numeric_range(node, "aec_delay_ms", 0.0, 200.0)?;
+            validate_numeric_range(node, "residual_echo_suppression", 0.0, 1.0)?;
+            validate_numeric_range(node, "voice_gate_threshold_db", -90.0, -20.0)?;
         }
         GraphNodeKind::VoiceProfile => {
             if let Some(val) = node.params.get("profile_id") {

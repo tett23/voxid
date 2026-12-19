@@ -85,7 +85,7 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
 #[gpui::test]
 fn adr0163_a4_gui_reverb_toolbar_summary_slider_clamp_and_drag_undo(cx: &mut gpui::TestAppContext) {
     // 1. Edge-insertable list
-    assert_eq!(INSERTABLE_EDGE_NODE_KINDS.len(), 10);
+    assert_eq!(INSERTABLE_EDGE_NODE_KINDS.len(), 11);
     assert!(INSERTABLE_EDGE_NODE_KINDS.contains(&GraphNodeKind::Reverb));
 
     // 2. Ranges, steps, and clamping for all 6 parameters

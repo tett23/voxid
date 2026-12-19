@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{
     BinauralMode, DuckingTarget, GraphNodeKind, InputSoloMode, SendTap as ConfigSendTap,
-    VoiceConversionLatencyMode, VoiceTuningMode, VoxidConfig,
+    VoiceConversionLatencyMode, VoiceIsolationPreset, VoiceTuningMode, VoxidConfig,
 };
 use crate::mixer::{BusId, GroupId, InputId, SendTap, SoloMode};
 
@@ -815,7 +815,8 @@ fn diff_graph(
                 | GraphNodeKind::VoiceConversion
                 | GraphNodeKind::VoiceProfile
                 | GraphNodeKind::BinauralPanner
-                | GraphNodeKind::Reverb => {
+                | GraphNodeKind::Reverb
+                | GraphNodeKind::VoiceIsolation => {
                     for (k, v) in &dn.params {
                         if cn.params.get(k) != Some(v)
                             && let Some(param_key) = GraphNodeParamKey::parse(k)
@@ -873,19 +874,22 @@ fn toml_f32(val: &toml::Value) -> Option<f32> {
 }
 
 fn toml_param_f32(key: GraphNodeParamKey, val: &toml::Value) -> Option<f32> {
-    toml_f32(val).or_else(|| {
-        let s = val.as_str()?;
-        match key {
-            GraphNodeParamKey::VoiceTuningMode => {
-                VoiceTuningMode::parse(s).map(VoiceTuningMode::to_param_f32)
-            }
-            GraphNodeParamKey::LatencyMode => {
-                VoiceConversionLatencyMode::parse(s).map(VoiceConversionLatencyMode::to_param_f32)
-            }
-            GraphNodeParamKey::BinauralMode => {
-                BinauralMode::parse(s).map(BinauralMode::to_param_f32)
-            }
-            _ => None,
+    toml_f32(val).or_else(|| match (key, val) {
+        (GraphNodeParamKey::NsEnabled | GraphNodeParamKey::AecEnabled, toml::Value::Boolean(b)) => {
+            Some(if *b { 1.0 } else { 0.0 })
         }
+        (GraphNodeParamKey::VoiceTuningMode, toml::Value::String(s)) => {
+            VoiceTuningMode::parse(s).map(VoiceTuningMode::to_param_f32)
+        }
+        (GraphNodeParamKey::LatencyMode, toml::Value::String(s)) => {
+            VoiceConversionLatencyMode::parse(s).map(VoiceConversionLatencyMode::to_param_f32)
+        }
+        (GraphNodeParamKey::BinauralMode, toml::Value::String(s)) => {
+            BinauralMode::parse(s).map(BinauralMode::to_param_f32)
+        }
+        (GraphNodeParamKey::VoiceIsolationPreset, toml::Value::String(s)) => {
+            VoiceIsolationPreset::parse(s).map(VoiceIsolationPreset::to_param_f32)
+        }
+        _ => None,
     })
 }

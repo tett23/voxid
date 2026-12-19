@@ -10,9 +10,9 @@ use voxid::profiler::alloc::{
 };
 use voxid::profiler::span::{
     MAX_SPANS, SPAN_DSP_BGM_SE_DECK, SPAN_DSP_DUCKING, SPAN_DSP_NOISE_SUPPRESSOR,
-    SPAN_DSP_PARAMETRIC_EQ, SPAN_DSP_VOICE_CONVERSION_STFT, SPAN_GUI_RENDER_BGM_SE_DECK,
-    SPAN_GUI_RENDER_EQ_PANEL, SPAN_GUI_RENDER_FRAME, SPAN_GUI_RENDER_NODE_EDITOR,
-    SPAN_GUI_RENDER_WAVEFORM, SPAN_GUI_TICK_WAVEFORM, SPAN_ID_COUNT,
+    SPAN_DSP_PARAMETRIC_EQ, SPAN_DSP_VOICE_CONVERSION_STFT, SPAN_DSP_VOICE_ISOLATION,
+    SPAN_GUI_RENDER_BGM_SE_DECK, SPAN_GUI_RENDER_EQ_PANEL, SPAN_GUI_RENDER_FRAME,
+    SPAN_GUI_RENDER_NODE_EDITOR, SPAN_GUI_RENDER_WAVEFORM, SPAN_GUI_TICK_WAVEFORM, SPAN_ID_COUNT,
 };
 use voxid::profiler::{
     ProfilerAggregator, SpanId, SpanSample, ThreadKind, drain_global_samples, dropped_samples,
@@ -24,7 +24,7 @@ static GLOBAL: CountingAllocator = CountingAllocator;
 
 #[test]
 fn adr0054_i2_builtin_span_table_covers_gui_and_dsp_spans() {
-    assert_eq!(SPAN_ID_COUNT, 28);
+    assert_eq!(SPAN_ID_COUNT, 29);
 
     let mut names = BTreeSet::new();
     for raw in 1..SPAN_ID_COUNT {
@@ -69,6 +69,7 @@ fn adr0054_i2_builtin_span_table_covers_gui_and_dsp_spans() {
             "dsp",
         ),
         (SPAN_DSP_BGM_SE_DECK, "DSP::BgmSeDeck", "dsp"),
+        (SPAN_DSP_VOICE_ISOLATION, "DSP::VoiceIsolation", "dsp"),
     ];
     for (id, expected_name, expected_cat) in expected {
         let meta = lookup_span(id).expect("expected span metadata");

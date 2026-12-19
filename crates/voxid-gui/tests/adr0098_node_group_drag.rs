@@ -147,9 +147,14 @@ fn adr0098_i2_group_drag_mouseup_commits_and_pushes_undo(cx: &mut gpui::TestAppC
         .unwrap();
 
     // 2. Drag to new position and mouse_up: commits, persists, and pushes 1 Undo step.
-    let end_pt = start_pt + point(px(64.0), px(64.0));
-    vcx.simulate_mouse_move(start_pt, None, Modifiers::default());
-    vcx.simulate_mouse_down(start_pt, MouseButton::Left, Modifiers::default());
+    // Re-read bounds after step 1 because selecting the group may shift toolbar/canvas layout.
+    let drag_frame_bounds = vcx
+        .debug_bounds("node-group-frame-grp-1")
+        .expect("group frame bounds after select");
+    let drag_start = drag_frame_bounds.center();
+    let end_pt = drag_start + point(px(64.0), px(64.0));
+    vcx.simulate_mouse_move(drag_start, None, Modifiers::default());
+    vcx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::default());
     vcx.simulate_mouse_move(end_pt, MouseButton::Left, Modifiers::default());
     vcx.simulate_mouse_up(end_pt, MouseButton::Left, Modifiers::default());
     vcx.run_until_parked();

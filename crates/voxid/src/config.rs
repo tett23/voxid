@@ -1918,6 +1918,184 @@ impl BinauralMode {
     }
 }
 
+/// Default parameter bundle for a [`VoiceIsolationPreset`] (ADR 0193).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoiceIsolationPresetDefaults {
+    pub ns_enabled: bool,
+    pub ns_strength: f32,
+    pub aec_enabled: bool,
+    pub aec_strength: f32,
+    pub residual_echo_suppression: f32,
+    pub voice_gate_threshold_db: f32,
+}
+
+/// Preset mode for the integrated neural NS + PB-FDAF AEC node (`VoiceIsolation`, ADR 0193).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceIsolationPreset {
+    Off,
+    Light,
+    #[default]
+    Standard,
+    Aggressive,
+}
+
+impl VoiceIsolationPreset {
+    /// All presets in UI display order.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Light, Self::Standard, Self::Aggressive];
+
+    /// Parses a preset string (`off`, `light`, `standard`, `aggressive`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "light" => Some(Self::Light),
+            "standard" => Some(Self::Standard),
+            "aggressive" => Some(Self::Aggressive),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical snake_case identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Light => "light",
+            Self::Standard => "standard",
+            Self::Aggressive => "aggressive",
+        }
+    }
+
+    /// Returns the human-readable UI label.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Light => "Light",
+            Self::Standard => "Standard",
+            Self::Aggressive => "Aggressive",
+        }
+    }
+
+    /// Returns the short badge label for node cards.
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Light => "Light",
+            Self::Standard => "Std",
+            Self::Aggressive => "Aggr",
+        }
+    }
+
+    /// Encodes the preset into an `f32` for lock-free `SetGraphNodeParam` updates.
+    #[must_use]
+    pub const fn to_param_f32(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Light => 1.0,
+            Self::Standard => 2.0,
+            Self::Aggressive => 3.0,
+        }
+    }
+
+    /// Decodes a numeric parameter value back into a [`VoiceIsolationPreset`].
+    #[must_use]
+    pub fn from_param_f32(value: f32) -> Self {
+        if !value.is_finite() {
+            return Self::Standard;
+        }
+        match value.round().clamp(0.0, 3.0) as i32 {
+            0 => Self::Off,
+            1 => Self::Light,
+            3 => Self::Aggressive,
+            _ => Self::Standard,
+        }
+    }
+
+    /// Returns the preset parameter table values defined by ADR 0193 §2.
+    #[must_use]
+    pub const fn defaults(self) -> VoiceIsolationPresetDefaults {
+        match self {
+            Self::Off => VoiceIsolationPresetDefaults {
+                ns_enabled: false,
+                ns_strength: 0.0,
+                aec_enabled: false,
+                aec_strength: 0.0,
+                residual_echo_suppression: 0.0,
+                voice_gate_threshold_db: -90.0,
+            },
+            Self::Light => VoiceIsolationPresetDefaults {
+                ns_enabled: true,
+                ns_strength: 0.55,
+                aec_enabled: true,
+                aec_strength: 0.55,
+                residual_echo_suppression: 0.35,
+                voice_gate_threshold_db: -75.0,
+            },
+            Self::Standard => VoiceIsolationPresetDefaults {
+                ns_enabled: true,
+                ns_strength: 0.85,
+                aec_enabled: true,
+                aec_strength: 0.85,
+                residual_echo_suppression: 0.70,
+                voice_gate_threshold_db: -60.0,
+            },
+            Self::Aggressive => VoiceIsolationPresetDefaults {
+                ns_enabled: true,
+                ns_strength: 1.00,
+                aec_enabled: true,
+                aec_strength: 1.00,
+                residual_echo_suppression: 0.95,
+                voice_gate_threshold_db: -48.0,
+            },
+        }
+    }
+
+    /// Builds a complete TOML parameter map for this preset (preserving `aec_delay_ms = 0.0`).
+    #[must_use]
+    pub fn to_params_map(self, aec_delay_ms: f64) -> BTreeMap<String, toml::Value> {
+        let round2 = |v: f32| (f64::from(v) * 100.0).round() / 100.0;
+        let d = self.defaults();
+        let mut params = BTreeMap::new();
+        params.insert(
+            "preset".to_string(),
+            toml::Value::String(self.as_str().to_string()),
+        );
+        params.insert("ns_enabled".to_string(), toml::Value::Boolean(d.ns_enabled));
+        params.insert(
+            "ns_strength".to_string(),
+            toml::Value::Float(round2(d.ns_strength)),
+        );
+        params.insert(
+            "aec_enabled".to_string(),
+            toml::Value::Boolean(d.aec_enabled),
+        );
+        params.insert(
+            "aec_strength".to_string(),
+            toml::Value::Float(round2(d.aec_strength)),
+        );
+        params.insert(
+            "aec_delay_ms".to_string(),
+            toml::Value::Float(if aec_delay_ms.is_finite() {
+                aec_delay_ms.clamp(0.0, 200.0)
+            } else {
+                0.0
+            }),
+        );
+        params.insert(
+            "residual_echo_suppression".to_string(),
+            toml::Value::Float(round2(d.residual_echo_suppression)),
+        );
+        params.insert(
+            "voice_gate_threshold_db".to_string(),
+            toml::Value::Float(round2(d.voice_gate_threshold_db)),
+        );
+        params
+    }
+}
+
 impl fmt::Display for BinauralMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

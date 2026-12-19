@@ -7036,23 +7036,33 @@ impl GuiEngineBridge {
         value: toml::Value,
     ) -> Result<(), EngineError> {
         let param_key = voxid::engine::GraphNodeParamKey::parse(key);
-        let param_val = toml_f32(&value).or_else(|| {
-            if param_key == Some(voxid::engine::GraphNodeParamKey::VoiceTuningMode)
-                && let toml::Value::String(ref mode_str) = value
-            {
-                VoiceTuningMode::parse(mode_str).map(VoiceTuningMode::to_param_f32)
-            } else if param_key == Some(voxid::engine::GraphNodeParamKey::LatencyMode)
-                && let toml::Value::String(ref mode_str) = value
-            {
-                voxid::config::VoiceConversionLatencyMode::parse(mode_str)
-                    .map(voxid::config::VoiceConversionLatencyMode::to_param_f32)
-            } else if param_key == Some(voxid::engine::GraphNodeParamKey::BinauralMode)
-                && let toml::Value::String(ref mode_str) = value
-            {
-                BinauralMode::parse(mode_str).map(BinauralMode::to_param_f32)
-            } else {
-                None
-            }
+        let param_val = toml_f32(&value).or_else(|| match (param_key, &value) {
+            (
+                Some(voxid::engine::GraphNodeParamKey::VoiceTuningMode),
+                toml::Value::String(mode_str),
+            ) => VoiceTuningMode::parse(mode_str).map(VoiceTuningMode::to_param_f32),
+            (
+                Some(voxid::engine::GraphNodeParamKey::LatencyMode),
+                toml::Value::String(mode_str),
+            ) => voxid::config::VoiceConversionLatencyMode::parse(mode_str)
+                .map(voxid::config::VoiceConversionLatencyMode::to_param_f32),
+            (
+                Some(voxid::engine::GraphNodeParamKey::BinauralMode),
+                toml::Value::String(mode_str),
+            ) => BinauralMode::parse(mode_str).map(BinauralMode::to_param_f32),
+            (
+                Some(voxid::engine::GraphNodeParamKey::VoiceIsolationPreset),
+                toml::Value::String(preset_str),
+            ) => voxid::config::VoiceIsolationPreset::parse(preset_str)
+                .map(voxid::config::VoiceIsolationPreset::to_param_f32),
+            (
+                Some(
+                    voxid::engine::GraphNodeParamKey::NsEnabled
+                    | voxid::engine::GraphNodeParamKey::AecEnabled,
+                ),
+                toml::Value::Boolean(b),
+            ) => Some(if *b { 1.0 } else { 0.0 }),
+            _ => None,
         });
         let next = edit::set_graph_node_param(&self.config, node_id, key, value)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -7096,7 +7106,8 @@ impl GuiEngineBridge {
                 | GraphNodeKind::VoiceConversion
                 | GraphNodeKind::VoiceProfile
                 | GraphNodeKind::BinauralPanner
-                | GraphNodeKind::Reverb => {
+                | GraphNodeKind::Reverb
+                | GraphNodeKind::VoiceIsolation => {
                     if let (Some(key), Some(value)) = (param_key, param_val) {
                         self.dispatch_command(EngineCommand::SetGraphNodeParam {
                             node_index,
