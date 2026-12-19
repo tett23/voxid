@@ -1530,7 +1530,7 @@ impl MacOsOutputStream {
         ring: Arc<OwnedSharedRing>,
         requested_buffer_frames: Option<u32>,
     ) -> Result<Self, EngineError> {
-        let dev_id = resolve_audio_object_id(uid, false).ok_or_else(|| {
+        let dev_id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
             EngineError::Ipc(format!(
                 "no macOS output device found for {}",
                 uid.unwrap_or("default")

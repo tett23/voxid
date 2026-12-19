@@ -1871,22 +1871,35 @@ impl CompiledAudioGraph {
         outputs: &mut [&mut [StereoFrame]],
         frames: usize,
     ) -> usize {
-        self.process_block_with_routing(inputs, outputs, frames, true)
+        self.process_block_with_routing(inputs, inputs, outputs, frames, true)
     }
 
     /// Executes one audio block when `AudioGraph` has already applied `InputChannelMode` routing.
+    #[allow(dead_code)]
     pub(crate) fn process_block_pre_routed(
         &mut self,
         inputs: &[&[StereoFrame]],
         outputs: &mut [&mut [StereoFrame]],
         frames: usize,
     ) -> usize {
-        self.process_block_with_routing(inputs, outputs, frames, false)
+        self.process_block_with_routing(inputs, inputs, outputs, frames, false)
+    }
+
+    /// Executes one pre-routed block while detecting sidechain ducking from `ducking_inputs`.
+    pub(crate) fn process_block_pre_routed_with_ducking(
+        &mut self,
+        inputs: &[&[StereoFrame]],
+        ducking_inputs: &[&[StereoFrame]],
+        outputs: &mut [&mut [StereoFrame]],
+        frames: usize,
+    ) -> usize {
+        self.process_block_with_routing(inputs, ducking_inputs, outputs, frames, false)
     }
 
     fn process_block_with_routing(
         &mut self,
         inputs: &[&[StereoFrame]],
+        ducking_inputs: &[&[StereoFrame]],
         outputs: &mut [&mut [StereoFrame]],
         frames: usize,
         apply_input_routing: bool,
@@ -1903,7 +1916,7 @@ impl CompiledAudioGraph {
 
         compute_ducking_gains(
             &mut self.ducking_rules,
-            inputs,
+            ducking_inputs,
             &mut self.input_duck_gains,
             &mut self.output_duck_gains,
             n,

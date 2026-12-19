@@ -2483,6 +2483,11 @@ pub struct PipelineStageConfig {
     pub params: BTreeMap<String, toml::Value>,
 }
 
+/// Maximum number of input devices supported by the audio engine and SHM arena ABI.
+pub const MAX_MIXER_INPUTS: usize = crate::backend::DEFAULT_MAX_INPUTS;
+/// Maximum number of output devices supported by the audio engine and SHM arena ABI.
+pub const MAX_MIXER_OUTPUTS: usize = crate::backend::DEFAULT_MAX_OUTPUTS;
+
 /// Which collection an id belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Collection {
@@ -2520,6 +2525,11 @@ pub enum ValidationError {
     DuplicateId {
         collection: Collection,
         id: String,
+    },
+    TooManyDevices {
+        collection: Collection,
+        count: usize,
+        max: usize,
     },
     DanglingSendInput {
         input_id: String,
@@ -2657,6 +2667,14 @@ impl fmt::Display for ValidationError {
             ValidationError::DuplicateId { collection, id } => {
                 write!(f, "duplicate id `{id}` in `{collection}`")
             }
+            ValidationError::TooManyDevices {
+                collection,
+                count,
+                max,
+            } => write!(
+                f,
+                "`{collection}` has {count} entries, exceeding the maximum of {max}"
+            ),
             ValidationError::DanglingSendInput { input_id } => {
                 write!(f, "send refers to unknown input `{input_id}`")
             }
@@ -3567,6 +3585,20 @@ fn check_mixer_state(
     groups: &[ChannelGroup],
     sends: &[MixerSend],
 ) -> Result<(), ValidationError> {
+    if inputs.len() > MAX_MIXER_INPUTS {
+        return Err(ValidationError::TooManyDevices {
+            collection: Collection::Inputs,
+            count: inputs.len(),
+            max: MAX_MIXER_INPUTS,
+        });
+    }
+    if outputs.len() > MAX_MIXER_OUTPUTS {
+        return Err(ValidationError::TooManyDevices {
+            collection: Collection::Outputs,
+            count: outputs.len(),
+            max: MAX_MIXER_OUTPUTS,
+        });
+    }
     let input_ids = check_ids(Collection::Inputs, inputs.iter().map(|d| d.id.as_str()))?;
     let output_ids = check_ids(Collection::Outputs, outputs.iter().map(|d| d.id.as_str()))?;
     check_ids(Collection::Groups, groups.iter().map(|g| g.id.as_str()))?;

@@ -971,7 +971,8 @@ impl AudioGraph {
             for (dst, inp) in input_refs.iter_mut().zip(self.inputs.iter()).take(count) {
                 *dst = &inp.compiled_scratch[..n];
             }
-            let processed = cg.process_block_pre_routed(&input_refs[..count], outputs, n);
+            let processed =
+                cg.process_block_pre_routed_with_ducking(&input_refs[..count], inputs, outputs, n);
             self.compiled_graph = Some(cg);
 
             for (i, inp) in self.inputs.iter().enumerate().take(count) {

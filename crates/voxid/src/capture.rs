@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::backend::ring::OwnedSharedRing;
 use crate::backend::{DeviceLifecycleState, SAMPLE_RATE_HZ};
@@ -489,6 +489,28 @@ impl CaptureProducer {
         written
     }
 
+    /// Resets ASRC phase, PI integrator, xrun baseline, `peer_alive`, and startup fade before stream reconnect.
+    pub fn reset_for_reconnect(&self, startup_fade: bool) {
+        let view = self.ring.as_view();
+        self.phase.set(0.0);
+        self.prev_frame.set([0.0, 0.0]);
+        self.has_prev.set(false);
+        self.smoothed_error.set(0.0);
+        self.integral.set(0.0);
+        self.rate_adjust.set(0.0);
+        self.last_xrun_count
+            .set(view.header().xrun_count.load(Ordering::Relaxed));
+        view.header().peer_alive.store(true, Ordering::Release);
+        let fade = if startup_fade {
+            let mut param = SmoothedParam::new(0.0);
+            param.set_target(1.0, startup_fade_samples_for_rate(SAMPLE_RATE_HZ));
+            param
+        } else {
+            SmoothedParam::new(1.0)
+        };
+        self.startup_fade.set(fade);
+    }
+
     /// Marks the capture source as disconnected or terminated (`DeviceLifecycleState::Faulted`).
     pub fn mark_faulted(&self) {
         let view = self.ring.as_view();
@@ -522,6 +544,8 @@ struct CaptureSlot {
     in_recovery: bool,
     recovery_fade_in_pos: usize,
     recovery_anchor: StereoFrame,
+    reset_generation: Arc<AtomicU64>,
+    observed_generation: u64,
 }
 
 /// Preallocated pool of SPSC capture bridges consumed on the audio thread.
@@ -571,6 +595,8 @@ impl CaptureBridgePool {
                     in_recovery: false,
                     recovery_fade_in_pos: 0,
                     recovery_anchor: [0.0, 0.0],
+                    reset_generation: Arc::new(AtomicU64::new(0)),
+                    observed_generation: 0,
                 }
             })
             .collect();
@@ -611,6 +637,42 @@ impl CaptureBridgePool {
                 startup_fade: Cell::new(startup_fade),
             }
         })
+    }
+
+    /// Returns the process-local reset epoch handle for capture slot `index`.
+    #[must_use]
+    pub fn slot_reset_handle(&self, index: usize) -> Option<Arc<AtomicU64>> {
+        self.slots
+            .get(index)
+            .map(|s| Arc::clone(&s.reset_generation))
+    }
+
+    /// Applies pending reconnect resets on the consumer RT thread before reading from rings.
+    pub fn sync_reset_generations(&mut self) {
+        for slot in &mut self.slots {
+            let generation = slot.reset_generation.load(Ordering::Acquire);
+            if generation != slot.observed_generation {
+                slot.observed_generation = generation;
+                let view = slot.ring.as_view();
+                let avail = view.available_frames();
+                if avail > 0 {
+                    view.discard_frames(avail);
+                }
+                slot.initialized = false;
+                slot.primed_frames_waited = 0;
+                slot.state = DeviceLifecycleState::Enabled;
+                slot.prime_fade = SmoothedParam::new(1.0);
+                slot.discard_xfade_len = 0;
+                slot.discard_xfade_pos = 0;
+                slot.last_output_frame = [0.0, 0.0];
+                slot.in_underrun = false;
+                slot.underrun_fade_out_pos = 0;
+                slot.underrun_anchor = [0.0, 0.0];
+                slot.in_recovery = false;
+                slot.recovery_fade_in_pos = 0;
+                slot.recovery_anchor = [0.0, 0.0];
+            }
+        }
     }
 
     /// Returns the lifecycle state observed for slot `index`.
@@ -669,6 +731,7 @@ impl CaptureBridgePool {
     }
 
     fn consume_slots(&mut self, n: usize, direct_slots: &[bool], has_direct: bool) {
+        self.sync_reset_generations();
         let sample_len = n * 2;
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if has_direct && direct_slots.get(i).copied().unwrap_or(false) {
