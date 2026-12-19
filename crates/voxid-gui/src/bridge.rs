@@ -7203,9 +7203,7 @@ impl GuiEngineBridge {
                         if let Some(ref arena) = self.virtual_ring_arena {
                             driver.set_virtual_ring_arena(Arc::clone(arena));
                         }
-                        if let Some(rt) = &self.runtime {
-                            driver.set_virtual_device_ids(rt.virtual_backend_device_ids().clone());
-                        }
+                        driver.set_virtual_device_ids(rt.virtual_backend_device_ids().clone());
                     }
                     if let Some(unrecovered) = start_driver_with_fallback(
                         driver,
