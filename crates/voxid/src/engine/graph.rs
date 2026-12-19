@@ -656,6 +656,12 @@ impl AudioGraph {
         Ok(())
     }
 
+    /// Returns whether input channel at `index` is currently enabled (lock-free RT read).
+    #[must_use]
+    pub fn is_input_enabled_at(&self, index: usize) -> Option<bool> {
+        self.inputs.get(index).map(|input| input.enabled)
+    }
+
     /// Returns the cumulative algorithmic latency of active DSP nodes in frames (ADR 0108).
     #[must_use]
     pub fn latency_frames(&self) -> u32 {

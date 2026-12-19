@@ -774,12 +774,12 @@ impl DirectCallbackProcessor {
         self.virtual_shm_truncated = truncated;
     }
 
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[cfg(target_os = "macos")]
     fn take_virtual_shm_truncated(&mut self) -> usize {
         std::mem::take(&mut self.virtual_shm_truncated)
     }
 
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[cfg(target_os = "macos")]
     fn virtual_input_enabled_handles(&self) -> Vec<Option<Arc<AtomicBool>>> {
         self.virtual_input_enabled.clone()
     }
@@ -906,6 +906,21 @@ impl DirectCallbackProcessor {
             &mut self.monitor_buf[..frames],
             frames,
         );
+
+        #[cfg(unix)]
+        for (bus_idx, flag_opt) in self.virtual_input_enabled.iter().enumerate() {
+            if let Some(flag) = flag_opt
+                && let Some(enabled) = self.graph.is_input_enabled_at(bus_idx)
+            {
+                let prev = flag.swap(enabled, Ordering::AcqRel);
+                if !prev
+                    && enabled
+                    && let Some(handle) = self.pool.slot_reset_handle(bus_idx)
+                {
+                    handle.fetch_add(1, Ordering::Release);
+                }
+            }
+        }
 
         if processed < frames {
             for bus in &mut self.out_bufs[..self.out_count] {
