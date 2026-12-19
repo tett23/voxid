@@ -772,6 +772,22 @@ fn handle_ipc_request(
                 Err(err) => engine_err_response(err),
             }
         }
+        IpcRequest::LiveCommit(payload) => {
+            match voxid::engine::apply_live_commit_on_runtime(
+                runtime,
+                &payload,
+                io_driver.as_deref_mut(),
+            ) {
+                Ok(Ok(ack)) => {
+                    for warning in runtime.take_backend_warnings() {
+                        eprintln!("voxid: warning: {warning}");
+                    }
+                    IpcResponse::Ack(ack)
+                }
+                Ok(Err(mismatch)) => IpcResponse::RevisionMismatch(mismatch),
+                Err(err) => engine_err_response(err),
+            }
+        }
         IpcRequest::MonitorSet { device } => {
             if let Err(err) = runtime.send_command(EngineCommand::SetMonitorDevice(device)) {
                 return engine_err_response(err);
@@ -1091,10 +1107,14 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
         | Ok(IpcResponse::TelemetryBatch { .. })
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
+        | Ok(IpcResponse::Ack(_))
         | Ok(IpcResponse::Catalog(_))
         | Ok(IpcResponse::SeQueueStatus(_))
         | Ok(IpcResponse::ProfilerReport(_))
         | Ok(IpcResponse::ProfilerTraceJson(_)) => Ok(()),
+        Ok(IpcResponse::RevisionMismatch(mm)) => {
+            Err(format!("config revision mismatch (current={})", mm.current_revision).into())
+        }
         Ok(IpcResponse::Error { message, .. }) => Err(message.into()),
         Err(EngineError::NotRunning) => Ok(()),
         Err(err) => Err(err.into()),
@@ -1117,10 +1137,14 @@ pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
         | Ok(IpcResponse::TelemetryBatch { .. })
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
+        | Ok(IpcResponse::Ack(_))
         | Ok(IpcResponse::Catalog(_))
         | Ok(IpcResponse::SeQueueStatus(_))
         | Ok(IpcResponse::ProfilerReport(_))
         | Ok(IpcResponse::ProfilerTraceJson(_)) => Ok(()),
+        Ok(IpcResponse::RevisionMismatch(mm)) => {
+            Err(format!("config revision mismatch (current={})", mm.current_revision).into())
+        }
         Ok(IpcResponse::Error { message, .. }) => Err(message.into()),
         Err(err) => Err(err.into()),
     }

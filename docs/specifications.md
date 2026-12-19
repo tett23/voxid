@@ -57,7 +57,8 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 
 ネイティブ環境では、1 人のユーザーにつき同時に稼働できる `AudioEngineRuntime` を 1 つに制限する（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)）。
 排他制御にはユーザー単位のランタイムディレクトリ（Linux は `$XDG_RUNTIME_DIR/voxid/`、macOS は `$TMPDIR/voxid-<uid>/`、`VOXID_RUNTIME_DIR` で上書き可能）の `engine.lock` を用い、重複起動時は `EngineError::AlreadyRunning` を返す。
-稼働中のエンジンは同じディレクトリに Unix ドメインソケット `engine.sock` を開き、改行区切り JSON（NDJSON）で制御要求を受け付ける。
+稼働中のエンジンは同じディレクトリに Unix ドメインソケット `engine.sock` を開き、12 バイト固定長ヘッダ（`b"VXIP"`、`version: u16 = 1`、`kind: u16`、`payload_len: u32`）付きバイナリフレームで制御要求を受け付ける（[ADR 0166](adr/0166-binary-ipc-and-live-diff-commit.md)）。
+ホット経路（`Hello`、`Status`、`LiveCommit`、`Ack`、`RevisionMismatch`）は `std` のリトルエンディアン符号化のみで `serde_json` を呼び出さず、管理系および全設定フォールバック（`CommitConfigFullReq`、`ConfigResp`、`LegacyJsonReq`/`Resp`、`ErrorResp`）は同一ヘッダ内に UTF-8 JSON ペイロードを収める。
 ローカル IPC とファイル監視は `ipc` および `fs` フィーチャーに分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` では `RuntimeMode::WasmInProcess` としてインプロセスで動作する。
 
 オーディオスレッドの `AudioGraph::process_block` は、動的メモリ確保とブロッキングロックを行わずに 6 段階の固定順序で処理する。
@@ -368,7 +369,7 @@ macOS ドライバ導入とローカルブリッジおよび CoreAudio 境界で
 
 GUI とエンジン間の状態同期は、単一正本 `VoxidConfig`（`desired_config`）と純粋差分計算器 `EngineReconciler::diff(committed, desired)` に基づく単方向パイプラインへ統合している（[ADR 0158](adr/0158-declarative-state-reconciler-architecture.md)）。
 UI 操作は `StateAction` と `reduce` を経由して `desired_config` を更新し、`GuiEngineBridge::commit` が `NoOp`、`LiveCommands`（`input_driver_toggles` と `output_driver_toggles` を含む）、または `Structural` を最小差分で適用する。
-`EmbeddedInGui` と `AttachedClient`（`IpcRequest::CommitConfig { config: Box<VoxidConfig> }`）および `HeadlessDaemon` のディスク監視リロードはいずれも `commit_config_on_runtime` を共有し、`InputDevice::pan` は `VoxidConfig` 上で `[-1.0, 1.0]` に統一して `EngineCommand::SetInputPan` 送信時のみ `100.0` 倍する。
+`EmbeddedInGui` と `AttachedClient`（ライブ変更は `LiveCommitReq`、構造変更や非対応コマンド時は `CommitConfigFullReq`、[ADR 0166](adr/0166-binary-ipc-and-live-diff-commit.md)）および `HeadlessDaemon` のディスク監視リロードはいずれも `commit_config_on_runtime` または `apply_live_commit_on_runtime` を共有し、`InputDevice::pan` は `VoxidConfig` 上で `[-1.0, 1.0]` に統一して `EngineCommand::SetInputPan` 送信時のみ `100.0` 倍する。
 Undo/Redo 履歴は `undo_stack` と `redo_stack`（`VoxidConfig` ベース）に一元化し、グループ名確定とノードまたはグループ枠ドラッグ確定時は即時保存（`save_config_now()`）を維持する。
 
 下部 EQ パネルは `Master EQ` 専用を維持したまま、`has_active_legacy_eq` が真となるレガシーデバイス別 EQ（`inputs[i].eq` または `outputs[i].eq`）が存在する場合はサイドバー行の `EQ` バッジ（`sb-eq-badge-{cid}`）、左インスペクタの警告行と `Clear EQ` ボタン（`insp-clear-device-eq`）、および `Master EQ` ヘッダの `Device EQ Active (N)` バッジ（`eq-legacy-device-badge`）と `Clear` ボタン（`eq-legacy-device-clear`）を表示する（[ADR 0159](adr/0159-surface-active-legacy-device-eq-indicator.md)）。
@@ -402,6 +403,12 @@ CRUD 操作は Save / Auto-save（`save_config_and_record` でオーディオ設
 切替は 4 段階（読み込みと ID 整合確認 → `merge_config_profile` と `validate()`（ダングリング `recording.target` を含む） → `EngineReconciler::diff_with_crossfade` と `commit_config_on_runtime_with_crossfade` → 成功時のみ `config.toml` を原子的更新）で実行し、失敗時は `active_config_profile`、ランタイム設定、および `config.toml` を切替前の値へロールバックする。
 `ObsSceneBinding` は任意の `config_profile_id` を受け付け、`config_profile_id`、`snapshot_id`、`profile_id` のいずれか 1 つ以上で有効とし、複数指定時は構成プロファイル、ミキサースナップショット、ボイスプロファイルの順で単一候補へ合成して 1 回の `EngineReconciler::diff_with_crossfade` で適用する（`apply_obs_scene_binding_with_config_profile`）。
 GUI のトップバーは `Config: <name>`（未設定時は `Config: (inline)`）セレクタとドロップダウンおよび Manage モーダルを提供し、CLI は `voxid config-profile`（`list`、`save`、`switch`、`rename`、`delete`、`export`、`import`）を提供する。
+
+`engine.sock` のホット経路には固定長バイナリフレーミング、永続 IPC 接続（`PersistentIpcClient` および非ブロッキング複数クライアント対応の `IpcServer`）、および差分のみのライブコミットを導入している（[ADR 0166](adr/0166-binary-ipc-and-live-diff-commit.md)）。
+`GuiEngineBridge::commit` は `EngineReconciler::diff` がバイナリ符号化対象の `ReconcilePlan::LiveCommands` を返したとき（31 バリアントの `EngineCommand` とドライバトグル。`GraphNodeParamKey` はリバーブ追加後の全 33 キーに対応）、`VoxidConfig` 全体を送らず `LiveCommitReq` のみを送信し、デーモンは `expected_revision` 一致時に `apply_live_commit_on_runtime` で差分を適用して `config_revision` を 1 加算し、`AckResp` のみを返す（空の `LiveCommitReq` は状態変更も加算も行わず同じ `config_revision` を返す）。
+単一の `SetInputGainDb` 往復は要求 41 バイトと応答 20 バイトの計 61 バイト（`<= 128` バイト予算）で完了し、`Structural` 変更、`SetDuckingRule` を含む差分、および `enabled == false` の出力バスの `mute` 変更は `CommitConfigFullReq` へフォールバックする。
+`RevisionMismatchResp` を受信した場合は `GetConfig` と `Status` で最新状態と `config_revision` を再同期した上で差分計算を 1 回だけやり直し、接続が EOF、`BrokenPipe`、`ConnectionReset`、またはタイムアウトで切断された場合は新規接続と `Hello` を再実行して最大 1 回だけ再送する。
+なお、フレーム長は `MAX_IPC_PAYLOAD_BYTES`（16 MiB）、コマンド数は `MAX_LIVE_COMMANDS`（4096）、ドライバトグル数は `MAX_DRIVER_TOGGLES`（1024）、EQ バンド数は `MAX_EQ_BANDS`（8）をバッファ確保前に検査して超過や途中 EOF を拒否する。
 
 ## 技術前提
 

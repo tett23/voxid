@@ -160,6 +160,16 @@ fn adr0158_i4_a3_in_process_and_attached_client_converge_to_same_config() {
                 match req {
                     IpcRequest::Status => IpcResponse::Status(rt.status()),
                     IpcRequest::GetConfig => IpcResponse::Config(rt.config().clone()),
+                    IpcRequest::LiveCommit(payload) => {
+                        match voxid::engine::apply_live_commit_on_runtime(&mut rt, &payload, None) {
+                            Ok(Ok(ack)) => IpcResponse::Ack(ack),
+                            Ok(Err(mm)) => IpcResponse::RevisionMismatch(mm),
+                            Err(err) => IpcResponse::Error {
+                                code: "live_commit_failed".to_string(),
+                                message: err.to_string(),
+                            },
+                        }
+                    }
                     IpcRequest::CommitConfig { config } => {
                         match commit_config_on_runtime(&mut rt, *config, None) {
                             Ok(_) => IpcResponse::Config(rt.config().clone()),

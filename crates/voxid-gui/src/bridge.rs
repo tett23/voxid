@@ -50,7 +50,7 @@ use voxid::engine::{
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::engine::{
     IpcRequest, IpcResponse, IpcServer, LocalBridgeServer, ObsConnectionState, ObsInboundEvent,
-    ObsWebSocketClient, RuntimeLock, apply_obs_disconnect_policy,
+    ObsWebSocketClient, PersistentIpcClient, RuntimeLock, apply_obs_disconnect_policy,
     apply_obs_scene_binding_with_config_profile, find_obs_scene_binding, send_ipc_request,
     socket_file_path,
 };
@@ -358,6 +358,8 @@ pub struct GuiEngineBridge {
     #[cfg(all(unix, not(target_family = "wasm")))]
     ipc_server: Option<IpcServer>,
     #[cfg(all(unix, not(target_family = "wasm")))]
+    attached_ipc_client: Option<std::sync::Mutex<PersistentIpcClient>>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
     local_bridge: Option<LocalBridgeServer>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     obs_ws_client: Option<ObsWebSocketClient>,
@@ -608,6 +610,7 @@ struct AttachedDaemonInfo {
     config_revision: u64,
     telemetry_reader: Option<voxid::engine::TelemetryShmReader>,
     poll_enabled: bool,
+    client: PersistentIpcClient,
 }
 
 #[cfg(all(unix, not(target_family = "wasm")))]
@@ -616,10 +619,9 @@ fn try_attach_daemon(
     allow_legacy_mock: bool,
     fallback_config: &VoxidConfig,
 ) -> Result<Option<AttachedDaemonInfo>, EngineError> {
-    let hello_req = IpcRequest::Hello {
-        protocol_version: voxid::engine::IPC_PROTOCOL_VERSION,
-    };
-    match send_ipc_request(socket_path, &hello_req) {
+    let mut client = PersistentIpcClient::new(socket_path.to_path_buf())
+        .with_legacy_mock_fallback(allow_legacy_mock);
+    match client.connect_and_hello() {
         Ok(IpcResponse::Hello {
             protocol_version,
             telemetry_shm_name,
@@ -636,7 +638,7 @@ fn try_attach_daemon(
                     ),
                 });
             }
-            let config = match send_ipc_request(socket_path, &IpcRequest::GetConfig) {
+            let config = match client.send(&IpcRequest::GetConfig) {
                 Ok(IpcResponse::Config(remote)) => remote.normalized(),
                 Ok(_) | Err(_) => return Ok(None),
             };
@@ -649,20 +651,13 @@ fn try_attach_daemon(
                 config_revision,
                 telemetry_reader,
                 poll_enabled,
+                client,
             }))
-        }
-        Ok(IpcResponse::Error { code, message }) if code == "protocol_mismatch" => {
-            Err(EngineError::ProtocolMismatch {
-                expected: voxid::engine::IPC_PROTOCOL_VERSION,
-                actual: 0,
-                message,
-            })
         }
         Ok(IpcResponse::Ok) if allow_legacy_mock => {
             // Backward compatibility for test mock servers that only answer Status/GetConfig.
-            if let Ok(IpcResponse::Status(st)) = send_ipc_request(socket_path, &IpcRequest::Status)
-            {
-                let config = match send_ipc_request(socket_path, &IpcRequest::GetConfig) {
+            if let Ok(IpcResponse::Status(st)) = client.send(&IpcRequest::Status) {
+                let config = match client.send(&IpcRequest::GetConfig) {
                     Ok(IpcResponse::Config(remote)) => remote.normalized(),
                     _ => fallback_config.clone(),
                 };
@@ -671,15 +666,15 @@ fn try_attach_daemon(
                     config_revision: st.config_revision,
                     telemetry_reader: None,
                     poll_enabled: false,
+                    client,
                 }))
             } else {
                 Ok(None)
             }
         }
         Ok(IpcResponse::Error { code, .. }) if allow_legacy_mock && code == "invalid_request" => {
-            if let Ok(IpcResponse::Status(st)) = send_ipc_request(socket_path, &IpcRequest::Status)
-            {
-                let config = match send_ipc_request(socket_path, &IpcRequest::GetConfig) {
+            if let Ok(IpcResponse::Status(st)) = client.send(&IpcRequest::Status) {
+                let config = match client.send(&IpcRequest::GetConfig) {
                     Ok(IpcResponse::Config(remote)) => remote.normalized(),
                     _ => fallback_config.clone(),
                 };
@@ -688,6 +683,7 @@ fn try_attach_daemon(
                     config_revision: st.config_revision,
                     telemetry_reader: None,
                     poll_enabled: false,
+                    client,
                 }))
             } else {
                 Ok(None)
@@ -876,6 +872,7 @@ impl GuiEngineBridge {
             socket_path,
             _lock: None,
             ipc_server: None,
+            attached_ipc_client: Some(std::sync::Mutex::new(info.client)),
             local_bridge: None,
             obs_ws_client: None,
             obs_connection_state: ObsConnectionState::Disabled,
@@ -1044,6 +1041,7 @@ impl GuiEngineBridge {
             socket_path,
             _lock: Some(lock),
             ipc_server: Some(ipc_server),
+            attached_ipc_client: None,
             local_bridge,
             obs_ws_client,
             obs_connection_state,
@@ -1176,6 +1174,8 @@ impl GuiEngineBridge {
             _lock: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             ipc_server: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            attached_ipc_client: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             local_bridge: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
@@ -1394,8 +1394,7 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient
-            && let Ok(IpcResponse::Status(status)) =
-                send_ipc_request(&self.socket_path, &IpcRequest::Status)
+            && let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status)
         {
             return status;
         }
@@ -2357,6 +2356,27 @@ impl GuiEngineBridge {
                     message: err.to_string(),
                 },
             },
+            IpcRequest::LiveCommit(payload) => {
+                if let Some(rt) = self.runtime.as_mut() {
+                    match voxid::engine::apply_live_commit_on_runtime(
+                        rt,
+                        &payload,
+                        self.io_driver.as_mut(),
+                    ) {
+                        Ok(Ok(ack)) => {
+                            self.backend_warnings.extend(rt.take_backend_warnings());
+                            self.config = rt.config().clone();
+                            self.config_revision = ack.config_revision;
+                            self.mark_dirty();
+                            IpcResponse::Ack(ack)
+                        }
+                        Ok(Err(mismatch)) => IpcResponse::RevisionMismatch(mismatch),
+                        Err(err) => Self::ipc_engine_result(Err(err)),
+                    }
+                } else {
+                    Self::ipc_engine_result(Err(EngineError::NotRunning))
+                }
+            }
             IpcRequest::BgmPlay { .. }
             | IpcRequest::BgmStop { .. }
             | IpcRequest::BgmSwitch { .. }
@@ -2561,6 +2581,155 @@ impl GuiEngineBridge {
             .map_or(self.config_revision, AudioEngineRuntime::config_revision)
     }
 
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn send_attached_request(&self, req: &IpcRequest) -> Result<IpcResponse, EngineError> {
+        if let Some(ref client) = self.attached_ipc_client {
+            return client
+                .lock()
+                .map_err(|_| EngineError::Ipc("attached IPC client lock poisoned".to_string()))?
+                .send(req);
+        }
+        send_ipc_request(&self.socket_path, req)
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn build_live_commit_payload(
+        committed: &VoxidConfig,
+        desired: &VoxidConfig,
+        expected_revision: u64,
+        commands: &[EngineCommand],
+        input_driver_toggles: &[(usize, bool)],
+        output_driver_toggles: &[(usize, bool)],
+    ) -> Option<voxid::engine::LiveCommitPayload> {
+        if commands.len() > voxid::engine::MAX_LIVE_COMMANDS
+            || input_driver_toggles.len() > voxid::engine::MAX_DRIVER_TOGGLES
+            || output_driver_toggles.len() > voxid::engine::MAX_DRIVER_TOGGLES
+        {
+            return None;
+        }
+        if !commands.iter().all(voxid::engine::is_live_commit_encodable) {
+            return None;
+        }
+        // `SetBusMute` only encodes `!enabled || mute`; fall back to full config when
+        // an output's mute flag changes while disabled so the daemon config stays exact.
+        for (c_out, d_out) in committed.outputs.iter().zip(desired.outputs.iter()) {
+            if !d_out.enabled && c_out.mute != d_out.mute {
+                return None;
+            }
+        }
+        let mut in_toggles = Vec::with_capacity(input_driver_toggles.len());
+        for &(idx, enabled) in input_driver_toggles {
+            in_toggles.push((u32::try_from(idx).ok()?, enabled));
+        }
+        let mut out_toggles = Vec::with_capacity(output_driver_toggles.len());
+        for &(idx, enabled) in output_driver_toggles {
+            out_toggles.push((u32::try_from(idx).ok()?, enabled));
+        }
+        Some(voxid::engine::LiveCommitPayload {
+            expected_revision,
+            commands: commands.to_vec(),
+            input_driver_toggles: in_toggles,
+            output_driver_toggles: out_toggles,
+        })
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn send_full_config_commit(&mut self, norm: VoxidConfig) -> Result<(), EngineError> {
+        match self.send_attached_request(&IpcRequest::CommitConfig {
+            config: Box::new(norm.clone()),
+        })? {
+            IpcResponse::Config(committed) => {
+                self.config = committed;
+                if let Ok(IpcResponse::Status(st)) = self.send_attached_request(&IpcRequest::Status)
+                {
+                    self.config_revision = st.config_revision;
+                }
+                self.mark_dirty();
+                Ok(())
+            }
+            IpcResponse::Ok => {
+                self.config = norm;
+                self.mark_dirty();
+                Ok(())
+            }
+            IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+            _ => {
+                self.config = norm;
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn resync_and_retry_commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+        let remote = match self.send_attached_request(&IpcRequest::GetConfig)? {
+            IpcResponse::Config(cfg) => cfg.normalized(),
+            IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+            _ => {
+                return Err(EngineError::Ipc(
+                    "unexpected response to GetConfig during revision resync".to_string(),
+                ));
+            }
+        };
+        let status_rev = match self.send_attached_request(&IpcRequest::Status)? {
+            IpcResponse::Status(st) => st.config_revision,
+            IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
+            _ => {
+                return Err(EngineError::Ipc(
+                    "unexpected response to Status during revision resync".to_string(),
+                ));
+            }
+        };
+        self.config = remote;
+        self.config_revision = status_rev;
+
+        let retry_plan = voxid::engine::EngineReconciler::diff(&self.config, &desired)?;
+        let norm = desired.normalized();
+        match &retry_plan {
+            voxid::engine::ReconcilePlan::NoOp => {
+                if self.config != norm {
+                    self.config = norm;
+                    self.mark_dirty();
+                }
+                Ok(())
+            }
+            voxid::engine::ReconcilePlan::LiveCommands {
+                commands,
+                output_driver_toggles,
+                input_driver_toggles,
+            } => {
+                if let Some(payload) = Self::build_live_commit_payload(
+                    &self.config,
+                    &norm,
+                    self.config_revision,
+                    commands,
+                    input_driver_toggles,
+                    output_driver_toggles,
+                ) {
+                    match self.send_attached_request(&IpcRequest::LiveCommit(payload))? {
+                        IpcResponse::Ack(ack) => {
+                            self.config = norm;
+                            self.config_revision = ack.config_revision;
+                            self.mark_dirty();
+                            Ok(())
+                        }
+                        IpcResponse::RevisionMismatch(mm) => Err(EngineError::Ipc(format!(
+                            "config revision conflict after resync (current={})",
+                            mm.current_revision
+                        ))),
+                        IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
+                        _ => Err(EngineError::Ipc(
+                            "unexpected response to retried LiveCommit".to_string(),
+                        )),
+                    }
+                } else {
+                    self.send_full_config_commit(norm)
+                }
+            }
+            voxid::engine::ReconcilePlan::Structural { .. } => self.send_full_config_commit(norm),
+        }
+    }
+
     /// Synchronizes local `config` and `config_revision` from the resident daemon
     /// if the daemon reports a newer revision (ADR 0162).
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -2568,16 +2737,14 @@ impl GuiEngineBridge {
         if self.mode != RuntimeMode::AttachedClient {
             return Ok(false);
         }
-        let status = match send_ipc_request(&self.socket_path, &IpcRequest::Status)? {
+        let status = match self.send_attached_request(&IpcRequest::Status)? {
             IpcResponse::Status(st) => st,
             _ => return Ok(false),
         };
         if status.config_revision == self.config_revision {
             return Ok(false);
         }
-        if let IpcResponse::Config(remote) =
-            send_ipc_request(&self.socket_path, &IpcRequest::GetConfig)?
-        {
+        if let IpcResponse::Config(remote) = self.send_attached_request(&IpcRequest::GetConfig)? {
             self.config = remote.normalized();
             self.config_revision = status.config_revision;
             return Ok(true);
@@ -2613,14 +2780,11 @@ impl GuiEngineBridge {
                         epoch,
                         latest_seq,
                         buckets,
-                    }) = send_ipc_request(
-                        &self.socket_path,
-                        &IpcRequest::PollTelemetry {
-                            epoch: self.attached_telemetry_epoch,
-                            since_seq: self.attached_telemetry_seq,
-                            max_buckets: 512,
-                        },
-                    ) {
+                    }) = self.send_attached_request(&IpcRequest::PollTelemetry {
+                        epoch: self.attached_telemetry_epoch,
+                        since_seq: self.attached_telemetry_seq,
+                        max_buckets: 512,
+                    }) {
                         self.attached_telemetry_epoch = epoch;
                         self.attached_telemetry_seq = latest_seq;
                         for b in buckets {
@@ -2637,7 +2801,7 @@ impl GuiEngineBridge {
     pub fn stop_engine_and_shutdown(&mut self) -> Result<(), EngineError> {
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            let _ = send_ipc_request(&self.socket_path, &IpcRequest::Shutdown);
+            let _ = self.send_attached_request(&IpcRequest::Shutdown);
         }
         self.shutdown()
     }
@@ -2960,35 +3124,50 @@ impl GuiEngineBridge {
 
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::CommitConfig {
-                    config: Box::new(norm.clone()),
-                },
-            )? {
-                IpcResponse::Config(committed) => {
-                    self.config = committed;
-                    if let Ok(IpcResponse::Status(st)) =
-                        send_ipc_request(&self.socket_path, &IpcRequest::Status)
-                    {
-                        self.config_revision = st.config_revision;
+            let live_payload = match &plan {
+                voxid::engine::ReconcilePlan::LiveCommands {
+                    commands,
+                    output_driver_toggles,
+                    input_driver_toggles,
+                } => Self::build_live_commit_payload(
+                    &self.config,
+                    &norm,
+                    self.config_revision,
+                    commands,
+                    input_driver_toggles,
+                    output_driver_toggles,
+                ),
+                _ => None,
+            };
+
+            if let Some(payload) = live_payload {
+                match self.send_attached_request(&IpcRequest::LiveCommit(payload))? {
+                    IpcResponse::Ack(ack) => {
+                        self.config = norm;
+                        self.config_revision = ack.config_revision;
+                        self.mark_dirty();
+                        return Ok(());
                     }
-                    self.mark_dirty();
-                    return Ok(());
-                }
-                IpcResponse::Ok => {
-                    self.config = norm;
-                    self.mark_dirty();
-                    return Ok(());
-                }
-                IpcResponse::Error { message, .. } => {
-                    return Err(EngineError::Ipc(message));
-                }
-                _ => {
-                    self.config = norm;
-                    return Ok(());
+                    IpcResponse::RevisionMismatch(_mm) => {
+                        return self.resync_and_retry_commit(norm);
+                    }
+                    IpcResponse::Ok => {
+                        self.config = norm;
+                        self.mark_dirty();
+                        return Ok(());
+                    }
+                    IpcResponse::Error { message, .. } => {
+                        return Err(EngineError::Ipc(message));
+                    }
+                    _ => {
+                        return Err(EngineError::Ipc(
+                            "unexpected IPC response to LiveCommit".to_string(),
+                        ));
+                    }
                 }
             }
+
+            return self.send_full_config_commit(norm);
         }
 
         self.config = norm;
@@ -3805,7 +3984,7 @@ impl GuiEngineBridge {
                 self.monitor_switch_pending_restart = true;
             }
         } else if self.mode == RuntimeMode::AttachedClient {
-            let _ = send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig);
+            let _ = self.send_attached_request(&IpcRequest::ReloadConfig);
         }
     }
 
@@ -3897,7 +4076,7 @@ impl GuiEngineBridge {
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient
             && let Ok(IpcResponse::Catalog(snap)) =
-                send_ipc_request(&self.socket_path, &IpcRequest::CatalogList)
+                self.send_attached_request(&IpcRequest::CatalogList)
         {
             self.last_catalog = Some(snap.clone());
             return Ok(snap);
@@ -4237,10 +4416,9 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::InputTrigger { id: id.to_string() },
-            )? {
+            return match self
+                .send_attached_request(&IpcRequest::InputTrigger { id: id.to_string() })?
+            {
                 IpcResponse::Ok => Ok(()),
                 IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
                 _ => Ok(()),
@@ -4259,10 +4437,9 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::InputStop { id: id.to_string() },
-            )? {
+            return match self
+                .send_attached_request(&IpcRequest::InputStop { id: id.to_string() })?
+            {
                 IpcResponse::Ok => Ok(()),
                 IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
                 _ => Ok(()),
@@ -4326,14 +4503,11 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::BgmPlay {
-                    track_id: track_id.map(str::to_string),
-                    mode,
-                    fade_seconds,
-                },
-            )? {
+            match self.send_attached_request(&IpcRequest::BgmPlay {
+                track_id: track_id.map(str::to_string),
+                mode,
+                fade_seconds,
+            })? {
                 IpcResponse::Ok => {}
                 IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                 _ => {}
@@ -4355,10 +4529,7 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::BgmStop { mode, fade_seconds },
-            )? {
+            return match self.send_attached_request(&IpcRequest::BgmStop { mode, fade_seconds })? {
                 IpcResponse::Ok => Ok(()),
                 IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
                 _ => Ok(()),
@@ -4391,14 +4562,11 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::BgmSwitch {
-                    track_id: track_id.to_string(),
-                    mode,
-                    fade_seconds,
-                },
-            )? {
+            match self.send_attached_request(&IpcRequest::BgmSwitch {
+                track_id: track_id.to_string(),
+                mode,
+                fade_seconds,
+            })? {
                 IpcResponse::Ok => {}
                 IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                 _ => {}
@@ -4421,12 +4589,9 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::BgmSetFade {
-                    fade_seconds: clamped,
-                },
-            )? {
+            match self.send_attached_request(&IpcRequest::BgmSetFade {
+                fade_seconds: clamped,
+            })? {
                 IpcResponse::Ok => {}
                 IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                 _ => {}
@@ -4456,13 +4621,10 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::SeEnqueue {
-                    queue_id: queue_id.to_string(),
-                    button_or_asset_id: button_or_asset_id.to_string(),
-                },
-            )? {
+            return match self.send_attached_request(&IpcRequest::SeEnqueue {
+                queue_id: queue_id.to_string(),
+                button_or_asset_id: button_or_asset_id.to_string(),
+            })? {
                 IpcResponse::Ok => Ok(()),
                 IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
                 _ => Ok(()),
@@ -4479,12 +4641,9 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::SeClearQueue {
-                    queue_id: queue_id.to_string(),
-                },
-            )? {
+            return match self.send_attached_request(&IpcRequest::SeClearQueue {
+                queue_id: queue_id.to_string(),
+            })? {
                 IpcResponse::Ok => Ok(()),
                 IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
                 _ => Ok(()),
@@ -4503,12 +4662,9 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::SeQueueStatus {
-                    queue_id: queue_id.map(str::to_string),
-                },
-            )? {
+            return match self.send_attached_request(&IpcRequest::SeQueueStatus {
+                queue_id: queue_id.map(str::to_string),
+            })? {
                 IpcResponse::SeQueueStatus(entries) => Ok(entries),
                 IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
                 _ => Ok(Vec::new()),
@@ -4543,13 +4699,10 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match send_ipc_request(
-                &self.socket_path,
-                &IpcRequest::InputLoopPlay {
-                    id: id.to_string(),
-                    playing,
-                },
-            )? {
+            return match self.send_attached_request(&IpcRequest::InputLoopPlay {
+                id: id.to_string(),
+                playing,
+            })? {
                 IpcResponse::Ok => Ok(()),
                 IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
                 _ => Ok(()),
@@ -6064,7 +6217,7 @@ impl GuiEngineBridge {
             } else {
                 #[cfg(all(unix, not(target_family = "wasm")))]
                 if self.mode == RuntimeMode::AttachedClient {
-                    match send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig)? {
+                    match self.send_attached_request(&IpcRequest::ReloadConfig)? {
                         IpcResponse::Ok => {}
                         IpcResponse::Error { message, .. } => {
                             return Err(EngineError::Ipc(message));
@@ -6113,7 +6266,7 @@ impl GuiEngineBridge {
         } else {
             #[cfg(all(unix, not(target_family = "wasm")))]
             if self.mode == RuntimeMode::AttachedClient {
-                match send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig)? {
+                match self.send_attached_request(&IpcRequest::ReloadConfig)? {
                     IpcResponse::Ok => {}
                     IpcResponse::Error { message, .. } => {
                         return Err(EngineError::Ipc(message));
@@ -6157,7 +6310,7 @@ impl GuiEngineBridge {
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
         if self.mode == RuntimeMode::AttachedClient {
-            match send_ipc_request(&self.socket_path, &IpcRequest::SendCommand(cmd))? {
+            match self.send_attached_request(&IpcRequest::SendCommand(cmd))? {
                 IpcResponse::Ok => return Ok(()),
                 IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                 _ => return Ok(()),
@@ -6236,7 +6389,7 @@ impl GuiEngineBridge {
                 return Ok(self.status());
             }
             if self.mode == RuntimeMode::AttachedClient {
-                match send_ipc_request(&self.socket_path, &IpcRequest::StartRecording { target })? {
+                match self.send_attached_request(&IpcRequest::StartRecording { target })? {
                     IpcResponse::Status(status) => return Ok(status),
                     IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                     _ => return Ok(self.status()),
@@ -6261,7 +6414,7 @@ impl GuiEngineBridge {
                 return Ok(self.status());
             }
             if self.mode == RuntimeMode::AttachedClient {
-                match send_ipc_request(&self.socket_path, &IpcRequest::StopRecording)? {
+                match self.send_attached_request(&IpcRequest::StopRecording)? {
                     IpcResponse::Status(status) => return Ok(status),
                     IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                     _ => return Ok(self.status()),
@@ -6303,15 +6456,14 @@ impl GuiEngineBridge {
                 rt.set_recording_output_dir(output_dir)?;
                 rt.reload_config(next.clone())?;
             } else if self.mode == RuntimeMode::AttachedClient {
-                match send_ipc_request(
-                    &self.socket_path,
-                    &IpcRequest::SetRecordingOutputDir { output_dir },
-                )? {
+                match self
+                    .send_attached_request(&IpcRequest::SetRecordingOutputDir { output_dir })?
+                {
                     IpcResponse::Ok => {}
                     IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                     _ => {}
                 }
-                let _ = send_ipc_request(&self.socket_path, &IpcRequest::ReloadConfig)?;
+                let _ = self.send_attached_request(&IpcRequest::ReloadConfig)?;
             }
         }
         self.config = next;
