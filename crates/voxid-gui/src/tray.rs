@@ -1,7 +1,7 @@
 //! Pure model, menu header formatting, SVG rasterization, and snapshot helpers
 //! for the cross-platform OS menu bar / system tray (ADR 0164).
 
-use crate::app::{ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, TEXT_MUTED};
+use crate::ui::tokens::{ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, TEXT_MUTED};
 use voxid::engine::RuntimeMode;
 use voxid::ui_state::AudioEngineStatus;
 

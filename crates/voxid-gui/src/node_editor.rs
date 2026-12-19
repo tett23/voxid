@@ -13,31 +13,64 @@ use gpui::{
 };
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
-    AudioGraphConfig, BINAURAL_MAX_DISTANCE_M, BINAURAL_MAX_ELEVATION_DEG, BINAURAL_MIN_DISTANCE_M,
-    BINAURAL_MIN_ELEVATION_DEG, BUILT_IN_VOICE_PRESETS, BinauralDirectionPreset, BinauralMode,
-    BuiltInVoicePreset, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
-    NodeGroupConfig, NodeGroupKind, NodePosition, VoiceConversionLatencyMode, VoiceIsolationPreset,
-    VoiceTuningMode, binaural_preset_target_azimuth, classify_node_group,
-    effective_binaural_azimuth_deg, wrap_azimuth_deg,
+    AudioAssetCategory, AudioGraphConfig, BINAURAL_MAX_DISTANCE_M, BINAURAL_MAX_ELEVATION_DEG,
+    BINAURAL_MIN_DISTANCE_M, BINAURAL_MIN_ELEVATION_DEG, BUILT_IN_VOICE_PRESETS,
+    BinauralDirectionPreset, BinauralMode, BuiltInVoicePreset, GraphEdgeConfig, GraphNodeConfig,
+    GraphNodeKind, GraphPortRef, NodeGroupConfig, NodeGroupKind, NodePosition,
+    VoiceConversionLatencyMode, VoiceIsolationPreset, VoiceTuningMode,
+    binaural_preset_target_azimuth, classify_node_group, effective_binaural_azimuth_deg,
+    wrap_azimuth_deg,
 };
 use voxid::engine::EngineError;
 use voxid::ui_state::{
     ChannelId, GraphSelectionTarget, NodeEditorEmptyState, node_editor_empty_state,
 };
 
-use crate::app::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
-    BORDER_SUBTLE, ControlVisualKind, ControlVisualPalette, ControlVisualStyle, DraggedAsset,
-    DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, VoxidApp,
-    WCAG_TARGET_MIN_PX, ZoomControlIds, apply_interactive_feedback, control_visual_palette,
-    empty_state_card, normalize_layout_scale, on_off_toggle, on_off_toggle_label,
-    on_off_toggle_scaled, pill_button, pill_button_danger, pill_button_disabled,
-    pill_button_menu_item, pill_button_scaled, pill_button_with_icon, render_close_icon,
-    render_zoom_controls, small_icon_toggle, small_toggle, small_toggle_scaled,
-    with_abbreviated_tooltip, with_truncated_tooltip,
-};
 use crate::bridge::GuiEngineBridge;
-use crate::icons::{ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
+use crate::ui::accessibility::normalize_layout_scale;
+use crate::ui::controls::{
+    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, ZoomControlIds,
+    apply_interactive_feedback, control_visual_palette, on_off_toggle, on_off_toggle_label,
+    on_off_toggle_scaled, pill_button, pill_button_danger, pill_button_disabled,
+    pill_button_menu_item, pill_button_scaled, pill_button_with_icon, small_icon_toggle,
+    small_toggle, small_toggle_scaled,
+};
+use crate::ui::icons::{
+    ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_close_icon, render_svg_icon,
+};
+use crate::ui::overlay::ContextMenuFrame;
+use crate::ui::primitives::empty_state_card;
+use crate::ui::tokens::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
+    BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, WCAG_TARGET_MIN_PX,
+};
+
+/// Active drag state for a DSP parameter row slider (ADR 0066).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DspParamDragState {
+    pub slider_id: String,
+    pub node_id: String,
+    pub kind: GraphNodeKind,
+    pub key: &'static str,
+    pub drag_step: f64,
+    pub left_x: f32,
+    pub width: f32,
+}
+
+/// Asset drag payload carried from the asset browser to the node editor (ADR 0019).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraggedAsset {
+    pub asset_id: String,
+    pub name: String,
+    pub path: String,
+    pub category: AudioAssetCategory,
+}
+
+/// Sidebar channel drag payload carried to the node editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DraggedChannel {
+    pub channel_id: ChannelId,
+}
 
 const NODE_WIDTH: f32 = 176.0;
 const NODE_HEADER_HEIGHT: f32 = 30.0;
@@ -2163,7 +2196,7 @@ pub fn place_or_move_channel_node_at(
     Ok(node_id)
 }
 
-impl VoxidApp {
+impl crate::app::VoxidApp {
     fn render_graph_port_chip(
         direction: PortChipDirection,
         port_ref: GraphPortRef,
@@ -2294,7 +2327,9 @@ impl VoxidApp {
             .flex_shrink_0()
             .items_center()
             .gap(px(layout.header_gap))
-            .child(with_abbreviated_tooltip(en_btn, en_id, en_label, cx));
+            .child(crate::app::with_abbreviated_tooltip(
+                en_btn, en_id, en_label, cx,
+            ));
 
         if show_bypass {
             let id_byp = id.clone();
@@ -2312,7 +2347,9 @@ impl VoxidApp {
                     }
                     cx.notify();
                 }));
-            controls = controls.child(with_abbreviated_tooltip(byp_btn, byp_id, "BYP", cx));
+            controls = controls.child(crate::app::with_abbreviated_tooltip(
+                byp_btn, byp_id, "BYP", cx,
+            ));
         }
 
         if is_group {
@@ -2394,7 +2431,7 @@ impl VoxidApp {
                     }),
                 );
             }
-            with_truncated_tooltip(
+            crate::app::with_truncated_tooltip(
                 title_div,
                 title_id,
                 title,
@@ -3450,7 +3487,7 @@ impl VoxidApp {
                                     cx.notify();
                                 })),
                         )
-                        .child(render_zoom_controls(
+                        .child(crate::app::render_zoom_controls(
                             ZoomControlIds {
                                 zoom_out: "zoom-out",
                                 label: "zoom-level-label",
@@ -4178,23 +4215,8 @@ impl VoxidApp {
                 );
             }
             canvas_area = canvas_area.child(
-                div()
-                    .id("edge-context-menu")
-                    .absolute()
-                    .left(px(mx))
-                    .top(px(my))
-                    .w(px(EDGE_CONTEXT_MENU_WIDTH.max(180.0)))
-                    .p_1()
-                    .rounded_md()
-                    .bg(rgb(BG_CARD))
-                    .border_1()
-                    .border_color(rgb(ACCENT_BLUE))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
+                ContextMenuFrame::new("edge-context-menu", mx, my)
+                    .width_px(EDGE_CONTEXT_MENU_WIDTH.max(180.0))
                     .child(
                         div()
                             .px_2()
@@ -4243,104 +4265,87 @@ impl VoxidApp {
                 .map(|g| g.id.clone());
             let id_rm_grp = ctx_node_id.clone();
             let can_group_sel = !self.selected_graph_nodes.is_empty();
-            canvas_area = canvas_area.child(
-                div()
-                    .id("node-context-menu")
-                    .absolute()
-                    .left(px(mx))
-                    .top(px(my))
-                    .w(px(NODE_CONTEXT_MENU_WIDTH))
-                    .p_1()
-                    .rounded_md()
-                    .bg(rgb(BG_CARD))
-                    .border_1()
-                    .border_color(rgb(ACCENT_BLUE))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        pill_button_menu_item("ctx-node-edit-params", "Edit Parameters")
-                            .debug_selector(|| "ctx-node-edit-params".to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.graph_selection =
-                                    Some(GraphSelectionTarget::GraphNode(id_edit.clone()));
-                                this.state.right_pane_collapsed = false;
-                                this.node_context_menu = None;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button_menu_item(
-                            "ctx-node-enable",
-                            if cur_enabled {
-                                "Disable Node"
-                            } else {
-                                "Enable Node"
-                            },
-                        )
+            let mut menu = ContextMenuFrame::new("node-context-menu", mx, my)
+                .width_px(NODE_CONTEXT_MENU_WIDTH)
+                .child(
+                    pill_button_menu_item("ctx-node-edit-params", "Edit Parameters")
+                        .debug_selector(|| "ctx-node-edit-params".to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_graph_node_enabled_with_undo(&id_en, !cur_enabled);
+                            this.state.graph_selection =
+                                Some(GraphSelectionTarget::GraphNode(id_edit.clone()));
+                            this.state.right_pane_collapsed = false;
                             this.node_context_menu = None;
+                            this.persist_ui_layout();
                             cx.notify();
                         })),
+                )
+                .child(
+                    pill_button_menu_item(
+                        "ctx-node-enable",
+                        if cur_enabled {
+                            "Disable Node"
+                        } else {
+                            "Enable Node"
+                        },
                     )
-                    .when(member_group_id.is_none(), |d| {
-                        d.child(
-                            pill_button_menu_item(
-                                "ctx-node-bypass",
-                                if cur_bypass {
-                                    "Unbypass Node"
-                                } else {
-                                    "Bypass Node"
-                                },
-                            )
-                            .debug_selector(|| "ctx-node-bypass".to_string())
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.set_graph_node_bypass_with_undo(&id_byp, !cur_bypass);
-                                    this.node_context_menu = None;
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    })
-                    .when(can_group_sel, |d| {
-                        d.child(
-                            pill_button("ctx-node-group-sel", "Group Selected", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.create_node_group_from_selection(None);
-                                    this.node_context_menu = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    })
-                    .when_some(member_group_id, |d, gid| {
-                        d.child(
-                            pill_button("ctx-node-ungroup-member", "Remove from Group", false)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remove_node_from_group_with_undo(&gid, &id_rm_grp);
-                                    this.node_context_menu = None;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        pill_button_danger("ctx-node-delete", "Delete Node").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.state.graph_selection =
-                                    Some(GraphSelectionTarget::GraphNode(id_del.clone()));
-                                this.delete_selected_graph_target();
-                                this.node_context_menu = None;
-                                cx.notify();
-                            },
-                        )),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_graph_node_enabled_with_undo(&id_en, !cur_enabled);
+                        this.node_context_menu = None;
+                        cx.notify();
+                    })),
+                );
+            if member_group_id.is_none() {
+                menu = menu.child(
+                    pill_button_menu_item(
+                        "ctx-node-bypass",
+                        if cur_bypass {
+                            "Unbypass Node"
+                        } else {
+                            "Bypass Node"
+                        },
+                    )
+                    .debug_selector(|| "ctx-node-bypass".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_graph_node_bypass_with_undo(&id_byp, !cur_bypass);
+                        this.node_context_menu = None;
+                        cx.notify();
+                    })),
+                );
+            }
+            if can_group_sel {
+                menu = menu.child(
+                    pill_button("ctx-node-group-sel", "Group Selected", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.create_node_group_from_selection(None);
+                            this.node_context_menu = None;
+                            cx.notify();
+                        }),
                     ),
+                );
+            }
+            if let Some(gid) = member_group_id {
+                menu = menu.child(
+                    pill_button("ctx-node-ungroup-member", "Remove from Group", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.remove_node_from_group_with_undo(&gid, &id_rm_grp);
+                            this.node_context_menu = None;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            menu = menu.child(
+                pill_button_danger("ctx-node-delete", "Delete Node").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.state.graph_selection =
+                            Some(GraphSelectionTarget::GraphNode(id_del.clone()));
+                        this.delete_selected_graph_target();
+                        this.node_context_menu = None;
+                        cx.notify();
+                    },
+                )),
             );
+            canvas_area = canvas_area.child(menu);
         }
 
         if let Some((ctx_group_id, mx, my)) = self.group_context_menu.clone()
@@ -4352,24 +4357,8 @@ impl VoxidApp {
             let id_en = ctx_group_id.clone();
             let id_ungroup = ctx_group_id;
             canvas_area = canvas_area.child(
-                div()
-                    .id("group-context-menu")
-                    .debug_selector(|| "group-context-menu".to_string())
-                    .absolute()
-                    .left(px(mx))
-                    .top(px(my))
-                    .w(px(GROUP_CONTEXT_MENU_WIDTH))
-                    .p_1()
-                    .rounded_md()
-                    .bg(rgb(BG_CARD))
-                    .border_1()
-                    .border_color(rgb(ACCENT_BLUE))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
+                ContextMenuFrame::new("group-context-menu", mx, my)
+                    .width_px(GROUP_CONTEXT_MENU_WIDTH)
                     .child(
                         pill_button_menu_item("ctx-group-edit", "Edit Group")
                             .debug_selector(|| "ctx-group-edit".to_string())
@@ -4516,7 +4505,7 @@ impl VoxidApp {
                         .child({
                             let inline_title = format!("{} ({})", title, node.kind.display_name());
                             let inline_title_id = format!("inline-node-title-{}", node.id);
-                            with_truncated_tooltip(
+                            crate::app::with_truncated_tooltip(
                                 div()
                                     .id(SharedString::from(inline_title_id.clone()))
                                     .flex_1()
@@ -4536,7 +4525,7 @@ impl VoxidApp {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(with_abbreviated_tooltip(
+                                .child(crate::app::with_abbreviated_tooltip(
                                     on_off_toggle("inline-node-en", enabled).on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             this.set_graph_node_enabled_with_undo(
@@ -4550,7 +4539,7 @@ impl VoxidApp {
                                     cx,
                                 ))
                                 .when(!in_group, |d| {
-                                    d.child(with_abbreviated_tooltip(
+                                    d.child(crate::app::with_abbreviated_tooltip(
                                         small_toggle("inline-node-byp", "BYP", bypass)
                                             .debug_selector(|| "inline-node-byp".to_string())
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -4638,7 +4627,7 @@ impl VoxidApp {
                                         div()
                                             .flex()
                                             .gap_1()
-                                            .child(with_abbreviated_tooltip(
+                                            .child(crate::app::with_abbreviated_tooltip(
                                                 on_off_toggle("node-en", enabled).on_click(
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.set_graph_node_enabled_with_undo(
@@ -4652,7 +4641,7 @@ impl VoxidApp {
                                                 cx,
                                             ))
                                             .when(!in_group, |d| {
-                                                d.child(with_abbreviated_tooltip(
+                                                d.child(crate::app::with_abbreviated_tooltip(
                                                 small_toggle("node-byp", "BYP", bypass)
                                                     .debug_selector(|| "node-byp".to_string())
                                                     .on_click(cx.listener(
@@ -5453,7 +5442,7 @@ impl VoxidApp {
                     let full_id = format!("{id_prefix}{btn_id}");
                     let dbg_id = full_id.clone();
                     let active = active_dir == preset;
-                    row_el = row_el.child(with_abbreviated_tooltip(
+                    row_el = row_el.child(crate::app::with_abbreviated_tooltip(
                         pill_button(full_id.clone(), label, active)
                             .flex_1()
                             .min_w(px(0.0))
@@ -5479,7 +5468,7 @@ impl VoxidApp {
                     let nid = node.id.clone();
                     let full_id = format!("{id_prefix}bin-mic-reset");
                     let dbg_id = full_id.clone();
-                    row_el = row_el.child(with_abbreviated_tooltip(
+                    row_el = row_el.child(crate::app::with_abbreviated_tooltip(
                         pill_button(full_id.clone(), "Mic 0°", yaw_deg.abs() < 0.5)
                             .flex_1()
                             .min_w(px(0.0))
@@ -7342,7 +7331,7 @@ mod tests {
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -7405,7 +7394,7 @@ mod tests {
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -7463,7 +7452,7 @@ mod tests {
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -7765,7 +7754,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -7831,7 +7820,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -7905,7 +7894,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -7975,7 +7964,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -8085,7 +8074,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -8312,7 +8301,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -8380,7 +8369,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -8431,7 +8420,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -8484,7 +8473,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -8572,7 +8561,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -8928,7 +8917,7 @@ mod tests {
         .unwrap();
 
         let window = cx.add_window(|_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -9080,14 +9069,18 @@ mod tests {
         assert!((layout_half.port_chip_icon_size - ICON_SIZE_XS_PX * 0.5).abs() < 1e-6);
         assert!((layout_half.group_port_offset_x - 2.0).abs() < 1e-6);
 
-        let toggle_half =
-            crate::app::scaled_button_metrics(crate::app::InteractiveButtonKind::SmallToggle, 0.5);
+        let toggle_half = crate::ui::accessibility::scaled_button_metrics(
+            crate::ui::accessibility::InteractiveButtonKind::SmallToggle,
+            0.5,
+        );
         assert!((toggle_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
         assert!((toggle_half.min_height_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
         assert!((toggle_half.font_size_px - 7.0).abs() < 1e-6);
 
-        let pill_half =
-            crate::app::scaled_button_metrics(crate::app::InteractiveButtonKind::PillButton, 0.5);
+        let pill_half = crate::ui::accessibility::scaled_button_metrics(
+            crate::ui::accessibility::InteractiveButtonKind::PillButton,
+            0.5,
+        );
         assert!((pill_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
         assert!(pill_half.min_height_px >= WCAG_TARGET_MIN_PX * 0.5);
 
@@ -9095,12 +9088,12 @@ mod tests {
             let layout = EndpointZoomLayout::from_zoom(zoom);
             assert!((layout.scale - 1.0).abs() < 1e-6);
             assert!(layout.port_chip_min_h >= WCAG_TARGET_MIN_PX);
-            let toggle = crate::app::scaled_button_metrics(
-                crate::app::InteractiveButtonKind::SmallToggle,
+            let toggle = crate::ui::accessibility::scaled_button_metrics(
+                crate::ui::accessibility::InteractiveButtonKind::SmallToggle,
                 layout.scale,
             );
-            let pill = crate::app::scaled_button_metrics(
-                crate::app::InteractiveButtonKind::PillButton,
+            let pill = crate::ui::accessibility::scaled_button_metrics(
+                crate::ui::accessibility::InteractiveButtonKind::PillButton,
                 layout.scale,
             );
             assert!(toggle.min_width_px >= WCAG_TARGET_MIN_PX);
@@ -9181,7 +9174,7 @@ mod tests {
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
         let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -9272,7 +9265,7 @@ mod tests {
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
         let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -9337,7 +9330,7 @@ mod tests {
         let cfg_path = dir.join("config.toml");
         voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
         let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -9663,7 +9656,7 @@ mod tests {
     ) -> (
         std::path::PathBuf,
         std::path::PathBuf,
-        gpui::WindowHandle<VoxidApp>,
+        gpui::WindowHandle<crate::app::VoxidApp>,
         gpui::VisualTestContext,
     ) {
         let dir = adr0119_temp_dir(label);
@@ -9679,7 +9672,7 @@ mod tests {
         }
         voxid::fs::save_config(&cfg_path, &cfg).unwrap();
         let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
-            VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+            crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();

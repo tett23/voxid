@@ -59,6 +59,7 @@ pub const WAVE_PEAK_R: u32 = 0x34d399;
 pub const WAVE_RMS_L: u32 = 0x0284c7;
 pub const WAVE_RMS_R: u32 = 0x059669;
 pub const EQ_GRID_MINOR: u32 = 0x202530;
+pub const EQ_CURVE_STEP_PX: f32 = 4.0;
 pub const EQ_CURVE_BYPASS: u32 = 0x64748b;
 pub const EQ_CURVE_BYPASS_FILL: u32 = 0x64748b18;
 pub const EQ_CURVE_ACTIVE: u32 = WAVE_PEAK_L;

@@ -32,9 +32,10 @@ pub use crate::ui::tokens::{
     BG_SELECTED_HOVER, BG_TOGGLE_OFF, BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK,
     BG_WARN_SURFACE, BG_WINDOW, BORDER_DANGER_HOVER, BORDER_HOVER, BORDER_REC_DEMO,
     BORDER_SELECTED_HOVER, BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_ACTIVE_FILL, EQ_CURVE_BYPASS,
-    EQ_CURVE_BYPASS_FILL, EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX, SE_SEARCH_BOX_MIN_WIDTH_PX,
-    TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_REC_DEMO, TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L,
-    WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+    EQ_CURVE_BYPASS_FILL, EQ_CURVE_STEP_PX, EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX,
+    SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_REC_DEMO,
+    TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L, WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R,
+    WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -66,7 +67,6 @@ use voxid::driver::{
     SystemAudioPermission, format_preflight_warning_for_gui,
 };
 use voxid::edit::DuckingRuleUpdate;
-use voxid::engine::compiled_graph::eq_magnitude_db;
 use voxid::io::{OsOutputMuteBackend, OsOutputMuteGuard, default_os_output_mute_backend};
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
@@ -86,7 +86,12 @@ pub use crate::degraded::{
     DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DegradedReason, DiagnosisSeverity,
     SAFE_BUFFER_FRAMES, diagnose_degraded_status, redact_diagnostic_text,
 };
-pub use crate::foley_editor::{FOLEY_EDIT_UNDO_LIMIT, WaveformEditSnapshot, WaveformEditorSession};
+pub(crate) use crate::foley_editor::EqCurveCache;
+pub use crate::foley_editor::{
+    EqCurveSample, FOLEY_EDIT_UNDO_LIMIT, MAX_EQ_CURVE_COLUMNS, WaveformEditSnapshot,
+    WaveformEditorSession, eq_norm_x_to_freq, sample_eq_curve_columns, shape_waveform_sample,
+};
+pub use crate::node_editor::{DraggedAsset, DraggedChannel, DspParamDragState};
 pub use crate::quit_guard::{
     DEFAULT_QUIT_GUARD_PREDICATES, QuitConfirmationChoice, QuitConfirmationPlan,
     QuitConfirmationState, QuitExecutionAction, QuitGuardContext, QuitGuardPredicate,
@@ -141,18 +146,6 @@ pub struct PaneHeightDragState {
     pub start_mouse_y: f32,
     pub start_value: f32,
     pub container_height_px: f32,
-}
-
-/// Active drag state for a DSP parameter row slider (ADR 0066).
-#[derive(Debug, Clone, PartialEq)]
-pub struct DspParamDragState {
-    pub slider_id: String,
-    pub node_id: String,
-    pub kind: GraphNodeKind,
-    pub key: &'static str,
-    pub drag_step: f64,
-    pub left_x: f32,
-    pub width: f32,
 }
 
 /// Clamps `split_ratio` into `[0.2, 0.8]` (ADR 0060).
@@ -351,18 +344,6 @@ pub(crate) fn with_truncated_tooltip(
         }))
 }
 
-/// Fixed upper bound of frequency response curve columns painted via `paint_quad` (ADR 0040).
-pub const MAX_EQ_CURVE_COLUMNS: usize = 256;
-/// Horizontal pixel step between adjacent EQ curve columns (ADR 0040).
-pub const EQ_CURVE_STEP_PX: f32 = 4.0;
-
-/// Single sampled point along the logarithmic EQ magnitude curve (ADR 0040).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct EqCurveSample {
-    pub freq_hz: f32,
-    pub gain_db: f32,
-}
-
 /// Minimum height of the EQ curve canvas container when paired with the frequency axis strip (ADR 0068).
 pub const EQ_CURVE_MIN_HEIGHT_PX: f32 = 48.0;
 /// Fixed height of the logarithmic frequency axis label strip below `eq-curve-box` (ADR 0068).
@@ -488,22 +469,6 @@ pub fn eq_freq_to_norm_x(freq_hz: f32) -> f32 {
     ((clamped.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0)
 }
 
-/// Maps a normalized logarithmic X coordinate in `0.0..=1.0` back to a frequency in Hz (ADR 0068).
-#[must_use]
-pub fn eq_norm_x_to_freq(tx: f32) -> f32 {
-    if !tx.is_finite() || tx <= 0.0 {
-        return EQ_MIN_FREQ_HZ;
-    }
-    if tx >= 1.0 {
-        return EQ_MAX_FREQ_HZ;
-    }
-    let min_log = EQ_MIN_FREQ_HZ.ln();
-    let max_log = EQ_MAX_FREQ_HZ.ln();
-    (min_log + tx * (max_log - min_log))
-        .exp()
-        .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ)
-}
-
 /// Plans visible logarithmic frequency axis labels for `axis_width_px`, thinning by priority (ADR 0068).
 #[must_use]
 pub fn plan_eq_freq_axis_labels(axis_width_px: f32) -> Vec<EqAxisTickPlacement> {
@@ -585,88 +550,6 @@ pub const SE_QUEUE_POLL_INTERVAL_MS: u64 = 250;
 pub(crate) fn cpu_pct_tenths(pct: Option<f32>) -> Option<u32> {
     pct.filter(|v| v.is_finite())
         .map(|v| (v.clamp(0.0, 100.0) * 10.0).round() as u32)
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct EqCurveCacheKey {
-    pub bands: Vec<EqBandConfig>,
-    pub bypass: bool,
-    pub sample_rate_bits: u32,
-    pub cols: usize,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct EqCurveCache {
-    key: Option<EqCurveCacheKey>,
-    samples: [EqCurveSample; MAX_EQ_CURVE_COLUMNS],
-    count: usize,
-    compute_count: usize,
-}
-
-impl EqCurveCache {
-    pub(crate) fn new() -> Self {
-        Self {
-            key: None,
-            samples: [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS],
-            count: 0,
-            compute_count: 0,
-        }
-    }
-
-    pub(crate) fn get_or_compute(
-        &mut self,
-        eq: &ParametricEqConfig,
-        sample_rate_hz: f32,
-        width_px: f32,
-    ) -> &[EqCurveSample] {
-        let cols = eq_curve_column_count(width_px);
-        let sample_rate_bits = sample_rate_hz.to_bits();
-        let matches = self.key.as_ref().is_some_and(|k| {
-            k.bypass == eq.bypass
-                && k.sample_rate_bits == sample_rate_bits
-                && k.cols == cols
-                && k.bands == eq.bands
-        });
-        if !matches {
-            self.count = sample_eq_curve_columns(eq, sample_rate_hz, width_px, &mut self.samples);
-            self.key = Some(EqCurveCacheKey {
-                bands: eq.bands.clone(),
-                bypass: eq.bypass,
-                sample_rate_bits,
-                cols,
-            });
-            self.compute_count = self.compute_count.saturating_add(1);
-        }
-        &self.samples[..self.count]
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn compute_count(&self) -> usize {
-        self.compute_count
-    }
-}
-
-fn eq_curve_column_count(width_px: f32) -> usize {
-    ((width_px.max(EQ_CURVE_STEP_PX) / EQ_CURVE_STEP_PX).floor() as usize)
-        .clamp(1, MAX_EQ_CURVE_COLUMNS)
-}
-
-/// Samples the combined EQ magnitude response into a fixed-size stack buffer (ADR 0040).
-pub fn sample_eq_curve_columns(
-    eq: &ParametricEqConfig,
-    sample_rate_hz: f32,
-    width_px: f32,
-    out: &mut [EqCurveSample; MAX_EQ_CURVE_COLUMNS],
-) -> usize {
-    let cols = eq_curve_column_count(width_px);
-    let denom = (cols.saturating_sub(1)).max(1) as f32;
-    for (i, slot) in out.iter_mut().take(cols).enumerate() {
-        let t = if cols == 1 { 0.5 } else { i as f32 / denom };
-        let freq_hz = eq_norm_x_to_freq(t);
-        let gain_db = eq_magnitude_db(&eq.bands, eq.bypass, freq_hz, sample_rate_hz);
-        *slot = EqCurveSample { freq_hz, gain_db };
-    }
-    cols
 }
 
 /// Threshold of SE buttons above which the SE pad switches to compact list / paged mode (ADR 0041).
@@ -973,15 +856,6 @@ pub fn recording_target_summary(target: &RecordingTarget) -> String {
     }
 }
 
-/// アセット一覧からドラッグ＆ドロップで受け渡すアセット情報 (ADR 0019)。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DraggedAsset {
-    pub asset_id: String,
-    pub name: String,
-    pub path: String,
-    pub category: AudioAssetCategory,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
     #[default]
@@ -1030,12 +904,6 @@ impl Render for DragAssetGhost {
             .child(self.category.display_name())
             .child(self.label.clone())
     }
-}
-
-/// サイドバーのドラッグ＆ドロップで受け渡すチャンネル識別子。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DraggedChannel {
-    pub channel_id: ChannelId,
 }
 
 /// サイドバーのドロップ先種別。
@@ -17958,16 +17826,6 @@ pub fn linear_to_dbfs(linear: f32) -> f32 {
         return METER_MIN_DB;
     }
     20.0 * linear.max(1e-6).log10()
-}
-
-/// 波形振幅を知覚スケール (`sign * |v|^0.55`) へ写像し、-20..-6 dBFS 帯の視認性を高める。
-#[must_use]
-pub fn shape_waveform_sample(v: f32) -> f32 {
-    if !v.is_finite() {
-        return 0.0;
-    }
-    let clamped = v.clamp(-1.0, 1.0);
-    clamped.signum() * clamped.abs().powf(0.55)
 }
 
 /// 縦型ステレオレベルメーター対 (`In L/R`, `Out L/R`) の表示用データ (ADR 0028)。

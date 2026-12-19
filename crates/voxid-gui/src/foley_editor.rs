@@ -24,13 +24,20 @@ use voxid::engine::audio_edit::{
 use voxid::file_source::{AudioFormat, DecodedAudioClip};
 use voxid::mixer::StereoFrame;
 
-use crate::app::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_TRACK, BORDER_SUBTLE,
-    ControlVisualKind, EQ_CURVE_STEP_PX, EqCurveCache, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    WAVE_PEAK_L, WAVE_PEAK_R, apply_interactive_feedback, control_visual_palette,
-    shape_waveform_sample, small_toggle,
+use voxid::engine::compiled_graph::eq_magnitude_db;
+
+use crate::ui::controls::{
+    ControlVisualKind, apply_interactive_feedback, control_visual_palette, small_icon_toggle,
+    small_toggle, small_toggle_with_icon,
+};
+use crate::ui::icons::{
+    ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_close_icon, render_svg_icon,
 };
 use crate::ui::overlay::{ModalFrame, ModalFrameSpec};
+use crate::ui::tokens::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_TRACK, BORDER_SUBTLE,
+    EQ_CURVE_STEP_PX, TEXT_MUTED, TEXT_PRIMARY, WAVE_PEAK_L, WAVE_PEAK_R,
+};
 
 /// Maximum number of undo/redo snapshots retained by [`WaveformEditorSession`] (ADR 0063).
 pub const FOLEY_EDIT_UNDO_LIMIT: usize = 64;
@@ -512,7 +519,7 @@ fn frame_from_canvas_x(
     view_start + ((ratio * span as f32).round() as usize).min(span)
 }
 
-impl VoxidApp {
+impl crate::app::VoxidApp {
     /// Opens the non-destructive foley waveform editor modal for `path` (ADR 0063).
     pub fn open_foley_editor_for_path(&mut self, path: &Path, asset_name: Option<String>) {
         let Some(bridge) = &mut self.bridge else {
@@ -887,14 +894,19 @@ impl VoxidApp {
                             ),
                         )
                         .child(
-                            small_toggle(format!("foley-eq-rm-{idx}"), "×", false).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                            small_icon_toggle(
+                                format!("foley-eq-rm-{idx}"),
+                                render_close_icon(TEXT_PRIMARY),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     if let Some(s) = &mut this.foley_editor {
                                         s.remove_eq_band(idx);
                                     }
                                     cx.notify();
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 ),
             );
@@ -1157,23 +1169,39 @@ impl VoxidApp {
                             )),
                         )
                         .child(
-                            small_toggle("foley-scroll-left", "<", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
-                                        s.scroll_by_fraction(-0.25);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
+                            small_icon_toggle(
+                                "foley-scroll-left",
+                                render_svg_icon(
+                                    IconKind::ChevronLeft,
+                                    ICON_SIZE_SM_PX,
+                                    TEXT_PRIMARY,
+                                ),
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(s) = &mut this.foley_editor {
+                                    s.scroll_by_fraction(-0.25);
+                                }
+                                cx.notify();
+                            })),
                         )
-                        .child(small_toggle("foley-scroll-right", ">", false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        .child(
+                            small_icon_toggle(
+                                "foley-scroll-right",
+                                render_svg_icon(
+                                    IconKind::ChevronRight,
+                                    ICON_SIZE_SM_PX,
+                                    TEXT_PRIMARY,
+                                ),
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(s) = &mut this.foley_editor {
                                     s.scroll_by_fraction(0.25);
                                 }
                                 cx.notify();
-                            }),
-                        ))
+                            })),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -1367,14 +1395,24 @@ impl VoxidApp {
                                     }),
                                 ))
                                 .child(
-                                    small_toggle("foley-eq-add-band", "+ Band", false).on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                    small_toggle_with_icon(
+                                        "foley-eq-add-band",
+                                        render_svg_icon(
+                                            IconKind::Plus,
+                                            ICON_SIZE_XS_PX,
+                                            TEXT_PRIMARY,
+                                        ),
+                                        "Band",
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             if let Some(s) = &mut this.foley_editor {
                                                 s.add_eq_band();
                                             }
                                             cx.notify();
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -1605,4 +1643,122 @@ fn paint_foley_eq_curve(
             gpui::BorderStyle::Solid,
         ));
     }
+}
+
+/// Fixed upper bound of frequency response curve columns painted via `paint_quad` (ADR 0040).
+pub const MAX_EQ_CURVE_COLUMNS: usize = 256;
+
+/// Single sampled point along the logarithmic EQ magnitude curve (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EqCurveSample {
+    pub freq_hz: f32,
+    pub gain_db: f32,
+}
+
+/// Maps a normalized logarithmic X coordinate in `0.0..=1.0` back to a frequency in Hz (ADR 0068).
+#[must_use]
+pub fn eq_norm_x_to_freq(tx: f32) -> f32 {
+    if !tx.is_finite() || tx <= 0.0 {
+        return EQ_MIN_FREQ_HZ;
+    }
+    if tx >= 1.0 {
+        return EQ_MAX_FREQ_HZ;
+    }
+    let min_log = EQ_MIN_FREQ_HZ.ln();
+    let max_log = EQ_MAX_FREQ_HZ.ln();
+    (min_log + tx * (max_log - min_log))
+        .exp()
+        .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EqCurveCacheKey {
+    pub bands: Vec<EqBandConfig>,
+    pub bypass: bool,
+    pub sample_rate_bits: u32,
+    pub cols: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EqCurveCache {
+    key: Option<EqCurveCacheKey>,
+    samples: [EqCurveSample; MAX_EQ_CURVE_COLUMNS],
+    count: usize,
+    compute_count: usize,
+}
+
+impl EqCurveCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            key: None,
+            samples: [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS],
+            count: 0,
+            compute_count: 0,
+        }
+    }
+
+    pub(crate) fn get_or_compute(
+        &mut self,
+        eq: &ParametricEqConfig,
+        sample_rate_hz: f32,
+        width_px: f32,
+    ) -> &[EqCurveSample] {
+        let cols = eq_curve_column_count(width_px);
+        let sample_rate_bits = sample_rate_hz.to_bits();
+        let matches = self.key.as_ref().is_some_and(|k| {
+            k.bypass == eq.bypass
+                && k.sample_rate_bits == sample_rate_bits
+                && k.cols == cols
+                && k.bands == eq.bands
+        });
+        if !matches {
+            self.count = sample_eq_curve_columns(eq, sample_rate_hz, width_px, &mut self.samples);
+            self.key = Some(EqCurveCacheKey {
+                bands: eq.bands.clone(),
+                bypass: eq.bypass,
+                sample_rate_bits,
+                cols,
+            });
+            self.compute_count = self.compute_count.saturating_add(1);
+        }
+        &self.samples[..self.count]
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn compute_count(&self) -> usize {
+        self.compute_count
+    }
+}
+
+fn eq_curve_column_count(width_px: f32) -> usize {
+    ((width_px.max(EQ_CURVE_STEP_PX) / EQ_CURVE_STEP_PX).floor() as usize)
+        .clamp(1, MAX_EQ_CURVE_COLUMNS)
+}
+
+/// Samples the combined EQ magnitude response into a fixed-size stack buffer (ADR 0040).
+pub fn sample_eq_curve_columns(
+    eq: &ParametricEqConfig,
+    sample_rate_hz: f32,
+    width_px: f32,
+    out: &mut [EqCurveSample; MAX_EQ_CURVE_COLUMNS],
+) -> usize {
+    let cols = eq_curve_column_count(width_px);
+    let denom = (cols.saturating_sub(1)).max(1) as f32;
+    for (i, slot) in out.iter_mut().take(cols).enumerate() {
+        let t = if cols == 1 { 0.5 } else { i as f32 / denom };
+        let freq_hz = eq_norm_x_to_freq(t);
+        let gain_db = eq_magnitude_db(&eq.bands, eq.bypass, freq_hz, sample_rate_hz);
+        *slot = EqCurveSample { freq_hz, gain_db };
+    }
+    cols
+}
+
+/// Maps waveform amplitude onto a perceptual curve (`sign * |v|^0.55`).
+#[must_use]
+pub fn shape_waveform_sample(v: f32) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let clamped = v.clamp(-1.0, 1.0);
+    clamped.signum() * clamped.abs().powf(0.55)
 }
