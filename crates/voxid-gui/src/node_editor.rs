@@ -3757,7 +3757,6 @@ impl VoxidApp {
                 let cur_y: f32 = ev.position.y.into();
                 if this.dragging_endpoint.is_some() {
                     // Handled at root level so drags continue even if the canvas hitbox lags or exits bounds.
-                    return;
                 } else if let Some((start, _)) = this.marquee_select {
                     let (ox, oy) = this.graph_canvas_origin.get();
                     this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
