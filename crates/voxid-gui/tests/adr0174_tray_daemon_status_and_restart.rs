@@ -198,6 +198,7 @@ fn adr0174_i2_a1_restart_and_quit_enablement_matrix() {
                 master_bypass: false,
                 os_muted: false,
                 window_visible: true,
+                tray_resident: false,
                 runtime_mode: mode,
                 status: Some(&st),
                 cpu_usage_pct: Some(1.0),

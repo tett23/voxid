@@ -213,6 +213,7 @@ pub struct TrayStatusInputs<'a> {
     pub master_bypass: bool,
     pub os_muted: bool,
     pub window_visible: bool,
+    pub tray_resident: bool,
     pub runtime_mode: RuntimeMode,
     pub status: Option<&'a AudioEngineStatus>,
     pub cpu_usage_pct: Option<f32>,
@@ -232,6 +233,8 @@ pub enum TrayAction {
 pub enum TrayDispatchOutcome {
     None,
     SetWindowVisible(bool),
+    EnterTrayResident,
+    ShowWindowFromTray,
     ConfirmRestartWhileRecording,
     RestartDaemonStarted,
     ShowQuitConfirmation,
@@ -284,7 +287,8 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
     let restart_daemon_enabled = inputs.daemon_lifecycle.can_restart(inputs.runtime_mode);
     let quit_gui_enabled = inputs.daemon_connected
         && inputs.runtime_mode == RuntimeMode::AttachedClient
-        && !is_restarting;
+        && !is_restarting
+        && !inputs.tray_resident;
 
     TrayMenuSnapshot {
         icon_state,
@@ -619,6 +623,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
                 master_bypass: false,
                 os_muted: false,
                 window_visible: true,
+                tray_resident: false,
                 runtime_mode: RuntimeMode::AttachedClient,
                 status: Some(&base_status),
                 cpu_usage_pct: Some(2.5),
@@ -633,6 +638,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
                 master_bypass: true,
                 os_muted: false,
                 window_visible: false,
+                tray_resident: false,
                 runtime_mode: RuntimeMode::AttachedClient,
                 status: Some(&base_status),
                 cpu_usage_pct: Some(2.5),
@@ -647,6 +653,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
                 master_bypass: false,
                 os_muted: false,
                 window_visible: true,
+                tray_resident: false,
                 runtime_mode: RuntimeMode::AttachedClient,
                 status: Some(&recording_status),
                 cpu_usage_pct: Some(4.1),
@@ -661,6 +668,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
                 master_bypass: false,
                 os_muted: true,
                 window_visible: true,
+                tray_resident: false,
                 runtime_mode: RuntimeMode::EmbeddedInGui,
                 status: Some(&base_status),
                 cpu_usage_pct: Some(6.0),
@@ -675,6 +683,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
                 master_bypass: false,
                 os_muted: false,
                 window_visible: false,
+                tray_resident: false,
                 runtime_mode: RuntimeMode::AttachedClient,
                 status: None,
                 cpu_usage_pct: None,

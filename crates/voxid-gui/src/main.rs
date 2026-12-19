@@ -72,6 +72,7 @@ fn run_render_tray_preview(out_dir: &std::path::Path) -> Result<(), String> {
                 master_bypass: false,
                 os_muted: false,
                 window_visible: true,
+                tray_resident: false,
                 runtime_mode: voxid::engine::RuntimeMode::AttachedClient,
                 status: None,
                 cpu_usage_pct: None,
@@ -347,12 +348,28 @@ fn main() {
     }
     let config_path = cli_args.config_path;
     let attach_policy = cli_args.attach_policy;
-    application().run(move |cx| {
+    let app = application();
+    let app_slot: std::rc::Rc<std::cell::RefCell<Option<gpui::Entity<VoxidApp>>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    {
+        let reopen_slot = std::rc::Rc::clone(&app_slot);
+        app.on_reopen(move |cx| {
+            let Some(app_entity) = reopen_slot.borrow().clone() else {
+                return;
+            };
+            app_entity.update(cx, |app, cx| {
+                app.restore_window_from_hidden();
+                voxid_gui::app::apply_tray_resident_show(cx);
+                cx.notify();
+            });
+        });
+    }
+    let open_app_slot = std::rc::Rc::clone(&app_slot);
+    #[cfg(target_os = "macos")]
+    let quit_app_slot = std::rc::Rc::clone(&app_slot);
+    app.run(move |cx| {
         voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         cx.activate(true);
-        #[cfg(target_os = "macos")]
-        let quit_app_slot: std::rc::Rc<std::cell::RefCell<Option<gpui::Entity<VoxidApp>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
         #[cfg(target_os = "macos")]
         {
             set_macos_dock_icon();
@@ -365,24 +382,36 @@ fn main() {
                 let Some(app_entity) = quit_slot.borrow().clone() else {
                     return;
                 };
-                let outcome = app_entity.update(cx, |app, cx| {
+                let (outcome, tray_active) = app_entity.update(cx, |app, cx| {
                     let outcome =
                         app.request_quit(voxid_gui::quit_guard::QuitRequestSource::MenuQuit);
+                    let tray_active = app.tray_active;
                     cx.notify();
-                    outcome
+                    (outcome, tray_active)
                 });
                 match outcome {
-                    voxid_gui::quit_guard::QuitRequestOutcome::ProceedQuit(_) => cx.quit(),
+                    voxid_gui::quit_guard::QuitRequestOutcome::ProceedQuit(mode) => {
+                        match voxid_gui::quit_guard::resolve_quit_execution_action(
+                            mode,
+                            tray_active,
+                        ) {
+                            voxid_gui::quit_guard::QuitExecutionAction::EnterTrayResident => {
+                                voxid_gui::app::apply_tray_resident_hide(cx);
+                            }
+                            voxid_gui::quit_guard::QuitExecutionAction::DetachAndExitProcess
+                            | voxid_gui::quit_guard::QuitExecutionAction::StopEngineAndExitProcess => {
+                                cx.quit();
+                            }
+                        }
+                    }
                     voxid_gui::quit_guard::QuitRequestOutcome::ShowConfirmation(_) => {
-                        cx.activate(true);
+                        voxid_gui::app::apply_tray_resident_show(cx);
                     }
                     voxid_gui::quit_guard::QuitRequestOutcome::Ignored => {}
                 }
             });
         }
         let placement = resolve_initial_window_bounds(&config_path, cx);
-        #[cfg(target_os = "macos")]
-        let open_quit_slot = std::rc::Rc::clone(&quit_app_slot);
         let window_handle = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(placement.bounds)),
@@ -393,10 +422,7 @@ fn main() {
                 let path = config_path.clone();
                 let entity =
                     cx.new(|cx| VoxidApp::new_with_config_and_policy(cx, path, attach_policy));
-                #[cfg(target_os = "macos")]
-                {
-                    *open_quit_slot.borrow_mut() = Some(entity.clone());
-                }
+                *open_app_slot.borrow_mut() = Some(entity.clone());
                 entity
             },
         );
@@ -436,13 +462,19 @@ fn start_system_tray_loop(
                 return;
             }
         };
+        cx.update(|cx| {
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
+            app_entity.update(cx, |app, _| {
+                app.tray_active = true;
+            });
+        });
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(100))
                 .await;
             let outcomes = app_entity.update(cx, |app, cx| {
                 let outcomes = app.poll_tray_backend(&mut tray_backend);
-                if !outcomes.is_empty() {
+                if app.window_visible && !outcomes.is_empty() {
                     cx.notify();
                 }
                 outcomes
@@ -461,9 +493,13 @@ fn start_system_tray_loop(
                             }
                         });
                     }
-                    voxid_gui::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording
+                    voxid_gui::tray::TrayDispatchOutcome::EnterTrayResident => {
+                        cx.update(voxid_gui::app::apply_tray_resident_hide);
+                    }
+                    voxid_gui::tray::TrayDispatchOutcome::ShowWindowFromTray
+                    | voxid_gui::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording
                     | voxid_gui::tray::TrayDispatchOutcome::ShowQuitConfirmation => {
-                        cx.update(|cx| cx.activate(true));
+                        cx.update(voxid_gui::app::apply_tray_resident_show);
                     }
                     voxid_gui::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
                     | voxid_gui::tray::TrayDispatchOutcome::StopEngineAndQuit => {
