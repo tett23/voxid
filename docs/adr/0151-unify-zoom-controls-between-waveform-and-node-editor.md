@@ -1,6 +1,6 @@
 # ADR 0151: 波形ツールバーとノードエディタのズーム操作 UI の統一
 
-Status: accepted
+Status: superseded [{"part":"I1","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]}]
 
 ## 文脈
 

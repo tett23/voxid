@@ -1,6 +1,6 @@
 # ADR 0144: 波形ペインの水平ズーム操作とノードエディタの 100% リセットボタンの明示化
 
-Status: accepted
+Status: superseded [{"part":"I4","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]}]
 
 ## 文脈
 

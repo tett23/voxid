@@ -676,6 +676,7 @@ impl VoxidApp {
                                             "Output",
                                             self.active_picker == Some(PickerKind::OutputTarget),
                                         )
+                                        .debug_selector(|| "insp-sends-add-out".to_string())
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
                                                 this.open_picker(PickerKind::OutputTarget);
@@ -685,6 +686,8 @@ impl VoxidApp {
                                     ),
                             );
                         } else {
+                            content =
+                                content.child(aligned_route_header("Output", "Send", "Tap", "dB"));
                             for (bus_idx, _out_cid, out_name) in outputs {
                                 let bus_id = BusId(bus_idx as u32);
                                 let existing = ch.bus_sends.iter().find(|s| s.bus_id == bus_id);
@@ -695,117 +698,114 @@ impl VoxidApp {
                                     PrePostMode::PreFader => "Pre",
                                     PrePostMode::PostFader => "Post",
                                 };
-                                content = content.child(
+                                let label_id = format!("in-route-label-{}-{bus_idx}", cid.0);
+                                let dbg_label_id = label_id.clone();
+                                let label_el = with_truncated_tooltip(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(if connected {
-                                                    TEXT_PRIMARY
-                                                } else {
-                                                    TEXT_MUTED
-                                                }))
-                                                .child(out_name),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    small_toggle(
-                                                        format!("in-route-{}-{bus_idx}", cid.0),
-                                                        if connected { "ON" } else { "OFF" },
-                                                        connected,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.apply_send_update(
-                                                            cid, bus_id, level_db, mode, !connected,
-                                                        );
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                                .when(connected, |row| {
-                                                    let tap_id =
-                                                        format!("in-tap-{}-{bus_idx}", cid.0);
-                                                    row.child(with_abbreviated_tooltip(
-                                                        small_toggle(
-                                                            tap_id.clone(),
-                                                            tap_label,
-                                                            mode == PrePostMode::PreFader,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                let next_mode = match mode {
-                                                                    PrePostMode::PreFader => {
-                                                                        PrePostMode::PostFader
-                                                                    }
-                                                                    PrePostMode::PostFader => {
-                                                                        PrePostMode::PreFader
-                                                                    }
-                                                                };
-                                                                this.apply_send_update(
-                                                                    cid, bus_id, level_db,
-                                                                    next_mode, true,
-                                                                );
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                        tap_id,
-                                                        tap_label,
-                                                        cx,
-                                                    ))
-                                                    .child(
-                                                        small_toggle(
-                                                            format!(
-                                                                "in-send-m-{}-{bus_idx}",
-                                                                cid.0
-                                                            ),
-                                                            "-3",
-                                                            false,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.apply_send_update(
-                                                                    cid,
-                                                                    bus_id,
-                                                                    level_db - 3.0,
-                                                                    mode,
-                                                                    true,
-                                                                );
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        small_toggle(
-                                                            format!(
-                                                                "in-send-p-{}-{bus_idx}",
-                                                                cid.0
-                                                            ),
-                                                            "+3",
-                                                            false,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.apply_send_update(
-                                                                    cid,
-                                                                    bus_id,
-                                                                    level_db + 3.0,
-                                                                    mode,
-                                                                    true,
-                                                                );
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    )
-                                                }),
-                                        ),
+                                        .id(SharedString::from(label_id.clone()))
+                                        .debug_selector(move || dbg_label_id.clone())
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(rgb(if connected {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_MUTED
+                                        }))
+                                        .truncate()
+                                        .child(out_name.clone()),
+                                    label_id,
+                                    out_name,
+                                    12.0,
+                                    Rc::clone(&self.tooltip_text_bounds_map),
+                                    cx,
                                 );
+                                let toggle = route_column_toggle(
+                                    format!("in-route-{}-{bus_idx}", cid.0),
+                                    if connected { "ON" } else { "OFF" },
+                                    connected,
+                                    ROUTE_TOGGLE_COL_W,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.apply_send_update(cid, bus_id, level_db, mode, !connected);
+                                    cx.notify();
+                                }))
+                                .into_any_element();
+                                let (tap, step_down, step_up) = if connected {
+                                    let tap_id = format!("in-tap-{}-{bus_idx}", cid.0);
+                                    let tap_el = with_abbreviated_tooltip(
+                                        route_column_toggle(
+                                            tap_id.clone(),
+                                            tap_label,
+                                            mode == PrePostMode::PreFader,
+                                            ROUTE_TAP_COL_W,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                let next_mode = match mode {
+                                                    PrePostMode::PreFader => PrePostMode::PostFader,
+                                                    PrePostMode::PostFader => PrePostMode::PreFader,
+                                                };
+                                                this.apply_send_update(
+                                                    cid, bus_id, level_db, next_mode, true,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ),
+                                        tap_id,
+                                        tap_label,
+                                        cx,
+                                    )
+                                    .into_any_element();
+                                    let down_el = route_column_toggle(
+                                        format!("in-send-m-{}-{bus_idx}", cid.0),
+                                        "-3",
+                                        false,
+                                        ROUTE_STEP_COL_W,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_send_update(
+                                            cid,
+                                            bus_id,
+                                            level_db - 3.0,
+                                            mode,
+                                            true,
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .into_any_element();
+                                    let up_el = route_column_toggle(
+                                        format!("in-send-p-{}-{bus_idx}", cid.0),
+                                        "+3",
+                                        false,
+                                        ROUTE_STEP_COL_W,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_send_update(
+                                            cid,
+                                            bus_id,
+                                            level_db + 3.0,
+                                            mode,
+                                            true,
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .into_any_element();
+                                    (Some(tap_el), Some(down_el), Some(up_el))
+                                } else {
+                                    (None, None, None)
+                                };
+                                content = content.child(aligned_route_row(
+                                    format!("in-route-row-{}-{bus_idx}", cid.0),
+                                    label_el,
+                                    format!("in-route-controls-{}-{bus_idx}", cid.0),
+                                    AlignedRouteSlots {
+                                        toggle,
+                                        tap,
+                                        step_down,
+                                        step_up,
+                                    },
+                                ));
                             }
                         }
                     } else {

@@ -30,10 +30,11 @@ use crate::bridge::GuiEngineBridge;
 use crate::ui::accessibility::normalize_layout_scale;
 use crate::ui::controls::{
     ControlVisualKind, ControlVisualPalette, ControlVisualStyle, ZoomControlIds,
-    apply_interactive_feedback, control_visual_palette, on_off_toggle, on_off_toggle_label,
-    on_off_toggle_scaled, pill_button, pill_button_danger, pill_button_disabled,
-    pill_button_menu_item, pill_button_scaled, pill_button_with_icon, small_icon_toggle,
-    small_toggle, small_toggle_scaled,
+    apply_interactive_feedback, control_visual_palette, labeled_toolbar_row, on_off_toggle,
+    on_off_toggle_label, on_off_toggle_scaled, pill_button, pill_button_danger,
+    pill_button_disabled, pill_button_menu_item, pill_button_scaled, pill_button_with_icon,
+    render_zoom_controls, small_icon_toggle, small_toggle, small_toggle_scaled, toolbar_divider,
+    toolbar_group,
 };
 use crate::ui::icons::{
     ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_close_icon, render_svg_icon,

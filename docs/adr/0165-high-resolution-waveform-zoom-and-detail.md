@@ -1,6 +1,6 @@
 # ADR 0165: 高解像度波形サブバケット描画と水平時間ズームおよび垂直振幅ズームの分離
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 受けいれ条件 (T: / V: 接頭辞)","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]}]
 
 ## 文脈
 

@@ -14,7 +14,8 @@ use crate::ui::tokens::{
     BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER, BG_GHOST_ACTIVE,
     BG_GHOST_HOVER, BG_SELECTED, BG_SELECTED_ACTIVE, BG_SELECTED_HOVER, BG_TOGGLE_OFF,
     BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK, BORDER_DANGER_HOVER, BORDER_HOVER,
-    BORDER_SELECTED_HOVER, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
+    BORDER_SELECTED_HOVER, BORDER_SUBTLE, SPACE_XS_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
+    WCAG_TARGET_MIN_PX,
 };
 
 /// Visual variant for standardized buttons (root ADR 0178).
@@ -751,7 +752,208 @@ pub fn small_toggle_disabled(
     .child(label.into())
 }
 
-/// Renders the unified zoom control cluster (`-`, percentage readout, `+`, `100%`) (ADR 0144, ADR 0151).
+/// Fixed column widths and inter-column gap (px) for aligned inspector routing rows (ADR 0056 >= 24.0 px).
+pub const ROUTE_TOGGLE_COL_W: f32 = 40.0;
+pub const ROUTE_TAP_COL_W: f32 = 44.0;
+pub const ROUTE_STEP_COL_W: f32 = 30.0;
+pub const ROUTE_COL_GAP_PX: f32 = 4.0;
+
+/// Horizontal wrapping row container for labeled toolbar groups.
+pub fn labeled_toolbar_row() -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_3()
+        .gap_y_1()
+}
+
+/// Labeled toolbar section pairing a muted `text_xs` non-wrapping label with `content`.
+pub fn toolbar_group(label: &'static str, content: impl IntoElement) -> gpui::Div {
+    div()
+        .max_w_full()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(label),
+        )
+        .child(content)
+}
+
+/// Subtle 1 px vertical separator between adjacent toolbar groups.
+pub fn toolbar_divider() -> gpui::Div {
+    div()
+        .w(px(1.0))
+        .h(px(16.0))
+        .bg(rgb(BORDER_SUBTLE))
+        .flex_shrink_0()
+}
+
+/// Slot widgets rendered inside an [`aligned_route_row`].
+pub struct AlignedRouteSlots {
+    pub toggle: gpui::AnyElement,
+    pub tap: Option<gpui::AnyElement>,
+    pub step_down: Option<gpui::AnyElement>,
+    pub step_up: Option<gpui::AnyElement>,
+}
+
+fn route_column_spacer(width_px: f32) -> gpui::Div {
+    div()
+        .w(px(width_px))
+        .h(px(WCAG_TARGET_MIN_PX))
+        .flex_shrink_0()
+}
+
+/// Renders a fixed-column inspector routing header aligned to [`AlignedRouteSlots`].
+pub fn aligned_route_header(
+    left_label: &'static str,
+    toggle_label: &'static str,
+    tap_label: &'static str,
+    step_label: &'static str,
+) -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(left_label),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(ROUTE_COL_GAP_PX))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .w(px(ROUTE_TOGGLE_COL_W))
+                        .text_xs()
+                        .text_center()
+                        .text_color(rgb(TEXT_MUTED))
+                        .whitespace_nowrap()
+                        .child(toggle_label),
+                )
+                .child(
+                    div()
+                        .w(px(ROUTE_TAP_COL_W))
+                        .text_xs()
+                        .text_center()
+                        .text_color(rgb(TEXT_MUTED))
+                        .whitespace_nowrap()
+                        .child(tap_label),
+                )
+                .child(
+                    div()
+                        .w(px(ROUTE_STEP_COL_W * 2.0 + ROUTE_COL_GAP_PX))
+                        .text_xs()
+                        .text_center()
+                        .text_color(rgb(TEXT_MUTED))
+                        .whitespace_nowrap()
+                        .child(step_label),
+                ),
+        )
+}
+
+/// Renders a routing row placing caller-built `label_el` (with truncation/tooltip) and fixed-width right columns.
+pub fn aligned_route_row(
+    row_id: impl Into<SharedString>,
+    label_el: impl IntoElement,
+    controls_id: impl Into<SharedString>,
+    slots: AlignedRouteSlots,
+) -> gpui::Stateful<gpui::Div> {
+    let controls_id: SharedString = controls_id.into();
+    let dbg_controls_id = controls_id.to_string();
+    div()
+        .id(row_id.into())
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .child(div().flex_1().min_w_0().overflow_hidden().child(label_el))
+        .child(
+            div()
+                .id(controls_id)
+                .debug_selector(move || dbg_controls_id.clone())
+                .flex()
+                .items_center()
+                .gap(px(ROUTE_COL_GAP_PX))
+                .flex_shrink_0()
+                .child(slots.toggle)
+                .child(
+                    slots
+                        .tap
+                        .unwrap_or_else(|| route_column_spacer(ROUTE_TAP_COL_W).into_any_element()),
+                )
+                .child(
+                    slots.step_down.unwrap_or_else(|| {
+                        route_column_spacer(ROUTE_STEP_COL_W).into_any_element()
+                    }),
+                )
+                .child(
+                    slots.step_up.unwrap_or_else(|| {
+                        route_column_spacer(ROUTE_STEP_COL_W).into_any_element()
+                    }),
+                ),
+        )
+}
+
+/// Builds a compact `text_xs` `.border_1()` toggle using `ButtonVariant::Primary` / `Secondary` (`>= WCAG AA` & `>= 24.0 px`).
+pub fn route_column_toggle(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    width_px: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let dbg_id = id.to_string();
+    let variant = if active {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    };
+    let palette = control_visual_palette(variant.to_control_visual_kind());
+    apply_button_feedback(
+        div()
+            .id(id)
+            .debug_selector(move || dbg_id.clone())
+            .w(px(width_px))
+            .min_w(px(width_px))
+            .min_h(px(WCAG_TARGET_MIN_PX))
+            .px(px(SPACE_XS_PX))
+            .py(px(3.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+            .bg(rgb(palette.default.bg_color))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(rgb(palette.default.text_color))
+            .whitespace_nowrap(),
+        palette,
+    )
+    .child(label.into())
+}
+
+/// Renders the unified zoom control cluster (`-`, percentage readout, `+`, `Reset 100%`) (ADR 0144, ADR 0151, ADR 0195).
 pub fn render_zoom_controls<V: 'static>(
     ids: ZoomControlIds,
     zoom: f32,
@@ -764,7 +966,7 @@ pub fn render_zoom_controls<V: 'static>(
         .max_w_full()
         .flex()
         .flex_wrap()
-        .items_center()
+        .items_stretch()
         .gap_1()
         .child(
             pill_icon_button(
@@ -786,6 +988,9 @@ pub fn render_zoom_controls<V: 'static>(
                 .debug_selector(move || ids.label.to_string())
                 .flex_shrink_0()
                 .min_w(px(36.0))
+                .flex()
+                .items_center()
+                .justify_center()
                 .font_family("Menlo")
                 .text_xs()
                 .text_center()
@@ -807,7 +1012,7 @@ pub fn render_zoom_controls<V: 'static>(
             })),
         )
         .child(
-            pill_button(ids.reset, "100%", false)
+            pill_button(ids.reset, "Reset 100%", false)
                 .flex_shrink_0()
                 .cursor_pointer()
                 .debug_selector(move || ids.reset.to_string())
@@ -861,6 +1066,38 @@ mod tests {
                 assert!(
                     meets_wcag_aa(style.text_color, style.bg_color),
                     "{variant:?} {state} below WCAG AA"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adr0195_i1_route_column_widths_and_contrast_meet_wcag() {
+        for (name, width) in [
+            ("ROUTE_TOGGLE_COL_W", ROUTE_TOGGLE_COL_W),
+            ("ROUTE_TAP_COL_W", ROUTE_TAP_COL_W),
+            ("ROUTE_STEP_COL_W", ROUTE_STEP_COL_W),
+        ] {
+            assert!(
+                width >= WCAG_TARGET_MIN_PX,
+                "{name} ({width}) must be >= WCAG_TARGET_MIN_PX ({WCAG_TARGET_MIN_PX})"
+            );
+        }
+        const { assert!(ROUTE_COL_GAP_PX > 0.0) };
+        assert_eq!(
+            ROUTE_TOGGLE_COL_W + ROUTE_TAP_COL_W + ROUTE_STEP_COL_W * 2.0 + ROUTE_COL_GAP_PX * 3.0,
+            156.0
+        );
+        for variant in [ButtonVariant::Primary, ButtonVariant::Secondary] {
+            let palette = control_visual_palette(variant.to_control_visual_kind());
+            for (state, style) in [
+                ("default", palette.default),
+                ("hover", palette.hover),
+                ("active", palette.active),
+            ] {
+                assert!(
+                    meets_wcag_aa(style.text_color, style.bg_color),
+                    "route_column_toggle {variant:?} {state} must meet WCAG AA"
                 );
             }
         }

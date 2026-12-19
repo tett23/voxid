@@ -110,10 +110,11 @@ pub use crate::quit_guard::{
 };
 
 pub(crate) use crate::ui::controls::{
-    apply_disabled_feedback, apply_interactive_feedback, on_off_toggle, pill_button,
-    pill_button_danger, pill_button_disabled, pill_button_menu_item, pill_button_with_icon,
-    render_zoom_controls, small_icon_toggle, small_toggle, small_toggle_disabled,
-    small_toggle_with_icon,
+    AlignedRouteSlots, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W, aligned_route_header,
+    aligned_route_row, apply_disabled_feedback, apply_interactive_feedback, labeled_toolbar_row,
+    on_off_toggle, pill_button, pill_button_danger, pill_button_disabled, pill_button_menu_item,
+    pill_button_with_icon, render_zoom_controls, route_column_toggle, small_icon_toggle,
+    small_toggle, small_toggle_disabled, small_toggle_with_icon, toolbar_divider, toolbar_group,
 };
 
 mod channels;
