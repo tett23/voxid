@@ -784,7 +784,8 @@ fn diff_graph(
                 | GraphNodeKind::NoiseSuppressor
                 | GraphNodeKind::VoiceConversion
                 | GraphNodeKind::VoiceProfile
-                | GraphNodeKind::BinauralPanner => {
+                | GraphNodeKind::BinauralPanner
+                | GraphNodeKind::Reverb => {
                     for (k, v) in &dn.params {
                         if cn.params.get(k) != Some(v)
                             && let Some(param_key) = GraphNodeParamKey::parse(k)

@@ -4935,7 +4935,8 @@ impl GuiEngineBridge {
                 | GraphNodeKind::NoiseSuppressor
                 | GraphNodeKind::VoiceConversion
                 | GraphNodeKind::VoiceProfile
-                | GraphNodeKind::BinauralPanner => {
+                | GraphNodeKind::BinauralPanner
+                | GraphNodeKind::Reverb => {
                     if let (Some(key), Some(value)) = (param_key, param_val) {
                         self.dispatch_command(EngineCommand::SetGraphNodeParam {
                             node_index,

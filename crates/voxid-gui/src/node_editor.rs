@@ -638,7 +638,7 @@ pub fn clamp_context_menu_position(
 
 /// Single-input/single-output intermediate node kinds that can be inserted
 /// directly onto an existing edge via the edge context menu (ADR 0051).
-pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 9] = [
+pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 10] = [
     GraphNodeKind::GainPan,
     GraphNodeKind::Delay,
     GraphNodeKind::NoiseGate,
@@ -648,6 +648,7 @@ pub const INSERTABLE_EDGE_NODE_KINDS: [GraphNodeKind; 9] = [
     GraphNodeKind::Limiter,
     GraphNodeKind::VoiceConversion,
     GraphNodeKind::VoiceProfile,
+    GraphNodeKind::Reverb,
 ];
 
 /// Result of computing an edge node insertion without mutating engine state.
@@ -698,6 +699,14 @@ fn default_intermediate_node_params(kind: GraphNodeKind) -> BTreeMap<String, tom
                 "binaural_mode".to_string(),
                 toml::Value::String(BinauralMode::ItdIld.as_str().to_string()),
             );
+        }
+        GraphNodeKind::Reverb => {
+            params.insert("room_size".to_string(), toml::Value::Float(0.5));
+            params.insert("damping".to_string(), toml::Value::Float(0.5));
+            params.insert("pre_delay_ms".to_string(), toml::Value::Float(10.0));
+            params.insert("low_cut_hz".to_string(), toml::Value::Float(80.0));
+            params.insert("stereo_width".to_string(), toml::Value::Float(1.0));
+            params.insert("mix_pct".to_string(), toml::Value::Float(25.0));
         }
         _ => {}
     }
@@ -2879,6 +2888,7 @@ impl VoxidApp {
             GraphNodeKind::VoiceConversion,
             GraphNodeKind::VoiceProfile,
             GraphNodeKind::BinauralPanner,
+            GraphNodeKind::Reverb,
             GraphNodeKind::Splitter,
             GraphNodeKind::Mixer,
         ] {
@@ -4471,6 +4481,27 @@ impl VoxidApp {
             GraphNodeKind::BinauralPanner => {
                 box_el = box_el.child(self.render_binaural_controls(node, id_prefix, cx));
             }
+            GraphNodeKind::Reverb => {
+                let specs = [
+                    ("Room Size", "room_size", 0.5, 0.05, "", 2),
+                    ("Damping", "damping", 0.5, 0.05, "", 2),
+                    ("Pre-Delay", "pre_delay_ms", 10.0, 5.0, "ms", 0),
+                    ("Low Cut", "low_cut_hz", 80.0, 10.0, "Hz", 0),
+                    ("Width", "stereo_width", 1.0, 0.05, "", 2),
+                    ("Mix", "mix_pct", 25.0, 5.0, "%", 0),
+                ];
+                for (label, key, default, step, unit, decimals) in specs {
+                    let val = node_param_f64(node, key, default);
+                    let display = if unit.is_empty() {
+                        format!("{label}: {val:.decimals$}")
+                    } else {
+                        format!("{label}: {val:.decimals$} {unit}")
+                    };
+                    box_el = box_el.child(self.render_dsp_param_row(
+                        &node.id, node.kind, id_prefix, key, display, val, step, default, cx,
+                    ));
+                }
+            }
             _ => {}
         }
         box_el
@@ -5647,6 +5678,10 @@ fn dsp_node_param_range_opt(kind: GraphNodeKind, key: &str) -> Option<(f64, f64)
         }
         (GraphNodeKind::BinauralPanner, "elevation_deg") => Some((-90.0, 90.0)),
         (GraphNodeKind::BinauralPanner, "distance_m") => Some((0.2, 20.0)),
+        (GraphNodeKind::Reverb, "room_size" | "damping" | "stereo_width") => Some((0.0, 1.0)),
+        (GraphNodeKind::Reverb, "pre_delay_ms") => Some((0.0, 200.0)),
+        (GraphNodeKind::Reverb, "low_cut_hz") => Some((20.0, 500.0)),
+        (GraphNodeKind::Reverb, "mix_pct") => Some((0.0, 100.0)),
         _ => None,
     }
 }
@@ -5684,6 +5719,9 @@ pub fn dsp_param_slider_step(kind: GraphNodeKind, key: &str) -> f64 {
             1.0
         }
         (GraphNodeKind::BinauralPanner, "distance_m") => 0.1,
+        (GraphNodeKind::Reverb, "room_size" | "damping" | "stereo_width") => 0.01,
+        (GraphNodeKind::Reverb, "pre_delay_ms" | "mix_pct") => 1.0,
+        (GraphNodeKind::Reverb, "low_cut_hz") => 5.0,
         _ => 0.01,
     }
 }
@@ -5817,6 +5855,11 @@ pub fn dsp_node_param_summary(node: &GraphNodeConfig) -> Option<String> {
             let dir = BinauralDirectionPreset::from_effective_azimuth(eff).short_label();
             Some(format!("{mode_tag} {dir} {dist:.1}m"))
         }
+        GraphNodeKind::Reverb => {
+            let room_size = node_param_f64(node, "room_size", 0.5);
+            let mix_pct = node_param_f64(node, "mix_pct", 25.0);
+            Some(format!("R{:.0}% M{:.0}%", room_size * 100.0, mix_pct))
+        }
         _ => None,
     }
 }
@@ -5830,6 +5873,7 @@ fn kind_slug(kind: GraphNodeKind) -> &'static str {
         GraphNodeKind::VoiceConversion => "vc",
         GraphNodeKind::VoiceProfile => "vp",
         GraphNodeKind::BinauralPanner => "binaural",
+        GraphNodeKind::Reverb => "reverb",
         GraphNodeKind::NoiseGate => "gate",
         GraphNodeKind::NoiseSuppressor => "ns",
         GraphNodeKind::Equalizer => "eq",
