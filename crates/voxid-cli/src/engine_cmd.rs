@@ -4,7 +4,7 @@
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::fs;
 #[cfg(any(unix, target_os = "windows"))]
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::path::PathBuf;
@@ -104,12 +104,137 @@ fn prepare_daemon_io_driver(
     driver
 }
 
+#[cfg(any(unix, target_os = "windows"))]
+struct DaemonLogger {
+    writer: Option<voxid::diagnostics::DiagnosticLogWriter>,
+    generated_bridge_token: Option<String>,
+}
+
+#[cfg(any(unix, target_os = "windows"))]
+impl DaemonLogger {
+    fn open(config: &VoxidConfig) -> Self {
+        let mirror_stderr = std::io::stderr().is_terminal();
+        let secrets = voxid::diagnostics::collect_config_secrets(config, None);
+        let policy = voxid::diagnostics::LogRotationPolicy::from(&config.logging);
+        let Some(paths) = voxid::diagnostics::default_daemon_log_paths(Some(&config.logging))
+        else {
+            eprintln!("voxid: warning: diagnostic log disabled (could not resolve log directory)");
+            return Self {
+                writer: None,
+                generated_bridge_token: None,
+            };
+        };
+        match voxid::diagnostics::DiagnosticLogWriter::open(paths, policy, secrets, mirror_stderr) {
+            Ok(writer) => Self {
+                writer: Some(writer),
+                generated_bridge_token: None,
+            },
+            Err(err) => {
+                eprintln!(
+                    "voxid: warning: failed to initialize diagnostic log writer: {err}; falling back to stderr"
+                );
+                Self {
+                    writer: None,
+                    generated_bridge_token: None,
+                }
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    fn rotate_bootstrap_if_needed(&mut self) {
+        let Some(writer) = self.writer.as_ref() else {
+            return;
+        };
+        match writer.rotate_bootstrap_if_needed() {
+            Ok(Some(rot)) => {
+                self.info(
+                    "bootstrap",
+                    &format!(
+                        "rotated daemon-bootstrap.log to {} (stdout_redir={}, stderr_redir={})",
+                        rot.backup_path.display(),
+                        rot.redirected_stdout,
+                        rot.redirected_stderr
+                    ),
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                self.warn(
+                    "bootstrap",
+                    &format!("failed to rotate daemon-bootstrap.log: {err}"),
+                );
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    fn set_generated_bridge_token(&mut self, token: String, config: &VoxidConfig) {
+        self.generated_bridge_token = Some(token);
+        self.sync_from_config(config);
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    fn sync_from_config(&mut self, config: &VoxidConfig) {
+        let secrets = voxid::diagnostics::collect_config_secrets(
+            config,
+            self.generated_bridge_token.as_deref(),
+        );
+        let policy = voxid::diagnostics::LogRotationPolicy::from(&config.logging);
+        if let Some(writer) = self.writer.as_mut() {
+            writer.set_secrets(secrets);
+            writer.set_policy(policy);
+        }
+    }
+
+    fn log(&mut self, level: voxid::diagnostics::DiagLogLevel, component: &str, message: &str) {
+        if let Some(writer) = self.writer.as_mut() {
+            if let Err(err) = writer.write_record(level, component, message) {
+                let mut stderr = std::io::stderr().lock();
+                let _ = writeln!(stderr, "voxid: warning: diagnostic log write failed: {err}");
+                let _ = writeln!(stderr, "voxid: {component}: {message}");
+            }
+        } else {
+            let mut stderr = std::io::stderr().lock();
+            let _ = match level {
+                voxid::diagnostics::DiagLogLevel::Info => {
+                    writeln!(stderr, "voxid: {message}")
+                }
+                voxid::diagnostics::DiagLogLevel::Warn => {
+                    writeln!(stderr, "voxid: warning: {message}")
+                }
+                voxid::diagnostics::DiagLogLevel::Error => {
+                    writeln!(stderr, "voxid: error: {message}")
+                }
+            };
+        }
+    }
+
+    fn info(&mut self, component: &str, message: &str) {
+        self.log(voxid::diagnostics::DiagLogLevel::Info, component, message);
+    }
+
+    fn warn(&mut self, component: &str, message: &str) {
+        self.log(voxid::diagnostics::DiagLogLevel::Warn, component, message);
+    }
+
+    fn log_path_display(&self) -> String {
+        self.writer.as_ref().map_or_else(
+            || "<disabled>".to_string(),
+            |w| w.paths().main_log.display().to_string(),
+        )
+    }
+}
+
 /// Runs the headless audio engine daemon (`voxid run [--foreground]`),
 /// holding `engine.lock`, serving `engine.sock`, and hot-reloading `config.toml`.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let config = vfs::load_config(path)?
         .ok_or_else(|| format!("config file {} does not exist", path.display()))?;
+
+    let mut logger = DaemonLogger::open(&config);
+    logger.rotate_bootstrap_if_needed();
 
     let hal_dir = std::env::var_os("VOXID_HAL_DIR")
         .filter(|v| !v.is_empty())
@@ -124,7 +249,10 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     );
     let preflight = voxid::driver::evaluate_preflight(&driver_status, &config);
     for warning in &preflight.warnings {
-        eprintln!("{}", voxid::driver::format_preflight_warning(warning));
+        logger.warn(
+            "preflight",
+            &voxid::driver::format_preflight_warning(warning),
+        );
     }
 
     let runtime_dir = default_runtime_dir();
@@ -143,8 +271,11 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     ) {
         Ok(writer) => Some(writer),
         Err(err) => {
-            eprintln!(
-                "voxid: warning: failed to initialize telemetry SHM ({telemetry_spec}): {err}; falling back to IPC PollTelemetry"
+            logger.warn(
+                "telemetry",
+                &format!(
+                    "failed to initialize telemetry SHM ({telemetry_spec}): {err}; falling back to IPC PollTelemetry"
+                ),
             );
             None
         }
@@ -161,9 +292,13 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             config.local_bridge.port,
             config.local_bridge.auth_token.as_deref(),
         )?;
-        eprintln!(
-            "voxid: local HTTP/WebSocket bridge listening on http://{}",
-            bridge.local_addr()
+        logger.set_generated_bridge_token(bridge.auth_token().to_string(), &config);
+        logger.info(
+            "local_bridge",
+            &format!(
+                "local HTTP/WebSocket bridge listening on http://{}",
+                bridge.local_addr()
+            ),
         );
         Some(bridge)
     } else {
@@ -173,7 +308,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let mut obs_client = match voxid::engine::ObsWebSocketClient::start(&config.obs_websocket) {
         Ok(client) => client,
         Err(err) => {
-            eprintln!("voxid: warning: OBS WebSocket client disabled: {err}");
+            logger.warn("obs_ws", &format!("OBS WebSocket client disabled: {err}"));
             None
         }
     };
@@ -189,11 +324,14 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                 virtual_shm_arena = Some(backend.shared_arena());
                 runtime.attach_virtual_backend(Box::new(backend));
                 for warning in runtime.take_backend_warnings() {
-                    eprintln!("voxid: warning: {warning}");
+                    logger.warn("backend", &warning);
                 }
             }
             Err(err) => {
-                eprintln!("voxid: warning: failed to attach macOS SHM virtual backend: {err}");
+                logger.warn(
+                    "backend",
+                    &format!("failed to attach macOS SHM virtual backend: {err}"),
+                );
             }
         }
     }
@@ -201,16 +339,19 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     {
         let (backend, warning) = voxid_pipewire::linux::PipeWireBackend::open_default();
         if let Some(w) = warning {
-            eprintln!("voxid: warning: {w}");
+            logger.warn("backend", &w);
             runtime.push_backend_warning(w);
         }
         runtime.attach_virtual_backend(Box::new(backend));
         for w in runtime.take_backend_warnings() {
-            eprintln!("voxid: warning: {w}");
+            logger.warn("backend", &w);
         }
     }
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-        eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
+        logger.warn(
+            "file_source",
+            &format!("failed to load audio file for `{id}`: {err}"),
+        );
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
     let mut io_driver = prepare_daemon_io_driver(block_frames, virtual_shm_arena.as_ref());
@@ -221,7 +362,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             "audio driver startup",
         );
         for warning in outcome.warnings {
-            eprintln!("voxid: warning: {warning}");
+            logger.warn("io", &warning);
         }
         if let Some(unrecovered) = outcome.unrecovered_graph {
             runtime.restore_graph(unrecovered);
@@ -229,15 +370,19 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     }
     #[cfg(target_os = "macos")]
     voxid::io_macos::ensure_service_restarted_listener_registered();
+    let initial_stats = io_driver.stats();
     let mut io_driver_opt = Some(io_driver);
     let mut io_restart_rx: Option<std::sync::mpsc::Receiver<CliIoRestartOutcome>> = None;
+    let mut pending_recovery: Option<(voxid::diagnostics::IoRecoveryTrigger, Instant)> = None;
     let mut io_stall_monitor = voxid::io::IoStallMonitor::new(
         cli_coreaudio_restart_generation(),
-        io_driver_opt
-            .as_ref()
-            .map_or(0, |d| d.stats().callbacks_processed),
+        initial_stats.callbacks_processed,
         Instant::now(),
     );
+    let mut metrics_tracker = voxid::diagnostics::DiagnosticMetricsTracker::new(
+        voxid::diagnostics::IoDiagnosticSnapshot::from_driver_stats(initial_stats),
+    );
+    let mut last_metrics_eval_at = Instant::now();
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let signal_flag = Arc::clone(&stop_flag);
@@ -246,20 +391,29 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     })?;
 
     {
+        let log_path = logger.log_path_display();
+        logger.info(
+            "daemon",
+            &format!(
+                "running headless pid={} inputs={} outputs={} sample_rate={} buffer_frames={} clock_mode={:?} log_path={}",
+                std::process::id(),
+                runtime.config().inputs.len(),
+                runtime.config().outputs.len(),
+                runtime.config().audio.sample_rate,
+                block_frames,
+                initial_stats.clock_mode,
+                log_path,
+            ),
+        );
         let mut out = std::io::stdout().lock();
-        let clock_mode = io_driver_opt
-            .as_ref()
-            .map_or(voxid::io::IoClockMode::TimerFallback, |d| {
-                d.stats().clock_mode
-            });
-        writeln!(
+        let _ = writeln!(
             out,
-            "voxid: running headless with {} inputs and {} outputs at {} Hz, clock_mode={clock_mode:?} (press Ctrl-C to stop)",
+            "voxid: running headless with {} inputs and {} outputs at {} Hz (press Ctrl-C to stop)",
             runtime.config().inputs.len(),
             runtime.config().outputs.len(),
             runtime.config().audio.sample_rate
-        )?;
-        out.flush()?;
+        );
+        let _ = out.flush();
     }
 
     let mut last_config_mtime = file_mtime(path);
@@ -272,15 +426,47 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             match rx.try_recv() {
                 Ok(outcome) => {
                     io_restart_rx = None;
-                    for warning in outcome.warnings {
-                        eprintln!("voxid: warning: {warning}");
+                    let recovery_info = pending_recovery.take();
+                    for warning in &outcome.warnings {
+                        logger.warn("io_recovery", warning);
                     }
                     if let Some(graph) = outcome.restored_graph {
                         runtime.restore_graph(graph);
                     }
+                    let recovered_stats = outcome.driver.stats();
+                    let new_gen = cli_coreaudio_restart_generation();
+                    let (trigger_desc, elapsed_ms) = match recovery_info {
+                        Some((trigger, started_at)) => (
+                            match trigger {
+                                voxid::diagnostics::IoRecoveryTrigger::CoreAudioGenerationBump {
+                                    from,
+                                    to,
+                                } => format!(
+                                    "trigger={} old_gen={from} new_gen={to}",
+                                    trigger.kind_str()
+                                ),
+                                voxid::diagnostics::IoRecoveryTrigger::CallbackStall {
+                                    stalled_ms,
+                                    callbacks_processed,
+                                } => format!(
+                                    "trigger={} stalled_ms={stalled_ms} callbacks={callbacks_processed} new_gen={new_gen}",
+                                    trigger.kind_str()
+                                ),
+                            },
+                            started_at.elapsed().as_millis() as u64,
+                        ),
+                        None => (format!("trigger=unknown new_gen={new_gen}"), 0),
+                    };
+                    logger.info(
+                        "io_recovery",
+                        &format!(
+                            "completed {trigger_desc} elapsed_ms={elapsed_ms} callbacks={} clock_mode={:?}",
+                            recovered_stats.callbacks_processed, recovered_stats.clock_mode
+                        ),
+                    );
                     io_stall_monitor.reset(
-                        cli_coreaudio_restart_generation(),
-                        outcome.driver.stats().callbacks_processed,
+                        new_gen,
+                        recovered_stats.callbacks_processed,
                         Instant::now(),
                     );
                     io_driver_opt = Some(outcome.driver);
@@ -288,6 +474,11 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     io_restart_rx = None;
+                    pending_recovery = None;
+                    logger.warn(
+                        "io_recovery",
+                        "I/O recovery worker disconnected unexpectedly",
+                    );
                 }
             }
         }
@@ -296,7 +487,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             && let Some(driver) = io_driver_opt.as_ref()
         {
             let stats = driver.stats();
-            if io_stall_monitor.evaluate(
+            if let Some(trigger) = io_stall_monitor.evaluate_with_reason(
                 stats.clock_mode,
                 stats.callbacks_processed,
                 cli_coreaudio_restart_generation(),
@@ -304,7 +495,23 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                 false,
             ) && let Some(driver) = io_driver_opt.take()
             {
+                pending_recovery = Some((trigger, Instant::now()));
                 io_restart_rx = Some(spawn_cli_io_restart(driver, runtime.config().clone()));
+            }
+        }
+
+        let metrics_interval = Duration::from_millis(runtime.config().logging.metrics_interval_ms);
+        if last_metrics_eval_at.elapsed() >= metrics_interval {
+            last_metrics_eval_at = Instant::now();
+            if let Some(driver) = io_driver_opt.as_mut() {
+                for warning in driver.take_warnings() {
+                    logger.warn("io", &warning);
+                }
+                let snap =
+                    voxid::diagnostics::IoDiagnosticSnapshot::from_driver_stats(driver.stats());
+                if let Some((level, msg)) = metrics_tracker.evaluate(snap) {
+                    logger.log(level, "metrics", &msg);
+                }
             }
         }
 
@@ -328,6 +535,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                 req,
                 &stop_flag,
                 &telemetry_ctx,
+                &mut logger,
             )
         });
         if let Some(ref bridge) = local_bridge {
@@ -339,6 +547,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                     req,
                     &stop_flag,
                     &telemetry_ctx,
+                    &mut logger,
                 )
             });
         }
@@ -346,7 +555,13 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             let mut events = Vec::new();
             client.poll(|ev| events.push(ev));
             for ev in events {
-                handle_daemon_obs_event(path, &mut runtime, io_driver_opt.as_mut(), ev);
+                handle_daemon_obs_event(
+                    path,
+                    &mut runtime,
+                    io_driver_opt.as_mut(),
+                    ev,
+                    &mut logger,
+                );
             }
         }
 
@@ -363,14 +578,19 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             && Instant::now() >= deadline
         {
             pending_reload_at = None;
-            if let Err(err) = reload_from_disk(path, &mut runtime, io_driver_opt.as_mut()) {
-                eprintln!("voxid: hot-reload ignored: {err}");
+            if let Err(err) =
+                reload_from_disk(path, &mut runtime, io_driver_opt.as_mut(), &mut logger)
+            {
+                logger.warn("hot_reload", &format!("ignored: {err}"));
             } else if runtime.config().obs_websocket != last_obs_config {
                 last_obs_config = runtime.config().obs_websocket.clone();
                 obs_client = match voxid::engine::ObsWebSocketClient::start(&last_obs_config) {
                     Ok(client) => client,
                     Err(err) => {
-                        eprintln!("voxid: warning: OBS WebSocket client reload failed: {err}");
+                        logger.warn(
+                            "obs_ws",
+                            &format!("OBS WebSocket client reload failed: {err}"),
+                        );
                         None
                     }
                 };
@@ -379,7 +599,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
 
         let wait_timeout = compute_daemon_wait_timeout(pending_reload_at, Instant::now());
         if let Err(err) = server.wait_for_readiness(wait_timeout, None) {
-            eprintln!("voxid: warning: IPC wait failed: {err}");
+            logger.warn("ipc", &format!("wait failed: {err}"));
             std::thread::sleep(wait_timeout);
         }
     }
@@ -392,15 +612,36 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         }
         io_driver_opt = Some(outcome.driver);
     }
-    if let Some(mut io_driver) = io_driver_opt.take()
-        && let Ok(Some(graph)) = io_driver.stop()
-    {
-        runtime.restore_graph(graph);
+    let final_stats = io_driver_opt.as_ref().map(|d| d.stats());
+    if let Some(mut io_driver) = io_driver_opt.take() {
+        for warning in io_driver.take_warnings() {
+            logger.warn("io", &warning);
+        }
+        if let Ok(Some(graph)) = io_driver.stop() {
+            runtime.restore_graph(graph);
+        }
     }
     let _ = runtime.drain_returned_clips();
     runtime.stop();
     drop(server);
-    println!("voxid: stopped");
+    if let Some(stats) = final_stats {
+        logger.info(
+            "daemon",
+            &format!(
+                "stopped reason=shutdown callbacks={} input_xruns={} output_xruns={} capture_xruns={} capture_discard_events={} capture_discard_frames={} faulted_slots={} last_render_status={}",
+                stats.callbacks_processed,
+                stats.input_xruns,
+                stats.output_xruns,
+                stats.capture_xruns,
+                stats.capture_discard_events,
+                stats.capture_discard_frames,
+                stats.faulted_slots,
+                stats.last_render_status,
+            ),
+        );
+    } else {
+        logger.info("daemon", "stopped reason=shutdown");
+    }
     Ok(())
 }
 
@@ -506,6 +747,7 @@ fn handle_ipc_request(
     req: IpcRequest,
     stop_flag: &AtomicBool,
     telemetry: &DaemonTelemetryContext<'_>,
+    logger: &mut DaemonLogger,
 ) -> IpcResponse {
     if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
         return resp;
@@ -556,7 +798,7 @@ fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesPan { id, pan } => {
@@ -578,7 +820,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesMute { id, kind, muted } => {
@@ -615,7 +857,7 @@ fn handle_ipc_request(
             if let Err(err) = runtime.send_command(cmd) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesSolo { id, solo } => {
@@ -636,7 +878,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesPhase { id, phase_invert } => {
@@ -652,7 +894,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesDelay { id, ms } => {
@@ -674,7 +916,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesBypass { id, bypass } => {
@@ -690,7 +932,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::GroupGain { id, db } => {
@@ -712,7 +954,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::GroupEnabled { id, enabled } => {
@@ -728,7 +970,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::GroupSolo { id, solo } => {
@@ -743,7 +985,7 @@ fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::SendSet {
@@ -764,7 +1006,7 @@ fn handle_ipc_request(
                     message: format!("unknown send endpoint `{input_id}` -> `{output_id}`"),
                 };
             }
-            match reload_from_disk(config_path, runtime, io_driver.as_deref_mut()) {
+            match reload_from_disk(config_path, runtime, io_driver.as_deref_mut(), logger) {
                 Ok(()) => IpcResponse::Ok,
                 Err(err) => IpcResponse::Error {
                     code: "reload_failed".to_string(),
@@ -791,7 +1033,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::BusMute { id, muted } => {
@@ -805,13 +1047,13 @@ fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::SnapshotApply { .. }
         | IpcRequest::ProfileUse { .. }
         | IpcRequest::ReloadConfig => {
-            match reload_from_disk(config_path, runtime, io_driver.as_deref_mut()) {
+            match reload_from_disk(config_path, runtime, io_driver.as_deref_mut(), logger) {
                 Ok(()) => IpcResponse::Ok,
                 Err(err) => IpcResponse::Error {
                     code: "reload_failed".to_string(),
@@ -826,8 +1068,9 @@ fn handle_ipc_request(
                 io_driver.as_deref_mut(),
             ) {
                 Ok(_plan) => {
+                    logger.sync_from_config(runtime.config());
                     for warning in runtime.take_backend_warnings() {
-                        eprintln!("voxid: warning: {warning}");
+                        logger.warn("backend", &warning);
                     }
                     IpcResponse::Config(runtime.config().clone())
                 }
@@ -841,8 +1084,9 @@ fn handle_ipc_request(
                 io_driver.as_deref_mut(),
             ) {
                 Ok(Ok(ack)) => {
+                    logger.sync_from_config(runtime.config());
                     for warning in runtime.take_backend_warnings() {
-                        eprintln!("voxid: warning: {warning}");
+                        logger.warn("backend", &warning);
                     }
                     IpcResponse::Ack(ack)
                 }
@@ -854,7 +1098,7 @@ fn handle_ipc_request(
             if let Err(err) = runtime.send_command(EngineCommand::SetMonitorDevice(device)) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::BusMonitor { id, enabled } => {
@@ -870,7 +1114,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver);
+            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
             IpcResponse::Ok
         }
         IpcRequest::Shutdown => {
@@ -995,13 +1239,14 @@ fn handle_daemon_obs_event(
     runtime: &mut AudioEngineRuntime,
     io_driver: Option<&mut PlatformAudioIoDriver>,
     event: voxid::engine::ObsInboundEvent,
+    logger: &mut DaemonLogger,
 ) {
     match event {
         voxid::engine::ObsInboundEvent::StateChanged(st) => {
-            eprintln!("voxid: OBS WebSocket state -> {}", st.label());
+            logger.info("obs_ws", &format!("state -> {}", st.label()));
         }
         voxid::engine::ObsInboundEvent::Warning { message } => {
-            eprintln!("voxid: warning: {message}");
+            logger.warn("obs_ws", &message);
         }
         voxid::engine::ObsInboundEvent::Disconnected { reason } => {
             if runtime.config().obs_websocket.on_disconnect
@@ -1011,7 +1256,10 @@ fn handle_daemon_obs_event(
                 let fb_snap = match voxid::fs::load_snapshot(path, fb_id) {
                     Ok(s) => s,
                     Err(err) => {
-                        eprintln!("voxid: warning: failed to load OBS fallback snapshot: {err}");
+                        logger.warn(
+                            "obs_ws",
+                            &format!("failed to load OBS fallback snapshot: {err}"),
+                        );
                         return;
                     }
                 };
@@ -1024,14 +1272,18 @@ fn handle_daemon_obs_event(
                             io_driver,
                             Some(crossfade_ms),
                         ) {
-                            eprintln!(
-                                "voxid: warning: OBS disconnect fallback ({reason}) failed: {err}"
+                            logger.warn(
+                                "obs_ws",
+                                &format!("OBS disconnect fallback ({reason}) failed: {err}"),
                             );
                         }
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        eprintln!("voxid: warning: OBS disconnect policy ({reason}) failed: {err}");
+                        logger.warn(
+                            "obs_ws",
+                            &format!("OBS disconnect policy ({reason}) failed: {err}"),
+                        );
                     }
                 }
             }
@@ -1041,8 +1293,9 @@ fn handle_daemon_obs_event(
                 voxid::engine::find_obs_scene_binding(&runtime.config().obs_websocket, &scene_name)
                     .cloned()
             else {
-                eprintln!(
-                    "voxid: warning: unbound OBS scene `{scene_name}`; keeping current preset"
+                logger.warn(
+                    "obs_ws",
+                    &format!("unbound OBS scene `{scene_name}`; keeping current preset"),
                 );
                 return;
             };
@@ -1050,8 +1303,9 @@ fn handle_daemon_obs_event(
                 Some(ref cp_id) => match voxid::fs::load_config_profile(path, cp_id) {
                     Ok(cp) => Some(cp),
                     Err(err) => {
-                        eprintln!(
-                            "voxid: warning: failed to load OBS bound config profile `{cp_id}`: {err}"
+                        logger.warn(
+                            "obs_ws",
+                            &format!("failed to load OBS bound config profile `{cp_id}`: {err}"),
                         );
                         return;
                     }
@@ -1062,8 +1316,9 @@ fn handle_daemon_obs_event(
                 Some(ref snap_id) => match voxid::fs::load_snapshot(path, snap_id) {
                     Ok(s) => Some(s),
                     Err(err) => {
-                        eprintln!(
-                            "voxid: warning: failed to load OBS bound snapshot `{snap_id}`: {err}"
+                        logger.warn(
+                            "obs_ws",
+                            &format!("failed to load OBS bound snapshot `{snap_id}`: {err}"),
                         );
                         return;
                     }
@@ -1074,8 +1329,9 @@ fn handle_daemon_obs_event(
                 Some(ref prof_id) => match voxid::fs::load_profile(path, prof_id) {
                     Ok(p) => Some(p),
                     Err(err) => {
-                        eprintln!(
-                            "voxid: warning: failed to load OBS bound profile `{prof_id}`: {err}"
+                        logger.warn(
+                            "obs_ws",
+                            &format!("failed to load OBS bound profile `{prof_id}`: {err}"),
                         );
                         return;
                     }
@@ -1097,15 +1353,17 @@ fn handle_daemon_obs_event(
                         io_driver,
                         Some(crossfade_ms),
                     ) {
-                        eprintln!(
-                            "voxid: warning: failed to apply OBS scene `{scene_name}`: {err}"
+                        logger.warn(
+                            "obs_ws",
+                            &format!("failed to apply OBS scene `{scene_name}`: {err}"),
                         );
                     }
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    eprintln!(
-                        "voxid: warning: failed to build OBS scene `{scene_name}` config: {err}"
+                    logger.warn(
+                        "obs_ws",
+                        &format!("failed to build OBS scene `{scene_name}` config: {err}"),
                     );
                 }
             }
@@ -1118,13 +1376,15 @@ fn reload_from_disk(
     path: &Path,
     runtime: &mut AudioEngineRuntime,
     io_driver: Option<&mut PlatformAudioIoDriver>,
+    logger: &mut DaemonLogger,
 ) -> CliResult<()> {
     let text = fs::read_to_string(path)?;
     let next = VoxidConfig::from_toml_str(&text)
         .map_err(|e| voxid::engine::EngineError::InvalidConfig(e.to_string()))?;
     voxid::engine::commit_config_on_runtime(runtime, next, io_driver)?;
+    logger.sync_from_config(runtime.config());
     for warning in runtime.take_backend_warnings() {
-        eprintln!("voxid: warning: {warning}");
+        logger.warn("backend", &warning);
     }
     Ok(())
 }
@@ -1225,18 +1485,22 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let config = vfs::load_config(path)?
         .ok_or_else(|| format!("config file {} does not exist", path.display()))?;
 
+    let mut logger = DaemonLogger::open(&config);
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
     let (backend, warning) = voxid::backend::WindowsVirtualAudioBackend::open_default();
     if let Some(w) = warning {
-        eprintln!("voxid: warning: {w}");
+        logger.warn("backend", &w);
         runtime.push_backend_warning(w);
     }
     runtime.attach_virtual_backend(Box::new(backend));
     for w in runtime.take_backend_warnings() {
-        eprintln!("voxid: warning: {w}");
+        logger.warn("backend", &w);
     }
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-        eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
+        logger.warn(
+            "file_source",
+            &format!("failed to load audio file for `{id}`: {err}"),
+        );
     }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -1245,16 +1509,27 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         signal_flag.store(true, Ordering::SeqCst);
     })?;
 
+    logger.info(
+        "daemon",
+        &format!(
+            "running headless pid={} inputs={} outputs={} sample_rate={} log_path={}",
+            std::process::id(),
+            runtime.config().inputs.len(),
+            runtime.config().outputs.len(),
+            runtime.config().audio.sample_rate,
+            logger.log_path_display(),
+        ),
+    );
     {
         let mut out = std::io::stdout().lock();
-        writeln!(
+        let _ = writeln!(
             out,
             "voxid: running headless with {} inputs and {} outputs at {} Hz (press Ctrl-C to stop)",
             runtime.config().inputs.len(),
             runtime.config().outputs.len(),
             runtime.config().audio.sample_rate
-        )?;
-        out.flush()?;
+        );
+        let _ = out.flush();
     }
 
     while !stop_flag.load(Ordering::SeqCst) {
@@ -1263,7 +1538,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
 
     let _ = runtime.drain_returned_clips();
     runtime.stop();
-    println!("voxid: stopped");
+    logger.info("daemon", "stopped reason=shutdown");
     Ok(())
 }
 

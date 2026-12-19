@@ -32,7 +32,11 @@ cargo run -p voxid-cli -- devices add --kind input --id mic-main --name "Main Mi
 cargo run -p voxid-cli -- devices list
 cargo run -p voxid-cli -- status
 cargo run -p voxid-cli -- run
+cargo run -p voxid-cli -- daemon logs --lines 50
 ```
+
+常駐デーモンの診断ログは、既定で macOS が `~/Library/Logs/voxid/`、Linux が `$XDG_STATE_HOME/voxid/`（または `~/.local/state/voxid/`）、Windows が `%LOCALAPPDATA%\voxid\logs\` に保存される。
+環境変数 `VOXID_LOG_DIR` または `config.toml` の `[logging].dir` で出力先を変更でき、`voxid daemon logs`（`--lines`、`--follow`、`--bootstrap`、`--path`）またはトレイメニューの `Open Logs` から参照できる。
 
 コマンドの一覧と設定ファイルの形式は [docs/specifications.md](docs/specifications.md) に記載している。
 

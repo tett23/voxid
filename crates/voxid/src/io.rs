@@ -229,7 +229,11 @@ pub struct IoDriverStats {
     pub callbacks_processed: u64,
     pub input_xruns: u64,
     pub output_xruns: u64,
+    pub capture_xruns: u64,
+    pub capture_discard_events: u64,
+    pub capture_discard_frames: u64,
     pub faulted_slots: u32,
+    pub last_render_status: i32,
     pub clock_mode: IoClockMode,
     pub latency_metrics: DeviceLatencyMetrics,
 }
@@ -642,6 +646,7 @@ impl DirectCallbackProcessor {
             clock_mode,
             &plan,
             Arc::new(AtomicU64::new(0)),
+            Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             false,
         )
     }
@@ -663,10 +668,36 @@ impl DirectCallbackProcessor {
             clock_mode,
             plan,
             callbacks_processed,
+            Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             true,
         )
     }
 
+    /// Preallocates all buffers from a resolved [`IoClockPlan`], sharing both callback and
+    /// capture diagnostic counters with [`PlatformAudioIoDriver`] (ADR 0182).
+    #[must_use]
+    pub fn from_plan_with_counters(
+        graph: AudioGraph,
+        config: &VoxidConfig,
+        block_frames: usize,
+        clock_mode: IoClockMode,
+        plan: &IoClockPlan,
+        callbacks_processed: Arc<AtomicU64>,
+        capture_counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
+    ) -> Self {
+        Self::from_plan_with_fade(
+            graph,
+            config,
+            block_frames,
+            clock_mode,
+            plan,
+            callbacks_processed,
+            capture_counters,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn from_plan_with_fade(
         graph: AudioGraph,
         config: &VoxidConfig,
@@ -674,11 +705,12 @@ impl DirectCallbackProcessor {
         clock_mode: IoClockMode,
         plan: &IoClockPlan,
         callbacks_processed: Arc<AtomicU64>,
+        capture_counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
         apply_startup_fade: bool,
     ) -> Self {
         let n = block_frames.max(64);
         let slot_configs = build_asrc_slot_configs(config, n, apply_startup_fade);
-        let pool = CaptureBridgePool::new(&slot_configs, n);
+        let pool = CaptureBridgePool::new_with_counters(&slot_configs, n, capture_counters);
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
         let mut extra_output_rings = Vec::with_capacity(out_count);
         let mut extra_output_enabled = Vec::with_capacity(out_count);
@@ -1344,6 +1376,7 @@ pub struct PlatformAudioIoDriver {
     block_frames: usize,
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
     callbacks_processed: Arc<AtomicU64>,
+    capture_counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
     faulted_slots: u32,
     clock_mode: IoClockMode,
     latency_metrics: DeviceLatencyMetrics,
@@ -1385,6 +1418,7 @@ impl PlatformAudioIoDriver {
             block_frames: clamped,
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             callbacks_processed: Arc::new(AtomicU64::new(0)),
+            capture_counters: Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             faulted_slots: 0,
             clock_mode: IoClockMode::TimerFallback,
             latency_metrics: DeviceLatencyMetrics {
@@ -2002,13 +2036,14 @@ impl PlatformAudioIoDriver {
                 #[cfg(target_os = "macos")]
                 {
                     let n = self.block_frames;
-                    let mut processor = DirectCallbackProcessor::from_plan(
+                    let mut processor = DirectCallbackProcessor::from_plan_with_counters(
                         graph,
                         config,
                         n,
                         plan.mode,
                         &plan,
                         Arc::clone(&self.callbacks_processed),
+                        Arc::clone(&self.capture_counters),
                     );
                     if let Some(ref arena) = self.virtual_shm_arena {
                         processor.set_virtual_shm_arena(Arc::clone(arena), config);
@@ -2248,7 +2283,11 @@ impl PlatformAudioIoDriver {
         self.capture_stream_metrics.clear();
         let n = self.block_frames;
         let slot_configs = build_asrc_slot_configs(config, n, true);
-        let pool = CaptureBridgePool::new(&slot_configs, n);
+        let pool = CaptureBridgePool::new_with_counters(
+            &slot_configs,
+            n,
+            Arc::clone(&self.capture_counters),
+        );
         let graph_latency_frames = graph.latency_frames();
         let asrc_buffer_frames = pool.asrc_buffer_frames(&[]);
         self.input_configs = config.inputs.clone();
@@ -2486,17 +2525,25 @@ impl AudioIoDriver for PlatformAudioIoDriver {
 
     fn stats(&self) -> IoDriverStats {
         #[cfg(target_os = "macos")]
-        let input_xruns = match &self.backend {
-            IoDriverBackend::MacOsFullDuplex { stream, .. } => stream.render_error_count(),
-            _ => 0,
+        let (input_xruns, last_render_status) = match &self.backend {
+            IoDriverBackend::MacOsFullDuplex { stream, .. } => {
+                (stream.render_error_count(), stream.last_render_status())
+            }
+            _ => (0, 0),
         };
         #[cfg(not(target_os = "macos"))]
-        let input_xruns = 0;
+        let (input_xruns, last_render_status) = (0, 0);
+        let (capture_xruns, capture_discard_events, capture_discard_frames) =
+            self.capture_counters.snapshot();
         IoDriverStats {
             callbacks_processed: self.callbacks_processed.load(Ordering::Relaxed),
             input_xruns,
             output_xruns: 0,
+            capture_xruns,
+            capture_discard_events,
+            capture_discard_frames,
             faulted_slots: self.faulted_slots,
+            last_render_status,
             clock_mode: self.clock_mode,
             latency_metrics: self.latency_metrics,
         }
@@ -2542,6 +2589,56 @@ impl IoStallMonitor {
         self.last_progress_at = now;
     }
 
+    /// Evaluates whether an asynchronous I/O recovery should be triggered (ADR 0124 I2, I3),
+    /// returning the trigger reason for diagnostic logging (ADR 0182).
+    ///
+    /// Returns `Some(...)` at most once per stall or generation bump, and never when
+    /// `restart_in_progress` is `true`.
+    pub fn evaluate_with_reason(
+        &mut self,
+        clock_mode: IoClockMode,
+        callbacks_processed: u64,
+        current_generation: u64,
+        now: Instant,
+        restart_in_progress: bool,
+    ) -> Option<crate::diagnostics::IoRecoveryTrigger> {
+        if restart_in_progress {
+            return None;
+        }
+        if current_generation > self.last_generation {
+            let from = self.last_generation;
+            self.reset(current_generation, callbacks_processed, now);
+            return Some(
+                crate::diagnostics::IoRecoveryTrigger::CoreAudioGenerationBump {
+                    from,
+                    to: current_generation,
+                },
+            );
+        }
+        if !matches!(
+            clock_mode,
+            IoClockMode::FullDuplexCallback | IoClockMode::OutputCallbackDirect
+        ) {
+            self.last_callbacks_processed = callbacks_processed;
+            self.last_progress_at = now;
+            return None;
+        }
+        if callbacks_processed > self.last_callbacks_processed {
+            self.last_callbacks_processed = callbacks_processed;
+            self.last_progress_at = now;
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(self.last_progress_at);
+        if elapsed >= self.stall_threshold {
+            self.reset(current_generation, callbacks_processed, now);
+            return Some(crate::diagnostics::IoRecoveryTrigger::CallbackStall {
+                stalled_ms: elapsed.as_millis() as u64,
+                callbacks_processed,
+            });
+        }
+        None
+    }
+
     /// Evaluates whether an asynchronous I/O recovery should be triggered (ADR 0124 I2, I3).
     ///
     /// Returns `true` at most once per stall or generation bump, and never when
@@ -2554,31 +2651,14 @@ impl IoStallMonitor {
         now: Instant,
         restart_in_progress: bool,
     ) -> bool {
-        if restart_in_progress {
-            return false;
-        }
-        if current_generation > self.last_generation {
-            self.reset(current_generation, callbacks_processed, now);
-            return true;
-        }
-        if !matches!(
+        self.evaluate_with_reason(
             clock_mode,
-            IoClockMode::FullDuplexCallback | IoClockMode::OutputCallbackDirect
-        ) {
-            self.last_callbacks_processed = callbacks_processed;
-            self.last_progress_at = now;
-            return false;
-        }
-        if callbacks_processed > self.last_callbacks_processed {
-            self.last_callbacks_processed = callbacks_processed;
-            self.last_progress_at = now;
-            return false;
-        }
-        if now.saturating_duration_since(self.last_progress_at) >= self.stall_threshold {
-            self.reset(current_generation, callbacks_processed, now);
-            return true;
-        }
-        false
+            callbacks_processed,
+            current_generation,
+            now,
+            restart_in_progress,
+        )
+        .is_some()
     }
 }
 
@@ -2765,6 +2845,7 @@ mod tests {
             plan.mode,
             &plan,
             Arc::new(AtomicU64::new(0)),
+            Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             false,
         );
         assert!(
@@ -2906,6 +2987,7 @@ mod tests {
             IoClockMode::OutputCallbackDirect,
             &select_clock_plan_with_resolver(&cfg, |_| None),
             Arc::new(AtomicU64::new(0)),
+            Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             false,
         );
         proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
@@ -3004,6 +3086,7 @@ mod tests {
             plan.mode,
             &plan,
             Arc::new(AtomicU64::new(0)),
+            Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             false,
         );
         let ring = proc.extra_output_ring(0).expect("extra ring allocated");

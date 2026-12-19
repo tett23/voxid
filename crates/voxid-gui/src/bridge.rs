@@ -606,6 +606,7 @@ pub struct GuiEngineBridge {
     sys_audio_provider: Box<dyn SystemAudioPermissionProvider>,
     driver_installer: Box<dyn GuiDriverInstaller>,
     settings_opener: Box<dyn SystemSettingsOpener>,
+    log_opener: Box<dyn DaemonLogOpener>,
     profiles: Vec<VoiceProfileConfig>,
     config_profiles: Vec<ConfigProfile>,
     backend_warnings: Vec<String>,
@@ -1104,6 +1105,7 @@ impl GuiEngineBridge {
             sys_audio_provider: Box::new(SystemAudioPermissionDetector),
             driver_installer: Box::new(OsascriptDriverInstaller),
             settings_opener: Box::new(MacOsSystemSettingsOpener),
+            log_opener: Box::new(OsDaemonLogOpener),
             profiles,
             config_profiles,
             backend_warnings: Vec::new(),
@@ -1282,6 +1284,7 @@ impl GuiEngineBridge {
             sys_audio_provider: Box::new(SystemAudioPermissionDetector),
             driver_installer: Box::new(OsascriptDriverInstaller),
             settings_opener: Box::new(MacOsSystemSettingsOpener),
+            log_opener: Box::new(OsDaemonLogOpener),
             profiles,
             config_profiles,
             backend_warnings,
@@ -1332,6 +1335,7 @@ impl GuiEngineBridge {
             sys_audio_provider: Box::new(WasmNoopSysAudioProvider),
             driver_installer: Box::new(WasmNoopDriverInstaller),
             settings_opener: Box::new(WasmNoopSettingsOpener),
+            log_opener: Box::new(OsDaemonLogOpener),
             profiles,
             config_profiles,
             backend_warnings: Vec::new(),
@@ -1437,12 +1441,27 @@ impl GuiEngineBridge {
             sys_audio_provider: Box::new(WasmNoopSysAudioProvider),
             driver_installer: Box::new(WasmNoopDriverInstaller),
             settings_opener: Box::new(WasmNoopSettingsOpener),
+            log_opener: Box::new(WasmNoopDaemonLogOpener),
             profiles: Vec::new(),
             config_profiles: Vec::new(),
             backend_warnings: Vec::new(),
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
         })
+    }
+
+    /// Replaces the daemon log opener used by `TrayAction::OpenLogs` in tests (ADR 0182).
+    pub fn set_daemon_log_opener_for_test(&mut self, opener: Box<dyn DaemonLogOpener>) {
+        self.log_opener = opener;
+    }
+
+    /// Resolves daemon log paths using `self.config.logging` and delegates to `self.log_opener` (ADR 0182).
+    pub fn open_daemon_logs(&mut self) -> Result<(), String> {
+        let paths = voxid::diagnostics::default_daemon_log_paths(Some(&self.config.logging))
+            .ok_or_else(|| {
+                "could not resolve daemon log directory (VOXID_LOG_DIR / HOME / XDG_STATE_HOME / LOCALAPPDATA unset)".to_string()
+            })?;
+        self.log_opener.open_logs(&paths)
     }
 
     #[must_use]
@@ -7336,6 +7355,36 @@ struct WasmNoopDriverInstaller;
 impl GuiDriverInstaller for WasmNoopDriverInstaller {
     fn install_driver(&mut self) -> GuiDriverInstallOutcome {
         GuiDriverInstallOutcome::Failed("unsupported in browser trial".to_string())
+    }
+}
+
+/// Abstracts opening daemon diagnostic logs (production OS opener vs. mock / wasm noop, ADR 0182).
+pub trait DaemonLogOpener {
+    fn open_logs(&mut self, paths: &voxid::diagnostics::DaemonLogPaths) -> Result<(), String>;
+}
+
+/// Production OS opener delegating to `voxid::diagnostics::open_daemon_logs_with_os` (ADR 0182).
+pub struct OsDaemonLogOpener;
+
+impl DaemonLogOpener for OsDaemonLogOpener {
+    fn open_logs(&mut self, paths: &voxid::diagnostics::DaemonLogPaths) -> Result<(), String> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            voxid::diagnostics::open_daemon_logs_with_os(paths)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = paths;
+            Err("unsupported in browser trial".to_string())
+        }
+    }
+}
+
+struct WasmNoopDaemonLogOpener;
+
+impl DaemonLogOpener for WasmNoopDaemonLogOpener {
+    fn open_logs(&mut self, _paths: &voxid::diagnostics::DaemonLogPaths) -> Result<(), String> {
+        Err("unsupported in browser trial".to_string())
     }
 }
 

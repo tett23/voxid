@@ -552,12 +552,28 @@ struct CaptureSlot {
 pub struct CaptureBridgePool {
     slots: Vec<CaptureSlot>,
     max_block_frames: usize,
+    counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
 }
 
 impl CaptureBridgePool {
     /// Allocates all SPSC ring buffers and scratch buffers up front.
     #[must_use]
     pub fn new(configs: &[CaptureSlotConfig], max_block_frames: usize) -> Self {
+        Self::new_with_counters(
+            configs,
+            max_block_frames,
+            Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
+        )
+    }
+
+    /// Allocates all SPSC ring buffers and scratch buffers up front, sharing `counters`
+    /// with the non-RT diagnostic reader without locks or allocations in audio callbacks.
+    #[must_use]
+    pub fn new_with_counters(
+        configs: &[CaptureSlotConfig],
+        max_block_frames: usize,
+        counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
+    ) -> Self {
         let cap_frames = max_block_frames.max(1);
         let crossfade_frames = ring_crossfade_samples_for_rate(SAMPLE_RATE_HZ);
         let slots = configs
@@ -604,7 +620,14 @@ impl CaptureBridgePool {
         Self {
             slots,
             max_block_frames: cap_frames,
+            counters,
         }
+    }
+
+    /// Returns the shared lock-free capture diagnostic counters (ADR 0182).
+    #[must_use]
+    pub const fn diagnostic_counters(&self) -> &Arc<crate::diagnostics::CaptureDiagnosticCounters> {
+        &self.counters
     }
 
     #[cfg(test)]
@@ -760,7 +783,8 @@ impl CaptureBridgePool {
                         continue;
                     }
                     if avail > slot.asrc.high_watermark_frames && avail > target_before_read {
-                        view.discard_frames(avail - target_before_read);
+                        let discarded = view.discard_frames(avail - target_before_read);
+                        self.counters.record_discard(discarded);
                     }
                     slot.initialized = true;
                     if slot.prime_wait {
@@ -784,9 +808,13 @@ impl CaptureBridgePool {
                         let old_read = view
                             .read_frames(&mut slot.discard_tail_interleaved[..xfade_frames * 2]);
                         let skip = excess.saturating_sub(old_read);
-                        if skip > 0 {
-                            view.discard_frames(skip);
-                        }
+                        let discarded = if skip > 0 {
+                            view.discard_frames(skip)
+                        } else {
+                            0
+                        };
+                        self.counters
+                            .record_discard(old_read.saturating_add(discarded));
                         if old_read > 0 {
                             slot.discard_xfade_len = old_read;
                             slot.discard_xfade_pos = 0;
@@ -794,7 +822,8 @@ impl CaptureBridgePool {
                     } else {
                         slot.discard_xfade_len = 0;
                         slot.discard_xfade_pos = 0;
-                        view.discard_frames(excess);
+                        let discarded = view.discard_frames(excess);
+                        self.counters.record_discard(discarded);
                         slot.recovery_anchor = slot.last_output_frame;
                         slot.in_recovery = true;
                         slot.recovery_fade_in_pos = 0;
@@ -915,6 +944,8 @@ impl CaptureBridgePool {
             }
             slot.state = DeviceLifecycleState::Enabled;
         }
+        let total_xruns = self.xrun_count();
+        self.counters.store_xruns(total_xruns);
     }
 
     /// Consumes `frames` from all capture slots without allocating or locking,

@@ -116,13 +116,48 @@ pub fn render_macos_launch_agent_plist(
     config_path: &Path,
     runtime_dir: Option<&Path>,
 ) -> String {
+    render_macos_launch_agent_plist_with_log_dir(voxid_bin, config_path, runtime_dir, None, None)
+}
+
+/// Renders the macOS user `LaunchAgent` plist with optional `VOXID_LOG_DIR` propagation
+/// and `StandardOutPath` / `StandardErrorPath` directed to `daemon-bootstrap.log` (ADR 0182).
+#[must_use]
+pub fn render_macos_launch_agent_plist_with_log_dir(
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+    env_log_dir: Option<&Path>,
+    bootstrap_log_dir: Option<&Path>,
+) -> String {
     let bin = xml_escape(&voxid_bin.display().to_string());
     let cfg = xml_escape(&config_path.display().to_string());
-    let env_section = match runtime_dir {
+    let mut env_entries = String::new();
+    if let Some(dir) = runtime_dir {
+        let dir_esc = xml_escape(&dir.display().to_string());
+        env_entries.push_str(&format!(
+            "    <key>VOXID_RUNTIME_DIR</key>\n    <string>{dir_esc}</string>\n"
+        ));
+    }
+    if let Some(dir) = env_log_dir {
+        let dir_esc = xml_escape(&dir.display().to_string());
+        env_entries.push_str(&format!(
+            "    <key>VOXID_LOG_DIR</key>\n    <string>{dir_esc}</string>\n"
+        ));
+    }
+    let env_section = if env_entries.is_empty() {
+        String::new()
+    } else {
+        format!("  <key>EnvironmentVariables</key>\n  <dict>\n{env_entries}  </dict>\n")
+    };
+    let stdio_section = match bootstrap_log_dir {
         Some(dir) => {
-            let dir_esc = xml_escape(&dir.display().to_string());
+            let log_esc = xml_escape(
+                &dir.join(crate::diagnostics::DAEMON_BOOTSTRAP_LOG_FILENAME)
+                    .display()
+                    .to_string(),
+            );
             format!(
-                "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>VOXID_RUNTIME_DIR</key>\n    <string>{dir_esc}</string>\n  </dict>\n"
+                "  <key>StandardOutPath</key>\n  <string>{log_esc}</string>\n  <key>StandardErrorPath</key>\n  <string>{log_esc}</string>\n"
             )
         }
         None => String::new(),
@@ -143,6 +178,7 @@ pub fn render_macos_launch_agent_plist(
     <string>--foreground</string>\n\
   </array>\n\
 {env_section}\
+{stdio_section}\
   <key>RunAtLoad</key>\n\
   <true/>\n\
   <key>KeepAlive</key>\n\
@@ -179,9 +215,40 @@ pub fn render_linux_systemd_daemon_unit(
     config_path: &Path,
     runtime_dir: Option<&Path>,
 ) -> String {
-    let env_line = runtime_dir
-        .map(|d| format!("Environment=\"VOXID_RUNTIME_DIR={}\"\n", d.display()))
-        .unwrap_or_default();
+    render_linux_systemd_daemon_unit_with_log_dir(voxid_bin, config_path, runtime_dir, None, None)
+}
+
+/// Renders the Linux `systemd --user` unit with optional `VOXID_LOG_DIR` propagation
+/// and `StandardOutput=append:` / `StandardError=append:` directed to `daemon-bootstrap.log` (ADR 0182).
+#[must_use]
+pub fn render_linux_systemd_daemon_unit_with_log_dir(
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+    env_log_dir: Option<&Path>,
+    bootstrap_log_dir: Option<&Path>,
+) -> String {
+    let mut env_lines = String::new();
+    if let Some(d) = runtime_dir {
+        env_lines.push_str(&format!(
+            "Environment=\"VOXID_RUNTIME_DIR={}\"\n",
+            d.display()
+        ));
+    }
+    if let Some(d) = env_log_dir {
+        env_lines.push_str(&format!("Environment=\"VOXID_LOG_DIR={}\"\n", d.display()));
+    }
+    let stdio_lines = match bootstrap_log_dir {
+        Some(dir) => {
+            let log_path = dir.join(crate::diagnostics::DAEMON_BOOTSTRAP_LOG_FILENAME);
+            format!(
+                "StandardOutput=append:{}\nStandardError=append:{}\n",
+                log_path.display(),
+                log_path.display()
+            )
+        }
+        None => String::new(),
+    };
     format!(
         "[Unit]\n\
 Description=voxid resident audio engine daemon\n\
@@ -190,7 +257,8 @@ After=pipewire.service\n\
 \n\
 [Service]\n\
 Type=simple\n\
-{env_line}\
+{env_lines}\
+{stdio_lines}\
 ExecStart={} --config {} run --foreground\n\
 Restart=on-failure\n\
 RestartSec=2\n\
@@ -334,14 +402,39 @@ pub fn render_service_definition(
     config_path: &Path,
     runtime_dir: Option<&Path>,
 ) -> String {
+    render_service_definition_with_log_dir(kind, voxid_bin, config_path, runtime_dir, None, None)
+}
+
+/// Renders the OS-appropriate user-level daemon service definition with optional
+/// `env_log_dir` propagation and `bootstrap_log_dir` stdio redirection (ADR 0182).
+#[must_use]
+pub fn render_service_definition_with_log_dir(
+    kind: DaemonServiceKind,
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+    env_log_dir: Option<&Path>,
+    bootstrap_log_dir: Option<&Path>,
+) -> String {
     match kind {
-        DaemonServiceKind::MacOsLaunchAgent => {
-            render_macos_launch_agent_plist(voxid_bin, config_path, runtime_dir)
+        DaemonServiceKind::MacOsLaunchAgent => render_macos_launch_agent_plist_with_log_dir(
+            voxid_bin,
+            config_path,
+            runtime_dir,
+            env_log_dir,
+            bootstrap_log_dir,
+        ),
+        DaemonServiceKind::LinuxSystemdUser => render_linux_systemd_daemon_unit_with_log_dir(
+            voxid_bin,
+            config_path,
+            runtime_dir,
+            env_log_dir,
+            bootstrap_log_dir,
+        ),
+        DaemonServiceKind::WindowsUserTask => {
+            let _ = (env_log_dir, bootstrap_log_dir);
+            render_windows_user_task_xml(voxid_bin, config_path)
         }
-        DaemonServiceKind::LinuxSystemdUser => {
-            render_linux_systemd_daemon_unit(voxid_bin, config_path, runtime_dir)
-        }
-        DaemonServiceKind::WindowsUserTask => render_windows_user_task_xml(voxid_bin, config_path),
     }
 }
 
