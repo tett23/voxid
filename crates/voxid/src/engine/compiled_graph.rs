@@ -1572,6 +1572,16 @@ impl CompiledAudioGraph {
         u32::try_from(max_frames).unwrap_or(u32::MAX)
     }
 
+    /// Updates the linear smoothing ramp length across all compiled nodes and node groups.
+    pub fn set_ramp_samples(&mut self, ramp_samples: usize) {
+        for node in &mut self.nodes {
+            node.ramp_samples = ramp_samples;
+        }
+        for group in &mut self.node_groups {
+            group.ramp_samples = ramp_samples;
+        }
+    }
+
     /// Updates `enabled` on node `node_index` without allocating.
     pub fn set_node_enabled(&mut self, node_index: usize, enabled: bool) {
         if let Some(node) = self.nodes.get_mut(node_index)

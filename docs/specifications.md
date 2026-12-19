@@ -383,6 +383,13 @@ OS 別サービス定義は macOS の `~/Library/LaunchAgents/com.voxid.engine.p
 `IpcServer` は接続ごとにピア UID（macOS/BSD は `getpeereid`、Linux は `SO_PEERCRED`）を検証し、不一致接続をハンドラ呼び出し前に切断するとともに、`IpcRequest::Hello { protocol_version }`（`IPC_PROTOCOL_VERSION = 1`）で不一致時に `protocol_mismatch` エラーを返す。
 波形とメーターの配信は `Voxid.driver` の `/voxid-shm-v1` から分離したユーザー限定共有メモリリング `TelemetryShmRing`（`/voxid-telemetry-<uid>-v1`、`0o600`、seqlock + `epoch` + `write_seq`、1 ライター / N リーダー）およびフォールバック `IpcRequest::PollTelemetry` を用い、`voxid-gui` は既定の `DaemonAttachPolicy::AttachOrAutoStart`（`--embedded` / `VOXID_EMBEDDED=1`、`--allow-embedded-fallback` で上書き可）で接続・自動起動し、`AttachedClient` 終了時は `IpcRequest::Shutdown` を送信せず常駐デーモンと音声処理を維持する（明示的停止は `stop_engine_and_shutdown` で行う）。
 
+OBS WebSocket v5 連携によるシーン連動プリセット切替は、`[obs_websocket]`（`ObsWebSocketConfig`、既定無効、`url = "ws://127.0.0.1:4455"`、`crossfade_ms = 30.0`、`on_disconnect = keep_current`）と専用ワーカー `ObsWebSocketClient`（`voxid-obs-ws`、容量 64 の非ブロッキング有界チャネル）で提供する（[ADR 0161](adr/0161-obs-websocket-scene-preset-switching.md)）。
+`ws_common.rs` で WebSocket フレーム処理と Base64 エンコードを `LocalBridgeServer` と共有し、外部依存を追加せずに純 Rust の RFC 6234 SHA-256 チャレンジ応答認証、RFC 6455 マスク送信、`MAX_OBS_FRAME_BYTES`（64 KiB）の上限検査、およびジッター付き指数バックオフ再接続を行う。
+非ループバックの平文 `ws://` URL は `allow_insecure_remote = true` が無い限り設定検証で拒否し、リモート `wss://` は TLS 未同梱エラー `EngineError::UnsupportedTarget` として安全に失敗させる。
+`password` は `Debug` 出力、ログ、GUI、および `voxid obs status` のいずれでも `[REDACTED]` にマスクし、`password_env` は環境変数名と設定有無のみを表示する。
+シーン変更（初期 `GetCurrentProgramScene` 応答および `CurrentProgramSceneChanged` イベント）は `EngineReconciler::diff_with_crossfade` と `commit_config_on_runtime_with_crossfade` を経由し、`EngineCommand::SetSmoothingMs` で `crossfade_ms`（`0.0..=500.0` ms）の線形ランプ長を適用して `SwapCompiledGraph` を伴わず切り替える。
+GUI の設定モーダルは `SettingsTab::Obs`（`OBS` タブ）で接続状態、マスク済みパスワード、非ループバック警告、切断時ポリシー、および `scene_bindings` 編集を提供し、CLI は `voxid obs`（`status`、`set`、`bind`、`unbind`、`list-bindings`、`--password` 引数なし）を提供する。
+
 ## 技術前提
 
 実装言語には Rust（edition 2024）を用いる。

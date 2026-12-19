@@ -985,6 +985,7 @@ pub enum SettingsTab {
     #[default]
     Recording,
     Assets,
+    Obs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -994,6 +995,14 @@ pub enum AssetTextField {
     ManualPath,
     RecordingOutputDir,
     AssetLoadDir,
+    ObsUrl,
+    ObsPasswordEnv,
+    ObsPassword,
+    ObsCrossfadeMs,
+    ObsFallbackSnapshot,
+    ObsBindingScene,
+    ObsBindingSnapshot,
+    ObsBindingProfile,
 }
 
 struct DragAssetGhost {
@@ -1220,6 +1229,15 @@ pub struct VoxidApp {
     pub recording_folder_picker_op_id: Option<OperationId>,
     #[cfg(not(target_family = "wasm"))]
     pub recording_folder_picker_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    pub obs_url_input: String,
+    pub obs_password_env_input: String,
+    pub obs_password_input: String,
+    pub obs_crossfade_ms_input: String,
+    pub obs_fallback_snapshot_input: String,
+    pub obs_binding_scene_input: String,
+    pub obs_binding_snapshot_input: String,
+    pub obs_binding_profile_input: String,
+    pub obs_settings_error: Option<String>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pub dragging_dsp_param: Option<DspParamDragState>,
@@ -1650,6 +1668,15 @@ impl VoxidApp {
             recording_folder_picker_op_id: None,
             #[cfg(not(target_family = "wasm"))]
             recording_folder_picker_rx: None,
+            obs_url_input: voxid::config::DEFAULT_OBS_WS_URL.to_string(),
+            obs_password_env_input: String::new(),
+            obs_password_input: String::new(),
+            obs_crossfade_ms_input: format!("{:.1}", voxid::config::DEFAULT_OBS_CROSSFADE_MS),
+            obs_fallback_snapshot_input: String::new(),
+            obs_binding_scene_input: String::new(),
+            obs_binding_snapshot_input: String::new(),
+            obs_binding_profile_input: String::new(),
+            obs_settings_error: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             dragging_dsp_param: None,
@@ -3480,6 +3507,14 @@ impl VoxidApp {
             AssetTextField::ManualPath => &mut self.manual_asset_path,
             AssetTextField::RecordingOutputDir => &mut self.recording_dir_input,
             AssetTextField::AssetLoadDir => &mut self.asset_dir_input,
+            AssetTextField::ObsUrl => &mut self.obs_url_input,
+            AssetTextField::ObsPasswordEnv => &mut self.obs_password_env_input,
+            AssetTextField::ObsPassword => &mut self.obs_password_input,
+            AssetTextField::ObsCrossfadeMs => &mut self.obs_crossfade_ms_input,
+            AssetTextField::ObsFallbackSnapshot => &mut self.obs_fallback_snapshot_input,
+            AssetTextField::ObsBindingScene => &mut self.obs_binding_scene_input,
+            AssetTextField::ObsBindingSnapshot => &mut self.obs_binding_snapshot_input,
+            AssetTextField::ObsBindingProfile => &mut self.obs_binding_profile_input,
         };
         let key = event.keystroke.key.as_str();
         match key {
@@ -3497,6 +3532,29 @@ impl VoxidApp {
                     if !raw.trim().is_empty() {
                         self.add_asset_load_dir(&raw);
                     }
+                } else if matches!(
+                    field,
+                    AssetTextField::ObsUrl
+                        | AssetTextField::ObsPasswordEnv
+                        | AssetTextField::ObsPassword
+                        | AssetTextField::ObsCrossfadeMs
+                        | AssetTextField::ObsFallbackSnapshot
+                ) {
+                    let _ = self.save_obs_settings();
+                } else if matches!(
+                    field,
+                    AssetTextField::ObsBindingScene
+                        | AssetTextField::ObsBindingSnapshot
+                        | AssetTextField::ObsBindingProfile
+                ) {
+                    let scene = self.obs_binding_scene_input.clone();
+                    let snap = self.obs_binding_snapshot_input.clone();
+                    let prof = self.obs_binding_profile_input.clone();
+                    let _ = self.add_obs_scene_binding(
+                        &scene,
+                        (!snap.trim().is_empty()).then_some(snap.trim()),
+                        (!prof.trim().is_empty()).then_some(prof.trim()),
+                    );
                 } else {
                     self.active_asset_text_field = None;
                 }
@@ -5318,13 +5376,26 @@ impl VoxidApp {
                     .clone()
                     .unwrap_or_default();
                 self.recording_target_draft = resolve_effective_recording_target(bridge.config()).0;
+                self.sync_obs_drafts_from_bridge();
             }
             self.recording_settings_error = None;
             self.asset_dir_input.clear();
             self.asset_settings_error = None;
+            self.obs_settings_error = None;
         } else if matches!(
             self.active_asset_text_field,
-            Some(AssetTextField::RecordingOutputDir | AssetTextField::AssetLoadDir)
+            Some(
+                AssetTextField::RecordingOutputDir
+                    | AssetTextField::AssetLoadDir
+                    | AssetTextField::ObsUrl
+                    | AssetTextField::ObsPasswordEnv
+                    | AssetTextField::ObsPassword
+                    | AssetTextField::ObsCrossfadeMs
+                    | AssetTextField::ObsFallbackSnapshot
+                    | AssetTextField::ObsBindingScene
+                    | AssetTextField::ObsBindingSnapshot
+                    | AssetTextField::ObsBindingProfile
+            )
         ) {
             self.active_asset_text_field = None;
         }
@@ -5334,12 +5405,207 @@ impl VoxidApp {
         if self.active_settings_tab != tab
             && matches!(
                 self.active_asset_text_field,
-                Some(AssetTextField::RecordingOutputDir | AssetTextField::AssetLoadDir)
+                Some(
+                    AssetTextField::RecordingOutputDir
+                        | AssetTextField::AssetLoadDir
+                        | AssetTextField::ObsUrl
+                        | AssetTextField::ObsPasswordEnv
+                        | AssetTextField::ObsPassword
+                        | AssetTextField::ObsCrossfadeMs
+                        | AssetTextField::ObsFallbackSnapshot
+                        | AssetTextField::ObsBindingScene
+                        | AssetTextField::ObsBindingSnapshot
+                        | AssetTextField::ObsBindingProfile
+                )
             )
         {
             self.active_asset_text_field = None;
         }
+        if tab == SettingsTab::Obs {
+            self.sync_obs_drafts_from_bridge();
+        }
         self.active_settings_tab = tab;
+    }
+
+    pub fn sync_obs_drafts_from_bridge(&mut self) {
+        if let Some(bridge) = &self.bridge {
+            let obs = &bridge.config().obs_websocket;
+            self.obs_url_input = obs.url.clone();
+            self.obs_password_env_input = obs.password_env.clone().unwrap_or_default();
+            self.obs_password_input = obs.password.clone().unwrap_or_default();
+            self.obs_crossfade_ms_input = format!("{:.1}", obs.crossfade_ms);
+            self.obs_fallback_snapshot_input = obs.fallback_snapshot.clone().unwrap_or_default();
+        }
+    }
+
+    /// Returns bullets masking the inline password draft so plaintext never renders in GUI.
+    #[must_use]
+    pub fn obs_password_display_masked(&self) -> String {
+        if self.obs_password_input.is_empty() {
+            String::new()
+        } else {
+            "•".repeat(self.obs_password_input.chars().count().min(32))
+        }
+    }
+
+    /// Returns `true` when the drafted OBS WebSocket URL targets a non-loopback host.
+    #[must_use]
+    pub fn obs_url_is_non_loopback(&self) -> bool {
+        voxid::config::parse_obs_ws_url(&self.obs_url_input).is_ok_and(|p| !p.is_loopback)
+    }
+
+    /// Returns the OBS WebSocket connection lifecycle label reported by the bridge.
+    #[must_use]
+    pub fn obs_connection_state_label(&self) -> &'static str {
+        self.bridge
+            .as_ref()
+            .map_or("Disabled", |b| b.obs_connection_state_label())
+    }
+
+    /// Returns `"set"` / `"unset"` status for `obs_password_env_input` without reading its value into UI.
+    #[must_use]
+    pub fn obs_password_env_status(&self) -> &'static str {
+        let var_name = self.obs_password_env_input.trim();
+        if var_name.is_empty() {
+            return "not configured";
+        }
+        match std::env::var_os(var_name) {
+            Some(v) if !v.is_empty() => "set",
+            _ => "unset",
+        }
+    }
+
+    pub fn save_obs_settings(&mut self) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        let mut next = bridge.config().obs_websocket.clone();
+        next.url = self.obs_url_input.trim().to_string();
+        let env_trimmed = self.obs_password_env_input.trim();
+        next.password_env = (!env_trimmed.is_empty()).then(|| env_trimmed.to_string());
+        next.password =
+            (!self.obs_password_input.is_empty()).then(|| self.obs_password_input.clone());
+        let crossfade = self
+            .obs_crossfade_ms_input
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| "crossfade_ms must be a valid number".to_string())?;
+        next.crossfade_ms = crossfade;
+        let fb_trimmed = self.obs_fallback_snapshot_input.trim();
+        next.fallback_snapshot = (!fb_trimmed.is_empty()).then(|| fb_trimmed.to_string());
+        match bridge.update_obs_websocket_config(next) {
+            Ok(()) => {
+                self.obs_settings_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.obs_settings_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn set_obs_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        let mut next = bridge.config().obs_websocket.clone();
+        next.enabled = enabled;
+        match bridge.update_obs_websocket_config(next) {
+            Ok(()) => {
+                self.obs_settings_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.obs_settings_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn set_obs_on_disconnect(
+        &mut self,
+        policy: voxid::config::ObsDisconnectPolicy,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        let mut next = bridge.config().obs_websocket.clone();
+        next.on_disconnect = policy;
+        let fb_trimmed = self.obs_fallback_snapshot_input.trim();
+        if !fb_trimmed.is_empty() {
+            next.fallback_snapshot = Some(fb_trimmed.to_string());
+        }
+        match bridge.update_obs_websocket_config(next) {
+            Ok(()) => {
+                self.obs_settings_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.obs_settings_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn add_obs_scene_binding(
+        &mut self,
+        scene_name: &str,
+        snapshot_id: Option<&str>,
+        profile_id: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        let mut next = bridge.config().obs_websocket.clone();
+        let binding = voxid::config::ObsSceneBinding {
+            scene_name: scene_name.trim().to_string(),
+            snapshot_id: snapshot_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            profile_id: profile_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+        };
+        next.scene_bindings.push(binding);
+        match bridge.update_obs_websocket_config(next) {
+            Ok(()) => {
+                self.obs_binding_scene_input.clear();
+                self.obs_binding_snapshot_input.clear();
+                self.obs_binding_profile_input.clear();
+                self.obs_settings_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.obs_settings_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn remove_obs_scene_binding(&mut self, scene_name: &str) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        let mut next = bridge.config().obs_websocket.clone();
+        next.scene_bindings.retain(|b| b.scene_name != scene_name);
+        match bridge.update_obs_websocket_config(next) {
+            Ok(()) => {
+                self.obs_settings_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.obs_settings_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
     }
 
     pub fn set_settings_asset_category(&mut self, category: AudioAssetCategory) {
@@ -13780,6 +14046,542 @@ impl VoxidApp {
             })
     }
 
+    fn render_settings_obs_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let obs_cfg = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config().obs_websocket.clone())
+            .unwrap_or_default();
+        let status_label = self.obs_connection_state_label();
+        let env_status = self.obs_password_env_status();
+        let masked_pwd = self.obs_password_display_masked();
+        let is_non_loopback = self.obs_url_is_non_loopback();
+        let status_color = match status_label {
+            "Connected" => ACCENT_GREEN,
+            "AuthFailed" => ACCENT_RED,
+            "Connecting" => ACCENT_BLUE,
+            _ => TEXT_MUTED,
+        };
+
+        let url_focused = self.active_asset_text_field == Some(AssetTextField::ObsUrl);
+        let env_focused = self.active_asset_text_field == Some(AssetTextField::ObsPasswordEnv);
+        let pwd_focused = self.active_asset_text_field == Some(AssetTextField::ObsPassword);
+        let fade_focused = self.active_asset_text_field == Some(AssetTextField::ObsCrossfadeMs);
+        let fb_focused = self.active_asset_text_field == Some(AssetTextField::ObsFallbackSnapshot);
+        let b_scene_focused = self.active_asset_text_field == Some(AssetTextField::ObsBindingScene);
+        let b_snap_focused =
+            self.active_asset_text_field == Some(AssetTextField::ObsBindingSnapshot);
+        let b_prof_focused =
+            self.active_asset_text_field == Some(AssetTextField::ObsBindingProfile);
+
+        let bindings_list = obs_cfg.scene_bindings.iter().cloned().enumerate().fold(
+            div().flex().flex_col().gap_1(),
+            |col, (idx, b)| {
+                let scene_for_remove = b.scene_name.clone();
+                let target_summary = match (&b.snapshot_id, &b.profile_id) {
+                    (Some(s), Some(p)) => format!("snapshot={s}, profile={p}"),
+                    (Some(s), None) => format!("snapshot={s}"),
+                    (None, Some(p)) => format!("profile={p}"),
+                    (None, None) => "(none)".to_string(),
+                };
+                col.child(
+                    div()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(BG_WINDOW))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("{} -> {target_summary}", b.scene_name)),
+                        )
+                        .child(
+                            pill_button(
+                                format!("settings-obs-binding-remove-{idx}"),
+                                "Remove",
+                                false,
+                            )
+                            .debug_selector(move || format!("settings-obs-binding-remove-{idx}"))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let _ = this.remove_obs_scene_binding(&scene_for_remove);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+            },
+        );
+
+        div()
+            .id("settings-pane-obs")
+            .debug_selector(|| "settings-pane-obs".to_string())
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("OBS WebSocket v5"),
+                    )
+                    .child(
+                        div()
+                            .id("settings-obs-status")
+                            .debug_selector(|| "settings-obs-status".to_string())
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(BG_WINDOW))
+                            .border_1()
+                            .border_color(rgb(status_color))
+                            .text_xs()
+                            .text_color(rgb(status_color))
+                            .child(status_label),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        pill_button(
+                            "settings-obs-enabled-toggle",
+                            if obs_cfg.enabled {
+                                "Enabled"
+                            } else {
+                                "Disabled"
+                            },
+                            obs_cfg.enabled,
+                        )
+                        .debug_selector(|| "settings-obs-enabled-toggle".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.set_obs_enabled(!obs_cfg.enabled);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button("settings-obs-save", "Apply", false)
+                            .debug_selector(|| "settings-obs-save".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.save_obs_settings();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("WebSocket URL"),
+                    )
+                    .child(
+                        div()
+                            .id("settings-obs-url-input")
+                            .debug_selector(|| "settings-obs-url-input".to_string())
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_WINDOW))
+                            .border_1()
+                            .border_color(rgb(if url_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(self.obs_url_input.clone())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field = Some(AssetTextField::ObsUrl);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(is_non_loopback, |panel| {
+                panel.child(
+                    div()
+                        .id("settings-obs-remote-warning")
+                        .debug_selector(|| "settings-obs-remote-warning".to_string())
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(BG_WINDOW))
+                        .border_1()
+                        .border_color(rgb(ACCENT_RED))
+                        .text_xs()
+                        .text_color(rgb(ACCENT_RED))
+                        .child("Warning: non-loopback OBS WebSocket endpoint. Remote ws:// requires allow_insecure_remote = true; remote wss:// TLS is not supported in this build."),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("password_env (recommended) — {env_status}")),
+                    )
+                    .child(
+                        div()
+                            .id("settings-obs-password-env-input")
+                            .debug_selector(|| "settings-obs-password-env-input".to_string())
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_WINDOW))
+                            .border_1()
+                            .border_color(rgb(if env_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(if self.obs_password_env_input.is_empty() {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(if self.obs_password_env_input.is_empty() {
+                                "VOXID_OBS_WS_PASSWORD".to_string()
+                            } else {
+                                self.obs_password_env_input.clone()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field =
+                                    Some(AssetTextField::ObsPasswordEnv);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Password (masked fallback / keychain ref)"),
+                    )
+                    .child(
+                        div()
+                            .id("settings-obs-password-input")
+                            .debug_selector(|| "settings-obs-password-input".to_string())
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_WINDOW))
+                            .border_1()
+                            .border_color(rgb(if pwd_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(if masked_pwd.is_empty() {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(if masked_pwd.is_empty() {
+                                "(unset)".to_string()
+                            } else {
+                                masked_pwd
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field = Some(AssetTextField::ObsPassword);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("crossfade_ms (0..500)"),
+                    )
+                    .child(
+                        div()
+                            .id("settings-obs-crossfade-input")
+                            .debug_selector(|| "settings-obs-crossfade-input".to_string())
+                            .w(px(80.0))
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_WINDOW))
+                            .border_1()
+                            .border_color(rgb(if fade_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(self.obs_crossfade_ms_input.clone())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field =
+                                    Some(AssetTextField::ObsCrossfadeMs);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("On disconnect policy"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                pill_button(
+                                    "settings-obs-disconnect-keep",
+                                    "Keep Current",
+                                    obs_cfg.on_disconnect
+                                        == voxid::config::ObsDisconnectPolicy::KeepCurrent,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = this.set_obs_on_disconnect(
+                                        voxid::config::ObsDisconnectPolicy::KeepCurrent,
+                                    );
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                pill_button(
+                                    "settings-obs-disconnect-fallback",
+                                    "Fallback Snapshot",
+                                    obs_cfg.on_disconnect
+                                        == voxid::config::ObsDisconnectPolicy::FallbackSnapshot,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = this.set_obs_on_disconnect(
+                                        voxid::config::ObsDisconnectPolicy::FallbackSnapshot,
+                                    );
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-obs-fallback-input")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(BG_WINDOW))
+                            .border_1()
+                            .border_color(rgb(if fb_focused {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .text_xs()
+                            .text_color(rgb(if self.obs_fallback_snapshot_input.is_empty() {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(if self.obs_fallback_snapshot_input.is_empty() {
+                                "Fallback snapshot id (opt-in)...".to_string()
+                            } else {
+                                self.obs_fallback_snapshot_input.clone()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.active_asset_text_field =
+                                    Some(AssetTextField::ObsFallbackSnapshot);
+                                this.asset_text_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("Scene bindings ({})", obs_cfg.scene_bindings.len())),
+                    )
+                    .child(bindings_list)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("settings-obs-binding-scene")
+                                    .flex_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_WINDOW))
+                                    .border_1()
+                                    .border_color(rgb(if b_scene_focused {
+                                        ACCENT_BLUE
+                                    } else {
+                                        BORDER_SUBTLE
+                                    }))
+                                    .text_xs()
+                                    .text_color(rgb(if self.obs_binding_scene_input.is_empty() {
+                                        TEXT_MUTED
+                                    } else {
+                                        TEXT_PRIMARY
+                                    }))
+                                    .child(if self.obs_binding_scene_input.is_empty() {
+                                        "Scene".to_string()
+                                    } else {
+                                        self.obs_binding_scene_input.clone()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.active_asset_text_field =
+                                            Some(AssetTextField::ObsBindingScene);
+                                        this.asset_text_focus.focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-obs-binding-snapshot")
+                                    .flex_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_WINDOW))
+                                    .border_1()
+                                    .border_color(rgb(if b_snap_focused {
+                                        ACCENT_BLUE
+                                    } else {
+                                        BORDER_SUBTLE
+                                    }))
+                                    .text_xs()
+                                    .text_color(rgb(
+                                        if self.obs_binding_snapshot_input.is_empty() {
+                                            TEXT_MUTED
+                                        } else {
+                                            TEXT_PRIMARY
+                                        },
+                                    ))
+                                    .child(if self.obs_binding_snapshot_input.is_empty() {
+                                        "Snapshot".to_string()
+                                    } else {
+                                        self.obs_binding_snapshot_input.clone()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.active_asset_text_field =
+                                            Some(AssetTextField::ObsBindingSnapshot);
+                                        this.asset_text_focus.focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-obs-binding-profile")
+                                    .flex_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_WINDOW))
+                                    .border_1()
+                                    .border_color(rgb(if b_prof_focused {
+                                        ACCENT_BLUE
+                                    } else {
+                                        BORDER_SUBTLE
+                                    }))
+                                    .text_xs()
+                                    .text_color(rgb(if self.obs_binding_profile_input.is_empty() {
+                                        TEXT_MUTED
+                                    } else {
+                                        TEXT_PRIMARY
+                                    }))
+                                    .child(if self.obs_binding_profile_input.is_empty() {
+                                        "Profile".to_string()
+                                    } else {
+                                        self.obs_binding_profile_input.clone()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.active_asset_text_field =
+                                            Some(AssetTextField::ObsBindingProfile);
+                                        this.asset_text_focus.focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("settings-obs-binding-add", "+ Add", false)
+                                    .debug_selector(|| "settings-obs-binding-add".to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let scene = this.obs_binding_scene_input.clone();
+                                        let snap = this.obs_binding_snapshot_input.clone();
+                                        let prof = this.obs_binding_profile_input.clone();
+                                        let _ = this.add_obs_scene_binding(
+                                            &scene,
+                                            (!snap.trim().is_empty()).then_some(snap.trim()),
+                                            (!prof.trim().is_empty()).then_some(prof.trim()),
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .when_some(self.obs_settings_error.clone(), |panel, err| {
+                panel.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .text_xs()
+                        .text_color(rgb(ACCENT_RED))
+                        .child(err),
+                )
+            })
+    }
+
     fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.active_settings_tab;
         let sidebar = div()
@@ -13814,11 +14616,20 @@ impl VoxidApp {
                     this.set_settings_tab(SettingsTab::Assets);
                     cx.notify();
                 })),
+            )
+            .child(
+                pill_button("settings-nav-obs", "OBS", active_tab == SettingsTab::Obs)
+                    .debug_selector(|| "settings-nav-obs".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_settings_tab(SettingsTab::Obs);
+                        cx.notify();
+                    })),
             );
 
         let right_pane = match active_tab {
             SettingsTab::Recording => self.render_settings_recording_tab(cx).into_any_element(),
             SettingsTab::Assets => self.render_settings_assets_tab(cx).into_any_element(),
+            SettingsTab::Obs => self.render_settings_obs_tab(cx).into_any_element(),
         };
 
         div()

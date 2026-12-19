@@ -62,6 +62,8 @@ pub struct VoxidConfig {
     pub se_buttons: Vec<SeButtonConfig>,
     #[serde(default)]
     pub local_bridge: LocalBridgeConfig,
+    #[serde(default)]
+    pub obs_websocket: ObsWebSocketConfig,
 }
 
 /// Minimum BGM fade duration in seconds (ADR 0041).
@@ -170,6 +172,271 @@ impl Default for LocalBridgeConfig {
             auth_token: None,
         }
     }
+}
+
+/// Default OBS WebSocket v5 endpoint on loopback (ADR 0161).
+pub const DEFAULT_OBS_WS_URL: &str = "ws://127.0.0.1:4455";
+/// Default crossfade ramp duration on scene-triggered preset changes (ADR 0161).
+pub const DEFAULT_OBS_CROSSFADE_MS: f32 = 30.0;
+/// Maximum allowed crossfade ramp duration in milliseconds (ADR 0161).
+pub const OBS_CROSSFADE_MS_MAX: f32 = 500.0;
+/// Default initial reconnect delay in milliseconds (ADR 0161).
+pub const DEFAULT_OBS_RECONNECT_INITIAL_MS: u64 = 500;
+/// Default maximum reconnect backoff delay in milliseconds (ADR 0161).
+pub const DEFAULT_OBS_RECONNECT_MAX_MS: u64 = 30_000;
+/// Maximum accepted WebSocket frame payload size in bytes (ADR 0161).
+pub const MAX_OBS_FRAME_BYTES: usize = 64 * 1024;
+
+fn default_obs_ws_url() -> String {
+    DEFAULT_OBS_WS_URL.to_string()
+}
+
+const fn default_obs_crossfade_ms() -> f32 {
+    DEFAULT_OBS_CROSSFADE_MS
+}
+
+const fn default_obs_reconnect_initial_ms() -> u64 {
+    DEFAULT_OBS_RECONNECT_INITIAL_MS
+}
+
+const fn default_obs_reconnect_max_ms() -> u64 {
+    DEFAULT_OBS_RECONNECT_MAX_MS
+}
+
+/// Behavior applied when the OBS WebSocket connection is lost (ADR 0161).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObsDisconnectPolicy {
+    /// Keep the currently active snapshot and voice profile to avoid exposing raw voice.
+    #[default]
+    KeepCurrent,
+    /// Explicitly opt in to switching to `fallback_snapshot` on disconnect.
+    FallbackSnapshot,
+}
+
+/// Mapping from an OBS program scene name to a voxid snapshot and/or voice profile (ADR 0161).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObsSceneBinding {
+    pub scene_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+}
+
+/// Configuration for OBS WebSocket v5 scene-triggered preset switching (`[obs_websocket]`).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObsWebSocketConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_obs_ws_url")]
+    pub url: String,
+    #[serde(default)]
+    pub allow_insecure_remote: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default = "default_obs_crossfade_ms")]
+    pub crossfade_ms: f32,
+    #[serde(default)]
+    pub on_disconnect: ObsDisconnectPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_snapshot: Option<String>,
+    #[serde(default = "default_obs_reconnect_initial_ms")]
+    pub reconnect_initial_ms: u64,
+    #[serde(default = "default_obs_reconnect_max_ms")]
+    pub reconnect_max_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_bindings: Vec<ObsSceneBinding>,
+}
+
+impl Default for ObsWebSocketConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: default_obs_ws_url(),
+            allow_insecure_remote: false,
+            password_env: None,
+            password: None,
+            crossfade_ms: DEFAULT_OBS_CROSSFADE_MS,
+            on_disconnect: ObsDisconnectPolicy::KeepCurrent,
+            fallback_snapshot: None,
+            reconnect_initial_ms: DEFAULT_OBS_RECONNECT_INITIAL_MS,
+            reconnect_max_ms: DEFAULT_OBS_RECONNECT_MAX_MS,
+            scene_bindings: Vec::new(),
+        }
+    }
+}
+
+impl fmt::Debug for ObsWebSocketConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObsWebSocketConfig")
+            .field("enabled", &self.enabled)
+            .field("url", &self.url)
+            .field("allow_insecure_remote", &self.allow_insecure_remote)
+            .field("password_env", &self.password_env)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("crossfade_ms", &self.crossfade_ms)
+            .field("on_disconnect", &self.on_disconnect)
+            .field("fallback_snapshot", &self.fallback_snapshot)
+            .field("reconnect_initial_ms", &self.reconnect_initial_ms)
+            .field("reconnect_max_ms", &self.reconnect_max_ms)
+            .field("scene_bindings", &self.scene_bindings)
+            .finish()
+    }
+}
+
+/// Parsed endpoint details of an OBS WebSocket v5 URL (ADR 0161).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedObsWsUrl {
+    pub is_tls: bool,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub is_loopback: bool,
+}
+
+/// Parses and validates the syntax of an OBS WebSocket URL (`ws://` or `wss://`).
+pub fn parse_obs_ws_url(url: &str) -> Result<ParsedObsWsUrl, String> {
+    let trimmed = url.trim();
+    let (is_tls, rest) = if let Some(r) = trimmed.strip_prefix("ws://") {
+        (false, r)
+    } else if let Some(r) = trimmed.strip_prefix("wss://") {
+        (true, r)
+    } else if trimmed
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("ws://"))
+    {
+        (false, &trimmed[5..])
+    } else if trimmed
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("wss://"))
+    {
+        (true, &trimmed[6..])
+    } else {
+        return Err("URL must use ws:// or wss:// scheme".to_string());
+    };
+
+    if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+        return Err("URL host must be non-empty without whitespace".to_string());
+    }
+
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Err("URL authority must be a valid host[:port] without userinfo".to_string());
+    }
+
+    let default_port = if is_tls { 443 } else { 80 };
+    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((ipv6_host, tail)) = after_bracket.split_once(']') else {
+            return Err("unterminated IPv6 literal in URL".to_string());
+        };
+        if ipv6_host.is_empty() {
+            return Err("empty IPv6 literal in URL".to_string());
+        }
+        let port = if tail.is_empty() {
+            default_port
+        } else if let Some(port_str) = tail.strip_prefix(':') {
+            port_str
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p > 0)
+                .ok_or_else(|| format!("invalid port `{port_str}` in URL"))?
+        } else {
+            return Err("invalid suffix after IPv6 literal in URL".to_string());
+        };
+        (ipv6_host.to_string(), port)
+    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
+        if h.is_empty() {
+            return Err("empty host in URL".to_string());
+        }
+        let port = port_str
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p > 0)
+            .ok_or_else(|| format!("invalid port `{port_str}` in URL"))?;
+        (h.to_string(), port)
+    } else {
+        (authority.to_string(), default_port)
+    };
+
+    let is_loopback =
+        host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
+    Ok(ParsedObsWsUrl {
+        is_tls,
+        host,
+        port,
+        path: path.to_string(),
+        is_loopback,
+    })
+}
+
+/// Validates an [`ObsWebSocketConfig`] independently of the rest of `VoxidConfig`.
+pub fn validate_obs_websocket_config(obs: &ObsWebSocketConfig) -> Result<(), ValidationError> {
+    let parsed = parse_obs_ws_url(&obs.url).map_err(|reason| ValidationError::InvalidObsWsUrl {
+        url: obs.url.clone(),
+        reason,
+    })?;
+    if !parsed.is_tls && !parsed.is_loopback && !obs.allow_insecure_remote {
+        return Err(ValidationError::InsecureRemoteObsWsUrl {
+            url: obs.url.clone(),
+        });
+    }
+    if !obs.crossfade_ms.is_finite() || !(0.0..=OBS_CROSSFADE_MS_MAX).contains(&obs.crossfade_ms) {
+        return Err(ValidationError::InvalidObsCrossfadeMs {
+            crossfade_ms: obs.crossfade_ms.to_string(),
+        });
+    }
+    if obs.reconnect_initial_ms == 0 || obs.reconnect_max_ms < obs.reconnect_initial_ms {
+        return Err(ValidationError::InvalidObsReconnectBackoff {
+            initial_ms: obs.reconnect_initial_ms,
+            max_ms: obs.reconnect_max_ms,
+        });
+    }
+    if let Some(ref env_name) = obs.password_env
+        && env_name.trim().is_empty()
+    {
+        return Err(ValidationError::InvalidObsPasswordEnv);
+    }
+    if obs.on_disconnect == ObsDisconnectPolicy::FallbackSnapshot {
+        let valid_fb = obs
+            .fallback_snapshot
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !valid_fb {
+            return Err(ValidationError::MissingObsFallbackSnapshot);
+        }
+    }
+    let mut seen_scenes = BTreeSet::new();
+    for binding in &obs.scene_bindings {
+        let scene = binding.scene_name.trim();
+        if scene.is_empty() {
+            return Err(ValidationError::EmptyObsSceneName);
+        }
+        if !seen_scenes.insert(scene) {
+            return Err(ValidationError::DuplicateObsSceneBinding {
+                scene_name: binding.scene_name.clone(),
+            });
+        }
+        let has_snapshot = binding
+            .snapshot_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_profile = binding
+            .profile_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_snapshot && !has_profile {
+            return Err(ValidationError::EmptyObsSceneBindingTarget {
+                scene_name: binding.scene_name.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Minimum and maximum bounds for sidechain ducking parameters.
@@ -2116,6 +2383,29 @@ pub enum ValidationError {
     InvalidLocalBridgePort {
         port: u16,
     },
+    InvalidObsWsUrl {
+        url: String,
+        reason: String,
+    },
+    InsecureRemoteObsWsUrl {
+        url: String,
+    },
+    InvalidObsCrossfadeMs {
+        crossfade_ms: String,
+    },
+    InvalidObsReconnectBackoff {
+        initial_ms: u64,
+        max_ms: u64,
+    },
+    InvalidObsPasswordEnv,
+    MissingObsFallbackSnapshot,
+    EmptyObsSceneName,
+    DuplicateObsSceneBinding {
+        scene_name: String,
+    },
+    EmptyObsSceneBindingTarget {
+        scene_name: String,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -2272,6 +2562,50 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidLocalBridgePort { port } => {
                 write!(f, "local_bridge.port `{port}` must be non-zero")
             }
+            ValidationError::InvalidObsWsUrl { url, reason } => {
+                write!(f, "invalid obs_websocket.url `{url}`: {reason}")
+            }
+            ValidationError::InsecureRemoteObsWsUrl { url } => {
+                write!(
+                    f,
+                    "obs_websocket.url `{url}` uses insecure ws:// for a non-loopback host; set allow_insecure_remote = true to permit"
+                )
+            }
+            ValidationError::InvalidObsCrossfadeMs { crossfade_ms } => {
+                write!(
+                    f,
+                    "obs_websocket.crossfade_ms `{crossfade_ms}` must be finite and within 0.0..={OBS_CROSSFADE_MS_MAX}"
+                )
+            }
+            ValidationError::InvalidObsReconnectBackoff { initial_ms, max_ms } => {
+                write!(
+                    f,
+                    "obs_websocket reconnect backoff ({initial_ms}..={max_ms} ms) requires initial_ms >= 1 and max_ms >= initial_ms"
+                )
+            }
+            ValidationError::InvalidObsPasswordEnv => {
+                f.write_str("obs_websocket.password_env must be a non-empty environment variable name")
+            }
+            ValidationError::MissingObsFallbackSnapshot => {
+                f.write_str(
+                    "obs_websocket.fallback_snapshot must be set to a non-empty snapshot id when on_disconnect = \"fallback_snapshot\"",
+                )
+            }
+            ValidationError::EmptyObsSceneName => {
+                f.write_str("obs_websocket.scene_bindings entry requires a non-empty scene_name")
+            }
+            ValidationError::DuplicateObsSceneBinding { scene_name } => {
+                write!(
+                    f,
+                    "duplicate obs_websocket.scene_bindings entry for scene `{scene_name}`"
+                )
+            }
+            ValidationError::EmptyObsSceneBindingTarget { scene_name } => {
+                write!(
+                    f,
+                    "obs_websocket.scene_bindings entry for scene `{scene_name}` must specify snapshot_id and/or profile_id"
+                )
+            }
         }
     }
 }
@@ -2387,6 +2721,7 @@ impl Default for VoxidConfig {
             se_queues: Vec::new(),
             se_buttons: Vec::new(),
             local_bridge: LocalBridgeConfig::default(),
+            obs_websocket: ObsWebSocketConfig::default(),
         }
     }
 }
@@ -2510,6 +2845,7 @@ impl VoxidConfig {
             &self.se_buttons,
             &self.local_bridge,
         )?;
+        validate_obs_websocket_config(&self.obs_websocket)?;
         if let Some(ref profile_id) = self.active_profile
             && !is_valid_profile_id(profile_id)
         {
