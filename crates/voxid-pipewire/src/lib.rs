@@ -120,6 +120,26 @@ pub mod linux {
         pub fn process_audio_block(&self, slice: &mut RealtimeAudioSlice<'_>) {
             self.inner.process_realtime_slice(slice);
         }
+
+        /// Enters real-time thread scheduling using [`voxid::rt_workgroup::LinuxAudioWorkgroup::new`].
+        #[must_use]
+        pub fn enter_rt_thread(
+            &self,
+            config: &voxid::rt_workgroup::RtScheduleConfig,
+        ) -> voxid::rt_workgroup::RtWorkgroupGuard<voxid::rt_workgroup::LinuxAudioWorkgroup>
+        {
+            self.enter_rt_thread_with(voxid::rt_workgroup::LinuxAudioWorkgroup::new(), config)
+        }
+
+        /// Enters real-time thread scheduling using an injected [`voxid::rt_workgroup::AudioWorkgroup`].
+        #[must_use]
+        pub fn enter_rt_thread_with<W: voxid::rt_workgroup::AudioWorkgroup>(
+            &self,
+            workgroup: W,
+            config: &voxid::rt_workgroup::RtScheduleConfig,
+        ) -> voxid::rt_workgroup::RtWorkgroupGuard<W> {
+            voxid::rt_workgroup::RtWorkgroupGuard::enter(workgroup, config)
+        }
     }
 
     impl AudioBackend for PipeWireBackend {
