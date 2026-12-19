@@ -7,6 +7,20 @@ use super::types::{BusId, GroupId, InputId, MixerError, MixerSnapshot};
 impl MixerSnapshot {
     /// Checks reference integrity and delay values.
     pub fn validate(&self) -> Result<(), MixerError> {
+        if self.inputs.len() > crate::config::MAX_MIXER_INPUTS {
+            return Err(MixerError::TooManyDevices {
+                collection: crate::config::Collection::Inputs,
+                count: self.inputs.len(),
+                max: crate::config::MAX_MIXER_INPUTS,
+            });
+        }
+        if self.buses.len() > crate::config::MAX_MIXER_OUTPUTS {
+            return Err(MixerError::TooManyDevices {
+                collection: crate::config::Collection::Outputs,
+                count: self.buses.len(),
+                max: crate::config::MAX_MIXER_OUTPUTS,
+            });
+        }
         let mut input_ids = BTreeSet::<InputId>::new();
         for input in &self.inputs {
             if !input_ids.insert(input.id) {

@@ -656,6 +656,12 @@ impl AudioGraph {
         Ok(())
     }
 
+    /// Returns whether input channel at `index` is currently enabled (lock-free RT read).
+    #[must_use]
+    pub fn is_input_enabled_at(&self, index: usize) -> Option<bool> {
+        self.inputs.get(index).map(|input| input.enabled)
+    }
+
     /// Returns the cumulative algorithmic latency of active DSP nodes in frames (ADR 0108).
     #[must_use]
     pub fn latency_frames(&self) -> u32 {
@@ -971,7 +977,8 @@ impl AudioGraph {
             for (dst, inp) in input_refs.iter_mut().zip(self.inputs.iter()).take(count) {
                 *dst = &inp.compiled_scratch[..n];
             }
-            let processed = cg.process_block_pre_routed(&input_refs[..count], outputs, n);
+            let processed =
+                cg.process_block_pre_routed_with_ducking(&input_refs[..count], inputs, outputs, n);
             self.compiled_graph = Some(cg);
 
             for (i, inp) in self.inputs.iter().enumerate().take(count) {

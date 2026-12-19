@@ -136,6 +136,11 @@ pub enum MixerError {
     DuplicateInputId(InputId),
     DuplicateGroupId(GroupId),
     DuplicateBusId(BusId),
+    TooManyDevices {
+        collection: crate::config::Collection,
+        count: usize,
+        max: usize,
+    },
     UnknownGroupReference {
         input_id: InputId,
         group_id: GroupId,
@@ -159,6 +164,14 @@ impl fmt::Display for MixerError {
             MixerError::DuplicateInputId(id) => write!(f, "duplicate input id {}", id.0),
             MixerError::DuplicateGroupId(id) => write!(f, "duplicate group id {}", id.0),
             MixerError::DuplicateBusId(id) => write!(f, "duplicate bus id {}", id.0),
+            MixerError::TooManyDevices {
+                collection,
+                count,
+                max,
+            } => write!(
+                f,
+                "`{collection}` has {count} entries, exceeding the maximum of {max}"
+            ),
             MixerError::UnknownGroupReference { input_id, group_id } => write!(
                 f,
                 "input {} refers to unknown group {}",

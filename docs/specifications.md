@@ -368,6 +368,13 @@ GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`
 ノードグループの ON/OFF および BYP 切替は `SwapCompiledGraph` を伴わない軽量ライブコマンド `SetNodeGroupEnabled` と `SetNodeGroupBypass` で適用し、`set_bus_enabled` は `driver.set_output_enabled` を呼び出して実ドライバ状態を同期する。
 `AudioGraph::process_block` のコンパイル済みグラフ経路では DCA および出力グループのゲインをサンプル単位で適用し、`ApplySnapshot` ではグループ・センド・`master_gain_linear` を、`ClearDuckingRules` では `compiled_graph` 側のダッキングルールを同期する。
 
+エンジンおよび I/O 層に残存していた 5 件の不具合は [ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) により解消している。
+入出力デバイス上限は `MAX_MIXER_INPUTS = 32` および `MAX_MIXER_OUTPUTS = 32` として明示的に契約化し、`check_mixer_state`（超過時は `ValidationError::TooManyDevices`）、`mixer::MixerSnapshot::validate`（超過時は `MixerError::TooManyDevices`）、ならびに `PlatformAudioIoDriver::start_with_config_recoverable` および `start_timer_fallback`（超過時は `EngineError::InvalidConfig`）で 33 件目以降を拒否するとともに、`VirtualShmIo::new` の超過ルート切り捨て件数を `warnings` に記録する。
+サイドチェインダッキングの検出位置は `CompiledAudioGraph::process_block_pre_routed_with_ducking` により加工前 `inputs` へ統一し、`AudioGraph` のレガシー経路と `compiled_graph` 経路でトリガー感度を一致させる。
+`VirtualShmIo` は非リアルタイム初期化時に `pool.producer` と `Arc<AtomicBool>` 有効フラグおよび `reset_generation` を解決し、リアルタイムの `pump_inputs(&mut self, frames)` では無効入力の共有メモリ読込およびリング書込をスキップして世代変化時に `producer.reset_for_reconnect` を実行する。
+`PlatformAudioIoDriver::set_output_enabled` は `extra_output_enabled` で無効中の追加出力リング書込と `xrun_count` 増加を抑止し、再有効化前に `ring.reset(true)` を実行し、`MacOsOutputStream::open` 失敗時（起動時および動的切替時）は `extra_output_enabled` を `false` に保ち `warnings` 記録と `Err` 返却を行う。
+`PlatformAudioIoDriver::set_input_enabled` は `SharedRingHeader` の ABI レイアウトを変更せずプロセスローカルの `reset_generation` 通知によりコンシューマ側 `CaptureBridgePool::sync_reset_generations` の残留フレーム破棄と `CaptureSlot` 初期化（[ADR 0183](adr/0183-capture-ring-crossfade-and-asrc-burst-smoothing.md) の遷移状態を含む）およびプロデューサ側 `CaptureProducer::reset_for_reconnect` を実行し、`MacOsDirect` または `MacOsFullDuplex` 運転中に同一物理デバイスの直接入力が切り替わったときのみ `compute_updated_clock_plan` と `should_reconfigure_clock_plan` に従ってストリームを再構成する（`TimerThread` 運転中および非ダイレクト入力では既存ストリームを維持する）。
+
 `CompiledAudioGraph` では `Input`、`Output`、`Splitter`、`Mixer` ノードにも `enable_gain` と `wet_mix` によるクリックレスランプと一貫した `bypass` 意味論を適用する（[ADR 0156](adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md)）。
 また、`reset_compiled_node_state` で `BinauralPannerProcessor::reset_dsp_state` を呼び出してバイパス整定後の残留状態を消去し、`AttachedClient` モードでも `SetGraphNodeEnabled` および `SetGraphNodeBypass` を IPC 送信して `bridge.config` と `AudioEngineRuntime::config` を同期する。
 
