@@ -543,8 +543,11 @@ pub fn plan_daemon_restart(
     voxid_bin: &Path,
     config_path: &Path,
 ) -> Vec<DaemonRestartStep> {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "fs"))]
     let uid = crate::engine::current_euid();
+    #[cfg(all(unix, not(feature = "fs")))]
+    // SAFETY: `geteuid` is thread-safe and has no preconditions.
+    let uid = unsafe { libc::geteuid() };
     #[cfg(not(unix))]
     let uid = 0;
     plan_daemon_restart_for_uid(
