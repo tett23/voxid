@@ -1,6 +1,6 @@
 # ADR 0187: 残存する音声エンジン、I/O ドライバ、および状態同期バグの修正
 
-Status: proposed {"depends":["docs/adr/0022-callback-driven-low-latency-audio-io.md","docs/adr/0025-adaptive-asrc-for-async-inputs.md","docs/adr/0039-sidechain-ducking-routing-and-dsp.md","docs/adr/0088-design-principle-uninterrupted-waveform-continuity.md","docs/adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md","docs/adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md","docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md","docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md","docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0160-prevent-duplicate-master-output-stream.md","docs/adr/0180-buffer-size-switch-crackling-and-degraded-io.md"]}
+Status: accepted-pending {"depends":["docs/adr/0022-callback-driven-low-latency-audio-io.md","docs/adr/0025-adaptive-asrc-for-async-inputs.md","docs/adr/0039-sidechain-ducking-routing-and-dsp.md","docs/adr/0088-design-principle-uninterrupted-waveform-continuity.md","docs/adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md","docs/adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md","docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md","docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md","docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0160-prevent-duplicate-master-output-stream.md","docs/adr/0180-buffer-size-switch-crackling-and-degraded-io.md"]}
 
 ## 文脈
 
