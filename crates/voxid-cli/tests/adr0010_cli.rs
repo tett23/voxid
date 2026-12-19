@@ -131,6 +131,7 @@ Commands:
   snapshot        Manage and apply mixer snapshots
   profile         Manage voice conversion profiles (profiles/<id>.toml)
   config-profile  Manage reusable audio configuration profiles (config-profiles/<id>.toml)
+  chain           Export and import hardware-independent portable DSP chain presets (*.voxid-chain.toml)
   monitor         Manage physical monitor output device
   run             Run the headless audio routing daemon
   driver          Install, update, and remove the native virtual audio driver

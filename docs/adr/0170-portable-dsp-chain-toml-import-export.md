@@ -1,6 +1,6 @@
 # ADR 0170: ハードウェア非依存のポータブル DSP チェーン TOML インポートとエクスポート
 
-Status: accepted-pending {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0167-multiple-configuration-profiles.md"]}
+Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0167-multiple-configuration-profiles.md"]}
 
 ## 文脈
 

@@ -1,5 +1,6 @@
 pub mod app;
 pub mod bridge;
+pub mod chain_ui;
 pub mod cpu_usage;
 pub mod foley_editor;
 pub mod icons;

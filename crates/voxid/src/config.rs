@@ -3268,7 +3268,7 @@ fn normalize_sends(sends: &[MixerSend]) -> Vec<MixerSend> {
     sorted
 }
 
-fn check_howling_guard(cfg: &HowlingGuardConfig) -> Result<(), ValidationError> {
+pub(crate) fn check_howling_guard(cfg: &HowlingGuardConfig) -> Result<(), ValidationError> {
     if !cfg.threshold_dbfs.is_finite() || !(-60.0..=0.0).contains(&cfg.threshold_dbfs) {
         return Err(ValidationError::InvalidHowlingGuardConfig {
             field: "threshold_dbfs",

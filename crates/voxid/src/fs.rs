@@ -6,9 +6,12 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::chain::{
+    ChainExportError, ChainImportError, MAX_CHAIN_BYTES, PortableChainPreset, parse_portable_chain,
+};
 use crate::config::{
     AudioAssetCategory, AudioAssetDirsConfig, ConfigProfile, MixerSnapshot, TomlError,
     ValidationError, VoiceProfileConfig, VoxidConfig,
@@ -68,6 +71,8 @@ pub enum FsError {
     InvalidId {
         id: String,
     },
+    ChainImport(ChainImportError),
+    ChainExport(ChainExportError),
 }
 
 impl fmt::Display for FsError {
@@ -117,6 +122,8 @@ impl fmt::Display for FsError {
                 f,
                 "invalid id `{id}`: use letters, digits, `-`, `_`, and `.` without a leading `.`"
             ),
+            FsError::ChainImport(err) => write!(f, "{err}"),
+            FsError::ChainExport(err) => write!(f, "{err}"),
         }
     }
 }
@@ -687,6 +694,55 @@ pub fn switch_active_config_profile(
     })?;
     save_config(config_path, &candidate)?;
     Ok((candidate, profile))
+}
+
+/// Reads a portable chain TOML payload from any reader, rejecting inputs larger than
+/// [`MAX_CHAIN_BYTES`] without buffering the full payload into memory (ADR 0170).
+pub fn read_chain_str_from_reader<R: Read>(reader: R) -> Result<String, ChainImportError> {
+    let mut buf = Vec::new();
+    reader
+        .take((MAX_CHAIN_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| ChainImportError::SyntaxError)?;
+    if buf.len() > MAX_CHAIN_BYTES {
+        return Err(ChainImportError::InputTooLarge {
+            size_bytes: buf.len(),
+            limit_bytes: MAX_CHAIN_BYTES,
+        });
+    }
+    String::from_utf8(buf).map_err(|_| ChainImportError::SyntaxError)
+}
+
+/// Reads a portable chain file with the strict [`MAX_CHAIN_BYTES`] upper bound (ADR 0170).
+pub fn load_portable_chain_text(path: &Path) -> Result<String, FsError> {
+    let file = fs::File::open(path).map_err(|source| FsError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    read_chain_str_from_reader(file).map_err(FsError::ChainImport)
+}
+
+/// Reads, strictly parses, and validates a `*.voxid-chain.toml` file (ADR 0170).
+pub fn load_portable_chain(path: &Path) -> Result<PortableChainPreset, FsError> {
+    let text = load_portable_chain_text(path)?;
+    parse_portable_chain(&text).map_err(FsError::ChainImport)
+}
+
+/// Self-validates and atomically writes a [`PortableChainPreset`] to `path` (ADR 0170).
+pub fn save_portable_chain(path: &Path, preset: &PortableChainPreset) -> Result<(), FsError> {
+    let text = preset.to_toml_string().map_err(FsError::ChainExport)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| FsError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    write_atomic(path, text.as_bytes()).map_err(|source| FsError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn entity_path(config_path: &Path, dir: &str, id: &str) -> Result<PathBuf, FsError> {

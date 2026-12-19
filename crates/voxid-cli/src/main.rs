@@ -1,5 +1,6 @@
 //! `voxid` command line interface (docs/adr/0001-crate-layout-cli-and-plaintext-config.md).
 
+mod chain_cmd;
 mod config_profile_cmd;
 mod daemon_cmd;
 mod driver_cmd;
@@ -92,6 +93,13 @@ enum Command {
     ConfigProfile {
         #[command(subcommand)]
         command: config_profile_cmd::ConfigProfileCommand,
+    },
+    #[command(
+        about = "Export and import hardware-independent portable DSP chain presets (*.voxid-chain.toml)"
+    )]
+    Chain {
+        #[command(subcommand)]
+        command: chain_cmd::ChainCommand,
     },
     #[command(about = "Manage physical monitor output device")]
     Monitor {
@@ -472,6 +480,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Snapshot { command } => mixer_cmd::run_snapshot(path, command),
         Command::Profile { command } => profile_cmd::run_profile(path, command),
         Command::ConfigProfile { command } => config_profile_cmd::run_config_profile(path, command),
+        Command::Chain { command } => chain_cmd::run_chain(path, command),
         Command::Monitor { command } => engine_cmd::run_monitor(path, command),
         Command::Bus { command } => engine_cmd::run_bus(path, command),
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),

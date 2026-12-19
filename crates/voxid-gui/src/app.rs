@@ -1246,6 +1246,9 @@ pub struct VoxidApp {
     pub config_profile_include_audio: bool,
     pub config_profile_fallback_inline: bool,
     pub config_profile_error: Option<String>,
+    pub chain_export: crate::chain_ui::ChainExportDialogState,
+    pub chain_import: crate::chain_ui::ChainImportDialogState,
+    pub chain_toast: Option<crate::chain_ui::ChainToastState>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pub dragging_dsp_param: Option<DspParamDragState>,
@@ -1694,6 +1697,9 @@ impl VoxidApp {
             config_profile_include_audio: false,
             config_profile_fallback_inline: false,
             config_profile_error: None,
+            chain_export: crate::chain_ui::ChainExportDialogState::default(),
+            chain_import: crate::chain_ui::ChainImportDialogState::default(),
+            chain_toast: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             dragging_dsp_param: None,
@@ -12543,6 +12549,22 @@ impl Render for VoxidApp {
             root = root.child(self.render_config_profile_manage_modal(cx));
         }
 
+        if self.chain_export.open {
+            root = root.child(self.render_chain_export_modal(cx));
+        }
+
+        if self.chain_import.open {
+            root = root.child(self.render_chain_import_modal(cx));
+        }
+
+        if self.chain_import.preview.is_some() {
+            root = root.child(self.render_chain_preview_modal(cx));
+        }
+
+        if let Some(toast) = self.render_chain_toast(cx) {
+            root = root.child(toast);
+        }
+
         if self.foley_editor.is_some() {
             root = root.child(self.render_foley_editor_modal(cx));
         }
@@ -15521,6 +15543,42 @@ impl VoxidApp {
                                     |this, _, _, cx| {
                                         this.config_profile_fallback_inline =
                                             !this.config_profile_fallback_inline;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                pill_button(
+                                    "config-profile-chain-export",
+                                    "Export Shareable TOML",
+                                    false,
+                                )
+                                .debug_selector(|| "config-profile-chain-export".to_string())
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.config_profile_manage_open = false;
+                                        this.open_chain_export_modal();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                pill_button(
+                                    "config-profile-chain-import",
+                                    "Import Shareable TOML",
+                                    false,
+                                )
+                                .debug_selector(|| "config-profile-chain-import".to_string())
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.config_profile_manage_open = false;
+                                        this.open_chain_import_modal();
                                         cx.notify();
                                     },
                                 )),
