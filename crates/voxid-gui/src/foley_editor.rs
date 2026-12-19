@@ -522,6 +522,9 @@ fn frame_from_canvas_x(
 impl crate::app::VoxidApp {
     /// Opens the non-destructive foley waveform editor modal for `path` (ADR 0063).
     pub fn open_foley_editor_for_path(&mut self, path: &Path, asset_name: Option<String>) {
+        if !self.can_open_non_confirmation_overlay() {
+            return;
+        }
         let Some(bridge) = &mut self.bridge else {
             self.recording_status_notice = Some("audio bridge is unavailable".to_string());
             return;
@@ -534,11 +537,15 @@ impl crate::app::VoxidApp {
                         |s| s.to_string_lossy().into_owned(),
                     )
                 });
+                self.clear_other_overlays_for(crate::app::state::OverlayKind::FoleyEditor);
                 self.foley_editor = Some(WaveformEditorSession::from_clip(
                     path.to_path_buf(),
                     name,
                     clip,
                 ));
+                let _ = self
+                    .ui
+                    .open_overlay(crate::app::state::OverlayState::FoleyEditor);
             }
             Err(err) => {
                 self.recording_status_notice = Some(format!("波形エディタを開けません: {err}"));
@@ -552,6 +559,12 @@ impl crate::app::VoxidApp {
             let _ = bridge.stop_foley_preview();
         }
         self.foley_editor = None;
+        if matches!(
+            self.ui.overlay,
+            crate::app::state::OverlayState::FoleyEditor
+        ) {
+            self.ui.close_overlay();
+        }
     }
 
     /// Requests closing the foley editor (shows discard confirmation when `dirty`).

@@ -516,26 +516,11 @@ fn main() {
                     cx.notify();
                     (outcome, tray_active)
                 });
-                match outcome {
-                    voxid_gui::quit_guard::QuitRequestOutcome::ProceedQuit(mode) => {
-                        match voxid_gui::quit_guard::resolve_quit_execution_action(
-                            mode,
-                            tray_active,
-                        ) {
-                            voxid_gui::quit_guard::QuitExecutionAction::EnterTrayResident => {
-                                voxid_gui::app::apply_tray_resident_hide(cx);
-                            }
-                            voxid_gui::quit_guard::QuitExecutionAction::DetachAndExitProcess
-                            | voxid_gui::quit_guard::QuitExecutionAction::StopEngineAndExitProcess => {
-                                cx.quit();
-                            }
-                        }
-                    }
-                    voxid_gui::quit_guard::QuitRequestOutcome::ShowConfirmation(_) => {
-                        voxid_gui::app::apply_tray_resident_show(cx);
-                    }
-                    voxid_gui::quit_guard::QuitRequestOutcome::Ignored => {}
-                }
+                let _ = voxid_gui::app::quit_controller::handle_quit_request_outcome(
+                    outcome,
+                    tray_active,
+                    cx,
+                );
             });
         }
         let placement = resolve_initial_window_bounds(&config_path, cx);
