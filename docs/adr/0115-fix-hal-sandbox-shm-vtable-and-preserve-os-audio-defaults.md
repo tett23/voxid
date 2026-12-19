@@ -1,6 +1,6 @@
 # ADR 0115: macOS HAL ドライバの共有メモリ経路修正と coreaudiod 再起動時の OS 既定入出力保持
 
-Status: accepted
+Status: superseded [{"part":"明示パス用ファイルバックド共有メモリの 0o666 権限仕様","by":["docs/adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md"],"kind":"replace"}]
 
 ## 文脈
 
