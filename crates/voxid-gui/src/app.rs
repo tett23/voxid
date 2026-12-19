@@ -5453,7 +5453,7 @@ impl VoxidApp {
     }
 
     /// Injects a test receiver for an in-flight asynchronous buffer size switch (ADR 0087).
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(unix, not(target_family = "wasm")))]
     pub fn inject_buffer_switch_rx_for_test(
         &mut self,
         target_frames: u32,

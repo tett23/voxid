@@ -1327,6 +1327,7 @@ impl GuiEngineBridge {
             profiles,
             config_profiles,
             backend_warnings: Vec::new(),
+            obs_warnings: Vec::new(),
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
         };
@@ -5639,7 +5640,7 @@ impl GuiEngineBridge {
         #[cfg(all(unix, not(target_family = "wasm")))]
         let profile = vfs::load_profile(&self.config_path, id)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        #[cfg(target_family = "wasm")]
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
         let profile = self
             .profiles
             .iter()

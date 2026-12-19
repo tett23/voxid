@@ -116,9 +116,15 @@ impl NativeTrayBackend {
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip(&initial.header_label);
+        #[cfg(target_os = "macos")]
         let builder = if template_alpha_only {
             builder.with_icon_templated(icon)
         } else {
+            builder.with_icon(icon)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let builder = {
+            let _ = template_alpha_only;
             builder.with_icon(icon)
         };
         let tray_icon = builder
@@ -150,11 +156,14 @@ impl TrayBackend for NativeTrayBackend {
         if prev.is_none_or(|p| p.icon_state != snapshot.icon_state)
             && let Ok(icon) = build_tray_icon(snapshot.icon_state, self.template_alpha_only)
         {
+            #[cfg(target_os = "macos")]
             if self.template_alpha_only {
                 let _ = self.tray_icon.set_icon_templated(Some(icon));
             } else {
                 let _ = self.tray_icon.set_icon(Some(icon));
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = self.tray_icon.set_icon(Some(icon));
         }
         if prev.is_none_or(|p| p.header_label != snapshot.header_label) {
             self.status_header.set_text(&snapshot.header_label);
