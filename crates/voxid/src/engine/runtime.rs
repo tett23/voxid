@@ -298,6 +298,14 @@ impl AudioEngineRuntime {
         self.config = config;
     }
 
+    /// Commits a non-empty validated live diff snapshot and unconditionally advances `config_revision`.
+    #[cfg(feature = "ipc")]
+    pub fn commit_live_config(&mut self, config: VoxidConfig) -> u64 {
+        self.config = config;
+        self.config_revision = self.config_revision.wrapping_add(1);
+        self.config_revision
+    }
+
     /// Updates `config.audio.buffer_frames` after validating the configuration (ADR 0023).
     pub fn update_buffer_frames(&mut self, buffer_frames: u32) -> Result<(), EngineError> {
         let mut next = self.config.clone();
@@ -1382,6 +1390,548 @@ pub fn commit_config_on_runtime_with_crossfade(
     }
 
     Ok(plan)
+}
+
+/// Validates and applies a binary `LiveCommit` diff against `runtime` (ADR 0166).
+///
+/// - If `expected_revision != runtime.config_revision()`, returns `Ok(Err(RevisionMismatchPayload))`
+///   without modifying state or advancing `config_revision`.
+/// - If all commands and driver toggles are empty, returns `Ok(Ok(AckPayload))` with the
+///   unchanged `config_revision`.
+/// - Non-finite floating-point values, out-of-range indices, unsupported commands, or invalid
+///   resulting configs are rejected before any mutation or command enqueue occurs.
+#[cfg(feature = "ipc")]
+pub fn apply_live_commit_on_runtime(
+    runtime: &mut AudioEngineRuntime,
+    payload: &super::LiveCommitPayload,
+    #[cfg(not(target_arch = "wasm32"))] io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+) -> Result<Result<super::AckPayload, super::RevisionMismatchPayload>, EngineError> {
+    let current_rev = runtime.config_revision();
+    if payload.expected_revision != current_rev {
+        return Ok(Err(super::RevisionMismatchPayload {
+            current_revision: current_rev,
+        }));
+    }
+
+    if payload.commands.is_empty()
+        && payload.input_driver_toggles.is_empty()
+        && payload.output_driver_toggles.is_empty()
+    {
+        return Ok(Ok(super::AckPayload {
+            config_revision: current_rev,
+        }));
+    }
+
+    let mut next_config = runtime.config().clone();
+    let sorted_graph_node_ids = match next_config.graph.as_ref() {
+        Some(g) => Some(
+            g.sorted_node_ids(&next_config.inputs, &next_config.outputs)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?,
+        ),
+        None => None,
+    };
+
+    apply_live_commit_to_config(&mut next_config, payload, sorted_graph_node_ids.as_deref())?;
+    next_config
+        .validate()
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(driver) = io_driver {
+        for &(idx, enabled) in &payload.input_driver_toggles {
+            let _ = driver.set_input_enabled(idx as usize, enabled);
+        }
+        for &(bus_idx, enabled) in &payload.output_driver_toggles {
+            let _ = driver.set_output_enabled(bus_idx as usize, enabled);
+        }
+    }
+
+    for cmd in &payload.commands {
+        runtime.send_command(cmd.clone())?;
+    }
+
+    let new_revision = runtime.commit_live_config(next_config);
+    Ok(Ok(super::AckPayload {
+        config_revision: new_revision,
+    }))
+}
+
+#[cfg(feature = "ipc")]
+fn ensure_finite(value: f32, field: &str) -> Result<f32, EngineError> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(EngineError::InvalidConfig(format!(
+            "non-finite value for `{field}`"
+        )))
+    }
+}
+
+#[cfg(feature = "ipc")]
+fn validate_eq_snapshot(
+    eq: &super::compiled_graph::ParametricEqSnapshot,
+) -> Result<(), EngineError> {
+    let count = usize::from(eq.band_count);
+    if count > crate::config::MAX_EQ_BANDS {
+        return Err(EngineError::InvalidConfig(format!(
+            "EQ band_count {count} exceeds max {}",
+            crate::config::MAX_EQ_BANDS
+        )));
+    }
+    for band in &eq.bands[..count] {
+        ensure_finite(band.freq_hz, "eq.freq_hz")?;
+        ensure_finite(band.gain_db, "eq.gain_db")?;
+        ensure_finite(band.q, "eq.q")?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ipc")]
+fn set_graph_param_toml(params: &mut BTreeMap<String, toml::Value>, key: &str, value: f32) {
+    let preserve = params.get(key).is_some_and(|existing| match existing {
+        toml::Value::Float(v) => (*v as f32).to_bits() == value.to_bits(),
+        toml::Value::Integer(v) => (*v as f32).to_bits() == value.to_bits(),
+        _ => false,
+    });
+    if !preserve {
+        params.insert(key.to_string(), toml::Value::Float(f64::from(value)));
+    }
+}
+
+#[cfg(feature = "ipc")]
+fn apply_live_commit_to_config(
+    cfg: &mut VoxidConfig,
+    payload: &super::LiveCommitPayload,
+    sorted_graph_node_ids: Option<&[String]>,
+) -> Result<(), EngineError> {
+    use super::compiled_graph::GraphNodeParamKey;
+    use crate::config::{BinauralMode, GraphNodeKind, VoiceConversionLatencyMode, VoiceTuningMode};
+
+    let mut toggled_outputs: BTreeMap<usize, bool> = BTreeMap::new();
+    for &(idx, enabled) in &payload.input_driver_toggles {
+        let i = idx as usize;
+        let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+            EngineError::InvalidConfig(format!("input driver toggle index {i} out of range"))
+        })?;
+        input.enabled = enabled;
+        let dev_id = input.id.clone();
+        if let Some(ref mut g) = cfg.graph {
+            for node in &mut g.nodes {
+                if node.kind == GraphNodeKind::Input && node.device_id.as_deref() == Some(&dev_id) {
+                    node.enabled = enabled;
+                }
+            }
+        }
+    }
+    for &(bus_idx, enabled) in &payload.output_driver_toggles {
+        let i = bus_idx as usize;
+        let output = cfg.outputs.get_mut(i).ok_or_else(|| {
+            EngineError::InvalidConfig(format!("output driver toggle index {i} out of range"))
+        })?;
+        output.enabled = enabled;
+        toggled_outputs.insert(i, enabled);
+        let dev_id = output.id.clone();
+        if let Some(ref mut g) = cfg.graph {
+            for node in &mut g.nodes {
+                if node.kind == GraphNodeKind::Output && node.device_id.as_deref() == Some(&dev_id)
+                {
+                    node.enabled = enabled;
+                }
+            }
+        }
+    }
+
+    for cmd in &payload.commands {
+        match cmd {
+            EngineCommand::SetHowlingProtectionMode(mode) => {
+                cfg.howling_guard.mode = *mode;
+            }
+            EngineCommand::SetMasterEq { eq } => {
+                validate_eq_snapshot(eq)?;
+                cfg.master_eq = eq.to_config();
+            }
+            EngineCommand::SetInputEnabled { id, enabled } => {
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.enabled = *enabled;
+            }
+            EngineCommand::SetInputGainDb { id, gain_db } => {
+                let v = ensure_finite(*gain_db, "input.gain_db")?;
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.gain_db = v;
+            }
+            EngineCommand::SetInputPan { id, pan } => {
+                let v = ensure_finite(*pan, "input.pan")?;
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.pan = v / 100.0;
+            }
+            EngineCommand::SetInputMute { id, muted } => {
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.mute = *muted;
+            }
+            EngineCommand::SetInputSolo { id, solo } => {
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.solo = match solo {
+                    SoloMode::Off => InputSoloMode::Off,
+                    SoloMode::Pfl => InputSoloMode::Pfl,
+                    SoloMode::Afl => InputSoloMode::Afl,
+                };
+            }
+            EngineCommand::SetInputPhaseInvert { id, phase_invert } => {
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.phase_invert = *phase_invert;
+            }
+            EngineCommand::SetInputDelayMs { id, delay_ms } => {
+                let v = ensure_finite(*delay_ms, "input.delay_ms")?;
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.delay_ms = v;
+            }
+            EngineCommand::SetInputBypass { id, bypass } => {
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.bypass = *bypass;
+            }
+            EngineCommand::SetInputChannelMode { id, channel_mode } => {
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.channel_mode = *channel_mode;
+            }
+            EngineCommand::SetInputEq { id, eq } => {
+                validate_eq_snapshot(eq)?;
+                let i = id.0 as usize;
+                let input = cfg.inputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("input index {i} out of range"))
+                })?;
+                input.eq = eq.to_config();
+            }
+            EngineCommand::SetBusGainDb { id, gain_db } => {
+                let v = ensure_finite(*gain_db, "output.gain_db")?;
+                let i = id.0 as usize;
+                let output = cfg.outputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("output index {i} out of range"))
+                })?;
+                output.gain_db = v;
+            }
+            EngineCommand::SetBusMute { id, muted } => {
+                let i = id.0 as usize;
+                let output = cfg.outputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("output index {i} out of range"))
+                })?;
+                match toggled_outputs.get(&i).copied() {
+                    Some(false) if *muted => {
+                        // `SetBusMute` encodes `!enabled || mute`; when disabled in this diff,
+                        // do not clobber the underlying `mute` flag.
+                    }
+                    _ => {
+                        if output.enabled {
+                            output.mute = *muted;
+                        }
+                    }
+                }
+            }
+            EngineCommand::SetBusMonitor { id, monitor } => {
+                let i = id.0 as usize;
+                let output = cfg.outputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("output index {i} out of range"))
+                })?;
+                output.monitor = *monitor;
+            }
+            EngineCommand::SetBusEq { id, eq } => {
+                validate_eq_snapshot(eq)?;
+                let i = id.0 as usize;
+                let output = cfg.outputs.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("output index {i} out of range"))
+                })?;
+                output.eq = eq.to_config();
+            }
+            EngineCommand::SetGroupEnabled { id, enabled } => {
+                let i = id.0 as usize;
+                let grp = cfg.groups.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("group index {i} out of range"))
+                })?;
+                grp.enabled = *enabled;
+            }
+            EngineCommand::SetGroupMute { id, muted } => {
+                let i = id.0 as usize;
+                let grp = cfg.groups.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("group index {i} out of range"))
+                })?;
+                grp.mute = *muted;
+            }
+            EngineCommand::SetGroupSolo { id, solo } => {
+                let i = id.0 as usize;
+                let grp = cfg.groups.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("group index {i} out of range"))
+                })?;
+                grp.solo = *solo;
+            }
+            EngineCommand::SetGroupMonitor { id, monitor } => {
+                let i = id.0 as usize;
+                let grp = cfg.groups.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("group index {i} out of range"))
+                })?;
+                grp.monitor = *monitor;
+            }
+            EngineCommand::SetGroupGainDb { id, gain_db } => {
+                let v = ensure_finite(*gain_db, "group.gain_db")?;
+                let i = id.0 as usize;
+                let grp = cfg.groups.get_mut(i).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("group index {i} out of range"))
+                })?;
+                grp.gain_db = v;
+            }
+            EngineCommand::SetSend {
+                input_id,
+                bus_id,
+                level_db,
+                tap,
+                enabled,
+            } => {
+                let v = ensure_finite(*level_db, "send.level_db")?;
+                let input_str = cfg
+                    .inputs
+                    .get(input_id.0 as usize)
+                    .map(|d| d.id.as_str())
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!(
+                            "send input index {} out of range",
+                            input_id.0
+                        ))
+                    })?;
+                let output_str = cfg
+                    .outputs
+                    .get(bus_id.0 as usize)
+                    .map(|d| d.id.as_str())
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!(
+                            "send output index {} out of range",
+                            bus_id.0
+                        ))
+                    })?;
+                let send = cfg
+                    .sends
+                    .iter_mut()
+                    .find(|s| s.input_id == input_str && s.output_id == output_str)
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!(
+                            "send `{input_str}` -> `{output_str}` not found"
+                        ))
+                    })?;
+                send.level_db = v;
+                send.tap = match tap {
+                    SendTap::PreFader => ConfigSendTap::PreFader,
+                    SendTap::PostFader => ConfigSendTap::PostFader,
+                };
+                send.enabled = *enabled;
+            }
+            EngineCommand::SetDuckingRuleEnabled { index, enabled } => {
+                let rule = cfg.ducking.get_mut(*index).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("ducking rule index {index} out of range"))
+                })?;
+                rule.enabled = *enabled;
+            }
+            EngineCommand::SetGraphNodeEnabled {
+                node_index,
+                enabled,
+            } => {
+                let node_id = sorted_graph_node_ids
+                    .and_then(|ids| ids.get(*node_index))
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!(
+                            "graph node index {node_index} out of range"
+                        ))
+                    })?;
+                let g = cfg.graph.as_mut().ok_or_else(|| {
+                    EngineError::InvalidConfig("graph missing for SetGraphNodeEnabled".to_string())
+                })?;
+                let node = g
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == *node_id)
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!("graph node `{node_id}` not found"))
+                    })?;
+                node.enabled = *enabled;
+            }
+            EngineCommand::SetGraphNodeBypass { node_index, bypass } => {
+                let node_id = sorted_graph_node_ids
+                    .and_then(|ids| ids.get(*node_index))
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!(
+                            "graph node index {node_index} out of range"
+                        ))
+                    })?;
+                let g = cfg.graph.as_mut().ok_or_else(|| {
+                    EngineError::InvalidConfig("graph missing for SetGraphNodeBypass".to_string())
+                })?;
+                let node = g
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == *node_id)
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!("graph node `{node_id}` not found"))
+                    })?;
+                node.bypass = *bypass;
+            }
+            EngineCommand::SetGraphNodeGainPan {
+                node_index,
+                gain_db,
+                pan,
+            } => {
+                let g_val = ensure_finite(*gain_db, "graph_node.gain_db")?;
+                let p_val = ensure_finite(*pan, "graph_node.pan")?;
+                let node_id = sorted_graph_node_ids
+                    .and_then(|ids| ids.get(*node_index))
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!(
+                            "graph node index {node_index} out of range"
+                        ))
+                    })?;
+                let g = cfg.graph.as_mut().ok_or_else(|| {
+                    EngineError::InvalidConfig("graph missing for SetGraphNodeGainPan".to_string())
+                })?;
+                let node = g
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == *node_id)
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!("graph node `{node_id}` not found"))
+                    })?;
+                set_graph_param_toml(&mut node.params, "gain_db", g_val);
+                set_graph_param_toml(&mut node.params, "pan", p_val);
+            }
+            EngineCommand::SetGraphNodeDelayMs {
+                node_index,
+                delay_ms,
+            } => {
+                let v = ensure_finite(*delay_ms, "graph_node.delay_ms")?;
+                let node_id = sorted_graph_node_ids
+                    .and_then(|ids| ids.get(*node_index))
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!(
+                            "graph node index {node_index} out of range"
+                        ))
+                    })?;
+                let g = cfg.graph.as_mut().ok_or_else(|| {
+                    EngineError::InvalidConfig("graph missing for SetGraphNodeDelayMs".to_string())
+                })?;
+                let node = g
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == *node_id)
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!("graph node `{node_id}` not found"))
+                    })?;
+                set_graph_param_toml(&mut node.params, "delay_ms", v);
+            }
+            EngineCommand::SetGraphNodeParam {
+                node_index,
+                key,
+                value,
+            } => {
+                let v = ensure_finite(*value, key.as_str())?;
+                let node_id = sorted_graph_node_ids
+                    .and_then(|ids| ids.get(*node_index))
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!(
+                            "graph node index {node_index} out of range"
+                        ))
+                    })?;
+                let g = cfg.graph.as_mut().ok_or_else(|| {
+                    EngineError::InvalidConfig("graph missing for SetGraphNodeParam".to_string())
+                })?;
+                let node = g
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == *node_id)
+                    .ok_or_else(|| {
+                        EngineError::InvalidConfig(format!("graph node `{node_id}` not found"))
+                    })?;
+                match key {
+                    GraphNodeParamKey::VoiceTuningMode => {
+                        let s = VoiceTuningMode::from_param_f32(v).as_str();
+                        node.params
+                            .insert(key.as_str().to_string(), toml::Value::String(s.to_string()));
+                    }
+                    GraphNodeParamKey::LatencyMode => {
+                        let s = VoiceConversionLatencyMode::from_param_f32(v).as_str();
+                        node.params
+                            .insert(key.as_str().to_string(), toml::Value::String(s.to_string()));
+                    }
+                    GraphNodeParamKey::BinauralMode => {
+                        let s = BinauralMode::from_param_f32(v).as_str();
+                        node.params
+                            .insert(key.as_str().to_string(), toml::Value::String(s.to_string()));
+                    }
+                    _ => {
+                        set_graph_param_toml(&mut node.params, key.as_str(), v);
+                    }
+                }
+            }
+            EngineCommand::SetNodeGroupEnabled {
+                group_index,
+                enabled,
+            } => {
+                let g = cfg.graph.as_mut().ok_or_else(|| {
+                    EngineError::InvalidConfig("graph missing for SetNodeGroupEnabled".to_string())
+                })?;
+                let grp = g.node_groups.get_mut(*group_index).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!(
+                        "node group index {group_index} out of range"
+                    ))
+                })?;
+                grp.enabled = *enabled;
+            }
+            EngineCommand::SetNodeGroupBypass {
+                group_index,
+                bypass,
+            } => {
+                let g = cfg.graph.as_mut().ok_or_else(|| {
+                    EngineError::InvalidConfig("graph missing for SetNodeGroupBypass".to_string())
+                })?;
+                let grp = g.node_groups.get_mut(*group_index).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!(
+                        "node group index {group_index} out of range"
+                    ))
+                })?;
+                grp.bypass = *bypass;
+            }
+            EngineCommand::BgmSetFade { fade_seconds } => {
+                cfg.bgm_deck.fade_seconds = ensure_finite(*fade_seconds, "bgm_deck.fade_seconds")?;
+            }
+            _ => {
+                return Err(EngineError::InvalidConfig(
+                    "unsupported EngineCommand in LiveCommit".to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Applies `desired` onto `runtime` on `wasm32` targets without a native `PlatformAudioIoDriver`.

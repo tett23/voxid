@@ -196,6 +196,46 @@ impl GraphNodeParamKey {
             _ => None,
         }
     }
+
+    /// Returns the canonical TOML parameter key string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GainDb => "gain_db",
+            Self::Pan => "pan",
+            Self::DelayMs => "delay_ms",
+            Self::ThresholdDb => "threshold_db",
+            Self::Ratio => "ratio",
+            Self::AttackMs => "attack_ms",
+            Self::ReleaseMs => "release_ms",
+            Self::MakeupDb => "makeup_db",
+            Self::CeilingDb => "ceiling_db",
+            Self::LowGainDb => "low_gain_db",
+            Self::MidGainDb => "mid_gain_db",
+            Self::HighGainDb => "high_gain_db",
+            Self::Strength => "strength",
+            Self::PitchSemitones => "pitch_semitones",
+            Self::FormantShiftSt => "formant_shift_st",
+            Self::StereoWidthPct => "stereo_width_pct",
+            Self::MixPct => "mix_pct",
+            Self::BreathinessPct => "breathiness_pct",
+            Self::SpectralTiltDb => "spectral_tilt_db",
+            Self::VoiceTuningMode => "voice_tuning_mode",
+            Self::LatencyMode => "latency_mode",
+            Self::TargetF0Hz => "target_f0_hz",
+            Self::BaselineF0Hz => "baseline_f0_hz",
+            Self::AzimuthDeg => "azimuth_deg",
+            Self::ElevationDeg => "elevation_deg",
+            Self::DistanceM => "distance_m",
+            Self::ReferenceYawDeg => "reference_yaw_deg",
+            Self::BinauralMode => "binaural_mode",
+            Self::RoomSize => "room_size",
+            Self::Damping => "damping",
+            Self::PreDelayMs => "pre_delay_ms",
+            Self::LowCutHz => "low_cut_hz",
+            Self::StereoWidth => "stereo_width",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,6 +485,16 @@ impl ParametricEqSnapshot {
             *dst = src.clamped();
         }
         snap
+    }
+
+    /// Converts this snapshot back into a [`ParametricEqConfig`].
+    #[must_use]
+    pub fn to_config(self) -> ParametricEqConfig {
+        let count = usize::from(self.band_count).min(MAX_EQ_BANDS);
+        ParametricEqConfig {
+            bypass: self.bypass,
+            bands: self.bands[..count].to_vec(),
+        }
     }
 }
 
