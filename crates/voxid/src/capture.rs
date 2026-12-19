@@ -92,13 +92,45 @@ impl AsrcConfig {
         output_block_frames: usize,
         ring_capacity_frames: usize,
     ) -> Self {
+        Self::for_io_block_frames_inner(
+            input_block_frames,
+            output_block_frames,
+            ring_capacity_frames,
+            Some(DEFAULT_MAX_TARGET_FILL_FRAMES),
+        )
+    }
+
+    /// Builds an ASRC configuration when capture block size matches output block size
+    /// without capping `target_fill_frames` at `DEFAULT_MAX_TARGET_FILL_FRAMES` (ADR 0188).
+    #[must_use]
+    pub fn for_matched_io_block_frames(
+        input_block_frames: usize,
+        output_block_frames: usize,
+        ring_capacity_frames: usize,
+    ) -> Self {
+        Self::for_io_block_frames_inner(
+            input_block_frames,
+            output_block_frames,
+            ring_capacity_frames,
+            None,
+        )
+    }
+
+    fn for_io_block_frames_inner(
+        input_block_frames: usize,
+        output_block_frames: usize,
+        ring_capacity_frames: usize,
+        target_fill_cap: Option<usize>,
+    ) -> Self {
         let in_block = input_block_frames.max(1);
         let out_block = output_block_frames.max(in_block);
         let cap = ring_capacity_frames.max(2);
         let max_target = (cap / 2).max(1);
-        let target_fill_frames = in_block
-            .min(DEFAULT_MAX_TARGET_FILL_FRAMES)
-            .clamp(1, max_target);
+        let raw_target = match target_fill_cap {
+            Some(limit) => in_block.min(limit),
+            None => in_block,
+        };
+        let target_fill_frames = raw_target.clamp(1, max_target);
         let burst_margin = DEFAULT_MAX_CAPTURE_BURST
             .saturating_mul(2)
             .saturating_add(1);

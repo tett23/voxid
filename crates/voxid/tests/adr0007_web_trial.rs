@@ -26,6 +26,7 @@ fn sample_trial_config() -> VoxidConfig {
         audio: AudioSettings {
             sample_rate: 48_000,
             buffer_frames: 128,
+            ..Default::default()
         },
         active_snapshot: Some("browser-demo".to_string()),
         active_profile: None,

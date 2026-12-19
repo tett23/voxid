@@ -10,7 +10,7 @@ use crate::backend::ring::OwnedSharedRing;
 use crate::capture::{
     CaptureBridgePool, CaptureProducer, CaptureSlotConfig, DEFAULT_MAX_CAPTURE_BURST,
 };
-use crate::config::{InputSourceKind, OutputTargetKind, VoxidConfig};
+use crate::config::{CaptureBlockPolicy, InputSourceKind, OutputTargetKind, VoxidConfig};
 use crate::engine::smoothing::{
     SmoothedParam, smoothing_samples_for_rate, startup_fade_samples_for_rate,
 };
@@ -109,9 +109,68 @@ const MAX_IO_SLOTS: usize = 32;
 /// Default upper bound on non-direct capture callback block size in frames (ADR 0123).
 pub const DEFAULT_CAPTURE_BLOCK_FRAMES: usize = 128;
 
+/// Returns the requested non-direct capture callback block size for `policy` (ADR 0123 / ADR 0188).
 #[inline]
-fn capture_block_frames(block_frames: usize) -> usize {
-    block_frames.clamp(1, DEFAULT_CAPTURE_BLOCK_FRAMES)
+#[must_use]
+pub fn capture_block_frames_for_policy(block_frames: usize, policy: CaptureBlockPolicy) -> usize {
+    match policy {
+        CaptureBlockPolicy::Decoupled128 => block_frames.clamp(1, DEFAULT_CAPTURE_BLOCK_FRAMES),
+        CaptureBlockPolicy::MatchOutput => block_frames.clamp(
+            crate::config::MIN_BUFFER_FRAMES as usize,
+            crate::config::MAX_BUFFER_FRAMES as usize,
+        ),
+    }
+}
+
+/// Legacy compatibility wrapper returning the decoupled `<= 128` capture block size (ADR 0123 / ADR 0188).
+#[inline]
+#[must_use]
+pub fn capture_block_frames(block_frames: usize) -> usize {
+    capture_block_frames_for_policy(block_frames, CaptureBlockPolicy::Decoupled128)
+}
+
+/// Builds per-input ASRC slot configs for the specified [`CaptureBlockPolicy`] (ADR 0188).
+#[must_use]
+pub fn build_asrc_slot_configs_for_policy(
+    config: &VoxidConfig,
+    block_frames: usize,
+    enable_fades: bool,
+    policy: CaptureBlockPolicy,
+) -> Vec<CaptureSlotConfig> {
+    let input_block_frames = capture_block_frames_for_policy(block_frames, policy);
+    let actual_in_block = input_block_frames.max(DEFAULT_MAX_CAPTURE_BURST);
+    let ring_capacity = (block_frames * 16).max(actual_in_block * 8).max(4096);
+    config
+        .inputs
+        .iter()
+        .map(|inp| {
+            let asrc = match policy {
+                CaptureBlockPolicy::Decoupled128 => {
+                    crate::capture::AsrcConfig::for_io_block_frames(
+                        input_block_frames,
+                        block_frames,
+                        ring_capacity,
+                    )
+                }
+                CaptureBlockPolicy::MatchOutput => {
+                    crate::capture::AsrcConfig::for_matched_io_block_frames(
+                        input_block_frames,
+                        block_frames,
+                        ring_capacity,
+                    )
+                }
+            };
+            CaptureSlotConfig::with_asrc(
+                inp.id.clone(),
+                crate::backend::SAMPLE_RATE_HZ,
+                ring_capacity,
+                asrc,
+            )
+            .with_enabled(inp.enabled)
+            .with_startup_fade(enable_fades)
+            .with_prime_wait(enable_fades)
+        })
+        .collect()
 }
 
 fn build_asrc_slot_configs(
@@ -119,28 +178,49 @@ fn build_asrc_slot_configs(
     block_frames: usize,
     enable_fades: bool,
 ) -> Vec<CaptureSlotConfig> {
-    let input_block_frames = capture_block_frames(block_frames);
-    let actual_in_block = input_block_frames.max(DEFAULT_MAX_CAPTURE_BURST);
-    let ring_capacity = (block_frames * 16).max(actual_in_block * 8).max(4096);
-    config
-        .inputs
-        .iter()
-        .map(|inp| {
-            CaptureSlotConfig::with_asrc(
-                inp.id.clone(),
-                crate::backend::SAMPLE_RATE_HZ,
-                ring_capacity,
-                crate::capture::AsrcConfig::for_io_block_frames(
-                    input_block_frames,
-                    block_frames,
-                    ring_capacity,
-                ),
-            )
-            .with_enabled(inp.enabled)
-            .with_startup_fade(enable_fades)
-            .with_prime_wait(enable_fades)
-        })
-        .collect()
+    build_asrc_slot_configs_for_policy(
+        config,
+        block_frames,
+        enable_fades,
+        config.audio.capture_block_policy,
+    )
+}
+
+/// Observed hardware buffer and latency metrics for an open OS capture stream (ADR 0188).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureStreamLatencyReport {
+    pub input_id: String,
+    pub source_kind: InputSourceKind,
+    pub requested_buffer_frames: u32,
+    pub latency_metrics: DeviceLatencyMetrics,
+}
+
+/// Evaluates non-fatal capture buffer mismatch and short-cycle diagnostics (ADR 0188).
+#[must_use]
+pub fn capture_latency_warnings(
+    report: &CaptureStreamLatencyReport,
+    output_block_frames: usize,
+    policy: CaptureBlockPolicy,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let actual = report.latency_metrics.actual_buffer_frames;
+    let requested = report.requested_buffer_frames;
+    if actual != requested {
+        warnings.push(format!(
+            "capture buffer size mismatch for input `{}`: requested_buffer_frames={requested}, actual_buffer_frames={actual}",
+            report.input_id
+        ));
+    }
+    if policy == CaptureBlockPolicy::Decoupled128
+        && actual > 0
+        && actual < output_block_frames as u32
+    {
+        warnings.push(format!(
+            "capture input `{}` runs shorter cycle than output: actual_buffer_frames={actual}, block_frames={output_block_frames}; consider capture_block_policy = \"match_output\"",
+            report.input_id
+        ));
+    }
+    warnings
 }
 
 /// Runtime statistics reported by an [`AudioIoDriver`].
@@ -1070,6 +1150,8 @@ pub struct PlatformAudioIoDriver {
     faulted_slots: u32,
     clock_mode: IoClockMode,
     latency_metrics: DeviceLatencyMetrics,
+    capture_block_policy: CaptureBlockPolicy,
+    capture_stream_metrics: Vec<CaptureStreamLatencyReport>,
     backend: IoDriverBackend,
     warnings: Vec<String>,
     #[cfg(target_os = "macos")]
@@ -1106,6 +1188,8 @@ impl PlatformAudioIoDriver {
                 actual_buffer_frames: clamped as u32,
                 ..Default::default()
             },
+            capture_block_policy: CaptureBlockPolicy::default(),
+            capture_stream_metrics: Vec::new(),
             backend: IoDriverBackend::Idle,
             warnings: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -1140,6 +1224,40 @@ impl PlatformAudioIoDriver {
     /// Drains non-fatal driver/capture warnings accumulated since the last call (ADR 0111).
     pub fn take_warnings(&mut self) -> Vec<String> {
         core::mem::take(&mut self.warnings)
+    }
+
+    /// Returns observed hardware buffer and latency metrics for open OS capture streams (ADR 0188).
+    #[must_use]
+    pub fn capture_stream_metrics(&self) -> &[CaptureStreamLatencyReport] {
+        &self.capture_stream_metrics
+    }
+
+    /// Returns the maximum observed `actual_buffer_frames` across open OS capture streams, or `0` (ADR 0188).
+    #[must_use]
+    pub fn capture_actual_buffer_frames(&self) -> u32 {
+        self.capture_stream_metrics
+            .iter()
+            .map(|r| r.latency_metrics.actual_buffer_frames)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Records an observed capture stream latency report and appends any diagnostic warnings (ADR 0188).
+    pub fn record_capture_stream_metrics(&mut self, report: CaptureStreamLatencyReport) {
+        self.warnings.extend(capture_latency_warnings(
+            &report,
+            self.block_frames,
+            self.capture_block_policy,
+        ));
+        if let Some(existing) = self
+            .capture_stream_metrics
+            .iter_mut()
+            .find(|r| r.input_id == report.input_id)
+        {
+            *existing = report;
+        } else {
+            self.capture_stream_metrics.push(report);
+        }
     }
 
     /// Returns `true` when the driver backend is active (not `Idle`).
@@ -1221,7 +1339,9 @@ impl PlatformAudioIoDriver {
                 .copied()
                 .unwrap_or(false);
             let producer_opt = self.input_producers.get(input_idx).and_then(Clone::clone);
-            let capture_frames = capture_block_frames(self.block_frames) as u32;
+            let capture_frames =
+                capture_block_frames_for_policy(self.block_frames, self.capture_block_policy)
+                    as u32;
 
             let slots = match &mut self.backend {
                 IoDriverBackend::Idle => return Ok(()),
@@ -1233,8 +1353,10 @@ impl PlatformAudioIoDriver {
                 return Ok(());
             }
 
+            let mut opened_report: Option<CaptureStreamLatencyReport> = None;
             if !enabled {
                 let _ = slots[input_idx].take();
+                self.capture_stream_metrics.retain(|r| r.input_id != inp.id);
             } else if matches!(
                 inp.source_kind,
                 InputSourceKind::PhysicalDevice
@@ -1245,7 +1367,17 @@ impl PlatformAudioIoDriver {
                 && let Some(producer) = producer_opt
             {
                 match open_macos_capture_stream(&inp, producer.clone(), capture_frames) {
-                    Ok(stream) => slots[input_idx] = stream,
+                    Ok(stream) => {
+                        if let Some(ref s) = stream {
+                            opened_report = Some(CaptureStreamLatencyReport {
+                                input_id: inp.id.clone(),
+                                source_kind: inp.source_kind,
+                                requested_buffer_frames: capture_frames,
+                                latency_metrics: s.latency_metrics(),
+                            });
+                        }
+                        slots[input_idx] = stream;
+                    }
                     Err(err) => {
                         producer.mark_faulted();
                         self.faulted_slots = self.faulted_slots.saturating_add(1);
@@ -1271,6 +1403,9 @@ impl PlatformAudioIoDriver {
                 .unwrap_or(0);
             if !matches!(self.backend, IoDriverBackend::MacOsFullDuplex { .. }) {
                 self.latency_metrics.input_device_latency_frames = extra_in_latency;
+            }
+            if let Some(report) = opened_report {
+                self.record_capture_stream_metrics(report);
             }
             Ok(())
         }
@@ -1483,6 +1618,8 @@ impl PlatformAudioIoDriver {
 
         self.clock_mode = plan.mode;
         self.faulted_slots = 0;
+        self.capture_block_policy = config.audio.capture_block_policy;
+        self.capture_stream_metrics.clear();
 
         match plan.mode {
             IoClockMode::TimerFallback => self.start_timer_fallback_inner(graph, config),
@@ -1527,9 +1664,23 @@ impl PlatformAudioIoDriver {
                         ) && !processor.is_direct_input_slot(idx)
                             && let Some(producer) = processor.input_producer(idx)
                         {
-                            let capture_frames = capture_block_frames(n) as u32;
+                            let capture_frames =
+                                capture_block_frames_for_policy(n, self.capture_block_policy)
+                                    as u32;
                             match open_macos_capture_stream(inp, producer, capture_frames) {
-                                Ok(stream) => keep_inputs.push(stream),
+                                Ok(stream) => {
+                                    if let Some(ref s) = stream {
+                                        self.record_capture_stream_metrics(
+                                            CaptureStreamLatencyReport {
+                                                input_id: inp.id.clone(),
+                                                source_kind: inp.source_kind,
+                                                requested_buffer_frames: capture_frames,
+                                                latency_metrics: s.latency_metrics(),
+                                            },
+                                        );
+                                    }
+                                    keep_inputs.push(stream);
+                                }
                                 Err(err) => {
                                     keep_inputs.push(None);
                                     if let Some(p) = processor.input_producer(idx) {
@@ -1681,6 +1832,8 @@ impl PlatformAudioIoDriver {
         graph: AudioGraph,
         config: &VoxidConfig,
     ) -> Result<(), (AudioGraph, EngineError)> {
+        self.capture_block_policy = config.audio.capture_block_policy;
+        self.capture_stream_metrics.clear();
         let n = self.block_frames;
         let slot_configs = build_asrc_slot_configs(config, n, true);
         let pool = CaptureBridgePool::new(&slot_configs, n);
@@ -1712,9 +1865,20 @@ impl PlatformAudioIoDriver {
                     | InputSourceKind::Application
             ) && let Some(producer) = pool.producer(idx)
             {
-                let capture_frames = capture_block_frames(n) as u32;
+                let capture_frames =
+                    capture_block_frames_for_policy(n, self.capture_block_policy) as u32;
                 match open_macos_capture_stream(inp, producer, capture_frames) {
-                    Ok(stream) => input_streams.push(stream),
+                    Ok(stream) => {
+                        if let Some(ref s) = stream {
+                            self.record_capture_stream_metrics(CaptureStreamLatencyReport {
+                                input_id: inp.id.clone(),
+                                source_kind: inp.source_kind,
+                                requested_buffer_frames: capture_frames,
+                                latency_metrics: s.latency_metrics(),
+                            });
+                        }
+                        input_streams.push(stream);
+                    }
                     Err(err) => {
                         input_streams.push(None);
                         if let Some(p) = pool.producer(idx) {
@@ -1863,6 +2027,7 @@ impl AudioIoDriver for PlatformAudioIoDriver {
 
     fn stop(&mut self) -> Result<Option<AudioGraph>, EngineError> {
         let backend = std::mem::replace(&mut self.backend, IoDriverBackend::Idle);
+        self.capture_stream_metrics.clear();
         match backend {
             IoDriverBackend::Idle => Ok(None),
             IoDriverBackend::TimerThread { handle, .. } => {

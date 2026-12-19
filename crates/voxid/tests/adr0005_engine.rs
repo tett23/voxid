@@ -72,6 +72,7 @@ fn sample_config(num_inputs: usize, num_outputs: usize) -> VoxidConfig {
         audio: AudioSettings {
             sample_rate: 48_000,
             buffer_frames: 128,
+            ..Default::default()
         },
         active_snapshot: None,
         active_profile: None,

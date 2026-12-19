@@ -871,26 +871,13 @@ fn set_device_buffer_frame_size(dev: AudioObjectID, requested_frames: u32) -> u3
     .unwrap_or(requested)
 }
 
-/// Sets `kAudioDevicePropertyBufferFrameSize` on `dev_id` (if valid) and reads back
-/// actual buffer size, device latency, and safety offset (ADR 0023).
-/// Never panics; returns safe fallback metrics if the device or property is unavailable.
+/// Reads input or output `(device_latency_frames, safety_offset_frames)` without modifying
+/// any CoreAudio properties (ADR 0188). Never panics; returns `(0, 0)` if unavailable.
 #[must_use]
-pub fn configure_device_buffer_and_query_metrics(
-    dev_id: AudioObjectID,
-    requested_frames: u32,
-    is_input: bool,
-) -> DeviceLatencyMetrics {
-    let requested = requested_frames.max(1);
+pub fn query_device_latency_for_scope(dev_id: AudioObjectID, is_input: bool) -> (u32, u32) {
     if dev_id == 0 {
-        return DeviceLatencyMetrics {
-            actual_buffer_frames: requested,
-            device_latency_frames: 0,
-            safety_offset_frames: 0,
-            graph_latency_frames: 0,
-            ..Default::default()
-        };
+        return (0, 0);
     }
-    let actual_buffer_frames = set_device_buffer_frame_size(dev_id, requested);
     let dir_scope = if is_input {
         K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT
     } else {
@@ -916,6 +903,73 @@ pub fn configure_device_buffer_and_query_metrics(
                 )
             })
             .unwrap_or(0);
+    (device_latency_frames, safety_offset_frames)
+}
+
+/// Reads current buffer frame size, device latency, and safety offset without modifying
+/// any CoreAudio properties (ADR 0188). Never panics; returns safe defaults if unavailable.
+#[must_use]
+pub fn query_device_buffer_and_latency_metrics(
+    dev_id: AudioObjectID,
+    is_input: bool,
+) -> DeviceLatencyMetrics {
+    if dev_id == 0 {
+        return DeviceLatencyMetrics::default();
+    }
+    let actual_buffer_frames = get_u32_property(
+        dev_id,
+        K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE,
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+    )
+    .unwrap_or(0);
+    let (device_latency_frames, safety_offset_frames) =
+        query_device_latency_for_scope(dev_id, is_input);
+    DeviceLatencyMetrics {
+        actual_buffer_frames,
+        device_latency_frames,
+        safety_offset_frames,
+        graph_latency_frames: 0,
+        ..Default::default()
+    }
+}
+
+fn configure_full_duplex_metrics_with<F, G>(
+    dev_id: AudioObjectID,
+    requested_frames: u32,
+    mut configure_output: F,
+    mut query_input_latency: G,
+) -> DeviceLatencyMetrics
+where
+    F: FnMut(AudioObjectID, u32, bool) -> DeviceLatencyMetrics,
+    G: FnMut(AudioObjectID, bool) -> (u32, u32),
+{
+    let mut latency_metrics = configure_output(dev_id, requested_frames, false);
+    latency_metrics.input_device_latency_frames = query_input_latency(dev_id, true).0;
+    latency_metrics
+}
+
+/// Sets `kAudioDevicePropertyBufferFrameSize` on `dev_id` (if valid) and reads back
+/// actual buffer size, device latency, and safety offset (ADR 0023).
+/// Never panics; returns safe fallback metrics if the device or property is unavailable.
+#[must_use]
+pub fn configure_device_buffer_and_query_metrics(
+    dev_id: AudioObjectID,
+    requested_frames: u32,
+    is_input: bool,
+) -> DeviceLatencyMetrics {
+    let requested = requested_frames.max(1);
+    if dev_id == 0 {
+        return DeviceLatencyMetrics {
+            actual_buffer_frames: requested,
+            device_latency_frames: 0,
+            safety_offset_frames: 0,
+            graph_latency_frames: 0,
+            ..Default::default()
+        };
+    }
+    let actual_buffer_frames = set_device_buffer_frame_size(dev_id, requested);
+    let (device_latency_frames, safety_offset_frames) =
+        query_device_latency_for_scope(dev_id, is_input);
     DeviceLatencyMetrics {
         actual_buffer_frames,
         device_latency_frames,
@@ -1130,6 +1184,8 @@ pub struct MacOsInputStream {
     unit: AudioUnit,
     state: Box<InputCallbackState>,
     device_latency_frames: u32,
+    latency_metrics: DeviceLatencyMetrics,
+    requested_buffer_frames: Option<u32>,
 }
 
 // AudioUnit handle is owned exclusively and stopped/disposed on drop.
@@ -1148,16 +1204,12 @@ impl MacOsInputStream {
                 uid.unwrap_or("default")
             ))
         })?;
-        let device_latency_frames = if let Some(frames) = requested_buffer_frames {
-            configure_device_buffer_and_query_metrics(dev_id, frames, true).device_latency_frames
+        let latency_metrics = if let Some(frames) = requested_buffer_frames {
+            configure_device_buffer_and_query_metrics(dev_id, frames, true)
         } else {
-            get_u32_property(
-                dev_id,
-                K_AUDIO_DEVICE_PROPERTY_LATENCY,
-                K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT,
-            )
-            .unwrap_or(0)
+            query_device_buffer_and_latency_metrics(dev_id, true)
         };
+        let device_latency_frames = latency_metrics.device_latency_frames;
         let dev_rate = device_sample_rate(dev_id);
         producer.set_source_sample_rate_hz(dev_rate);
 
@@ -1241,6 +1293,8 @@ impl MacOsInputStream {
             unit,
             state,
             device_latency_frames,
+            latency_metrics,
+            requested_buffer_frames,
         })
     }
 }
@@ -1265,6 +1319,14 @@ pub struct PrimedOutputRingReader {
     primed: bool,
     prime_waited_frames: usize,
     prime_fade: crate::engine::smoothing::SmoothedParam,
+    fade_frames: usize,
+    last_output_frame: StereoFrame,
+    in_underrun: bool,
+    underrun_fade_out_pos: usize,
+    underrun_anchor: StereoFrame,
+    in_recovery: bool,
+    recovery_fade_in_pos: usize,
+    recovery_anchor: StereoFrame,
 }
 
 impl PrimedOutputRingReader {
@@ -1276,15 +1338,28 @@ impl PrimedOutputRingReader {
             primed: false,
             prime_waited_frames: 0,
             prime_fade: crate::engine::smoothing::SmoothedParam::new(0.0),
+            fade_frames: crate::engine::smoothing::ring_boundary_fade_frames_for_rate(
+                SAMPLE_RATE_HZ,
+            ),
+            last_output_frame: [0.0, 0.0],
+            in_underrun: false,
+            underrun_fade_out_pos: 0,
+            underrun_anchor: [0.0, 0.0],
+            in_recovery: false,
+            recovery_fade_in_pos: 0,
+            recovery_anchor: [0.0, 0.0],
         }
     }
 
     /// Reads interleaved stereo frames into `dst`, waiting for initial priming
-    /// up to `MAX_OUTPUT_PRIME_WAIT_FRAMES` and fading in over 10 ms once primed.
+    /// up to `MAX_OUTPUT_PRIME_WAIT_FRAMES`, fading in over 10 ms once primed, and
+    /// applying click-free 3 ms half-cosine fade-out/in across underrun boundaries (ADR 0188).
     pub fn read_interleaved(&mut self, dst: &mut [f32]) {
         let frames = dst.len() / 2;
+        if frames * 2 < dst.len() {
+            dst[frames * 2..].fill(0.0);
+        }
         if frames == 0 {
-            dst.fill(0.0);
             return;
         }
         if !self.primed {
@@ -1304,22 +1379,76 @@ impl PrimedOutputRingReader {
             );
         }
 
-        let read_frames = self.ring.as_view().read_frames(dst);
-        let read_samples = (read_frames * 2).min(dst.len());
-        if read_samples < dst.len() {
-            dst[read_samples..].fill(0.0);
+        let read_frames = self
+            .ring
+            .as_view()
+            .read_frames(&mut dst[..frames * 2])
+            .min(frames);
+        if read_frames > 0 && self.in_underrun {
+            self.in_underrun = false;
+            self.underrun_fade_out_pos = 0;
+            self.in_recovery = true;
+            self.recovery_fade_in_pos = 0;
+            self.recovery_anchor = self.last_output_frame;
         }
-        if !self.prime_fade.is_settled() {
-            for f in 0..frames {
-                let gain = if self.prime_fade.is_settled() {
-                    1.0
-                } else {
-                    let g = self.prime_fade.current;
+
+        let fade_len = self.fade_frames.max(1);
+        let fade_len_f = fade_len as f32;
+        for f in 0..read_frames {
+            let prime_gain = if self.prime_fade.is_settled() {
+                1.0
+            } else {
+                let g = self.prime_fade.current;
+                let _ = self.prime_fade.next_sample();
+                g
+            };
+            let primed_raw = [dst[f * 2] * prime_gain, dst[f * 2 + 1] * prime_gain];
+            let out = if self.in_recovery {
+                let pos = self.recovery_fade_in_pos;
+                let t_in = (pos as f32) / fade_len_f;
+                let w_in = 0.5 * (1.0 - (std::f32::consts::PI * t_in).cos());
+                let blended = [
+                    self.recovery_anchor[0] * (1.0 - w_in) + primed_raw[0] * w_in,
+                    self.recovery_anchor[1] * (1.0 - w_in) + primed_raw[1] * w_in,
+                ];
+                self.recovery_fade_in_pos = pos.saturating_add(1);
+                if self.recovery_fade_in_pos >= fade_len {
+                    self.in_recovery = false;
+                    self.recovery_fade_in_pos = 0;
+                }
+                blended
+            } else {
+                primed_raw
+            };
+            dst[f * 2] = out[0];
+            dst[f * 2 + 1] = out[1];
+            self.last_output_frame = out;
+        }
+
+        if read_frames < frames {
+            if !self.in_underrun {
+                self.in_underrun = true;
+                self.underrun_fade_out_pos = 0;
+                self.underrun_anchor = self.last_output_frame;
+                self.in_recovery = false;
+                self.recovery_fade_in_pos = 0;
+            }
+            for f in read_frames..frames {
+                if !self.prime_fade.is_settled() {
                     let _ = self.prime_fade.next_sample();
-                    g
+                }
+                let pos = self.underrun_fade_out_pos;
+                let out = if pos < fade_len {
+                    let env = 0.5
+                        * (1.0 + (std::f32::consts::PI * ((pos + 1) as f32) / fade_len_f).cos());
+                    self.underrun_fade_out_pos = pos.saturating_add(1);
+                    [self.underrun_anchor[0] * env, self.underrun_anchor[1] * env]
+                } else {
+                    [0.0, 0.0]
                 };
-                dst[f * 2] *= gain;
-                dst[f * 2 + 1] *= gain;
+                dst[f * 2] = out[0];
+                dst[f * 2 + 1] = out[1];
+                self.last_output_frame = out;
             }
         }
     }
@@ -1658,11 +1787,8 @@ impl MacOsDirectOutputDriver {
                 )),
             ));
         };
-        let mut latency_metrics =
+        let latency_metrics =
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
-        let in_metrics =
-            configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, true);
-        latency_metrics.input_device_latency_frames = in_metrics.device_latency_frames;
         let unit = match new_hal_unit() {
             Ok(u) => u,
             Err(err) => return Err((processor, err)),
@@ -2007,11 +2133,12 @@ impl MacOsFullDuplexStream {
                 )),
             ));
         };
-        let mut latency_metrics =
-            configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
-        let in_metrics =
-            configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, true);
-        latency_metrics.input_device_latency_frames = in_metrics.device_latency_frames;
+        let latency_metrics = configure_full_duplex_metrics_with(
+            dev_id,
+            requested_buffer_frames,
+            configure_device_buffer_and_query_metrics,
+            query_device_latency_for_scope,
+        );
         let dev_rate_hz = device_sample_rate(dev_id);
         if should_fallback_full_duplex_for_sample_rate(dev_rate_hz) {
             return Err((
@@ -2408,6 +2535,8 @@ pub struct MacOsProcessTapStream {
     ioproc_id: Option<AudioDeviceIOProcID>,
     state: Box<ProcessTapCallbackState>,
     fns: ProcessTapSymbols,
+    latency_metrics: DeviceLatencyMetrics,
+    requested_buffer_frames: Option<u32>,
 }
 
 unsafe impl Send for MacOsProcessTapStream {}
@@ -2472,7 +2601,7 @@ impl MacOsProcessTapStream {
         );
         unsafe { objc_autoreleasePoolPop(pool) };
 
-        let (tap_id, aggregate_device_id) = res?;
+        let (tap_id, aggregate_device_id, latency_metrics) = res?;
 
         let mut state = Box::new(ProcessTapCallbackState {
             producer,
@@ -2516,6 +2645,8 @@ impl MacOsProcessTapStream {
             ioproc_id: Some(ioproc_id),
             state,
             fns,
+            latency_metrics,
+            requested_buffer_frames,
         })
     }
 
@@ -2527,7 +2658,7 @@ impl MacOsProcessTapStream {
         producer: &mut CaptureProducer,
         requested_buffer_frames: Option<u32>,
         mute_system_output: bool,
-    ) -> Result<(AudioObjectID, AudioObjectID), EngineError> {
+    ) -> Result<(AudioObjectID, AudioObjectID, DeviceLatencyMetrics), EngineError> {
         unsafe {
             let ns_array_cls = objc_getClass(c"NSArray".as_ptr()).cast_mut();
             let ns_number_cls = objc_getClass(c"NSNumber".as_ptr()).cast_mut();
@@ -2651,13 +2782,15 @@ impl MacOsProcessTapStream {
                 )));
             }
 
-            if let Some(frames) = requested_buffer_frames {
-                let _ = configure_device_buffer_and_query_metrics(agg_device_id, frames, true);
-            }
+            let latency_metrics = if let Some(frames) = requested_buffer_frames {
+                configure_device_buffer_and_query_metrics(agg_device_id, frames, true)
+            } else {
+                query_device_buffer_and_latency_metrics(agg_device_id, true)
+            };
             let dev_rate = device_sample_rate(agg_device_id);
             producer.set_source_sample_rate_hz(dev_rate);
 
-            Ok((tap_id, agg_device_id))
+            Ok((tap_id, agg_device_id, latency_metrics))
         }
     }
 }
@@ -2687,14 +2820,85 @@ pub enum MacOsCaptureStream {
 }
 
 impl MacOsCaptureStream {
-    /// Returns the measured input device latency in frames (ADR 0108).
+    /// Returns the measured hardware buffer and latency metrics for this stream (ADR 0188).
+    #[must_use]
+    pub const fn latency_metrics(&self) -> DeviceLatencyMetrics {
+        match self {
+            Self::AuHal(s) => s.latency_metrics,
+            Self::ProcessTap(s) => s.latency_metrics,
+        }
+    }
+
+    /// Returns the measured hardware buffer size in frames for this stream (ADR 0188).
+    #[must_use]
+    pub const fn actual_buffer_frames(&self) -> u32 {
+        self.latency_metrics().actual_buffer_frames
+    }
+
+    /// Returns the measured input device latency in frames (ADR 0108, ADR 0188).
     #[must_use]
     pub const fn device_latency_frames(&self) -> u32 {
         match self {
             Self::AuHal(s) => s.device_latency_frames,
-            Self::ProcessTap(_) => 0,
+            Self::ProcessTap(s) => s.latency_metrics.device_latency_frames,
         }
     }
+
+    /// Returns the requested capture buffer size in frames, if specified (ADR 0188).
+    #[must_use]
+    pub const fn requested_buffer_frames(&self) -> Option<u32> {
+        match self {
+            Self::AuHal(s) => s.requested_buffer_frames,
+            Self::ProcessTap(s) => s.requested_buffer_frames,
+        }
+    }
+}
+
+/// Test-only helper verifying `MacOsProcessTapStream` field storage and
+/// `MacOsCaptureStream::ProcessTap` metric accessors without creating an OS aggregate device (ADR 0188).
+#[doc(hidden)]
+pub fn mac_os_process_tap_stream_metrics_for_test(
+    latency_metrics: DeviceLatencyMetrics,
+    requested_buffer_frames: Option<u32>,
+) -> (DeviceLatencyMetrics, u32, u32) {
+    unsafe extern "C" fn noop_create_tap(_desc: *mut c_void, _out: *mut AudioObjectID) -> OSStatus {
+        0
+    }
+    unsafe extern "C" fn noop_destroy(_id: AudioObjectID) -> OSStatus {
+        0
+    }
+    unsafe extern "C" fn noop_create_agg(
+        _desc: *const c_void,
+        _out: *mut AudioObjectID,
+    ) -> OSStatus {
+        0
+    }
+    let cfg = crate::capture::CaptureSlotConfig::new("tap-test", SAMPLE_RATE_HZ, 1024);
+    let pool = crate::capture::CaptureBridgePool::new(&[cfg], 128);
+    let producer = pool.producer(0).expect("producer");
+    let stream = MacOsCaptureStream::ProcessTap(MacOsProcessTapStream {
+        tap_id: 0,
+        aggregate_device_id: 0,
+        ioproc_id: None,
+        state: Box::new(ProcessTapCallbackState {
+            producer,
+            stop: Arc::new(AtomicBool::new(false)),
+        }),
+        fns: ProcessTapSymbols {
+            create_process_tap: noop_create_tap,
+            destroy_process_tap: noop_destroy,
+            create_aggregate_device: noop_create_agg,
+            destroy_aggregate_device: noop_destroy,
+        },
+        latency_metrics,
+        requested_buffer_frames,
+    });
+    let _ = stream.requested_buffer_frames();
+    (
+        stream.latency_metrics(),
+        stream.actual_buffer_frames(),
+        stream.device_latency_frames(),
+    )
 }
 
 #[cfg(test)]
@@ -2925,5 +3129,156 @@ mod tests {
 
         // None of the invalid callbacks may touch the backing buffer.
         assert!(backing.iter().all(|&s| (s - 0.75).abs() < f32::EPSILON));
+    }
+
+    #[test]
+    fn adr0188_i1_a1_full_duplex_configures_buffer_size_once_per_device() {
+        let mut configure_calls = 0usize;
+        let mut query_calls = 0usize;
+        let merged = configure_full_duplex_metrics_with(
+            42,
+            256,
+            |dev_id, frames, is_input| {
+                configure_calls += 1;
+                assert_eq!(dev_id, 42);
+                assert_eq!(frames, 256);
+                assert!(!is_input, "output configure must pass is_input = false");
+                DeviceLatencyMetrics {
+                    actual_buffer_frames: 256,
+                    device_latency_frames: 36,
+                    safety_offset_frames: 12,
+                    ..Default::default()
+                }
+            },
+            |dev_id, is_input| {
+                query_calls += 1;
+                assert_eq!(dev_id, 42);
+                assert!(is_input, "input latency query must pass is_input = true");
+                (48, 16)
+            },
+        );
+        assert_eq!(configure_calls, 1);
+        assert_eq!(query_calls, 1);
+        assert_eq!(merged.actual_buffer_frames, 256);
+        assert_eq!(merged.device_latency_frames, 36);
+        assert_eq!(merged.safety_offset_frames, 12);
+        assert_eq!(merged.input_device_latency_frames, 48);
+
+        // ADR 0023 safety contract for invalid AudioObjectID (0 and u32::MAX).
+        for bad_id in [0, u32::MAX] {
+            let (lat, safety) = query_device_latency_for_scope(bad_id, true);
+            let _ = (lat, safety);
+            let ro = query_device_buffer_and_latency_metrics(bad_id, true);
+            let cfg = configure_device_buffer_and_query_metrics(bad_id, 64, false);
+            let fd = configure_full_duplex_metrics_with(
+                bad_id,
+                64,
+                configure_device_buffer_and_query_metrics,
+                query_device_latency_for_scope,
+            );
+            if bad_id == 0 {
+                assert_eq!((lat, safety), (0, 0));
+                assert_eq!(ro, DeviceLatencyMetrics::default());
+                assert_eq!(cfg.actual_buffer_frames, 64);
+                assert_eq!(fd.actual_buffer_frames, 64);
+                assert_eq!(fd.input_device_latency_frames, 0);
+            } else {
+                assert!(cfg.actual_buffer_frames >= 1);
+                assert!(fd.actual_buffer_frames >= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn adr0188_i3_a3_primed_output_ring_reader_underrun_fade_and_odd_len() {
+        let ring = Arc::new(OwnedSharedRing::new(4096));
+        ring.reset(true);
+        let mut reader = PrimedOutputRingReader::new(Arc::clone(&ring));
+
+        // Empty and odd-length slice safety before and after priming.
+        let mut empty: [f32; 0] = [];
+        reader.read_interleaved(&mut empty);
+        let mut odd_before = [0.5_f32; 3];
+        reader.read_interleaved(&mut odd_before);
+        assert_eq!(odd_before, [0.0, 0.0, 0.0]);
+
+        // Prime and settle the 10 ms (480 sample) prime_fade.
+        let block_frames = 128;
+        let dc_block = vec![0.8_f32; block_frames * 2];
+        for _ in 0..8 {
+            assert_eq!(ring.as_view().write_frames(&dc_block), block_frames);
+        }
+        let mut dst = vec![0.0_f32; block_frames * 2];
+        for _ in 0..6 {
+            reader.read_interleaved(&mut dst);
+        }
+        assert!(
+            (dst[(block_frames - 1) * 2] - 0.8).abs() < 1e-5,
+            "prime_fade must be settled at 0.8"
+        );
+
+        // Partial underrun (64 frames available out of 128).
+        let mut trace = vec![0.8_f32];
+        let mut partial_out = vec![0.0_f32; block_frames * 2];
+        reader.read_interleaved(&mut partial_out); // consumes 256 -> wait, 8*128 - 6*128 = 256 left
+        reader.read_interleaved(&mut partial_out); // drains remaining 128 -> ring empty
+        assert_eq!(ring.as_view().write_frames(&vec![0.8_f32; 64 * 2]), 64);
+        reader.read_interleaved(&mut partial_out); // 64 real + 64 fade-out
+        for f in 0..block_frames {
+            trace.push(partial_out[f * 2]);
+        }
+
+        // Mid-fade recovery (write 32 frames while underrun_fade_out_pos == 64 < 144).
+        assert_eq!(ring.as_view().write_frames(&vec![0.8_f32; 32 * 2]), 32);
+        let mut mid_rec = vec![0.0_f32; block_frames * 2];
+        reader.read_interleaved(&mut mid_rec);
+        for f in 0..block_frames {
+            trace.push(mid_rec[f * 2]);
+        }
+
+        // Continued full underrun until fade-out finishes strictly at 0.0.
+        let mut full_underrun = vec![0.0_f32; block_frames * 2];
+        for _ in 0..3 {
+            reader.read_interleaved(&mut full_underrun);
+            for f in 0..block_frames {
+                trace.push(full_underrun[f * 2]);
+            }
+        }
+        assert!(
+            full_underrun.iter().all(|&s| s == 0.0),
+            "after fade-out completes, output must be strictly 0.0"
+        );
+
+        // Recovery after full fade-out completion.
+        assert_eq!(ring.as_view().write_frames(&vec![0.8_f32; 256 * 2]), 256);
+        let mut rec_after = vec![0.0_f32; block_frames * 2];
+        reader.read_interleaved(&mut rec_after);
+        for f in 0..block_frames {
+            trace.push(rec_after[f * 2]);
+        }
+        reader.read_interleaved(&mut rec_after);
+        for f in 0..block_frames {
+            trace.push(rec_after[f * 2]);
+        }
+        assert!(
+            (rec_after[(block_frames - 1) * 2] - 0.8).abs() < 1e-5,
+            "recovery must return cleanly to 0.8"
+        );
+
+        // Check max adjacent sample delta <= 0.02 across every boundary.
+        let max_delta = trace
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_delta <= 0.02,
+            "max adjacent sample delta {max_delta} exceeded 0.02"
+        );
+
+        // Odd-length slice after priming must zero trailing sample without panicking.
+        let mut odd_after = [0.9_f32; 3];
+        assert_eq!(ring.as_view().write_frames(&[0.4_f32, 0.4_f32]), 1);
+        reader.read_interleaved(&mut odd_after);
+        assert_eq!(odd_after[2], 0.0);
     }
 }
