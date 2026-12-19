@@ -1,6 +1,6 @@
 # ADR 0171: ゼロコンフィグ WAN コラボ配信（Opus FEC、適応型ジッタバッファ、および voxid-relay）
 
-Status: accepted-pending {"depends":["docs/adr/0169-network-audio-server-and-remote-sources.md"]}
+Status: superseded-pending {"changes":[{"part":"Opus complexity 既定値 5 と WanResilient プロファイル統合","by":["docs/adr/0177-network-audio-low-latency-opus-default.md"],"kind":"supplement"}],"depends":["docs/adr/0169-network-audio-server-and-remote-sources.md"]}
 
 ## 文脈
 

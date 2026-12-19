@@ -1,6 +1,6 @@
 # ADR 0169: ネットワーク音声受信サーバーとリモート入力ソース
 
-Status: accepted-pending {"depends":["docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
+Status: superseded-pending {"changes":[{"part":"voxid server send の既定コーデック","by":["docs/adr/0177-network-audio-low-latency-opus-default.md"],"kind":"replace"},{"part":"LanLowLatency プロファイル・voxid-net-tx 送信スレッド・受信フォーマット自動検出","by":["docs/adr/0177-network-audio-low-latency-opus-default.md"],"kind":"supplement"}],"depends":["docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
 
 ## 文脈
 
