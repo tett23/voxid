@@ -216,7 +216,7 @@ impl AudioEngineRuntime {
         let (return_tx, graph_return_rx) = GraphReturnQueue::new(DEFAULT_GRAPH_RETURN_CAPACITY);
         let (file_return_tx, file_return_rx) =
             FileClipReturnQueue::new(DEFAULT_FILE_RETURN_CAPACITY);
-        let (wf_tx, wf_rx) = WaveformRing::new(4096);
+        let (wf_tx, wf_rx) = WaveformRing::new(crate::ui_state::WAVEFORM_RING_CAPACITY);
         let (rec_tx, rec_rx, recording_telemetry) =
             RecordingRing::new(DEFAULT_RECORDING_RING_FRAMES);
         let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;

@@ -512,12 +512,19 @@ pub const GRAPH_PAN_MAX: f32 = 100_000.0;
 /// Default pan offset for the node editor canvas (ADR 0094).
 pub const GRAPH_PAN_DEFAULT: f32 = 0.0;
 
-/// Minimum horizontal zoom factor for the waveform pane (ADR 0144).
+/// Minimum vertical amplitude zoom factor for the waveform pane (ADR 0144, ADR 0153).
 pub const WAVEFORM_ZOOM_MIN: f32 = 0.25;
-/// Maximum horizontal zoom factor for the waveform pane (ADR 0144).
+/// Maximum vertical amplitude zoom factor for the waveform pane (ADR 0144, ADR 0153).
 pub const WAVEFORM_ZOOM_MAX: f32 = 4.0;
-/// Default horizontal zoom factor for the waveform pane (ADR 0144).
+/// Default vertical amplitude zoom factor for the waveform pane (ADR 0144, ADR 0153).
 pub const WAVEFORM_ZOOM_DEFAULT: f32 = 1.0;
+
+/// Minimum horizontal time zoom factor for the waveform pane (ADR 0165).
+pub const WAVEFORM_TIME_ZOOM_MIN: f32 = 0.25;
+/// Maximum horizontal time zoom factor for the waveform pane (ADR 0165).
+pub const WAVEFORM_TIME_ZOOM_MAX: f32 = 8.0;
+/// Default horizontal time zoom factor for the waveform pane (ADR 0165).
+pub const WAVEFORM_TIME_ZOOM_DEFAULT: f32 = 1.0;
 
 const fn default_inspector_height_px() -> f32 {
     INSPECTOR_HEIGHT_DEFAULT_PX
@@ -609,6 +616,13 @@ where
     deserialize_f32_or_default(deserializer, WAVEFORM_ZOOM_DEFAULT)
 }
 
+fn deserialize_waveform_time_zoom_or_default<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_f32_or_default(deserializer, WAVEFORM_TIME_ZOOM_DEFAULT)
+}
+
 fn deserialize_optional_non_empty_string<'de, D>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error>
@@ -665,6 +679,8 @@ pub struct UiLayoutConfig {
     pub graph_pan_y: f32,
     #[serde(deserialize_with = "deserialize_waveform_zoom_or_default")]
     pub waveform_zoom: f32,
+    #[serde(deserialize_with = "deserialize_waveform_time_zoom_or_default")]
+    pub waveform_time_zoom: f32,
 }
 
 impl Default for UiLayoutConfig {
@@ -686,6 +702,7 @@ impl Default for UiLayoutConfig {
             graph_pan_x: GRAPH_PAN_DEFAULT,
             graph_pan_y: GRAPH_PAN_DEFAULT,
             waveform_zoom: WAVEFORM_ZOOM_DEFAULT,
+            waveform_time_zoom: WAVEFORM_TIME_ZOOM_DEFAULT,
         }
     }
 }
@@ -742,7 +759,7 @@ impl UiLayoutConfig {
         clamp_finite(pan, GRAPH_PAN_MIN, GRAPH_PAN_MAX, GRAPH_PAN_DEFAULT)
     }
 
-    /// Clamps `waveform_zoom` into `[WAVEFORM_ZOOM_MIN, WAVEFORM_ZOOM_MAX]`, falling back to `1.0` on non-finite values (ADR 0144).
+    /// Clamps `waveform_zoom` into `[WAVEFORM_ZOOM_MIN, WAVEFORM_ZOOM_MAX]`, falling back to `1.0` on non-finite values (ADR 0144, ADR 0153).
     #[must_use]
     pub fn clamp_waveform_zoom(zoom: f32) -> f32 {
         clamp_finite(
@@ -750,6 +767,17 @@ impl UiLayoutConfig {
             WAVEFORM_ZOOM_MIN,
             WAVEFORM_ZOOM_MAX,
             WAVEFORM_ZOOM_DEFAULT,
+        )
+    }
+
+    /// Clamps `waveform_time_zoom` into `[WAVEFORM_TIME_ZOOM_MIN, WAVEFORM_TIME_ZOOM_MAX]`, falling back to `1.0` on non-finite values (ADR 0165).
+    #[must_use]
+    pub fn clamp_waveform_time_zoom(zoom: f32) -> f32 {
+        clamp_finite(
+            zoom,
+            WAVEFORM_TIME_ZOOM_MIN,
+            WAVEFORM_TIME_ZOOM_MAX,
+            WAVEFORM_TIME_ZOOM_DEFAULT,
         )
     }
 
@@ -777,6 +805,7 @@ impl UiLayoutConfig {
             graph_pan_x: Self::clamp_graph_pan(self.graph_pan_x),
             graph_pan_y: Self::clamp_graph_pan(self.graph_pan_y),
             waveform_zoom: Self::clamp_waveform_zoom(self.waveform_zoom),
+            waveform_time_zoom: Self::clamp_waveform_time_zoom(self.waveform_time_zoom),
         }
     }
 }

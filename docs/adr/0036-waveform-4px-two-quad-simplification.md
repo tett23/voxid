@@ -1,6 +1,6 @@
 # ADR 0036: 波形の 4 px 列集約と 2 quad 描画への簡素化
 
-Status: accepted-pending
+Status: superseded [{"part":"I1, I2","by":["docs/adr/0165-high-resolution-waveform-zoom-and-detail.md"],"kind":"replace"}]
 
 ## 文脈
 

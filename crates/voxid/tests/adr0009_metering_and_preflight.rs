@@ -35,9 +35,18 @@ fn adr0009_i4_a3_bs1770_metering_tap_zero_alloc_and_matches_level_meter() {
         frames.push([phase.sin() * 0.5, phase.cos() * 0.4]);
     }
 
+    let mut expected_subs = Vec::new();
     let mut expected_frames: Vec<LevelFrame> = Vec::new();
-    direct_meter.process_frames(&frames, |lf| expected_frames.push(*lf));
+    direct_meter.process_frames_with_sub_buckets(
+        &frames,
+        |sub| expected_subs.push(sub),
+        |lf| expected_frames.push(*lf),
+    );
     assert_eq!(expected_frames.len(), 3); // (128 + 480 + 960) / 480 = 3
+    assert_eq!(
+        expected_subs.len(),
+        total_frames / voxid::metering::SUB_BUCKET_FRAMES
+    );
 
     let ch_id = ChannelId(1);
     reset_thread_counters();
@@ -72,13 +81,21 @@ fn adr0009_i4_a3_bs1770_metering_tap_zero_alloc_and_matches_level_meter() {
 
     let mut actual = Vec::new();
     consumer.drain_into(|b| actual.push(b));
-    assert_eq!(actual.len(), expected_frames.len());
-    for (got, exp) in actual.iter().zip(expected_frames.iter()) {
+    assert_eq!(actual.len(), expected_subs.len());
+    for (got, exp) in actual.iter().zip(expected_subs.iter()) {
         assert_eq!(got.channel_id, ch_id);
         assert_eq!(got.seq, exp.seq);
-        assert!((got.true_peak_dbtp - exp.true_peak_dbtp).abs() < 1e-5);
-        assert!((got.lufs_momentary - exp.lufs_momentary).abs() < 1e-5);
+        assert!((got.peak_l_linear - exp.peak_linear[0]).abs() < 1e-6);
+        assert!((got.peak_r_linear - exp.peak_linear[1]).abs() < 1e-6);
+        assert!((got.rms_l_linear - exp.rms_linear[0]).abs() < 1e-6);
+        assert!((got.rms_r_linear - exp.rms_linear[1]).abs() < 1e-6);
         assert_eq!(got.clipped, exp.clipped);
+    }
+    // Every 5th sub-bucket (seq 4, 9, 14) carries the matching 10 ms BS.1770 LevelFrame readout.
+    for (idx, exp_lf) in expected_frames.iter().enumerate() {
+        let got = &actual[(idx + 1) * 5 - 1];
+        assert!((got.true_peak_dbtp - exp_lf.true_peak_dbtp).abs() < 1e-5);
+        assert!((got.lufs_momentary - exp_lf.lufs_momentary).abs() < 1e-5);
     }
 }
 

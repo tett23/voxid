@@ -64,7 +64,7 @@ struct ChannelMeterAcc {
     seq: u64,
 }
 
-/// Default lightweight metering tap emitting [`WaveformBucket`] every 10 ms (480 frames at 48 kHz).
+/// Default lightweight metering tap emitting [`WaveformBucket`] every 2 ms (96 frames at 48 kHz, ADR 0165).
 #[derive(Debug, Clone)]
 pub struct BasicWaveformTap {
     channels: Vec<ChannelMeterAcc>,
@@ -104,7 +104,7 @@ impl MeteringTap for BasicWaveformTap {
         let Some(acc) = self.channels.get_mut(channel_index) else {
             return;
         };
-        let window_frames = ((sample_rate_hz / 100).max(1)) as usize;
+        let window_frames = ((sample_rate_hz / 500).max(1)) as usize;
         for &[l, r] in samples {
             let abs_l = l.abs();
             let abs_r = r.abs();
@@ -154,9 +154,25 @@ impl MeteringTap for BasicWaveformTap {
     }
 }
 
-/// BS.1770-4 metering tap wrapping [`LevelMeter`] with zero audio-thread allocations.
+struct ChannelTapState {
+    meter: LevelMeter,
+    last_true_peak_dbtp: f32,
+    last_lufs_momentary: f32,
+}
+
+impl ChannelTapState {
+    fn new() -> Self {
+        Self {
+            meter: LevelMeter::new(METER_SAMPLE_RATE_HZ).expect("48 kHz is supported"),
+            last_true_peak_dbtp: crate::metering::METER_FLOOR_DB,
+            last_lufs_momentary: crate::metering::METER_FLOOR_DB,
+        }
+    }
+}
+
+/// BS.1770-4 metering tap wrapping [`LevelMeter`] with 2 ms sub-buckets and zero audio-thread allocations (ADR 0165).
 pub struct Bs1770MeteringTap {
-    meters: Vec<LevelMeter>,
+    channels: Vec<ChannelTapState>,
     dropped_buckets: AtomicU64,
 }
 
@@ -170,12 +186,12 @@ impl Bs1770MeteringTap {
     /// Creates a preallocated BS.1770-4 metering tap for `num_channels`.
     #[must_use]
     pub fn new(num_channels: usize) -> Self {
-        let mut meters = Vec::with_capacity(num_channels);
+        let mut channels = Vec::with_capacity(num_channels);
         for _ in 0..num_channels {
-            meters.push(LevelMeter::new(METER_SAMPLE_RATE_HZ).expect("48 kHz is supported"));
+            channels.push(ChannelTapState::new());
         }
         Self {
-            meters,
+            channels,
             dropped_buckets: AtomicU64::new(0),
         }
     }
@@ -189,11 +205,10 @@ impl Bs1770MeteringTap {
 
 impl MeteringTap for Bs1770MeteringTap {
     fn reset(&mut self, num_channels: usize) {
-        self.meters.clear();
-        self.meters.reserve(num_channels);
+        self.channels.clear();
+        self.channels.reserve(num_channels);
         for _ in 0..num_channels {
-            self.meters
-                .push(LevelMeter::new(METER_SAMPLE_RATE_HZ).expect("48 kHz is supported"));
+            self.channels.push(ChannelTapState::new());
         }
     }
 
@@ -205,16 +220,37 @@ impl MeteringTap for Bs1770MeteringTap {
         _sample_rate_hz: u32,
         producer: &mut WaveformProducer,
     ) {
-        let Some(meter) = self.meters.get_mut(channel_index) else {
+        let Some(state) = self.channels.get_mut(channel_index) else {
             return;
         };
+        let last_tp = std::cell::Cell::new(state.last_true_peak_dbtp);
+        let last_lufs = std::cell::Cell::new(state.last_lufs_momentary);
         let dropped = &self.dropped_buckets;
-        meter.process_frames(samples, |frame| {
-            let bucket = WaveformBucket::from_level_frame(channel_id, frame);
-            if !producer.try_push(bucket) {
-                dropped.fetch_add(1, Ordering::Relaxed);
-            }
-        });
+        state.meter.process_frames_with_sub_buckets(
+            samples,
+            |sub| {
+                let bucket = WaveformBucket {
+                    channel_id,
+                    seq: sub.seq,
+                    peak_l_linear: sub.peak_linear[0],
+                    peak_r_linear: sub.peak_linear[1],
+                    rms_l_linear: sub.rms_linear[0],
+                    rms_r_linear: sub.rms_linear[1],
+                    true_peak_dbtp: last_tp.get(),
+                    lufs_momentary: last_lufs.get(),
+                    clipped: sub.clipped,
+                };
+                if !producer.try_push(bucket) {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            |frame| {
+                last_tp.set(frame.true_peak_dbtp);
+                last_lufs.set(frame.lufs_momentary);
+            },
+        );
+        state.last_true_peak_dbtp = last_tp.get();
+        state.last_lufs_momentary = last_lufs.get();
     }
 }
 

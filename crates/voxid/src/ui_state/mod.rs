@@ -14,8 +14,10 @@ pub use loading::{
 };
 pub use ring::{WaveformConsumer, WaveformProducer, WaveformRing};
 
-/// Maximum number of 10 ms waveform buckets retained per track (10 s).
-pub const MAX_HISTORY_BUCKETS: usize = 1000;
+/// Maximum number of 2 ms waveform sub-buckets retained per track (10 s, ADR 0165).
+pub const MAX_HISTORY_BUCKETS: usize = 5_000;
+/// Shared SPSC ring buffer capacity for high-resolution waveform sub-buckets (ADR 0165).
+pub const WAVEFORM_RING_CAPACITY: usize = 8_192;
 
 /// Minimum allowed gain in dB.
 pub const MIN_GAIN_DB: f32 = -60.0;
@@ -263,6 +265,8 @@ pub enum WaveformScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Timebase {
+    Ms100,
+    Ms250,
     Ms500,
     #[default]
     Sec2,
@@ -270,12 +274,26 @@ pub enum Timebase {
 }
 
 impl Timebase {
-    /// Returns the number of visible 10 ms buckets for this timebase.
+    /// Returns the visible time window duration in milliseconds (ADR 0165).
+    #[must_use]
+    pub const fn duration_ms(self) -> u32 {
+        match self {
+            Self::Ms100 => 100,
+            Self::Ms250 => 250,
+            Self::Ms500 => 500,
+            Self::Sec2 => 2_000,
+            Self::Sec10 => 10_000,
+        }
+    }
+
+    /// Returns the number of visible 2 ms waveform sub-buckets for this timebase (ADR 0165).
     #[must_use]
     pub const fn visible_bucket_count(self) -> usize {
         match self {
-            Self::Ms500 => 50,
-            Self::Sec2 => 200,
+            Self::Ms100 => 50,
+            Self::Ms250 => 125,
+            Self::Ms500 => 250,
+            Self::Sec2 => 1_000,
             Self::Sec10 => MAX_HISTORY_BUCKETS,
         }
     }
@@ -372,7 +390,7 @@ pub struct WaveformBucket {
 #[derive(Debug, Clone)]
 pub struct TrackWaveformHistory {
     pub channel_id: ChannelId,
-    /// Retains at most 1000 buckets (10 s).
+    /// Retains at most `MAX_HISTORY_BUCKETS` (5,000) 2 ms sub-buckets (10 s).
     pub buckets: VecDeque<WaveformBucket>,
     pub true_peak_hold_dbtp: f32,
     pub lufs_display: f32,
@@ -392,7 +410,7 @@ impl TrackWaveformHistory {
         }
     }
 
-    /// Appends a bucket while enforcing the 1000-bucket ring capacity and clip latch.
+    /// Appends a bucket while enforcing the `MAX_HISTORY_BUCKETS`-bucket ring capacity and clip latch.
     pub fn push_bucket(&mut self, bucket: WaveformBucket) {
         if self.buckets.len() >= MAX_HISTORY_BUCKETS {
             self.buckets.pop_front();
