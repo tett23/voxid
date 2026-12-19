@@ -1,6 +1,6 @@
 # ADR 0024: AudioWorkgroup とリアルタイムスレッド優先度制御によるスケジューリングジッタ抑制
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"Windows MMCSS および Linux RTKit 制御と CI 自動受けいれ条件","by":["docs/adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md"],"kind":"supplement"}]
 
 ## 文脈
 
