@@ -713,7 +713,7 @@ mod adr0197_tests {
 
     #[test]
     fn adr0197_i1_io_diagnostics_snapshot_legacy_compat_and_roundtrip() {
-        let legacy_json = r#"{"clock_mode":"TimerFallback","faulted_slots":1}"#;
+        let legacy_json = r#"{"clock_mode":"timer_fallback","faulted_slots":1}"#;
         let parsed: IoDiagnosticsSnapshot =
             serde_json::from_str(legacy_json).expect("legacy JSON must deserialize");
         assert_eq!(parsed.clock_mode, IoClockMode::TimerFallback);

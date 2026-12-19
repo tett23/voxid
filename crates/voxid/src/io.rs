@@ -1785,6 +1785,7 @@ impl PlatformAudioIoDriver {
         self.faulted_devices.push(entry);
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn clear_faulted_device(
         &mut self,
         device_id: &str,

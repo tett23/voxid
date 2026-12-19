@@ -266,7 +266,9 @@ impl VoxidApp {
         }
         if keep != OverlayKind::None {
             self.close_all_context_menus();
-            self.close_picker();
+            self.active_picker = None;
+            self.active_picker_replace_channel = None;
+            let _ = self.ui.set_active_picker(None);
         }
     }
 
