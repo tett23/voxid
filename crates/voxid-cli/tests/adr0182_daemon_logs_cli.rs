@@ -70,16 +70,21 @@ fn adr0182_i3_a2_service_templates_and_bootstrap_log_wiring() {
     assert!(!unit_compat.contains("StandardOutput="));
     assert!(!unit_compat.contains("VOXID_LOG_DIR"));
 
+    let linux_boot = Path::new("/home/u/.local/state/voxid");
     let unit = render_linux_systemd_daemon_unit_with_log_dir(
         bin,
         cfg,
         Some(rt),
         Some(env_logs),
-        Some(Path::new("/home/u/.local/state/voxid")),
+        Some(linux_boot),
     );
+    let expected_linux_boot = linux_boot
+        .join("daemon-bootstrap.log")
+        .to_string_lossy()
+        .into_owned();
     assert!(unit.contains("Environment=\"VOXID_LOG_DIR=/custom/env-logs\""));
-    assert!(unit.contains("StandardOutput=append:/home/u/.local/state/voxid/daemon-bootstrap.log"));
-    assert!(unit.contains("StandardError=append:/home/u/.local/state/voxid/daemon-bootstrap.log"));
+    assert!(unit.contains(&format!("StandardOutput=append:{expected_linux_boot}")));
+    assert!(unit.contains(&format!("StandardError=append:{expected_linux_boot}")));
 
     // `daemon install --dry-run` propagates VOXID_LOG_DIR and StandardOutPath/StandardOutput.
     let dir = unique_temp_dir("install-dry");
