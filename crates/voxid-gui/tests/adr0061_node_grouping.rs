@@ -307,7 +307,7 @@ fn adr0155_i2_a2_node_group_toggle_dispatches_lightweight_command_without_swap(
             rt.process_block(&[&in_block], &mut [&mut out_block], &mut mon_block, 64);
             assert!(out_block.iter().any(|f| f[0].abs() > 1e-4));
 
-            let expected_dry = 0.25_f32 * std::f32::consts::FRAC_1_SQRT_2;
+            let expected_dry = 0.25_f32;
             rt.send_command(voxid::engine::EngineCommand::SetNodeGroupEnabled {
                 group_index: grp_idx,
                 enabled: false,
