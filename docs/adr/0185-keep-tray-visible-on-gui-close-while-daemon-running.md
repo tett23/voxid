@@ -1,6 +1,6 @@
 # ADR 0185: デーモン稼働中の GUI 閉鎖時にシステムトレイを常駐維持する
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md"]}
 
 ## 文脈
 

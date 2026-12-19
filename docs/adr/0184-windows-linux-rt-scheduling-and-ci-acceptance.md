@@ -1,6 +1,6 @@
 # ADR 0184: Windows MMCSS および Linux RTKit のリアルタイム優先度制御と CI 自動受けいれ検査
 
-Status: proposed {"depends":["docs/adr/0024-audio-workgroup-and-rt-scheduling.md","docs/adr/0107-sync-virtual-devices-linux-and-windows-ci.md","docs/adr/0173-daemon-realtime-audio-io-startup.md"]}
+Status: accepted-pending {"depends":["docs/adr/0024-audio-workgroup-and-rt-scheduling.md","docs/adr/0107-sync-virtual-devices-linux-and-windows-ci.md","docs/adr/0173-daemon-realtime-audio-io-startup.md"]}
 
 ## 文脈
 

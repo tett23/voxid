@@ -1,6 +1,6 @@
 # ADR 0164: クロスプラットフォームのメニューバーとシステムトレイによる状態表示とバイパス切替
 
-Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
+Status: superseded {"changes":[{"part":"3. メニューヘッダとクイックメニュー操作","by":["docs/adr/0182-daemon-diagnostics-log-output.md"],"kind":"supplement"},{"part":"3. メニューヘッダとクイックメニュー操作 / I5","by":["docs/adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md"],"kind":"replace"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
 
 ## 文脈
 

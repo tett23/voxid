@@ -1,6 +1,6 @@
 # ADR 0182: 常駐デーモンの診断ログ出力、ローテーション、および参照コマンド
 
-Status: proposed {"depends":["docs/adr/0161-obs-websocket-scene-preset-switching.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0173-daemon-realtime-audio-io-startup.md","docs/adr/0174-tray-daemon-status-and-restart.md"]}
+Status: accepted-pending {"depends":["docs/adr/0161-obs-websocket-scene-preset-switching.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0173-daemon-realtime-audio-io-startup.md","docs/adr/0174-tray-daemon-status-and-restart.md"]}
 
 ## 文脈
 
