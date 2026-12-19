@@ -405,6 +405,15 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                 log_path,
             ),
         );
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(
+            out,
+            "voxid: running headless with {} inputs and {} outputs at {} Hz (press Ctrl-C to stop)",
+            runtime.config().inputs.len(),
+            runtime.config().outputs.len(),
+            runtime.config().audio.sample_rate
+        );
+        let _ = out.flush();
     }
 
     let mut last_config_mtime = file_mtime(path);
@@ -1511,6 +1520,17 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             logger.log_path_display(),
         ),
     );
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(
+            out,
+            "voxid: running headless with {} inputs and {} outputs at {} Hz (press Ctrl-C to stop)",
+            runtime.config().inputs.len(),
+            runtime.config().outputs.len(),
+            runtime.config().audio.sample_rate
+        );
+        let _ = out.flush();
+    }
 
     while !stop_flag.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(10));
