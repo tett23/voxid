@@ -122,26 +122,27 @@ Virtual audio device and mixer CLI for voxid
 Usage: voxid [OPTIONS] [COMMAND]
 
 Commands:
-  status    Show current configuration and device status
-  devices   Manage input and output devices
-  group     Manage channel groups
-  send      Manage sends from inputs to output buses
-  bus       Manage output bus routing and monitoring
-  snapshot  Manage and apply mixer snapshots
-  profile   Manage voice conversion profiles (profiles/<id>.toml)
-  monitor   Manage physical monitor output device
-  run       Run the headless audio routing daemon
-  driver    Install, update, and remove the native virtual audio driver
-  daemon    Manage the unprivileged user-level voxid audio daemon service
-  engine    Low-level audio engine runtime commands
-  service   Manage the systemd user unit for `voxid run` (Linux)
-  perf      Inspect embedded profiler metrics, hotspots, and run offline benchmarks
-  record    Manage audio recording and output directory
-  ducking   Manage sidechain ducking rules
-  bgm       Control the BGM deck playback and fade transitions
-  se        Trigger and inspect independent FIFO SE queues
-  obs       Manage OBS WebSocket v5 scene-triggered preset switching
-  help      Show human-readable or AI-structured help for voxid commands
+  status          Show current configuration and device status
+  devices         Manage input and output devices
+  group           Manage channel groups
+  send            Manage sends from inputs to output buses
+  bus             Manage output bus routing and monitoring
+  snapshot        Manage and apply mixer snapshots
+  profile         Manage voice conversion profiles (profiles/<id>.toml)
+  config-profile  Manage reusable audio configuration profiles (config-profiles/<id>.toml)
+  monitor         Manage physical monitor output device
+  run             Run the headless audio routing daemon
+  driver          Install, update, and remove the native virtual audio driver
+  daemon          Manage the unprivileged user-level voxid audio daemon service
+  engine          Low-level audio engine runtime commands
+  service         Manage the systemd user unit for `voxid run` (Linux)
+  perf            Inspect embedded profiler metrics, hotspots, and run offline benchmarks
+  record          Manage audio recording and output directory
+  ducking         Manage sidechain ducking rules
+  bgm             Control the BGM deck playback and fade transitions
+  se              Trigger and inspect independent FIFO SE queues
+  obs             Manage OBS WebSocket v5 scene-triggered preset switching
+  help            Show human-readable or AI-structured help for voxid commands
 
 Options:
   -c, --config <PATH>  Path to config.toml [env: VOXID_CONFIG=]

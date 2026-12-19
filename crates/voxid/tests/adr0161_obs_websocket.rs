@@ -287,6 +287,7 @@ fn adr0161_i1_disabled_and_non_loopback_ws_rejected() {
         url: "ws://127.0.0.1:1".to_string(),
         scene_bindings: vec![ObsSceneBinding {
             scene_name: "Chat".to_string(),
+            config_profile_id: None,
             snapshot_id: Some("talk".to_string()),
             profile_id: None,
         }],
@@ -589,16 +590,19 @@ fn adr0161_i4_a2_scene_event_switches_via_reconciler_without_swap() {
     cfg.obs_websocket.scene_bindings = vec![
         ObsSceneBinding {
             scene_name: "Talk".to_string(),
+            config_profile_id: None,
             snapshot_id: Some("talk".to_string()),
             profile_id: None,
         },
         ObsSceneBinding {
             scene_name: "VoiceOnly".to_string(),
+            config_profile_id: None,
             snapshot_id: None,
             profile_id: Some("cute".to_string()),
         },
         ObsSceneBinding {
             scene_name: "Both".to_string(),
+            config_profile_id: None,
             snapshot_id: Some("game".to_string()),
             profile_id: Some("deep".to_string()),
         },

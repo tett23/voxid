@@ -10,8 +10,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    AudioAssetCategory, AudioAssetDirsConfig, MixerSnapshot, TomlError, ValidationError,
-    VoiceProfileConfig, VoxidConfig,
+    AudioAssetCategory, AudioAssetDirsConfig, ConfigProfile, MixerSnapshot, TomlError,
+    ValidationError, VoiceProfileConfig, VoxidConfig,
 };
 
 /// Failure while reading or writing configuration files.
@@ -51,6 +51,20 @@ pub enum FsError {
     ProfileAlreadyExists {
         id: String,
     },
+    ConfigProfileNotFound {
+        id: String,
+        path: PathBuf,
+    },
+    ConfigProfileIdMismatch {
+        expected: String,
+        found: String,
+    },
+    ConfigProfileInUse {
+        id: String,
+    },
+    ConfigProfileAlreadyExists {
+        id: String,
+    },
     InvalidId {
         id: String,
     },
@@ -79,6 +93,25 @@ impl fmt::Display for FsError {
             }
             FsError::ProfileAlreadyExists { id } => {
                 write!(f, "voice profile `{id}` already exists")
+            }
+            FsError::ConfigProfileNotFound { id, path } => {
+                write!(
+                    f,
+                    "configuration profile `{id}` not found at {}",
+                    path.display()
+                )
+            }
+            FsError::ConfigProfileIdMismatch { expected, found } => {
+                write!(
+                    f,
+                    "configuration profile file `{expected}` declares id `{found}`"
+                )
+            }
+            FsError::ConfigProfileInUse { id } => {
+                write!(f, "cannot delete active configuration profile `{id}`")
+            }
+            FsError::ConfigProfileAlreadyExists { id } => {
+                write!(f, "configuration profile `{id}` already exists")
             }
             FsError::InvalidId { id } => write!(
                 f,
@@ -149,6 +182,11 @@ pub fn snapshot_path(config_path: &Path, id: &str) -> Result<PathBuf, FsError> {
 /// Path of `profiles/<id>.toml` next to `config_path`.
 pub fn profile_path(config_path: &Path, id: &str) -> Result<PathBuf, FsError> {
     entity_path(config_path, "profiles", id)
+}
+
+/// Path of `config-profiles/<id>.toml` next to `config_path` (ADR 0167).
+pub fn config_profile_path(config_path: &Path, id: &str) -> Result<PathBuf, FsError> {
+    entity_path(config_path, "config-profiles", id)
 }
 
 /// Reads and validates `snapshots/<id>.toml` next to `config_path`.
@@ -356,6 +394,299 @@ pub fn switch_active_profile(
     })?;
     save_config(config_path, &next)?;
     Ok((next, profile))
+}
+
+/// Reads and validates `config-profiles/<id>.toml` next to `config_path` (ADR 0167).
+pub fn load_config_profile(config_path: &Path, id: &str) -> Result<ConfigProfile, FsError> {
+    let path = config_profile_path(config_path, id)?;
+    let text = fs::read_to_string(&path).map_err(|source| {
+        if source.kind() == io::ErrorKind::NotFound {
+            FsError::ConfigProfileNotFound {
+                id: id.to_string(),
+                path: path.clone(),
+            }
+        } else {
+            FsError::Io {
+                path: path.clone(),
+                source,
+            }
+        }
+    })?;
+    let profile = ConfigProfile::from_toml_str(&text).map_err(|source| FsError::Toml {
+        path: path.clone(),
+        source,
+    })?;
+    profile
+        .validate()
+        .map_err(|source| FsError::Invalid { path, source })?;
+    if profile.id != id {
+        return Err(FsError::ConfigProfileIdMismatch {
+            expected: id.to_string(),
+            found: profile.id,
+        });
+    }
+    Ok(profile)
+}
+
+/// Lists and validates all `config-profiles/*.toml` next to `config_path`, sorted by `id` (ADR 0167).
+/// Returns an empty vector if the `config-profiles/` directory does not exist.
+pub fn list_config_profiles(config_path: &Path) -> Result<Vec<ConfigProfile>, FsError> {
+    let dir = base_dir(config_path).join("config-profiles");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(FsError::Io { path: dir, source }),
+    };
+
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| FsError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("toml")
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            ids.push(stem.to_string());
+        }
+    }
+    ids.sort();
+
+    let mut profiles = Vec::with_capacity(ids.len());
+    for id in ids {
+        profiles.push(load_config_profile(config_path, &id)?);
+    }
+    Ok(profiles)
+}
+
+/// Validates and atomically writes `config-profiles/<id>.toml` next to `config_path` (ADR 0167).
+pub fn save_config_profile(config_path: &Path, profile: &ConfigProfile) -> Result<(), FsError> {
+    let path = config_profile_path(config_path, &profile.id)?;
+    profile.validate().map_err(|source| FsError::Invalid {
+        path: path.clone(),
+        source,
+    })?;
+    let text = profile.to_toml_string().map_err(|source| FsError::Toml {
+        path: path.clone(),
+        source,
+    })?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| FsError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    write_atomic(&path, text.as_bytes()).map_err(|source| FsError::Io { path, source })
+}
+
+/// Validates and writes a configuration profile, rejecting collisions unless `force` is `true` (ADR 0167).
+pub fn save_config_profile_with_overwrite(
+    config_path: &Path,
+    profile: &ConfigProfile,
+    force: bool,
+) -> Result<(), FsError> {
+    let path = config_profile_path(config_path, &profile.id)?;
+    if !force && path.exists() {
+        return Err(FsError::ConfigProfileAlreadyExists {
+            id: profile.id.clone(),
+        });
+    }
+    save_config_profile(config_path, profile)
+}
+
+/// Duplicates `config-profiles/<source_id>.toml` to `<target_id>.toml` without changing the active profile (ADR 0167).
+pub fn duplicate_config_profile(
+    config_path: &Path,
+    source_id: &str,
+    target_id: &str,
+    new_name: Option<&str>,
+    force: bool,
+) -> Result<ConfigProfile, FsError> {
+    let _ = config_profile_path(config_path, target_id)?;
+    let mut duplicated = load_config_profile(config_path, source_id)?;
+    duplicated.id = target_id.to_string();
+    if let Some(name) = new_name {
+        duplicated.name = name.to_string();
+    }
+    save_config_profile_with_overwrite(config_path, &duplicated, force)?;
+    Ok(duplicated)
+}
+
+/// Renames `config-profiles/<old_id>.toml` to `<new_id>.toml` and atomically updates
+/// `active_config_profile` and `obs_websocket.scene_bindings[].config_profile_id` in `config.toml` (ADR 0167).
+pub fn rename_config_profile(
+    config_path: &Path,
+    old_id: &str,
+    new_id: &str,
+    new_name: Option<&str>,
+) -> Result<(ConfigProfile, Option<VoxidConfig>), FsError> {
+    let old_path = config_profile_path(config_path, old_id)?;
+    let new_path = config_profile_path(config_path, new_id)?;
+    let mut profile = load_config_profile(config_path, old_id)?;
+    if old_id != new_id && new_path.exists() {
+        return Err(FsError::ConfigProfileAlreadyExists {
+            id: new_id.to_string(),
+        });
+    }
+    profile.id = new_id.to_string();
+    if let Some(name) = new_name {
+        profile.name = name.to_string();
+    }
+    profile.validate().map_err(|source| FsError::Invalid {
+        path: new_path.clone(),
+        source,
+    })?;
+    save_config_profile(config_path, &profile)?;
+
+    let mut updated_config = None;
+    if old_id != new_id {
+        if let Some(mut cfg) = load_config(config_path)? {
+            let mut changed = false;
+            if cfg.active_config_profile.as_deref() == Some(old_id) {
+                cfg.active_config_profile = Some(new_id.to_string());
+                changed = true;
+            }
+            for binding in &mut cfg.obs_websocket.scene_bindings {
+                if binding.config_profile_id.as_deref() == Some(old_id) {
+                    binding.config_profile_id = Some(new_id.to_string());
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Err(err) = save_config(config_path, &cfg) {
+                    let _ = fs::remove_file(&new_path);
+                    return Err(err);
+                }
+                updated_config = Some(cfg);
+            }
+        }
+        match fs::remove_file(&old_path) {
+            Ok(()) => {}
+            Err(source) => {
+                return Err(FsError::Io {
+                    path: old_path,
+                    source,
+                });
+            }
+        }
+    }
+
+    Ok((profile, updated_config))
+}
+
+/// Deletes `config-profiles/<id>.toml` next to `config_path` (ADR 0167).
+///
+/// Rejects deleting the active profile with `FsError::ConfigProfileInUse` unless
+/// `fallback_inline` is `true`, in which case `active_config_profile` is cleared
+/// and `config.toml` is saved atomically before removing the file.
+pub fn delete_config_profile(
+    config_path: &Path,
+    id: &str,
+    config: &VoxidConfig,
+    fallback_inline: bool,
+) -> Result<Option<VoxidConfig>, FsError> {
+    let path = config_profile_path(config_path, id)?;
+    let is_active = config.active_config_profile.as_deref() == Some(id);
+    if is_active && !fallback_inline {
+        return Err(FsError::ConfigProfileInUse { id: id.to_string() });
+    }
+    if !path.exists() {
+        return Err(FsError::ConfigProfileNotFound {
+            id: id.to_string(),
+            path,
+        });
+    }
+    let updated = if is_active {
+        let mut next = config.clone();
+        next.active_config_profile = None;
+        save_config(config_path, &next)?;
+        Some(next)
+    } else {
+        None
+    };
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(updated),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            Err(FsError::ConfigProfileNotFound {
+                id: id.to_string(),
+                path,
+            })
+        }
+        Err(source) => Err(FsError::Io { path, source }),
+    }
+}
+
+/// Exports a validated configuration profile to `output_path` atomically (ADR 0167).
+pub fn export_config_profile(
+    config_path: &Path,
+    id: &str,
+    output_path: &Path,
+) -> Result<ConfigProfile, FsError> {
+    let profile = load_config_profile(config_path, id)?;
+    let text = profile.to_toml_string().map_err(|source| FsError::Toml {
+        path: output_path.to_path_buf(),
+        source,
+    })?;
+    if let Some(parent) = output_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| FsError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    write_atomic(output_path, text.as_bytes()).map_err(|source| FsError::Io {
+        path: output_path.to_path_buf(),
+        source,
+    })?;
+    Ok(profile)
+}
+
+/// Validates and imports an external TOML file into `config-profiles/<id>.toml` without
+/// touching root `config.toml` (ADR 0167).
+pub fn import_config_profile(
+    config_path: &Path,
+    input_path: &Path,
+    id_override: Option<&str>,
+    name_override: Option<&str>,
+    force: bool,
+) -> Result<ConfigProfile, FsError> {
+    let text = fs::read_to_string(input_path).map_err(|source| FsError::Io {
+        path: input_path.to_path_buf(),
+        source,
+    })?;
+    let mut profile = ConfigProfile::from_toml_str(&text).map_err(|source| FsError::Toml {
+        path: input_path.to_path_buf(),
+        source,
+    })?;
+    if let Some(id) = id_override {
+        profile.id = id.to_string();
+    }
+    if let Some(name) = name_override {
+        profile.name = name.to_string();
+    }
+    save_config_profile_with_overwrite(config_path, &profile, force)?;
+    Ok(profile)
+}
+
+/// Loads `config-profiles/<id>.toml`, merges it onto `config` while preserving machine-local
+/// settings, validates the candidate (including `recording.target`), and writes `config.toml`
+/// atomically (ADR 0167).
+pub fn switch_active_config_profile(
+    config_path: &Path,
+    config: &VoxidConfig,
+    id: &str,
+) -> Result<(VoxidConfig, ConfigProfile), FsError> {
+    let profile = load_config_profile(config_path, id)?;
+    let mut candidate = crate::config::merge_config_profile(config, &profile);
+    candidate.active_config_profile = Some(id.to_string());
+    candidate.validate().map_err(|source| FsError::Invalid {
+        path: config_path.to_path_buf(),
+        source,
+    })?;
+    save_config(config_path, &candidate)?;
+    Ok((candidate, profile))
 }
 
 fn entity_path(config_path: &Path, dir: &str, id: &str) -> Result<PathBuf, FsError> {

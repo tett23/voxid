@@ -25,6 +25,8 @@ pub struct VoxidConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_config_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor_device: Option<String>,
     #[serde(default)]
     pub inputs: Vec<InputDevice>,
@@ -214,10 +216,12 @@ pub enum ObsDisconnectPolicy {
     FallbackSnapshot,
 }
 
-/// Mapping from an OBS program scene name to a voxid snapshot and/or voice profile (ADR 0161).
+/// Mapping from an OBS program scene name to a configuration profile, snapshot, and/or voice profile (ADR 0161, ADR 0167).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObsSceneBinding {
     pub scene_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -422,6 +426,16 @@ pub fn validate_obs_websocket_config(obs: &ObsWebSocketConfig) -> Result<(), Val
                 scene_name: binding.scene_name.clone(),
             });
         }
+        let has_config_profile = binding
+            .config_profile_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if let Some(ref cp_id) = binding.config_profile_id
+            && !cp_id.trim().is_empty()
+            && !is_valid_config_profile_id(cp_id)
+        {
+            return Err(ValidationError::InvalidConfigProfileId { id: cp_id.clone() });
+        }
         let has_snapshot = binding
             .snapshot_id
             .as_deref()
@@ -430,7 +444,7 @@ pub fn validate_obs_websocket_config(obs: &ObsWebSocketConfig) -> Result<(), Val
             .profile_id
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
-        if !has_snapshot && !has_profile {
+        if !has_config_profile && !has_snapshot && !has_profile {
             return Err(ValidationError::EmptyObsSceneBindingTarget {
                 scene_name: binding.scene_name.clone(),
             });
@@ -2114,6 +2128,209 @@ pub fn is_valid_profile_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Reusable audio configuration persisted at `config-profiles/<id>.toml` (ADR 0167).
+///
+/// Machine-local settings (`window_bounds`, `ui_layout`, `local_bridge`,
+/// `obs_websocket`, `recording`, `assets`, `monitor_device`, and
+/// `active_config_profile`) always stay in root `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigProfile {
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional audio format override; inherits root `config.toml`'s `audio` when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_snapshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_profile: Option<String>,
+    #[serde(default)]
+    pub inputs: Vec<InputDevice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_order: Vec<String>,
+    #[serde(default)]
+    pub outputs: Vec<OutputDevice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_order: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<ChannelGroup>,
+    #[serde(default)]
+    pub sends: Vec<MixerSend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<AudioGraphConfig>,
+    #[serde(default)]
+    pub howling_guard: HowlingGuardConfig,
+    #[serde(default)]
+    pub ducking: Vec<SidechainDuckingConfig>,
+    #[serde(default, skip_serializing_if = "ParametricEqConfig::is_default")]
+    pub master_eq: ParametricEqConfig,
+    #[serde(default)]
+    pub bgm_deck: BgmDeckConfig,
+    #[serde(default)]
+    pub se_queues: Vec<SeQueueConfig>,
+    #[serde(default)]
+    pub se_buttons: Vec<SeButtonConfig>,
+}
+
+/// Validates a configuration profile ID using the same path-safe rule as `is_valid_profile_id`.
+#[must_use]
+pub fn is_valid_config_profile_id(id: &str) -> bool {
+    is_valid_profile_id(id)
+}
+
+/// Merges `profile`'s audio section with `base`'s machine-local section without
+/// mutating either input (ADR 0167).
+#[must_use]
+pub fn merge_config_profile(base: &VoxidConfig, profile: &ConfigProfile) -> VoxidConfig {
+    let mut merged = base.clone();
+    merged.active_config_profile = Some(profile.id.clone());
+    if let Some(ref audio) = profile.audio {
+        merged.audio = audio.clone();
+    }
+    merged.active_snapshot = profile.active_snapshot.clone();
+    merged.active_profile = profile.active_profile.clone();
+    merged.inputs = profile.inputs.clone();
+    merged.input_order = profile.input_order.clone();
+    merged.outputs = profile.outputs.clone();
+    merged.output_order = profile.output_order.clone();
+    merged.groups = profile.groups.clone();
+    merged.sends = profile.sends.clone();
+    merged.graph = profile.graph.clone();
+    merged.howling_guard = profile.howling_guard.clone();
+    merged.ducking = profile.ducking.clone();
+    merged.master_eq = profile.master_eq.clone();
+    merged.bgm_deck = profile.bgm_deck.clone();
+    merged.se_queues = profile.se_queues.clone();
+    merged.se_buttons = profile.se_buttons.clone();
+    merged
+}
+
+impl ConfigProfile {
+    /// Captures the audio configuration section of `config` into a new `ConfigProfile`.
+    #[must_use]
+    pub fn from_config(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        description: Option<String>,
+        include_audio: bool,
+        config: &VoxidConfig,
+    ) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            id: id.into(),
+            name: name.into(),
+            description,
+            audio: include_audio.then(|| config.audio.clone()),
+            active_snapshot: config.active_snapshot.clone(),
+            active_profile: config.active_profile.clone(),
+            inputs: config.inputs.clone(),
+            input_order: config.input_order.clone(),
+            outputs: config.outputs.clone(),
+            output_order: config.output_order.clone(),
+            groups: config.groups.clone(),
+            sends: config.sends.clone(),
+            graph: config.graph.clone(),
+            howling_guard: config.howling_guard.clone(),
+            ducking: config.ducking.clone(),
+            master_eq: config.master_eq.clone(),
+            bgm_deck: config.bgm_deck.clone(),
+            se_queues: config.se_queues.clone(),
+            se_buttons: config.se_buttons.clone(),
+        }
+    }
+
+    /// Parses TOML text without validating it, migrating any legacy node groups in `[graph]`.
+    pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
+        let mut profile: Self = parse(text)?;
+        if let Some(ref mut graph) = profile.graph {
+            graph.migrate_legacy_node_groups();
+        }
+        Ok(profile)
+    }
+
+    /// Serializes to TOML in canonical order.
+    pub fn to_toml_string(&self) -> Result<String, TomlError> {
+        serialize(&self.normalized())
+    }
+
+    /// Returns a copy with every collection sorted by its stable id.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        let mut inputs = sorted_by_key(&self.inputs, |d| d.id.clone());
+        for d in &mut inputs {
+            d.eq = d.eq.normalized();
+        }
+        let mut outputs = sorted_by_key(&self.outputs, |d| d.id.clone());
+        for d in &mut outputs {
+            d.eq = d.eq.normalized();
+        }
+        let input_order = normalize_device_order(&self.input_order, &inputs, |d| d.id.as_str());
+        let output_order = normalize_device_order(&self.output_order, &outputs, |d| d.id.as_str());
+        Self {
+            inputs,
+            input_order,
+            outputs,
+            output_order,
+            groups: normalize_groups(&self.groups),
+            sends: normalize_sends(&self.sends),
+            graph: self.graph.as_ref().map(AudioGraphConfig::normalized),
+            ducking: sorted_by_key(&self.ducking, |d| d.id.clone()),
+            master_eq: self.master_eq.normalized(),
+            se_queues: sorted_by_key(&self.se_queues, |q| q.id.clone()),
+            se_buttons: sorted_by_key(&self.se_buttons, |b| b.id.clone()),
+            ..self.clone()
+        }
+    }
+
+    /// Validates schema version, identifiers, audio override, mixer/graph, and DSP invariants.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        check_schema_version(self.schema_version)?;
+        if self.id.is_empty() {
+            return Err(ValidationError::EmptyConfigProfileId);
+        }
+        if !is_valid_config_profile_id(&self.id) {
+            return Err(ValidationError::InvalidConfigProfileId {
+                id: self.id.clone(),
+            });
+        }
+        if self.name.trim().is_empty() {
+            return Err(ValidationError::EmptyConfigProfileName);
+        }
+        if let Some(ref audio) = self.audio
+            && !AudioSettings::is_valid_buffer_frames(audio.buffer_frames)
+        {
+            return Err(ValidationError::InvalidBufferFrames {
+                buffer_frames: audio.buffer_frames,
+            });
+        }
+        check_mixer_state(&self.inputs, &self.outputs, &self.groups, &self.sends)?;
+        if let Some(ref graph) = self.graph {
+            graph
+                .validate_and_sort(&self.inputs, &self.outputs)
+                .map_err(ValidationError::InvalidGraph)?;
+        }
+        check_howling_guard(&self.howling_guard)?;
+        check_ducking_rules(&self.ducking, &self.inputs, &self.outputs)?;
+        check_bgm_and_se_config(
+            &self.bgm_deck,
+            &self.se_queues,
+            &self.se_buttons,
+            &LocalBridgeConfig::default(),
+        )?;
+        if let Some(ref profile_id) = self.active_profile
+            && !is_valid_profile_id(profile_id)
+        {
+            return Err(ValidationError::InvalidProfileId {
+                id: profile_id.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Built-in voice conversion preset catalog (ADR 0069, ADR 0083).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuiltInVoicePreset {
@@ -2363,6 +2580,11 @@ pub enum ValidationError {
         id: String,
     },
     EmptyProfileName,
+    EmptyConfigProfileId,
+    InvalidConfigProfileId {
+        id: String,
+    },
+    EmptyConfigProfileName,
     InvalidVoiceConversionParam {
         field: &'static str,
     },
@@ -2502,6 +2724,16 @@ impl fmt::Display for ValidationError {
                 "invalid profile id `{id}`: use letters, digits, `-`, `_`, and `.` without a leading `.`"
             ),
             ValidationError::EmptyProfileName => f.write_str("voice profile has an empty name"),
+            ValidationError::EmptyConfigProfileId => {
+                f.write_str("configuration profile has an empty id")
+            }
+            ValidationError::InvalidConfigProfileId { id } => write!(
+                f,
+                "invalid configuration profile id `{id}`: use letters, digits, `-`, `_`, and `.` without a leading `.`"
+            ),
+            ValidationError::EmptyConfigProfileName => {
+                f.write_str("configuration profile has an empty name")
+            }
             ValidationError::InvalidVoiceConversionParam { field } => {
                 write!(f, "invalid voice conversion parameter `{field}`")
             }
@@ -2603,7 +2835,7 @@ impl fmt::Display for ValidationError {
             ValidationError::EmptyObsSceneBindingTarget { scene_name } => {
                 write!(
                     f,
-                    "obs_websocket.scene_bindings entry for scene `{scene_name}` must specify snapshot_id and/or profile_id"
+                    "obs_websocket.scene_bindings entry for scene `{scene_name}` must specify config_profile_id, snapshot_id, and/or profile_id"
                 )
             }
         }
@@ -2702,6 +2934,7 @@ impl Default for VoxidConfig {
             audio: AudioSettings::default(),
             active_snapshot: None,
             active_profile: None,
+            active_config_profile: None,
             monitor_device: None,
             inputs: Vec::new(),
             input_order: Vec::new(),
@@ -2851,6 +3084,13 @@ impl VoxidConfig {
         {
             return Err(ValidationError::InvalidProfileId {
                 id: profile_id.clone(),
+            });
+        }
+        if let Some(ref config_profile_id) = self.active_config_profile
+            && !is_valid_config_profile_id(config_profile_id)
+        {
+            return Err(ValidationError::InvalidConfigProfileId {
+                id: config_profile_id.clone(),
             });
         }
         Ok(())
