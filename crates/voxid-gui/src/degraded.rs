@@ -236,11 +236,17 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         });
     }
 
-    // 5. PipeWireUnavailable
-    // Boundary note (ADR 0190): once `PreflightWarning::PipeWireUnavailable { reason }` merges
-    // into `voxid::driver::PreflightWarning`, match that variant directly here in addition to
-    // keeping warning text fallback if needed.
-    if let Some(reason) = extract_pipewire_unavailable_reason(&raw_warnings, input.last_error) {
+    // 5. PipeWireUnavailable (ADR 0190)
+    let pipewire_reason = input
+        .preflight
+        .warnings
+        .iter()
+        .find_map(|w| match w {
+            PreflightWarning::PipeWireUnavailable { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .or_else(|| extract_pipewire_unavailable_reason(&raw_warnings, input.last_error));
+    if let Some(reason) = pipewire_reason {
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::PipeWireUnavailable {
                 reason: redact(&reason),
