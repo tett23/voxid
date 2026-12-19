@@ -2,6 +2,8 @@
 //! buffer size switch crackling, `DEGRADED` misreporting, and latency metrics zeroing
 //! (`I1`, `I2`, `I3`, `A1`, `A2`).
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use voxid::config::{
     InputDevice, InputSoloMode, InputSourceKind, MixerSend, OutputDevice, OutputTargetKind,
     SendTap, VoxidConfig,
