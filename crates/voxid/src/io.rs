@@ -3485,7 +3485,8 @@ mod tests {
         let mut cfg_after = cfg.clone();
         cfg_after.inputs.retain(|i| i.id != "in-a");
         let cfg_after = cfg_after.normalized();
-        let pool_after = CaptureBridgePool::new(&build_asrc_slot_configs(&cfg_after, 64, false), 64);
+        let pool_after =
+            CaptureBridgePool::new(&build_asrc_slot_configs(&cfg_after, 64, false), 64);
         let flags_after = build_virtual_input_enabled_flags(&cfg_after);
         let (vring_after, _) = VirtualRingIo::new(
             Arc::clone(&arena),
