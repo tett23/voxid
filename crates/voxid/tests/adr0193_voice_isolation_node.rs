@@ -9,6 +9,7 @@ use voxid::config::{
     GraphValidationError, InputDevice, NodeGroupConfig, NodePosition, OutputDevice,
     VoiceIsolationPreset, VoxidConfig,
 };
+#[cfg(feature = "ipc")]
 use voxid::engine::ipc_wire::{
     LiveCommitPayload, decode_live_commit_payload, encode_live_commit_payload,
 };
@@ -684,15 +685,20 @@ fn adr0193_i4_a1_a5_reconciler_ipc_wire_and_param_clamping() {
             value: -60.0,
         },
     ];
-    let payload = LiveCommitPayload {
-        expected_revision: 7,
-        commands: commands.clone(),
-        output_driver_toggles: Vec::new(),
-        input_driver_toggles: Vec::new(),
-    };
-    let encoded = encode_live_commit_payload(&payload).expect("encode tags 33..=40");
-    let decoded = decode_live_commit_payload(&encoded).expect("decode tags 33..=40");
-    assert_eq!(decoded.commands, commands);
+    #[cfg(feature = "ipc")]
+    {
+        let payload = LiveCommitPayload {
+            expected_revision: 7,
+            commands: commands.clone(),
+            output_driver_toggles: Vec::new(),
+            input_driver_toggles: Vec::new(),
+        };
+        let encoded = encode_live_commit_payload(&payload).expect("encode tags 33..=40");
+        let decoded = decode_live_commit_payload(&encoded).expect("decode tags 33..=40");
+        assert_eq!(decoded.commands, commands);
+    }
+    #[cfg(not(feature = "ipc"))]
+    let _ = &commands;
 
     // 6. Reconciler diffs all 8 params as LiveCommands without rebuilding graph.
     let committed = build_vi_config(
