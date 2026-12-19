@@ -1,6 +1,6 @@
 # ADR 0195: インスペクタ出力ルーティング行の縦揃えとラベル付きツールバーの整理
 
-Status: proposed {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0082-top-bar-buf-and-show-voice-layout.md","docs/adr/0144-waveform-zoom-and-node-editor-reset-button.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md","docs/adr/0165-high-resolution-waveform-zoom-and-detail.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md"]}
+Status: accepted-pending {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0082-top-bar-buf-and-show-voice-layout.md","docs/adr/0144-waveform-zoom-and-node-editor-reset-button.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md","docs/adr/0165-high-resolution-waveform-zoom-and-detail.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md"]}
 
 ## 文脈
 

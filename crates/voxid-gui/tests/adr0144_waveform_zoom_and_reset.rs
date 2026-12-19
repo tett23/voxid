@@ -71,19 +71,19 @@ fn sample_config_with_channels(input_count: usize) -> VoxidConfig {
 
 #[gpui::test]
 fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAppContext) {
-    // Structural check (I4): reset buttons must use fixed "100%" labels.
+    // Structural check (I4 superseded by root ADR 0195): reset buttons must use fixed "Reset 100%" labels.
     let controls_rs = include_str!("../src/ui/controls.rs");
     let waveform_rs = include_str!("../src/app/views/waveform.rs");
     let node_editor_rs = include_str!("../src/node_editor/render.rs");
     assert!(
-        controls_rs.contains(r#"pill_button(ids.reset, "100%", false)"#)
+        controls_rs.contains(r#"pill_button(ids.reset, "Reset 100%", false)"#)
             && waveform_rs.contains(r#"reset: "waveform-zoom-reset""#),
-        "waveform-zoom-reset must display fixed \"100%\" label (I4)"
+        "waveform-zoom-reset must display fixed \"Reset 100%\" label (I4, ADR 0195)"
     );
     assert!(
-        controls_rs.contains(r#"pill_button(ids.reset, "100%", false)"#)
+        controls_rs.contains(r#"pill_button(ids.reset, "Reset 100%", false)"#)
             && node_editor_rs.contains(r#"reset: "zoom-reset""#),
-        "zoom-reset must display fixed \"100%\" label (I4, A4)"
+        "zoom-reset must display fixed \"Reset 100%\" label (I4, A4, ADR 0195)"
     );
     assert!(
         node_editor_rs.contains("zoom-level-label"),

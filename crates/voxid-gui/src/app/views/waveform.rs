@@ -1152,6 +1152,260 @@ impl VoxidApp {
 
             let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
             let current_frames = self.active_buffer_preset_frames();
+            // Compact horizontal padding on row-1 pills keeps Channels/Range/Buffer on one row at 1360x860
+            // so Split mode preserves enough scroll height for waveform tracks (ADR 0165, ADR 0195).
+            let compact_px = px(6.0);
+            let channels_group = toolbar_group(
+                "Channels:",
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        pill_button(
+                            "waveform-enabled-only",
+                            "Enabled Only",
+                            scope == WaveformScope::EnabledOnly,
+                        )
+                        .px(compact_px)
+                        .flex_shrink_0()
+                        .debug_selector(|| "waveform-enabled-only".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.toggle_waveform_enabled_only();
+                            this.persist_ui_layout();
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button("scope-all", "All", scope == WaveformScope::All)
+                            .px(compact_px)
+                            .flex_shrink_0()
+                            .debug_selector(|| "scope-all".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.waveform_scope = WaveformScope::All;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button(
+                            "scope-selected",
+                            "Selected",
+                            scope == WaveformScope::SelectedOnly,
+                        )
+                        .px(compact_px)
+                        .flex_shrink_0()
+                        .debug_selector(|| "scope-selected".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.waveform_scope = WaveformScope::SelectedOnly;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        })),
+                    ),
+            );
+            let range_group = toolbar_group(
+                "Range:",
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        pill_button("tb-100ms", "100 ms", timebase == Timebase::Ms100)
+                            .px(compact_px)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-100ms".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Ms100;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("tb-250ms", "250 ms", timebase == Timebase::Ms250)
+                            .px(compact_px)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-250ms".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Ms250;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
+                            .px(compact_px)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-500ms".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Ms500;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
+                            .px(compact_px)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-2s".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Sec2;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
+                            .px(compact_px)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-10s".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Sec10;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button(
+                            "freeze-toggle",
+                            if frozen { "FROZEN" } else { "Freeze" },
+                            frozen,
+                        )
+                        .px(compact_px)
+                        .flex_shrink_0()
+                        .debug_selector(|| "freeze-toggle".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.toggle_freeze();
+                            cx.notify();
+                        })),
+                    ),
+            );
+            let top_row = labeled_toolbar_row()
+                .child(channels_group)
+                .child(toolbar_divider())
+                .child(range_group)
+                .when(!is_browser_demo, |row| {
+                    let mut preset_buttons =
+                        div().max_w_full().flex().flex_wrap().items_center().gap_1();
+                    let switching = self.is_buffer_switch_in_progress();
+                    for preset in voxid::config::BUFFER_FRAME_PRESETS {
+                        let active = current_frames == preset;
+                        if switching {
+                            preset_buttons = preset_buttons.child(
+                                pill_button_disabled(
+                                    format!("buffer-preset-{preset}"),
+                                    format!("{preset}"),
+                                )
+                                .px(compact_px)
+                                .flex_shrink_0()
+                                .debug_selector(move || format!("buffer-preset-{preset}")),
+                            );
+                        } else {
+                            preset_buttons = preset_buttons.child(
+                                pill_button(
+                                    format!("buffer-preset-{preset}"),
+                                    format!("{preset}"),
+                                    active,
+                                )
+                                .px(compact_px)
+                                .flex_shrink_0()
+                                .debug_selector(move || format!("buffer-preset-{preset}"))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.apply_buffer_frames(preset);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                    }
+                    row.child(toolbar_divider()).child(
+                        toolbar_group("Buffer:", preset_buttons)
+                            .id("waveform-buffer-presets")
+                            .debug_selector(|| "waveform-buffer-presets".to_string()),
+                    )
+                });
+            let time_zoom_group = toolbar_group(
+                "Time Zoom:",
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(render_zoom_controls(
+                        ZoomControlIds {
+                            zoom_out: "waveform-time-zoom-out",
+                            label: "waveform-time-zoom-label",
+                            zoom_in: "waveform-time-zoom-in",
+                            reset: "waveform-time-zoom-reset",
+                        },
+                        waveform_time_zoom,
+                        cx,
+                        |this, _, cx| {
+                            this.waveform_time_zoom =
+                                step_waveform_time_zoom(this.waveform_time_zoom, -1.0);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                        |this, _, cx| {
+                            this.waveform_time_zoom =
+                                step_waveform_time_zoom(this.waveform_time_zoom, 1.0);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                        |this, _, cx| {
+                            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id("waveform-time-window-readout")
+                            .debug_selector(|| "waveform-time-window-readout".to_string())
+                            .flex_shrink_0()
+                            .font_family("Menlo")
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format_waveform_time_window(timebase, waveform_time_zoom)),
+                    ),
+            );
+            let amp_zoom_group = toolbar_group(
+                "Amp Zoom:",
+                render_zoom_controls(
+                    ZoomControlIds {
+                        zoom_out: "waveform-zoom-out",
+                        label: "waveform-zoom-label",
+                        zoom_in: "waveform-zoom-in",
+                        reset: "waveform-zoom-reset",
+                    },
+                    waveform_zoom,
+                    cx,
+                    |this, _, cx| {
+                        this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, -0.25);
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                    |this, _, cx| {
+                        this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, 0.25);
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                    |this, _, cx| {
+                        this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                ),
+            );
+            let bottom_row = labeled_toolbar_row()
+                .child(time_zoom_group)
+                .child(toolbar_divider())
+                .child(amp_zoom_group);
             let waveform_toolbar = div()
                 .id("waveform-toolbar")
                 .debug_selector(|| "waveform-toolbar".to_string())
@@ -1164,268 +1418,10 @@ impl VoxidApp {
                 .border_color(rgb(BORDER_SUBTLE))
                 .bg(rgb(BG_PANEL))
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_x_2()
-                .gap_y_1()
-                .child(
-                    div()
-                        .max_w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            pill_button(
-                                "waveform-enabled-only",
-                                "Enabled Only",
-                                scope == WaveformScope::EnabledOnly,
-                            )
-                            .flex_shrink_0()
-                            .debug_selector(|| "waveform-enabled-only".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.toggle_waveform_enabled_only();
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            pill_button("scope-all", "All", scope == WaveformScope::All)
-                                .flex_shrink_0()
-                                .debug_selector(|| "scope-all".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.waveform_scope = WaveformScope::All;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            pill_button(
-                                "scope-selected",
-                                "Selected",
-                                scope == WaveformScope::SelectedOnly,
-                            )
-                            .flex_shrink_0()
-                            .debug_selector(|| "scope-selected".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.waveform_scope = WaveformScope::SelectedOnly;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .max_w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            pill_button("tb-100ms", "100 ms", timebase == Timebase::Ms100)
-                                .flex_shrink_0()
-                                .debug_selector(|| "tb-100ms".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.timebase = Timebase::Ms100;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            pill_button("tb-250ms", "250 ms", timebase == Timebase::Ms250)
-                                .flex_shrink_0()
-                                .debug_selector(|| "tb-250ms".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.timebase = Timebase::Ms250;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
-                                .flex_shrink_0()
-                                .debug_selector(|| "tb-500ms".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.timebase = Timebase::Ms500;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
-                                .flex_shrink_0()
-                                .debug_selector(|| "tb-2s".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.timebase = Timebase::Sec2;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
-                                .flex_shrink_0()
-                                .debug_selector(|| "tb-10s".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.timebase = Timebase::Sec10;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            pill_button(
-                                "freeze-toggle",
-                                if frozen { "FROZEN" } else { "Freeze" },
-                                frozen,
-                            )
-                            .flex_shrink_0()
-                            .debug_selector(|| "freeze-toggle".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.toggle_freeze();
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .max_w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("T:"),
-                        )
-                        .child(render_zoom_controls(
-                            ZoomControlIds {
-                                zoom_out: "waveform-time-zoom-out",
-                                label: "waveform-time-zoom-label",
-                                zoom_in: "waveform-time-zoom-in",
-                                reset: "waveform-time-zoom-reset",
-                            },
-                            waveform_time_zoom,
-                            cx,
-                            |this, _, cx| {
-                                this.waveform_time_zoom =
-                                    step_waveform_time_zoom(this.waveform_time_zoom, -1.0);
-                                this.persist_ui_layout();
-                                cx.notify();
-                            },
-                            |this, _, cx| {
-                                this.waveform_time_zoom =
-                                    step_waveform_time_zoom(this.waveform_time_zoom, 1.0);
-                                this.persist_ui_layout();
-                                cx.notify();
-                            },
-                            |this, _, cx| {
-                                this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            },
-                        ))
-                        .child(
-                            div()
-                                .id("waveform-time-window-readout")
-                                .debug_selector(|| "waveform-time-window-readout".to_string())
-                                .flex_shrink_0()
-                                .font_family("Menlo")
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(format_waveform_time_window(timebase, waveform_time_zoom)),
-                        ),
-                )
-                .child(
-                    div()
-                        .max_w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("V:"),
-                        )
-                        .child(render_zoom_controls(
-                            ZoomControlIds {
-                                zoom_out: "waveform-zoom-out",
-                                label: "waveform-zoom-label",
-                                zoom_in: "waveform-zoom-in",
-                                reset: "waveform-zoom-reset",
-                            },
-                            waveform_zoom,
-                            cx,
-                            |this, _, cx| {
-                                this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, -0.25);
-                                this.persist_ui_layout();
-                                cx.notify();
-                            },
-                            |this, _, cx| {
-                                this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, 0.25);
-                                this.persist_ui_layout();
-                                cx.notify();
-                            },
-                            |this, _, cx| {
-                                this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            },
-                        )),
-                )
-                .when(!is_browser_demo, |group| {
-                    let mut selector = div()
-                        .id("waveform-buffer-presets")
-                        .debug_selector(|| "waveform-buffer-presets".to_string())
-                        .max_w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Buf:"),
-                        );
-                    let switching = self.is_buffer_switch_in_progress();
-                    for preset in voxid::config::BUFFER_FRAME_PRESETS {
-                        let active = current_frames == preset;
-                        if switching {
-                            selector = selector.child(
-                                pill_button_disabled(
-                                    format!("buffer-preset-{preset}"),
-                                    format!("{preset}"),
-                                )
-                                .flex_shrink_0()
-                                .debug_selector(move || format!("buffer-preset-{preset}")),
-                            );
-                        } else {
-                            selector = selector.child(
-                                pill_button(
-                                    format!("buffer-preset-{preset}"),
-                                    format!("{preset}"),
-                                    active,
-                                )
-                                .flex_shrink_0()
-                                .debug_selector(move || format!("buffer-preset-{preset}"))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.apply_buffer_frames(preset);
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                    group.child(selector)
-                });
+                .flex_col()
+                .gap_1()
+                .child(top_row)
+                .child(bottom_row);
             (Some(tracks), Some(waveform_toolbar))
         } else {
             (None, None)

@@ -10,8 +10,10 @@ use crate::ui::accessibility::{
     InteractiveButtonKind, button_target_spec, meets_wcag_aa, wcag_contrast_ratio,
 };
 use crate::ui::controls::{
-    ButtonVariant, button, button_disabled, button_with_icon, icon_button, on_off_toggle_button,
-    status_badge, toggle_button,
+    AlignedRouteSlots, ButtonVariant, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W,
+    ZoomControlIds, aligned_route_header, aligned_route_row, button, button_disabled,
+    button_with_icon, icon_button, labeled_toolbar_row, on_off_toggle_button, render_zoom_controls,
+    route_column_toggle, status_badge, toggle_button, toolbar_divider, toolbar_group,
 };
 use crate::ui::icons::{
     ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_chevron_icon,
@@ -313,6 +315,82 @@ const TOGGLE_OFF_CONTRAST_PAIRS: &[ContrastPair] = &[
     },
 ];
 
+const TOOLBAR_GROUP_CONTRAST_PAIRS: &[ContrastPair] = &[
+    ContrastPair {
+        name: "Toolbar Label / BG_PANEL",
+        fg_rgb: TEXT_MUTED,
+        bg_rgb: BG_PANEL,
+    },
+    ContrastPair {
+        name: "Primary Default",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED,
+    },
+    ContrastPair {
+        name: "Primary Hover",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED_HOVER,
+    },
+    ContrastPair {
+        name: "Primary Active",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED_ACTIVE,
+    },
+    ContrastPair {
+        name: "Secondary Default",
+        fg_rgb: TEXT_PRIMARY,
+        bg_rgb: BG_CARD,
+    },
+    ContrastPair {
+        name: "Secondary Hover",
+        fg_rgb: TEXT_PRIMARY,
+        bg_rgb: BG_CONTROL_HOVER,
+    },
+    ContrastPair {
+        name: "Secondary Active",
+        fg_rgb: TEXT_PRIMARY,
+        bg_rgb: BG_CONTROL_ACTIVE,
+    },
+];
+
+const ALIGNED_ROUTE_ROW_CONTRAST_PAIRS: &[ContrastPair] = &[
+    ContrastPair {
+        name: "Route Label / BG_CARD",
+        fg_rgb: TEXT_MUTED,
+        bg_rgb: BG_CARD,
+    },
+    ContrastPair {
+        name: "Primary Default",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED,
+    },
+    ContrastPair {
+        name: "Primary Hover",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED_HOVER,
+    },
+    ContrastPair {
+        name: "Primary Active",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED_ACTIVE,
+    },
+    ContrastPair {
+        name: "Secondary Default",
+        fg_rgb: TEXT_PRIMARY,
+        bg_rgb: BG_CARD,
+    },
+    ContrastPair {
+        name: "Secondary Hover",
+        fg_rgb: TEXT_PRIMARY,
+        bg_rgb: BG_CONTROL_HOVER,
+    },
+    ContrastPair {
+        name: "Secondary Active",
+        fg_rgb: TEXT_PRIMARY,
+        bg_rgb: BG_CONTROL_ACTIVE,
+    },
+];
+
 const OVERLAY_CONTRAST_PAIRS: &[ContrastPair] = &[
     ContrastPair {
         name: "Modal Title / BG_PANEL",
@@ -452,6 +530,30 @@ pub const DEFAULT_CATALOG_ENTRIES: &[CatalogEntry] = &[
         states: &["Default", "Active", "Warning", "Danger"],
         contrast_pairs: BADGE_CONTRAST_PAIRS,
         min_target: None,
+    },
+    CatalogEntry {
+        id: "toolbar-group",
+        layer: CatalogLayer::Controls,
+        title: "Labeled Toolbar Group",
+        states: &["Default", "Active", "Disabled", "LongText", "Narrow"],
+        contrast_pairs: TOOLBAR_GROUP_CONTRAST_PAIRS,
+        min_target: Some(InteractiveButtonKind::PillButton),
+    },
+    CatalogEntry {
+        id: "aligned-route-row",
+        layer: CatalogLayer::Controls,
+        title: "Aligned Route Row",
+        states: &["Default", "Active", "Disabled", "LongText", "Narrow"],
+        contrast_pairs: ALIGNED_ROUTE_ROW_CONTRAST_PAIRS,
+        min_target: Some(InteractiveButtonKind::SmallToggle),
+    },
+    CatalogEntry {
+        id: "zoom-controls",
+        layer: CatalogLayer::Controls,
+        title: "Zoom Controls",
+        states: &["Default", "Active", "LongText", "Narrow"],
+        contrast_pairs: TOOLBAR_GROUP_CONTRAST_PAIRS,
+        min_target: Some(InteractiveButtonKind::PillButton),
     },
     // Overlays
     CatalogEntry {
@@ -910,7 +1012,7 @@ impl UiCatalogView {
         section
     }
 
-    fn render_controls_section(&self) -> gpui::Stateful<gpui::Div> {
+    fn render_controls_section(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let is_active = self.selected_state == "Active";
         let is_disabled = self.selected_state == "Disabled";
         let is_danger = self.selected_state == "Danger";
@@ -1051,6 +1153,159 @@ impl UiCatalogView {
                             )
                             .child(on_off_toggle_button("cat-onoff-off", false, 1.0))
                             .child(on_off_toggle_button("cat-onoff-on", true, 1.0)),
+                    );
+                }
+                "toolbar-group" => {
+                    let channels_content = div()
+                        .max_w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(if is_disabled {
+                            button_disabled("cat-tg-enabled", "Enabled Only")
+                        } else {
+                            button(
+                                "cat-tg-enabled",
+                                self.sample_label("Enabled Only", "Enabled Channels Only View"),
+                                if is_active {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                            )
+                        })
+                        .child(if is_disabled {
+                            button_disabled("cat-tg-all", "All")
+                        } else {
+                            button("cat-tg-all", "All", ButtonVariant::Secondary)
+                        });
+                    let range_content = div()
+                        .max_w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(button("cat-tg-500ms", "500 ms", ButtonVariant::Secondary))
+                        .child(button("cat-tg-2s", "2 s", ButtonVariant::Primary));
+                    card = card.child(
+                        labeled_toolbar_row()
+                            .id("cat-toolbar-group")
+                            .debug_selector(|| "cat-toolbar-group".to_string())
+                            .child(toolbar_group("Channels:", channels_content))
+                            .child(toolbar_divider())
+                            .child(toolbar_group("Range:", range_content)),
+                    );
+                }
+                "aligned-route-row" => {
+                    let connected_name = self.sample_label(
+                        "Main Out",
+                        "FOSTEX USB AUDIO HP-A4 Long Virtual Output Device",
+                    );
+                    let disconnected_name = self.sample_label("Aux Bus", "Secondary Bus");
+                    card = card.child(
+                        div()
+                            .id("cat-aligned-route-row")
+                            .debug_selector(|| "cat-aligned-route-row".to_string())
+                            .w_full()
+                            .max_w(px(314.0))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(aligned_route_header("Output", "Send", "Tap", "dB"))
+                            .child(aligned_route_row(
+                                "cat-route-row-connected",
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .truncate()
+                                    .child(connected_name),
+                                "cat-route-controls-connected",
+                                AlignedRouteSlots {
+                                    toggle: route_column_toggle(
+                                        "cat-route-on",
+                                        "ON",
+                                        !is_disabled,
+                                        ROUTE_TOGGLE_COL_W,
+                                    )
+                                    .into_any_element(),
+                                    tap: Some(
+                                        route_column_toggle(
+                                            "cat-route-tap",
+                                            if is_active { "Pre" } else { "Post" },
+                                            is_active,
+                                            ROUTE_TAP_COL_W,
+                                        )
+                                        .into_any_element(),
+                                    ),
+                                    step_down: Some(
+                                        route_column_toggle(
+                                            "cat-route-m",
+                                            "-3",
+                                            false,
+                                            ROUTE_STEP_COL_W,
+                                        )
+                                        .into_any_element(),
+                                    ),
+                                    step_up: Some(
+                                        route_column_toggle(
+                                            "cat-route-p",
+                                            "+3",
+                                            false,
+                                            ROUTE_STEP_COL_W,
+                                        )
+                                        .into_any_element(),
+                                    ),
+                                },
+                            ))
+                            .child(aligned_route_row(
+                                "cat-route-row-disconnected",
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .truncate()
+                                    .child(disconnected_name),
+                                "cat-route-controls-disconnected",
+                                AlignedRouteSlots {
+                                    toggle: route_column_toggle(
+                                        "cat-route-off",
+                                        "OFF",
+                                        false,
+                                        ROUTE_TOGGLE_COL_W,
+                                    )
+                                    .into_any_element(),
+                                    tap: None,
+                                    step_down: None,
+                                    step_up: None,
+                                },
+                            )),
+                    );
+                }
+                "zoom-controls" => {
+                    let zoom_val = if is_active { 1.5 } else { 1.0 };
+                    card = card.child(
+                        toolbar_group(
+                            "Zoom:",
+                            render_zoom_controls(
+                                ZoomControlIds {
+                                    zoom_out: "cat-zoom-out",
+                                    label: "cat-zoom-label",
+                                    zoom_in: "cat-zoom-in",
+                                    reset: "cat-zoom-reset",
+                                },
+                                zoom_val,
+                                cx,
+                                |_, _, _| {},
+                                |_, _, _| {},
+                                |_, _, _| {},
+                            ),
+                        )
+                        .id("cat-zoom-controls")
+                        .debug_selector(|| "cat-zoom-controls".to_string()),
                     );
                 }
                 _ => {
@@ -1567,7 +1822,7 @@ impl Render for UiCatalogView {
             .w_full()
             .child(self.render_tokens_section())
             .child(self.render_primitives_section())
-            .child(self.render_controls_section())
+            .child(self.render_controls_section(cx))
             .child(self.render_overlays_section(cx))
             .child(self.render_domain_parts_section());
 

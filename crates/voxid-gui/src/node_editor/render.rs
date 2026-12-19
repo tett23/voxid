@@ -268,8 +268,8 @@ impl crate::app::VoxidApp {
         let selected = self.state.graph_selection.clone();
         let pending_from = self.pending_wire_from.clone();
 
-        // Build toolbar for adding intermediate nodes, zoom/pan, and deleting selection.
-        let mut add_bar = div().flex().items_center().gap_1().flex_wrap();
+        // Build two-row labeled toolbar for adding nodes/groups, selection, history, layout, chain I/O, and zoom (ADR 0195).
+        let mut add_node_buttons = div().max_w_full().flex().items_center().gap_1().flex_wrap();
         for kind in [
             GraphNodeKind::GainPan,
             GraphNodeKind::Delay,
@@ -288,13 +288,14 @@ impl crate::app::VoxidApp {
         ] {
             let btn_id = format!("add-node-{}", kind_slug(kind));
             let dbg_id = btn_id.clone();
-            add_bar = add_bar.child(
+            add_node_buttons = add_node_buttons.child(
                 pill_button_with_icon(
                     btn_id,
                     render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
                     kind.display_name(),
                     false,
                 )
+                .flex_shrink_0()
                 .debug_selector(move || dbg_id.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.add_intermediate_node(kind);
@@ -303,142 +304,192 @@ impl crate::app::VoxidApp {
             );
         }
 
-        add_bar = add_bar.child(
-            pill_button_with_icon(
-                "add-empty-group",
-                render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-                "Group",
-                false,
-            )
-            .debug_selector(|| "add-empty-group".to_string())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.add_empty_group();
-                cx.notify();
-            })),
-        );
+        let add_group_btn = pill_button_with_icon(
+            "add-empty-group",
+            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+            "Group",
+            false,
+        )
+        .flex_shrink_0()
+        .debug_selector(|| "add-empty-group".to_string())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.add_empty_group();
+            cx.notify();
+        }));
 
         let has_graph_sel = matches!(
             selected,
             Some(GraphSelectionTarget::GraphNode(_)) | Some(GraphSelectionTarget::GraphEdge { .. })
         ) || self.selected_graph_group.is_some();
         let selected_count = self.selected_graph_nodes.len();
+        let show_selection_group = pending_from.is_some() || selected_count > 0 || has_graph_sel;
 
-        let sub_toolbar =
-            div()
-                .px_3()
-                .py_1()
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .bg(rgb(BG_PANEL))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(add_bar)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .when(pending_from.is_some(), |d| {
-                            d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
-                                cx.listener(|this, _, _, cx| {
+        let top_row = labeled_toolbar_row()
+            .child(toolbar_group("Add Node:", add_node_buttons))
+            .child(toolbar_divider())
+            .child(toolbar_group("Group:", add_group_btn));
+
+        let bottom_row = labeled_toolbar_row()
+            .when(show_selection_group, |row| {
+                let selection_buttons = div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .when(pending_from.is_some(), |d| {
+                        d.child(
+                            pill_button("cancel-wire", "Cancel Wire", true)
+                                .flex_shrink_0()
+                                .debug_selector(|| "cancel-wire".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.pending_wire_from = None;
                                     cx.notify();
-                                }),
-                            ))
-                        })
-                        .when(selected_count > 0, |d| {
-                            d.child(
-                                pill_button(
-                                    "group-selected-nodes",
-                                    format!("Group ({selected_count})"),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.create_node_group_from_selection(None);
-                                        cx.notify();
-                                    },
-                                )),
+                                })),
+                        )
+                    })
+                    .when(selected_count > 0, |d| {
+                        d.child(
+                            pill_button(
+                                "group-selected-nodes",
+                                format!("Group ({selected_count})"),
+                                false,
                             )
-                        })
-                        .when(has_graph_sel, |d| {
-                            d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            .flex_shrink_0()
+                            .debug_selector(|| "group-selected-nodes".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.create_node_group_from_selection(None);
+                                cx.notify();
+                            })),
+                        )
+                    })
+                    .when(has_graph_sel, |d| {
+                        d.child(
+                            pill_button("delete-graph-sel", "Delete", false)
+                                .flex_shrink_0()
+                                .debug_selector(|| "delete-graph-sel".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.delete_selected_graph_target();
                                     cx.notify();
-                                }),
-                            ))
-                        })
-                        .child(
-                            pill_button("graph-undo", "Undo", !self.undo_stack.is_empty())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.undo_config() {
-                                        cx.notify();
-                                    }
                                 })),
                         )
-                        .child(
-                            pill_button("graph-redo", "Redo", !self.redo_stack.is_empty())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.redo_config() {
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(pill_button("auto-align", "Auto Align", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if this.auto_align_graph() {
+                    });
+                row.child(toolbar_group("Selection:", selection_buttons))
+                    .child(toolbar_divider())
+            })
+            .child(toolbar_group(
+                "History:",
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        pill_button("graph-undo", "Undo", !self.undo_stack.is_empty())
+                            .flex_shrink_0()
+                            .debug_selector(|| "graph-undo".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.undo_config() {
                                     cx.notify();
                                 }
-                            }),
-                        ))
-                        .child(
-                            pill_button("chain-export-open", "Export", false)
-                                .px(px(6.0))
-                                .debug_selector(|| "chain-export-open".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_chain_export_modal();
+                            })),
+                    )
+                    .child(
+                        pill_button("graph-redo", "Redo", !self.redo_stack.is_empty())
+                            .flex_shrink_0()
+                            .debug_selector(|| "graph-redo".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.redo_config() {
                                     cx.notify();
-                                })),
-                        )
-                        .child(
-                            pill_button("chain-import-open", "Import", false)
-                                .px(px(6.0))
-                                .debug_selector(|| "chain-import-open".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_chain_import_modal();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(crate::app::render_zoom_controls(
-                            ZoomControlIds {
-                                zoom_out: "zoom-out",
-                                label: "zoom-level-label",
-                                zoom_in: "zoom-in",
-                                reset: "zoom-reset",
-                            },
-                            zoom,
-                            cx,
-                            |this, _, cx| {
-                                this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
-                                this.persist_ui_layout();
+                                }
+                            })),
+                    ),
+            ))
+            .child(toolbar_divider())
+            .child(toolbar_group(
+                "Layout:",
+                pill_button("auto-align", "Auto Align", false)
+                    .flex_shrink_0()
+                    .debug_selector(|| "auto-align".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.auto_align_graph() {
+                            cx.notify();
+                        }
+                    })),
+            ))
+            .child(toolbar_divider())
+            .child(toolbar_group(
+                "Chain:",
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        pill_button("chain-export-open", "Export", false)
+                            .flex_shrink_0()
+                            .debug_selector(|| "chain-export-open".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_chain_export_modal();
                                 cx.notify();
-                            },
-                            |this, _, cx| {
-                                this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
-                                this.persist_ui_layout();
+                            })),
+                    )
+                    .child(
+                        pill_button("chain-import-open", "Import", false)
+                            .flex_shrink_0()
+                            .debug_selector(|| "chain-import-open".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_chain_import_modal();
                                 cx.notify();
-                            },
-                            |this, _, cx| {
-                                this.graph_zoom = 1.0;
-                                this.graph_pan = (0.0, 0.0);
-                                this.persist_ui_layout();
-                                cx.notify();
-                            },
-                        )),
-                );
+                            })),
+                    ),
+            ))
+            .child(toolbar_divider())
+            .child(toolbar_group(
+                "Zoom:",
+                render_zoom_controls(
+                    ZoomControlIds {
+                        zoom_out: "zoom-out",
+                        label: "zoom-level-label",
+                        zoom_in: "zoom-in",
+                        reset: "zoom-reset",
+                    },
+                    zoom,
+                    cx,
+                    |this, _, cx| {
+                        this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                    |this, _, cx| {
+                        this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                    |this, _, cx| {
+                        this.graph_zoom = 1.0;
+                        this.graph_pan = (0.0, 0.0);
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                ),
+            ));
+
+        let sub_toolbar = div()
+            .id("node-editor-toolbar")
+            .debug_selector(|| "node-editor-toolbar".to_string())
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_PANEL))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(top_row)
+            .child(bottom_row);
 
         // Reuse cached node screen rects, obstacles, exclusions, and routed edges (ADR 0181).
         let render_cache = self.get_or_build_graph_render_cache(&graph, pan, zoom);
