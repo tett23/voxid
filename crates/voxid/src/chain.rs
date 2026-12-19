@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::{
     AudioGraphConfig, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB,
     EQ_MIN_Q, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, GraphValidationError,
-    HowlingGuardConfig, InputDevice, InputSourceKind, MAX_EQ_BANDS, NodeGroupConfig, NodePosition,
-    OutputDevice, OutputTargetKind, ParametricEqConfig, VoiceProfileConfig, VoxidConfig,
-    check_howling_guard, is_valid_profile_id,
+    HowlingGuardConfig, InputDevice, InputSourceKind, MAX_EQ_BANDS, NodeGroupConfig, NodeGroupKind,
+    NodePosition, OutputDevice, OutputTargetKind, ParametricEqConfig, VoiceProfileConfig,
+    VoxidConfig, check_howling_guard, classify_node_group, is_valid_profile_id,
 };
 use crate::graph::{default_group_position, default_true, validate_node_params};
 
@@ -785,6 +785,23 @@ pub fn validate_portable_chain(preset: &PortableChainPreset) -> Result<(), Chain
         graph_nodes.push(gnode);
     }
 
+    let slot_ids: BTreeSet<&str> = preset
+        .slots
+        .inputs
+        .iter()
+        .map(|s| s.id.as_str())
+        .chain(preset.slots.outputs.iter().map(|s| s.id.as_str()))
+        .collect();
+    for g in &preset.node_groups {
+        for nid in &g.node_ids {
+            if slot_ids.contains(nid.as_str()) {
+                return Err(ChainImportError::InvalidTopology {
+                    detail: format!("node group `{}` cannot contain abstract slot `{nid}`", g.id),
+                });
+            }
+        }
+    }
+
     let graph_groups: Vec<NodeGroupConfig> = preset
         .node_groups
         .iter()
@@ -1012,40 +1029,86 @@ pub fn export_portable_chain(
         });
     }
 
-    let node_groups = source_graph
-        .node_groups
+    let node_map: BTreeMap<&str, &GraphNodeConfig> = source_graph
+        .nodes
         .iter()
-        .map(|g| PortableNodeGroup {
-            id: g.id.clone(),
-            name: g.name.clone(),
-            node_ids: g.node_ids.clone(),
-            enabled: g.enabled,
-            bypass: g.bypass,
-            position: g.position,
-        })
+        .map(|n| (n.id.as_str(), n))
         .collect();
+    let mut input_endpoint_groups: BTreeMap<&str, &[String]> = BTreeMap::new();
+    let mut output_endpoint_groups: BTreeMap<&str, &[String]> = BTreeMap::new();
+    let mut node_groups = Vec::new();
+    for g in &source_graph.node_groups {
+        match classify_node_group(g, &node_map) {
+            Ok(NodeGroupKind::InputEndpoint) => {
+                input_endpoint_groups.insert(g.id.as_str(), g.node_ids.as_slice());
+            }
+            Ok(NodeGroupKind::OutputEndpoint) => {
+                output_endpoint_groups.insert(g.id.as_str(), g.node_ids.as_slice());
+            }
+            _ => {
+                node_groups.push(PortableNodeGroup {
+                    id: g.id.clone(),
+                    name: g.name.clone(),
+                    node_ids: g.node_ids.clone(),
+                    enabled: g.enabled,
+                    bypass: g.bypass,
+                    position: g.position,
+                });
+            }
+        }
+    }
 
-    let edges = source_graph
-        .edges
-        .iter()
-        .map(|e| PortableChainEdge {
-            from: PortablePortRef {
-                node_id: id_map
-                    .get(&e.from.node_id)
-                    .cloned()
-                    .unwrap_or_else(|| e.from.node_id.clone()),
-                port: e.from.port.clone(),
-            },
-            to: PortablePortRef {
-                node_id: id_map
-                    .get(&e.to.node_id)
-                    .cloned()
-                    .unwrap_or_else(|| e.to.node_id.clone()),
-                port: e.to.port.clone(),
-            },
-            enabled: e.enabled,
-        })
-        .collect();
+    let mut edges = Vec::new();
+    let mut seen_edges: BTreeSet<(PortablePortRef, PortablePortRef)> = BTreeSet::new();
+    for e in &source_graph.edges {
+        let from_ids: Vec<String> =
+            if let Some(members) = input_endpoint_groups.get(e.from.node_id.as_str()) {
+                members
+                    .iter()
+                    .map(|nid| id_map.get(nid).cloned().unwrap_or_else(|| nid.clone()))
+                    .collect()
+            } else {
+                vec![
+                    id_map
+                        .get(&e.from.node_id)
+                        .cloned()
+                        .unwrap_or_else(|| e.from.node_id.clone()),
+                ]
+            };
+        let to_ids: Vec<String> =
+            if let Some(members) = output_endpoint_groups.get(e.to.node_id.as_str()) {
+                members
+                    .iter()
+                    .map(|nid| id_map.get(nid).cloned().unwrap_or_else(|| nid.clone()))
+                    .collect()
+            } else {
+                vec![
+                    id_map
+                        .get(&e.to.node_id)
+                        .cloned()
+                        .unwrap_or_else(|| e.to.node_id.clone()),
+                ]
+            };
+        for from_id in &from_ids {
+            for to_id in &to_ids {
+                let from = PortablePortRef {
+                    node_id: from_id.clone(),
+                    port: e.from.port.clone(),
+                };
+                let to = PortablePortRef {
+                    node_id: to_id.clone(),
+                    port: e.to.port.clone(),
+                };
+                if seen_edges.insert((from.clone(), to.clone())) {
+                    edges.push(PortableChainEdge {
+                        from,
+                        to,
+                        enabled: e.enabled,
+                    });
+                }
+            }
+        }
+    }
 
     let include_master_eq = options
         .include_master_eq
@@ -1183,15 +1246,20 @@ pub fn apply_portable_chain(
         .chain(graph.node_groups.iter().map(|g| g.id.clone()))
         .collect();
 
+    let grouped_node_ids: BTreeSet<String> = graph
+        .node_groups
+        .iter()
+        .flat_map(|g| g.node_ids.iter().cloned())
+        .collect();
     let mut endpoint_id_map: BTreeMap<String, String> = BTreeMap::new();
 
     for (idx, slot) in preset.slots.inputs.iter().enumerate() {
         let dev_id = mapped_inputs[slot.id.as_str()];
-        if let Some(existing) = graph
-            .nodes
-            .iter()
-            .find(|n| n.kind == GraphNodeKind::Input && n.device_id.as_deref() == Some(dev_id))
-        {
+        if let Some(existing) = graph.nodes.iter().find(|n| {
+            n.kind == GraphNodeKind::Input
+                && n.device_id.as_deref() == Some(dev_id)
+                && !grouped_node_ids.contains(&n.id)
+        }) {
             endpoint_id_map.insert(slot.id.clone(), existing.id.clone());
         } else {
             let node_id = alloc_unique_id(&format!("in-{dev_id}"), &mut used_ids);
@@ -1215,11 +1283,11 @@ pub fn apply_portable_chain(
 
     for (idx, slot) in preset.slots.outputs.iter().enumerate() {
         let dev_id = mapped_outputs[slot.id.as_str()];
-        if let Some(existing) = graph
-            .nodes
-            .iter()
-            .find(|n| n.kind == GraphNodeKind::Output && n.device_id.as_deref() == Some(dev_id))
-        {
+        if let Some(existing) = graph.nodes.iter().find(|n| {
+            n.kind == GraphNodeKind::Output
+                && n.device_id.as_deref() == Some(dev_id)
+                && !grouped_node_ids.contains(&n.id)
+        }) {
             endpoint_id_map.insert(slot.id.clone(), existing.id.clone());
         } else {
             let node_id = alloc_unique_id(&format!("out-{dev_id}"), &mut used_ids);

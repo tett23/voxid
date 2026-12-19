@@ -105,14 +105,13 @@ fn adr0095_i1_validate_and_sort_still_rejects_input_and_direct_edges() {
     };
     let err = graph_with_input
         .validate_and_sort(&cfg.inputs, &cfg.outputs)
-        .expect_err("Input in node_group must still be rejected");
+        .expect_err("Mixed Input + DSP in node_group must still be rejected");
     assert!(matches!(
         err,
-        GraphValidationError::IncompatibleGroupNodeArity {
+        GraphValidationError::MixedGroupNodeKinds {
             ref group_id,
             ref node_id,
-            kind: GraphNodeKind::Input,
-        } if group_id == "grp-1" && node_id == "in-in-4"
+        } if group_id == "grp-1" && node_id == "n-gate"
     ));
 
     // Direct struct construction with direct edge to group member

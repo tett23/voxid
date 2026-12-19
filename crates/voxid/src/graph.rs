@@ -26,8 +26,83 @@ pub const fn default_group_position() -> NodePosition {
     NodePosition { x: 260.0, y: 120.0 }
 }
 
-/// Logical grouping of 1-in/1-out DSP nodes arranged vertically in series
-/// (docs/adr/0091-node-editor-empty-group-button.md).
+/// Derived behavioral and port-exposure kind of a [`NodeGroupConfig`]
+/// (docs/adr/0194-endpoint-node-groups-without-in-or-out.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeGroupKind {
+    Empty,
+    Series,
+    InputEndpoint,
+    OutputEndpoint,
+}
+
+impl NodeGroupKind {
+    /// Returns `(input_ports, output_ports)` exposed by a group of this kind.
+    #[must_use]
+    pub const fn ports(self) -> (&'static [&'static str], &'static [&'static str]) {
+        match self {
+            Self::Empty | Self::Series => (&["in"], &["out"]),
+            Self::InputEndpoint => (&[], &["out"]),
+            Self::OutputEndpoint => (&["in"], &[]),
+        }
+    }
+}
+
+/// Classifies `group` strictly from its members in `node_map`, rejecting
+/// missing member references (`UnknownGroupNodeReference`), incompatible arities
+/// (`Splitter`/`Mixer` -> `IncompatibleGroupNodeArity`), and mixed node
+/// categories (`MixedGroupNodeKinds`).
+pub fn classify_node_group(
+    group: &NodeGroupConfig,
+    node_map: &BTreeMap<&str, &GraphNodeConfig>,
+) -> Result<NodeGroupKind, GraphValidationError> {
+    let mut kind: Option<NodeGroupKind> = None;
+    for nid in &group.node_ids {
+        let node = node_map.get(nid.as_str()).ok_or_else(|| {
+            GraphValidationError::UnknownGroupNodeReference {
+                group_id: group.id.clone(),
+                node_id: nid.clone(),
+            }
+        })?;
+        let member_kind = match node.kind {
+            GraphNodeKind::Input => NodeGroupKind::InputEndpoint,
+            GraphNodeKind::Output => NodeGroupKind::OutputEndpoint,
+            GraphNodeKind::Splitter | GraphNodeKind::Mixer => {
+                return Err(GraphValidationError::IncompatibleGroupNodeArity {
+                    group_id: group.id.clone(),
+                    node_id: nid.clone(),
+                    kind: node.kind,
+                });
+            }
+            _ => {
+                let (ins, outs) = node.kind.ports();
+                if ins.len() != 1 || outs.len() != 1 {
+                    return Err(GraphValidationError::IncompatibleGroupNodeArity {
+                        group_id: group.id.clone(),
+                        node_id: nid.clone(),
+                        kind: node.kind,
+                    });
+                }
+                NodeGroupKind::Series
+            }
+        };
+        match kind {
+            None => kind = Some(member_kind),
+            Some(existing) if existing != member_kind => {
+                return Err(GraphValidationError::MixedGroupNodeKinds {
+                    group_id: group.id.clone(),
+                    node_id: nid.clone(),
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(kind.unwrap_or(NodeGroupKind::Empty))
+}
+
+/// Logical grouping of nodes sharing a single derived [`NodeGroupKind`]
+/// (docs/adr/0091-node-editor-empty-group-button.md,
+/// docs/adr/0194-endpoint-node-groups-without-in-or-out.md).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeGroupConfig {
     pub id: String,
@@ -247,6 +322,10 @@ pub enum GraphValidationError {
         node_id: String,
         kind: GraphNodeKind,
     },
+    MixedGroupNodeKinds {
+        group_id: String,
+        node_id: String,
+    },
     GroupMemberDirectEdge {
         group_id: String,
         node_id: String,
@@ -328,6 +407,10 @@ impl fmt::Display for GraphValidationError {
                 "node `{node_id}` ({}) in group `{group_id}` violates 1-in/1-out group arity",
                 kind.display_name()
             ),
+            Self::MixedGroupNodeKinds { group_id, node_id } => write!(
+                f,
+                "node `{node_id}` mixes incompatible node kinds in group `{group_id}`"
+            ),
             Self::GroupMemberDirectEdge { group_id, node_id } => write!(
                 f,
                 "group `{group_id}` member node `{node_id}` cannot have direct edges"
@@ -369,13 +452,18 @@ impl AudioGraphConfig {
                 .node_ids
                 .iter()
                 .any(|id| node_kinds.get(id.as_str()) == Some(&GraphNodeKind::Input));
+            let has_non_input_member = group.node_ids.iter().any(|id| {
+                node_kinds
+                    .get(id.as_str())
+                    .is_some_and(|k| *k != GraphNodeKind::Input)
+            });
             let has_member_edge = !old_members.is_empty()
                 && self.edges.iter().any(|edge| {
                     old_members.contains(edge.from.node_id.as_str())
                         || old_members.contains(edge.to.node_id.as_str())
                 });
 
-            if !has_input_member && !has_member_edge {
+            if !has_member_edge && !(has_input_member && has_non_input_member) {
                 continue;
             }
 
@@ -574,6 +662,10 @@ impl AudioGraphConfig {
             }
         }
 
+        // Validate group membership, arity, and homogeneity before edge validation so
+        // endpoint_ports resolves each group's derived NodeGroupKind::ports().
+        let group_kinds = validate_group_membership_and_classify(&self.node_groups, &node_map)?;
+
         let mut seen_edges = BTreeSet::new();
         let mut adj: BTreeMap<&str, Vec<&str>> = node_map
             .keys()
@@ -587,11 +679,11 @@ impl AudioGraphConfig {
             .collect();
 
         for edge in &self.edges {
-            let from_ports = endpoint_ports(&node_map, &group_map, edge.from.node_id.as_str())
+            let from_ports = endpoint_ports(&node_map, &group_kinds, edge.from.node_id.as_str())
                 .ok_or_else(|| {
                     GraphValidationError::UnknownNodeReference(edge.from.node_id.clone())
                 })?;
-            let to_ports = endpoint_ports(&node_map, &group_map, edge.to.node_id.as_str())
+            let to_ports = endpoint_ports(&node_map, &group_kinds, edge.to.node_id.as_str())
                 .ok_or_else(|| {
                     GraphValidationError::UnknownNodeReference(edge.to.node_id.clone())
                 })?;
@@ -660,7 +752,7 @@ impl AudioGraphConfig {
             return Err(GraphValidationError::CycleDetected { involved_nodes });
         }
 
-        validate_node_groups(&self.node_groups, &node_map, &self.edges)?;
+        validate_group_member_edges(&self.node_groups, &self.edges)?;
 
         Ok(sorted)
     }
@@ -683,8 +775,6 @@ impl AudioGraphConfig {
             .collect())
     }
 }
-
-const GROUP_PORTS: (&[&str], &[&str]) = (&["in"], &["out"]);
 
 /// Stable topological sort of `ordered_old` using internal edges within `ordered_old`,
 /// breaking ties by original appearance order.
@@ -802,41 +892,27 @@ fn rewire_edges_for_migrated_group(
 
 fn endpoint_ports(
     node_map: &BTreeMap<&str, &GraphNodeConfig>,
-    group_map: &BTreeMap<&str, &NodeGroupConfig>,
+    group_kinds: &BTreeMap<&str, NodeGroupKind>,
     id: &str,
 ) -> Option<(&'static [&'static str], &'static [&'static str])> {
     if let Some(node) = node_map.get(id) {
         Some(node.kind.ports())
-    } else if group_map.contains_key(id) {
-        Some(GROUP_PORTS)
     } else {
-        None
+        group_kinds.get(id).map(|kind| kind.ports())
     }
 }
 
-fn validate_node_groups(
-    groups: &[NodeGroupConfig],
+fn validate_group_membership_and_classify<'a>(
+    groups: &'a [NodeGroupConfig],
     node_map: &BTreeMap<&str, &GraphNodeConfig>,
-    edges: &[GraphEdgeConfig],
-) -> Result<(), GraphValidationError> {
+) -> Result<BTreeMap<&'a str, NodeGroupKind>, GraphValidationError> {
     let mut node_to_groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut group_kinds: BTreeMap<&'a str, NodeGroupKind> = BTreeMap::new();
 
     for group in groups {
+        let kind = classify_node_group(group, node_map)?;
+        group_kinds.insert(group.id.as_str(), kind);
         for nid in &group.node_ids {
-            let node = node_map.get(nid.as_str()).ok_or_else(|| {
-                GraphValidationError::UnknownGroupNodeReference {
-                    group_id: group.id.clone(),
-                    node_id: nid.clone(),
-                }
-            })?;
-            let (ins, outs) = node.kind.ports();
-            if ins.len() != 1 || outs.len() != 1 {
-                return Err(GraphValidationError::IncompatibleGroupNodeArity {
-                    group_id: group.id.clone(),
-                    node_id: nid.clone(),
-                    kind: node.kind,
-                });
-            }
             node_to_groups
                 .entry(nid.as_str())
                 .or_default()
@@ -853,6 +929,13 @@ fn validate_node_groups(
         }
     }
 
+    Ok(group_kinds)
+}
+
+fn validate_group_member_edges(
+    groups: &[NodeGroupConfig],
+    edges: &[GraphEdgeConfig],
+) -> Result<(), GraphValidationError> {
     for group in groups {
         let member_set: BTreeSet<&str> = group.node_ids.iter().map(String::as_str).collect();
         for edge in edges {

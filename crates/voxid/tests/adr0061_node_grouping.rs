@@ -228,8 +228,6 @@ fn adr0061_i1_incompatible_group_node_arity_rejected() {
         .push(make_node("n-mix", GraphNodeKind::Mixer, None));
 
     for (node_id, expected_kind) in [
-        ("n-in", GraphNodeKind::Input),
-        ("n-out", GraphNodeKind::Output),
         ("n-split", GraphNodeKind::Splitter),
         ("n-mix", GraphNodeKind::Mixer),
     ] {
@@ -252,6 +250,21 @@ fn adr0061_i1_incompatible_group_node_arity_rejected() {
             )) if group_id == "grp-bad-node" && err_node == node_id && kind == expected_kind
         ));
     }
+
+    // ADR 0194: standalone Input/Output endpoint groups are permitted when edges match their ports
+    let endpoint_graph = AudioGraphConfig {
+        nodes: vec![
+            make_node("n-in", GraphNodeKind::Input, Some("in-1")),
+            make_node("n-out", GraphNodeKind::Output, Some("out-1")),
+        ],
+        edges: vec![make_edge("grp-in", "out", "grp-out", "in")],
+        node_groups: vec![
+            make_group("grp-in", "Inputs", vec!["n-in"], true, false),
+            make_group("grp-out", "Outputs", vec!["n-out"], true, false),
+        ],
+    };
+    cfg.graph = Some(endpoint_graph);
+    assert!(cfg.validate().is_ok());
 }
 
 #[test]
