@@ -190,6 +190,7 @@ pub fn run_obs(path: &Path, command: ObsCommand) -> CliResult<()> {
                 let scene_trimmed = scene.trim().to_string();
                 let binding = ObsSceneBinding {
                     scene_name: scene_trimmed.clone(),
+                    config_profile_id: None,
                     snapshot_id: snapshot
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty()),

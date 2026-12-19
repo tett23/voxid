@@ -968,6 +968,18 @@ fn handle_daemon_obs_event(
                 );
                 return;
             };
+            let config_profile = match binding.config_profile_id {
+                Some(ref cp_id) => match voxid::fs::load_config_profile(path, cp_id) {
+                    Ok(cp) => Some(cp),
+                    Err(err) => {
+                        eprintln!(
+                            "voxid: warning: failed to load OBS bound config profile `{cp_id}`: {err}"
+                        );
+                        return;
+                    }
+                },
+                None => None,
+            };
             let snapshot = match binding.snapshot_id {
                 Some(ref snap_id) => match voxid::fs::load_snapshot(path, snap_id) {
                     Ok(s) => Some(s),
@@ -992,9 +1004,10 @@ fn handle_daemon_obs_event(
                 },
                 None => None,
             };
-            match voxid::engine::apply_obs_scene_binding(
+            match voxid::engine::apply_obs_scene_binding_with_config_profile(
                 runtime.config(),
                 &scene_name,
+                config_profile.as_ref(),
                 snapshot.as_ref(),
                 profile.as_ref(),
             ) {

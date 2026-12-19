@@ -14,8 +14,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::config::{
-    MAX_OBS_FRAME_BYTES, MixerSnapshot, ObsDisconnectPolicy, ObsSceneBinding, ObsWebSocketConfig,
-    VoiceProfileConfig, VoxidConfig, parse_obs_ws_url, validate_obs_websocket_config,
+    ConfigProfile, MAX_OBS_FRAME_BYTES, MixerSnapshot, ObsDisconnectPolicy, ObsSceneBinding,
+    ObsWebSocketConfig, VoiceProfileConfig, VoxidConfig, merge_config_profile, parse_obs_ws_url,
+    validate_obs_websocket_config,
 };
 use crate::edit;
 
@@ -324,16 +325,43 @@ pub fn apply_obs_scene_binding(
     snapshot: Option<&MixerSnapshot>,
     profile: Option<&VoiceProfileConfig>,
 ) -> Result<Option<VoxidConfig>, EngineError> {
+    apply_obs_scene_binding_with_config_profile(config, scene_name, None, snapshot, profile)
+}
+
+/// Builds a desired [`VoxidConfig`] by deterministically composing an optional
+/// configuration profile, mixer snapshot, and voice profile for a matched
+/// [`ObsSceneBinding`] (ADR 0167).
+///
+/// Order:
+/// 1. `config_profile` via [`merge_config_profile`]
+/// 2. `snapshot` via [`edit::apply_snapshot`]
+/// 3. `profile` via [`edit::apply_voice_profile_to_config`]
+///
+/// Returns `Ok(None)` if no binding matches `scene_name`.
+pub fn apply_obs_scene_binding_with_config_profile(
+    config: &VoxidConfig,
+    scene_name: &str,
+    config_profile: Option<&ConfigProfile>,
+    snapshot: Option<&MixerSnapshot>,
+    profile: Option<&VoiceProfileConfig>,
+) -> Result<Option<VoxidConfig>, EngineError> {
     if find_obs_scene_binding(&config.obs_websocket, scene_name).is_none() {
         return Ok(None);
     }
     let mut next = config.clone();
+    if let Some(cp) = config_profile {
+        next = merge_config_profile(&next, cp);
+    }
     if let Some(snap) = snapshot {
         next = edit::apply_snapshot(&next, snap)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
     }
     if let Some(prof) = profile {
         next = edit::apply_voice_profile_to_config(&next, prof)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+    }
+    if config_profile.is_some() {
+        next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
     }
     Ok(Some(next))

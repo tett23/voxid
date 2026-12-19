@@ -395,6 +395,14 @@ GUI の設定モーダルは `SettingsTab::Obs`（`OBS` タブ）で接続状態
 `StateAction::SetMasterBypass` を通じて `Master Bypass` と `OS Mute` は GUI トップバーと同一経路で双方向同期し、`Quit GUI` は `RuntimeMode::AttachedClient` かつ接続時のみ有効、`Stop Engine & Quit` は `restore_os_output_mute_on_exit` で OS ミュート状態を復元した上で `stop_engine_and_shutdown()` を呼ぶ。
 CI の `test-gui` はヘッドレス PNG スナップショット（`target/tray-snapshots/`）を `voxid-tray-snapshots` アーティファクトとしてアップロードし、`release-and-nightly.yml` は `--features native-window,system-tray` でビルドしてプレビューと初期化スモークログを保存する（実機上の明暗背景視認性とクリック操作確認は手動確認対象）。
 
+複数の構成プロファイル管理は、再利用可能なオーディオ設定一式を `config-profiles/<id>.toml`（`ConfigProfile`）へ分離し、マシンローカル設定（`window_bounds`、`ui_layout`、`local_bridge`、`obs_websocket`、`recording`、`assets`、`monitor_device`、`active_config_profile`、および基底 `audio`）をルート `config.toml` に保持する（[ADR 0167](adr/0167-multiple-configuration-profiles.md)）。
+`VoxidConfig::active_config_profile`（既定 `None`）が `None` のときは従来のインライン構成として動作し、`Some(id)` のときは切替時に `merge_config_profile` でマシンローカル設定を維持した候補構成を構築する（`profile.audio` が `None` のときは基底 `audio` を継承する）。
+ID 検証は `is_valid_config_profile_id` と `entity_path` で空文字列、先頭 `.`、`..`、`/`、`\`、空白、および記号を拒否し、ファイル書き込みは `write_atomic` で原子的に行う。
+CRUD 操作は Save / Auto-save（`save_config_and_record` でオーディオ設定のみ書き戻し）、Save As（`--force` なしでは `ConfigProfileAlreadyExists` で拒否）、Duplicate、Rename（`active_config_profile` と `obs_websocket.scene_bindings[].config_profile_id` を同時更新）、Delete（アクティブ削除は `--fallback-inline` なしでは `ConfigProfileInUse` で拒否）、Export、および Import（ルート `config.toml` 非変更）を提供する。
+切替は 4 段階（読み込みと ID 整合確認 → `merge_config_profile` と `validate()`（ダングリング `recording.target` を含む） → `EngineReconciler::diff_with_crossfade` と `commit_config_on_runtime_with_crossfade` → 成功時のみ `config.toml` を原子的更新）で実行し、失敗時は `active_config_profile`、ランタイム設定、および `config.toml` を切替前の値へロールバックする。
+`ObsSceneBinding` は任意の `config_profile_id` を受け付け、`config_profile_id`、`snapshot_id`、`profile_id` のいずれか 1 つ以上で有効とし、複数指定時は構成プロファイル、ミキサースナップショット、ボイスプロファイルの順で単一候補へ合成して 1 回の `EngineReconciler::diff_with_crossfade` で適用する（`apply_obs_scene_binding_with_config_profile`）。
+GUI のトップバーは `Config: <name>`（未設定時は `Config: (inline)`）セレクタとドロップダウンおよび Manage モーダルを提供し、CLI は `voxid config-profile`（`list`、`save`、`switch`、`rename`、`delete`、`export`、`import`）を提供する。
+
 ## 技術前提
 
 実装言語には Rust（edition 2024）を用いる。

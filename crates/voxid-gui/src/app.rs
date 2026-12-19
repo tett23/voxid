@@ -1238,6 +1238,14 @@ pub struct VoxidApp {
     pub obs_binding_snapshot_input: String,
     pub obs_binding_profile_input: String,
     pub obs_settings_error: Option<String>,
+    pub config_profile_menu_open: bool,
+    pub config_profile_manage_open: bool,
+    pub config_profile_id_input: String,
+    pub config_profile_name_input: String,
+    pub config_profile_rename_target: Option<String>,
+    pub config_profile_include_audio: bool,
+    pub config_profile_fallback_inline: bool,
+    pub config_profile_error: Option<String>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pub dragging_dsp_param: Option<DspParamDragState>,
@@ -1678,6 +1686,14 @@ impl VoxidApp {
             obs_binding_snapshot_input: String::new(),
             obs_binding_profile_input: String::new(),
             obs_settings_error: None,
+            config_profile_menu_open: false,
+            config_profile_manage_open: false,
+            config_profile_id_input: String::new(),
+            config_profile_name_input: String::new(),
+            config_profile_rename_target: None,
+            config_profile_include_audio: false,
+            config_profile_fallback_inline: false,
+            config_profile_error: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             dragging_dsp_param: None,
@@ -5666,6 +5682,7 @@ impl VoxidApp {
         let mut next = bridge.config().obs_websocket.clone();
         let binding = voxid::config::ObsSceneBinding {
             scene_name: scene_name.trim().to_string(),
+            config_profile_id: None,
             snapshot_id: snapshot_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -6025,6 +6042,7 @@ impl VoxidApp {
                 .and_then(|b| b.active_profile_id())
                 .unwrap_or("(none)")
         );
+        let config_profile_label = format!("Config: {}", self.config_profile_label());
         let bypass_active = self.state.master_bypass;
         let status = &self.state.audio_status;
         let lm = status.latency_metrics;
@@ -6083,6 +6101,7 @@ impl VoxidApp {
             )
             .child(
                 pill_button("snapshot-cycle", snapshot_label, false)
+                    .px(px(6.0))
                     .flex_shrink_0()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.cycle_snapshot();
@@ -6091,6 +6110,7 @@ impl VoxidApp {
             )
             .child(
                 pill_button("profile-cycle", profile_label, false)
+                    .px(px(6.0))
                     .flex_shrink_0()
                     .debug_selector(|| "profile-cycle".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -6100,14 +6120,29 @@ impl VoxidApp {
             )
             .child(
                 pill_button(
+                    "config-profile-selector",
+                    config_profile_label,
+                    self.config_profile_menu_open,
+                )
+                .px(px(6.0))
+                .flex_shrink_0()
+                .debug_selector(|| "config-profile-selector".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_config_profile_menu();
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
                     "master-bypass",
                     if bypass_active {
-                        "Master Bypass: ON"
+                        "Bypass: ON"
                     } else {
-                        "Master Bypass: OFF"
+                        "Bypass: OFF"
                     },
                     bypass_active,
                 )
+                .px(px(6.0))
                 .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.apply_master_bypass();
@@ -6116,6 +6151,7 @@ impl VoxidApp {
             )
             .child(
                 pill_button("os-output-mute-toggle", os_mute_label, os_mute_active)
+                    .px(px(6.0))
                     .flex_shrink_0()
                     .debug_selector(|| "os-output-mute-toggle".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -6125,6 +6161,7 @@ impl VoxidApp {
             )
             .child(
                 pill_button("howling-guard-mode", guard_label, guard_tripped)
+                    .px(px(6.0))
                     .flex_shrink_0()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.apply_howling_protection_mode();
@@ -6161,6 +6198,7 @@ impl VoxidApp {
                     "Settings",
                     self.show_settings_panel,
                 )
+                .px(px(6.0))
                 .flex_shrink_0()
                 .debug_selector(|| "settings-toggle".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -6175,6 +6213,7 @@ impl VoxidApp {
                     right_label,
                     false,
                 )
+                .px(px(6.0))
                 .flex_shrink_0()
                 .debug_selector(|| "toggle-right-pane".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -12496,6 +12535,14 @@ impl Render for VoxidApp {
             root = root.child(self.render_settings_panel(cx));
         }
 
+        if self.config_profile_menu_open {
+            root = root.child(self.render_config_profile_menu(cx));
+        }
+
+        if self.config_profile_manage_open {
+            root = root.child(self.render_config_profile_manage_modal(cx));
+        }
+
         if self.foley_editor.is_some() {
             root = root.child(self.render_foley_editor_modal(cx));
         }
@@ -14965,6 +15012,523 @@ impl VoxidApp {
     }
 
     /// 同意取得が必要な操作でのみ背景操作を遮断するモーダルを描画する (ADR 0018 I1, A2)。
+    /// Returns the display label for the top bar `Config:` selector (`(inline)` when unset).
+    #[must_use]
+    pub fn config_profile_label(&self) -> String {
+        self.bridge.as_ref().map_or_else(
+            || "(inline)".to_string(),
+            |b| b.active_config_profile_label(),
+        )
+    }
+
+    pub fn toggle_config_profile_menu(&mut self) {
+        self.config_profile_menu_open = !self.config_profile_menu_open;
+        if self.config_profile_menu_open
+            && let Some(bridge) = &mut self.bridge
+        {
+            bridge.refresh_config_profiles();
+        }
+    }
+
+    pub fn open_config_profile_manage_modal(&mut self) {
+        self.config_profile_menu_open = false;
+        self.config_profile_manage_open = true;
+        self.config_profile_error = None;
+        if let Some(bridge) = &mut self.bridge {
+            bridge.refresh_config_profiles();
+        }
+    }
+
+    pub fn close_config_profile_manage_modal(&mut self) {
+        self.config_profile_manage_open = false;
+        self.config_profile_rename_target = None;
+        self.config_profile_error = None;
+    }
+
+    pub fn save_active_config_profile(&mut self) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.save_active_config_profile() {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn save_config_profile_as(
+        &mut self,
+        id: &str,
+        name: &str,
+        include_audio: bool,
+        activate: bool,
+        force: bool,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.save_config_profile_as(id, name, None, include_audio, activate, force) {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                self.config_profile_id_input.clear();
+                self.config_profile_name_input.clear();
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn switch_config_profile(
+        &mut self,
+        id: &str,
+        crossfade_ms: Option<f32>,
+    ) -> Result<voxid::engine::ReconcilePlan, String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.switch_config_profile(id, crossfade_ms) {
+            Ok(plan) => {
+                self.sync_desired_from_bridge();
+                self.config_profile_menu_open = false;
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(plan)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn duplicate_config_profile(
+        &mut self,
+        source_id: &str,
+        target_id: &str,
+        new_name: Option<&str>,
+        force: bool,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.duplicate_config_profile(source_id, target_id, new_name, force) {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn rename_config_profile(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+        new_name: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.rename_config_profile(old_id, new_id, new_name) {
+            Ok(_) => {
+                self.config_profile_rename_target = None;
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn delete_config_profile(&mut self, id: &str, fallback_inline: bool) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.delete_config_profile(id, fallback_inline) {
+            Ok(()) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn export_config_profile(
+        &mut self,
+        id: &str,
+        output_path: &std::path::Path,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.export_config_profile(id, output_path) {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn import_config_profile(
+        &mut self,
+        input_path: &std::path::Path,
+        id_override: Option<&str>,
+        name_override: Option<&str>,
+        force: bool,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.import_config_profile(input_path, id_override, name_override, force) {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    fn render_config_profile_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let profiles = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config_profiles().to_vec())
+            .unwrap_or_default();
+        let active_id = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.active_config_profile_id().map(ToString::to_string));
+
+        let mut menu = div()
+            .id("config-profile-menu")
+            .debug_selector(|| "config-profile-menu".to_string())
+            .absolute()
+            .top(px(44.0))
+            .left(px(280.0))
+            .min_w(px(220.0))
+            .p_2()
+            .rounded_md()
+            .bg(rgb(BG_PANEL))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            });
+
+        if profiles.is_empty() {
+            menu = menu.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("No saved configuration profiles"),
+            );
+        } else {
+            for profile in profiles {
+                let pid = profile.id.clone();
+                let is_active = active_id.as_deref() == Some(pid.as_str());
+                let label = if is_active {
+                    format!("{} ({}) [active]", profile.name, profile.id)
+                } else {
+                    format!("{} ({})", profile.name, profile.id)
+                };
+                let pid_click = pid.clone();
+                let pid_dbg = pid.clone();
+                menu = menu.child(
+                    pill_button(
+                        SharedString::from(format!("config-profile-switch-{pid}")),
+                        label,
+                        is_active,
+                    )
+                    .debug_selector(move || format!("config-profile-switch-{pid_dbg}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.switch_config_profile(&pid_click, None);
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+
+        if active_id.is_some() {
+            menu = menu.child(
+                pill_button("config-profile-save", "Save", false)
+                    .debug_selector(|| "config-profile-save".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.save_active_config_profile();
+                        this.config_profile_menu_open = false;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        menu = menu
+            .child(
+                pill_button("config-profile-save-as", "Save As...", false)
+                    .debug_selector(|| "config-profile-save-as".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_config_profile_manage_modal();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button("config-profile-manage", "Manage...", false)
+                    .debug_selector(|| "config-profile-manage".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_config_profile_manage_modal();
+                        cx.notify();
+                    })),
+            );
+
+        menu
+    }
+
+    fn render_config_profile_manage_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let profiles = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config_profiles().to_vec())
+            .unwrap_or_default();
+        let active_id = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.active_config_profile_id().map(ToString::to_string));
+
+        let mut list = div().flex().flex_col().gap_1();
+        for profile in profiles {
+            let pid = profile.id.clone();
+            let is_active = active_id.as_deref() == Some(pid.as_str());
+            let dup_id = pid.clone();
+            let del_id = pid.clone();
+            let ren_id = pid.clone();
+            let sw_id = pid.clone();
+            let fallback_inline = self.config_profile_fallback_inline;
+            let row_id = format!("config-profile-row-{pid}");
+            let row_dbg = row_id.clone();
+            let sw_btn_id = format!("config-profile-modal-switch-{pid}");
+            let dup_btn_id = format!("config-profile-modal-dup-{pid}");
+            let ren_btn_id = format!("config-profile-modal-rename-{pid}");
+            let del_btn_id = format!("config-profile-modal-delete-{pid}");
+
+            list = list.child(
+                div()
+                    .id(SharedString::from(row_id))
+                    .debug_selector(move || row_dbg.clone())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_2()
+                    .rounded_sm()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(if is_active {
+                        rgb(ACCENT_BLUE)
+                    } else {
+                        rgb(BORDER_SUBTLE)
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("{} ({})", profile.name, profile.id)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                pill_button(SharedString::from(sw_btn_id), "Switch", is_active)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.switch_config_profile(&sw_id, None);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(SharedString::from(dup_btn_id), "Duplicate", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let target = format!("{dup_id}-copy");
+                                        let _ = this.duplicate_config_profile(
+                                            &dup_id, &target, None, false,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(SharedString::from(ren_btn_id), "Rename", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.config_profile_rename_target = Some(ren_id.clone());
+                                        this.config_profile_id_input = ren_id.clone();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(SharedString::from(del_btn_id), "Delete", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ =
+                                            this.delete_config_profile(&del_id, fallback_inline);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        div()
+            .id("config-profile-manage-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x090d16cc))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .id("config-profile-manage-modal")
+                    .debug_selector(|| "config-profile-manage-modal".to_string())
+                    .w(px(560.0))
+                    .p_4()
+                    .rounded_md()
+                    .bg(rgb(BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("Manage Configuration Profiles"),
+                            )
+                            .child(
+                                pill_button("config-profile-manage-close", "Close", false)
+                                    .debug_selector(|| "config-profile-manage-close".to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_config_profile_manage_modal();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .when_some(self.config_profile_error.clone(), |card, err| {
+                        card.child(
+                            div()
+                                .id("config-profile-error")
+                                .debug_selector(|| "config-profile-error".to_string())
+                                .text_xs()
+                                .text_color(rgb(ACCENT_RED))
+                                .child(err),
+                        )
+                    })
+                    .child(list)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                pill_button(
+                                    "config-profile-toggle-audio",
+                                    if self.config_profile_include_audio {
+                                        "Include Audio: ON"
+                                    } else {
+                                        "Include Audio: OFF"
+                                    },
+                                    self.config_profile_include_audio,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.config_profile_include_audio =
+                                            !this.config_profile_include_audio;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                pill_button(
+                                    "config-profile-toggle-fallback",
+                                    if self.config_profile_fallback_inline {
+                                        "Delete Fallback Inline: ON"
+                                    } else {
+                                        "Delete Fallback Inline: OFF"
+                                    },
+                                    self.config_profile_fallback_inline,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.config_profile_fallback_inline =
+                                            !this.config_profile_fallback_inline;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+    }
+
     fn render_consent_modal(
         &self,
         prompt: &ConsentPromptState,

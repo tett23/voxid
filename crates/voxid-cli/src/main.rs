@@ -1,5 +1,6 @@
 //! `voxid` command line interface (docs/adr/0001-crate-layout-cli-and-plaintext-config.md).
 
+mod config_profile_cmd;
 mod daemon_cmd;
 mod driver_cmd;
 mod engine_cmd;
@@ -83,6 +84,14 @@ enum Command {
     Profile {
         #[command(subcommand)]
         command: profile_cmd::ProfileCommand,
+    },
+    #[command(
+        name = "config-profile",
+        about = "Manage reusable audio configuration profiles (config-profiles/<id>.toml)"
+    )]
+    ConfigProfile {
+        #[command(subcommand)]
+        command: config_profile_cmd::ConfigProfileCommand,
     },
     #[command(about = "Manage physical monitor output device")]
     Monitor {
@@ -462,6 +471,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Send { command } => mixer_cmd::run_send(path, command),
         Command::Snapshot { command } => mixer_cmd::run_snapshot(path, command),
         Command::Profile { command } => profile_cmd::run_profile(path, command),
+        Command::ConfigProfile { command } => config_profile_cmd::run_config_profile(path, command),
         Command::Monitor { command } => engine_cmd::run_monitor(path, command),
         Command::Bus { command } => engine_cmd::run_bus(path, command),
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),

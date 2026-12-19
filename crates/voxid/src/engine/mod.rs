@@ -98,8 +98,9 @@ pub use lock::{
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub use obs_ws::{
     OBS_EVENT_CHANNEL_CAPACITY, ObsAuthSource, ObsConnectionState, ObsInboundEvent,
-    ObsWebSocketClient, apply_obs_disconnect_policy, apply_obs_scene_binding, compute_obs_auth,
-    find_obs_scene_binding, inspect_auth_source, sha256,
+    ObsWebSocketClient, apply_obs_disconnect_policy, apply_obs_scene_binding,
+    apply_obs_scene_binding_with_config_profile, compute_obs_auth, find_obs_scene_binding,
+    inspect_auth_source, sha256,
 };
 pub use queue::{
     DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandConsumer, EngineCommandProducer,
