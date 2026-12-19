@@ -5,7 +5,7 @@ use std::path::Path;
 use clap::{Subcommand, ValueEnum};
 use voxid::config::{ObsDisconnectPolicy, ObsSceneBinding, validate_obs_websocket_config};
 use voxid::engine::IpcRequest;
-#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 use voxid::engine::{ObsAuthSource, inspect_auth_source};
 
 use crate::engine_cmd::CliResult;
@@ -89,7 +89,7 @@ pub fn run_obs(path: &Path, command: ObsCommand) -> CliResult<()> {
             let (config, _) = load_or_default(path)?;
             let obs = &config.obs_websocket;
             let auth_desc = {
-                #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+                #[cfg(not(target_arch = "wasm32"))]
                 {
                     match inspect_auth_source(obs) {
                         ObsAuthSource::None => "none",
@@ -99,7 +99,7 @@ pub fn run_obs(path: &Path, command: ObsCommand) -> CliResult<()> {
                         ObsAuthSource::InlineRedacted => "inline ([REDACTED])",
                     }
                 }
-                #[cfg(not(all(feature = "ipc", not(target_arch = "wasm32"))))]
+                #[cfg(target_arch = "wasm32")]
                 {
                     "unavailable"
                 }
