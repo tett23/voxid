@@ -120,6 +120,30 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let sock_path = socket_file_path(&runtime_dir);
     let server = voxid::engine::IpcServer::bind(&sock_path)?;
 
+    let telemetry_spec = std::env::var("VOXID_TELEMETRY_SHM_NAME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(
+            || voxid::engine::default_telemetry_shm_name(voxid::engine::current_euid()),
+        );
+    let mut telemetry_writer = match voxid::engine::TelemetryShmWriter::create_from_spec(
+        &telemetry_spec,
+    ) {
+        Ok(writer) => Some(writer),
+        Err(err) => {
+            eprintln!(
+                "voxid: warning: failed to initialize telemetry SHM ({telemetry_spec}): {err}; falling back to IPC PollTelemetry"
+            );
+            None
+        }
+    };
+    let initial_epoch = telemetry_writer.as_ref().map_or(1, |w| w.epoch());
+    let telemetry_shm_name = telemetry_writer.as_ref().map(|w| w.shm_name());
+    let mut telemetry_history = voxid::engine::TelemetryHistoryBuffer::new(
+        initial_epoch,
+        voxid::engine::TELEMETRY_SHM_CAPACITY,
+    );
+
     let local_bridge = if config.local_bridge.enabled {
         let bridge = voxid::engine::LocalBridgeServer::start_with_token(
             config.local_bridge.port,
@@ -245,12 +269,38 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             }
         }
 
+        runtime.drain_waveform_buckets(|bucket| {
+            let mut b = bucket;
+            if let Some(writer) = telemetry_writer.as_mut() {
+                b.seq = writer.push(b);
+            }
+            let _ = telemetry_history.push(b);
+        });
+
+        let telemetry_ctx = DaemonTelemetryContext {
+            shm_name: telemetry_shm_name.as_deref(),
+            history: &telemetry_history,
+        };
         let _ = server.poll(|req| {
-            handle_ipc_request(path, &mut runtime, io_driver_opt.as_mut(), req, &stop_flag)
+            handle_ipc_request(
+                path,
+                &mut runtime,
+                io_driver_opt.as_mut(),
+                req,
+                &stop_flag,
+                &telemetry_ctx,
+            )
         });
         if let Some(ref bridge) = local_bridge {
             let _ = bridge.poll(|req| {
-                handle_ipc_request(path, &mut runtime, io_driver_opt.as_mut(), req, &stop_flag)
+                handle_ipc_request(
+                    path,
+                    &mut runtime,
+                    io_driver_opt.as_mut(),
+                    req,
+                    &stop_flag,
+                    &telemetry_ctx,
+                )
             });
         }
 
@@ -359,17 +409,42 @@ fn spawn_cli_io_restart(
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+struct DaemonTelemetryContext<'a> {
+    shm_name: Option<&'a str>,
+    history: &'a voxid::engine::TelemetryHistoryBuffer,
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn handle_ipc_request(
     config_path: &Path,
     runtime: &mut AudioEngineRuntime,
     mut io_driver: Option<&mut PlatformAudioIoDriver>,
     req: IpcRequest,
     stop_flag: &AtomicBool,
+    telemetry: &DaemonTelemetryContext<'_>,
 ) -> IpcResponse {
     if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
         return resp;
     }
     match req {
+        IpcRequest::Hello { protocol_version } => voxid::engine::negotiate_hello_response(
+            protocol_version,
+            telemetry.shm_name.map(str::to_string),
+            runtime.config_revision(),
+        ),
+        IpcRequest::PollTelemetry {
+            epoch,
+            since_seq,
+            max_buckets,
+        } => {
+            let (cur_epoch, latest_seq, buckets) =
+                telemetry.history.poll(epoch, since_seq, max_buckets);
+            IpcResponse::TelemetryBatch {
+                epoch: cur_epoch,
+                latest_seq,
+                buckets,
+            }
+        }
         IpcRequest::Status => IpcResponse::Status(runtime.status()),
         IpcRequest::DevicesList { .. } => IpcResponse::Config(runtime.config().clone()),
         IpcRequest::DevicesGain { id, db } => {
@@ -863,6 +938,8 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
     let sock = socket_file_path(&default_runtime_dir());
     match send_ipc_request(&sock, &request) {
         Ok(IpcResponse::Ok)
+        | Ok(IpcResponse::Hello { .. })
+        | Ok(IpcResponse::TelemetryBatch { .. })
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
         | Ok(IpcResponse::Catalog(_))
@@ -887,6 +964,8 @@ pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
     let sock = socket_file_path(&default_runtime_dir());
     match send_ipc_request(&sock, &request) {
         Ok(IpcResponse::Ok)
+        | Ok(IpcResponse::Hello { .. })
+        | Ok(IpcResponse::TelemetryBatch { .. })
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
         | Ok(IpcResponse::Catalog(_))

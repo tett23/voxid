@@ -462,6 +462,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            config_revision: 0,
         },
     );
     let mut monitor_map = Default::default();

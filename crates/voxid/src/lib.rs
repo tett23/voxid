@@ -14,6 +14,7 @@ pub mod backend;
 pub mod capture;
 pub mod catalog;
 pub mod config;
+pub mod daemon;
 pub mod driver;
 pub mod edit;
 pub mod engine;

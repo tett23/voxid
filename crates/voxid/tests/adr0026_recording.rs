@@ -436,6 +436,7 @@ fn adr0026_a4_cli_record_commands_and_status() {
         recording_elapsed_ms: 12_340,
         recording_dropped_frames: 0,
         recording_output_path: Some("/tmp/voxid-rec.wav".to_string()),
+        config_revision: 0,
     };
     let toml_str = toml::to_string(&status).unwrap();
     let back: AudioEngineStatus = toml::from_str(&toml_str).unwrap();

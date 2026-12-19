@@ -190,6 +190,7 @@ fn adr0019_i5_a2_asset_scan_uses_non_blocking_loading_threshold() {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            config_revision: 0,
         },
     );
 

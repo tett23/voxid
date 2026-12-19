@@ -373,6 +373,17 @@ pub struct GuiEngineBridge {
     attached_wf_tx: Option<WaveformProducer>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     attached_wf_rx: Option<WaveformConsumer>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    telemetry_reader: Option<voxid::engine::TelemetryShmReader>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    attached_telemetry_epoch: u64,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    attached_telemetry_seq: u64,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    attached_telemetry_poll_enabled: bool,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    last_telemetry_poll_at: Option<Instant>,
+    config_revision: u64,
     catalog: Box<dyn AudioSourceCatalog>,
     last_catalog: Option<CatalogSnapshot>,
     platform: Platform,
@@ -548,13 +559,275 @@ pub fn sync_config_into_shell_state(
     }
 }
 
+/// Policy controlling how `voxid-gui` attaches to or starts the audio daemon (ADR 0162).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DaemonAttachPolicy {
+    /// Default: attach to running daemon, or auto-start user daemon if not running.
+    #[default]
+    AttachOrAutoStart,
+    /// Attach or auto-start, falling back to `EmbeddedInGui` only if auto-start fails.
+    AttachOrAutoStartWithFallback,
+    /// Force in-process `EmbeddedInGui` mode (CLI `--embedded` / tests).
+    EmbeddedOnly,
+}
+
+/// Resolves the [`DaemonAttachPolicy`] from CLI flags and `VOXID_EMBEDDED`.
+#[must_use]
+pub fn resolve_daemon_attach_policy(
+    embedded_flag: bool,
+    allow_embedded_fallback: bool,
+    env_embedded: Option<&str>,
+) -> DaemonAttachPolicy {
+    let env_is_embedded = env_embedded.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    if embedded_flag || env_is_embedded {
+        DaemonAttachPolicy::EmbeddedOnly
+    } else if allow_embedded_fallback {
+        DaemonAttachPolicy::AttachOrAutoStartWithFallback
+    } else {
+        DaemonAttachPolicy::AttachOrAutoStart
+    }
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+struct AttachedDaemonInfo {
+    config: VoxidConfig,
+    config_revision: u64,
+    telemetry_reader: Option<voxid::engine::TelemetryShmReader>,
+    poll_enabled: bool,
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn try_attach_daemon(
+    socket_path: &Path,
+    allow_legacy_mock: bool,
+    fallback_config: &VoxidConfig,
+) -> Result<Option<AttachedDaemonInfo>, EngineError> {
+    let hello_req = IpcRequest::Hello {
+        protocol_version: voxid::engine::IPC_PROTOCOL_VERSION,
+    };
+    match send_ipc_request(socket_path, &hello_req) {
+        Ok(IpcResponse::Hello {
+            protocol_version,
+            telemetry_shm_name,
+            config_revision,
+            ..
+        }) => {
+            if protocol_version != voxid::engine::IPC_PROTOCOL_VERSION {
+                return Err(EngineError::ProtocolMismatch {
+                    expected: voxid::engine::IPC_PROTOCOL_VERSION,
+                    actual: protocol_version,
+                    message: format!(
+                        "IPC protocol mismatch: client={}, daemon={protocol_version}",
+                        voxid::engine::IPC_PROTOCOL_VERSION
+                    ),
+                });
+            }
+            let config = match send_ipc_request(socket_path, &IpcRequest::GetConfig) {
+                Ok(IpcResponse::Config(remote)) => remote.normalized(),
+                Ok(_) | Err(_) => return Ok(None),
+            };
+            let telemetry_reader = telemetry_shm_name
+                .as_deref()
+                .and_then(|spec| voxid::engine::TelemetryShmReader::open_from_spec(spec).ok());
+            let poll_enabled = telemetry_reader.is_none();
+            Ok(Some(AttachedDaemonInfo {
+                config,
+                config_revision,
+                telemetry_reader,
+                poll_enabled,
+            }))
+        }
+        Ok(IpcResponse::Error { code, message }) if code == "protocol_mismatch" => {
+            Err(EngineError::ProtocolMismatch {
+                expected: voxid::engine::IPC_PROTOCOL_VERSION,
+                actual: 0,
+                message,
+            })
+        }
+        Ok(IpcResponse::Ok) if allow_legacy_mock => {
+            // Backward compatibility for test mock servers that only answer Status/GetConfig.
+            if let Ok(IpcResponse::Status(st)) = send_ipc_request(socket_path, &IpcRequest::Status)
+            {
+                let config = match send_ipc_request(socket_path, &IpcRequest::GetConfig) {
+                    Ok(IpcResponse::Config(remote)) => remote.normalized(),
+                    _ => fallback_config.clone(),
+                };
+                Ok(Some(AttachedDaemonInfo {
+                    config,
+                    config_revision: st.config_revision,
+                    telemetry_reader: None,
+                    poll_enabled: false,
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+        Ok(IpcResponse::Error { code, .. }) if allow_legacy_mock && code == "invalid_request" => {
+            if let Ok(IpcResponse::Status(st)) = send_ipc_request(socket_path, &IpcRequest::Status)
+            {
+                let config = match send_ipc_request(socket_path, &IpcRequest::GetConfig) {
+                    Ok(IpcResponse::Config(remote)) => remote.normalized(),
+                    _ => fallback_config.clone(),
+                };
+                Ok(Some(AttachedDaemonInfo {
+                    config,
+                    config_revision: st.config_revision,
+                    telemetry_reader: None,
+                    poll_enabled: false,
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(EngineError::NotRunning) => Ok(None),
+        Err(err) => Err(err),
+        Ok(_) => Err(EngineError::Ipc(
+            "unexpected IPC response to Hello handshake".to_string(),
+        )),
+    }
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn spawn_default_detached_daemon(
+    config_path: &Path,
+    runtime_dir: &Path,
+) -> Result<(), EngineError> {
+    use std::os::unix::process::CommandExt;
+
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("voxid"));
+    }
+    candidates.push(PathBuf::from("voxid"));
+
+    let mut last_err = None;
+    for bin in candidates {
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.arg("--config")
+            .arg(config_path)
+            .arg("run")
+            .arg("--foreground")
+            .env("VOXID_RUNTIME_DIR", runtime_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        // SAFETY: `setsid` is async-signal-safe and detaches the child daemon.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::setsid();
+                Ok(())
+            });
+        }
+        match cmd.spawn() {
+            Ok(_) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(EngineError::Ipc(format!(
+        "failed to auto-start voxid daemon: {}",
+        last_err.map_or_else(|| "voxid binary not found".to_string(), |e| e.to_string())
+    )))
+}
+
 impl GuiEngineBridge {
     /// Starts `voxid-gui` on native Unix: loads `config.toml`, attaches to an existing
     /// `engine.sock` if responsive (`AttachedClient`), or starts an in-process runtime
     /// with `engine.lock` + `engine.sock` (`EmbeddedInGui`).
+    ///
+    /// Refuses to fall back on `protocol_mismatch` (ADR 0162 `I2`/`I5`).
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub fn startup(config_path: PathBuf, runtime_dir: PathBuf) -> Result<Self, EngineError> {
         Self::startup_inner(config_path, runtime_dir, false)
+    }
+
+    /// Starts `voxid-gui` on native Unix using `policy` (`AttachOrAutoStart`,
+    /// `AttachOrAutoStartWithFallback`, or `EmbeddedOnly`) (ADR 0162).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn startup_with_policy(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        policy: DaemonAttachPolicy,
+    ) -> Result<Self, EngineError> {
+        Self::startup_with_policy_and_spawner(
+            config_path,
+            runtime_dir,
+            policy,
+            Duration::from_secs(5),
+            spawn_default_detached_daemon,
+        )
+    }
+
+    /// Starts `voxid-gui` with an explicit [`DaemonAttachPolicy`] and daemon
+    /// auto-start callback (used by ADR 0162 integration tests).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn startup_with_policy_and_spawner(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        policy: DaemonAttachPolicy,
+        autostart_timeout: Duration,
+        spawn_daemon: impl FnOnce(&Path, &Path) -> Result<(), EngineError>,
+    ) -> Result<Self, EngineError> {
+        let loaded = vfs::load_config(&config_path)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let config = loaded.unwrap_or_default().normalized();
+        config
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+
+        let socket_path = socket_file_path(&runtime_dir);
+        match policy {
+            DaemonAttachPolicy::EmbeddedOnly => {
+                Self::startup_embedded_inner(config_path, runtime_dir, config, false)
+            }
+            DaemonAttachPolicy::AttachOrAutoStart
+            | DaemonAttachPolicy::AttachOrAutoStartWithFallback => {
+                match try_attach_daemon(&socket_path, false, &config)? {
+                    Some(info) => Ok(Self::new_attached(config_path, socket_path, info)),
+                    None => {
+                        let spawn_res = spawn_daemon(&config_path, &runtime_dir);
+                        let waited = spawn_res.and_then(|()| {
+                            let deadline = Instant::now() + autostart_timeout;
+                            loop {
+                                match try_attach_daemon(&socket_path, false, &config) {
+                                    Ok(Some(info)) => return Ok(info),
+                                    Ok(None) if Instant::now() < deadline => {
+                                        std::thread::sleep(Duration::from_millis(25));
+                                    }
+                                    Ok(None) => {
+                                        return Err(EngineError::NotRunning);
+                                    }
+                                    Err(err) => return Err(err),
+                                }
+                            }
+                        });
+                        match waited {
+                            Ok(info) => Ok(Self::new_attached(config_path, socket_path, info)),
+                            Err(err @ EngineError::ProtocolMismatch { .. }) => Err(err),
+                            Err(err @ EngineError::AlreadyRunning) => Err(err),
+                            Err(err) => {
+                                if policy == DaemonAttachPolicy::AttachOrAutoStartWithFallback {
+                                    Self::startup_embedded_inner(
+                                        config_path,
+                                        runtime_dir,
+                                        config,
+                                        false,
+                                    )
+                                } else {
+                                    Err(err)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Starts `voxid-gui` on native Unix with explicit file-backed SHM isolation under
@@ -568,6 +841,63 @@ impl GuiEngineBridge {
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]
+    fn new_attached(config_path: PathBuf, socket_path: PathBuf, info: AttachedDaemonInfo) -> Self {
+        let profiles = vfs::list_profiles(&config_path).unwrap_or_default();
+        let (wf_tx, wf_rx) = WaveformRing::new(voxid::ui_state::WAVEFORM_RING_CAPACITY);
+        let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
+        let attached_telemetry_epoch = info
+            .telemetry_reader
+            .as_ref()
+            .map_or(0, voxid::engine::TelemetryShmReader::last_epoch);
+        Self {
+            mode: RuntimeMode::AttachedClient,
+            config_path,
+            config: info.config,
+            pending_save: false,
+            last_dirty_at: None,
+            config_save_count: 0,
+            #[cfg(test)]
+            structural_rebuilds: 0,
+            last_written_toml: None,
+            config_watcher,
+            config_watch_rx,
+            pending_config_reload_at: None,
+            shut_down: false,
+            socket_path,
+            _lock: None,
+            ipc_server: None,
+            local_bridge: None,
+            runtime: None,
+            io_driver: None,
+            virtual_shm_arena: None,
+            monitor_switch_rx: None,
+            monitor_switch_pending_restart: false,
+            io_stall_monitor: voxid::io::IoStallMonitor::new(0, 0, Instant::now()),
+            pending_buffer_switch: None,
+            attached_wf_tx: Some(wf_tx),
+            attached_wf_rx: Some(wf_rx),
+            telemetry_reader: info.telemetry_reader,
+            attached_telemetry_epoch,
+            attached_telemetry_seq: 0,
+            attached_telemetry_poll_enabled: info.poll_enabled,
+            last_telemetry_poll_at: None,
+            config_revision: info.config_revision,
+            catalog: Box::new(NativeAudioSourceCatalog::new()),
+            last_catalog: None,
+            platform: Platform::current(),
+            hal_dir: PathBuf::from(HAL_PLUGIN_DIR),
+            mic_provider: Box::new(SystemMicrophonePermissionProvider),
+            sys_audio_provider: Box::new(SystemAudioPermissionDetector),
+            driver_installer: Box::new(OsascriptDriverInstaller),
+            settings_opener: Box::new(MacOsSystemSettingsOpener),
+            profiles,
+            backend_warnings: Vec::new(),
+            ipc_recording_dirty: false,
+            structural_graph_swap_count: 0,
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
     fn startup_inner(
         config_path: PathBuf,
         runtime_dir: PathBuf,
@@ -575,65 +905,28 @@ impl GuiEngineBridge {
     ) -> Result<Self, EngineError> {
         let loaded = vfs::load_config(&config_path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        let mut config = loaded.unwrap_or_default().normalized();
+        let config = loaded.unwrap_or_default().normalized();
         config
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
+        let socket_path = socket_file_path(&runtime_dir);
+        if let Some(info) = try_attach_daemon(&socket_path, true, &config)? {
+            return Ok(Self::new_attached(config_path, socket_path, info));
+        }
+
+        Self::startup_embedded_inner(config_path, runtime_dir, config, explicit_isolated_shm)
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn startup_embedded_inner(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        config: VoxidConfig,
+        explicit_isolated_shm: bool,
+    ) -> Result<Self, EngineError> {
         let profiles = vfs::list_profiles(&config_path).unwrap_or_default();
         let socket_path = socket_file_path(&runtime_dir);
-        if matches!(
-            send_ipc_request(&socket_path, &IpcRequest::Status),
-            Ok(IpcResponse::Status(_))
-        ) {
-            if let Ok(IpcResponse::Config(remote_cfg)) =
-                send_ipc_request(&socket_path, &IpcRequest::GetConfig)
-            {
-                config = remote_cfg.normalized();
-            }
-            let (wf_tx, wf_rx) = WaveformRing::new(voxid::ui_state::WAVEFORM_RING_CAPACITY);
-            let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
-            return Ok(Self {
-                mode: RuntimeMode::AttachedClient,
-                config_path,
-                config,
-                pending_save: false,
-                last_dirty_at: None,
-                config_save_count: 0,
-                #[cfg(test)]
-                structural_rebuilds: 0,
-                last_written_toml: None,
-                config_watcher,
-                config_watch_rx,
-                pending_config_reload_at: None,
-                shut_down: false,
-                socket_path,
-                _lock: None,
-                ipc_server: None,
-                local_bridge: None,
-                runtime: None,
-                io_driver: None,
-                virtual_shm_arena: None,
-                monitor_switch_rx: None,
-                monitor_switch_pending_restart: false,
-                io_stall_monitor: voxid::io::IoStallMonitor::new(0, 0, Instant::now()),
-                pending_buffer_switch: None,
-                attached_wf_tx: Some(wf_tx),
-                attached_wf_rx: Some(wf_rx),
-                catalog: Box::new(NativeAudioSourceCatalog::new()),
-                last_catalog: None,
-                platform: Platform::current(),
-                hal_dir: PathBuf::from(HAL_PLUGIN_DIR),
-                mic_provider: Box::new(SystemMicrophonePermissionProvider),
-                sys_audio_provider: Box::new(SystemAudioPermissionDetector),
-                driver_installer: Box::new(OsascriptDriverInstaller),
-                settings_opener: Box::new(MacOsSystemSettingsOpener),
-                profiles,
-                backend_warnings: Vec::new(),
-                ipc_recording_dirty: false,
-                structural_graph_swap_count: 0,
-            });
-        }
 
         let lock = RuntimeLock::acquire(&runtime_dir)?;
         let ipc_server = IpcServer::bind(&socket_path)?;
@@ -732,6 +1025,12 @@ impl GuiEngineBridge {
             pending_buffer_switch: None,
             attached_wf_tx: None,
             attached_wf_rx: None,
+            telemetry_reader: None,
+            attached_telemetry_epoch: 0,
+            attached_telemetry_seq: 0,
+            attached_telemetry_poll_enabled: false,
+            last_telemetry_poll_at: None,
+            config_revision: 0,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
             last_catalog: None,
             platform: Platform::current(),
@@ -777,6 +1076,7 @@ impl GuiEngineBridge {
             config_watch_rx,
             pending_config_reload_at: None,
             shut_down: false,
+            config_revision: 0,
             runtime: Some(runtime),
             catalog: Box::new(NativeAudioSourceCatalog::new()),
             last_catalog: None,
@@ -856,6 +1156,17 @@ impl GuiEngineBridge {
             attached_wf_tx: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             attached_wf_rx: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            telemetry_reader: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            attached_telemetry_epoch: 0,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            attached_telemetry_seq: 0,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            attached_telemetry_poll_enabled: false,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            last_telemetry_poll_at: None,
+            config_revision: 0,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
             last_catalog: None,
             platform: Platform::Other,
@@ -1086,6 +1397,7 @@ impl GuiEngineBridge {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            config_revision: self.config_revision,
         }
     }
 
@@ -1420,6 +1732,16 @@ impl GuiEngineBridge {
             return resp;
         }
         match req {
+            IpcRequest::Hello { protocol_version } => voxid::engine::negotiate_hello_response(
+                protocol_version,
+                None,
+                self.config_revision(),
+            ),
+            IpcRequest::PollTelemetry { epoch, .. } => IpcResponse::TelemetryBatch {
+                epoch,
+                latest_seq: 0,
+                buckets: Vec::new(),
+            },
             IpcRequest::Status => IpcResponse::Status(self.status()),
             IpcRequest::DevicesList { .. } | IpcRequest::GetConfig => {
                 IpcResponse::Config(self.config.clone())
@@ -1946,16 +2268,93 @@ impl GuiEngineBridge {
             .is_some_and(|tx| tx.try_push(bucket))
     }
 
-    /// Drains all available [`WaveformBucket`]s from the active engine or attached ring.
+    /// Returns the last observed configuration revision counter (ADR 0162).
+    #[must_use]
+    pub fn config_revision(&self) -> u64 {
+        self.runtime
+            .as_ref()
+            .map_or(self.config_revision, AudioEngineRuntime::config_revision)
+    }
+
+    /// Synchronizes local `config` and `config_revision` from the resident daemon
+    /// if the daemon reports a newer revision (ADR 0162).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn sync_remote_config_if_stale(&mut self) -> Result<bool, EngineError> {
+        if self.mode != RuntimeMode::AttachedClient {
+            return Ok(false);
+        }
+        let status = match send_ipc_request(&self.socket_path, &IpcRequest::Status)? {
+            IpcResponse::Status(st) => st,
+            _ => return Ok(false),
+        };
+        if status.config_revision == self.config_revision {
+            return Ok(false);
+        }
+        if let IpcResponse::Config(remote) =
+            send_ipc_request(&self.socket_path, &IpcRequest::GetConfig)?
+        {
+            self.config = remote.normalized();
+            self.config_revision = status.config_revision;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Drains all available [`WaveformBucket`]s from the active engine, attached ring,
+    /// `TelemetryShmRing`, or `IpcRequest::PollTelemetry` fallback (ADR 0162).
     pub fn drain_waveform_buckets(&mut self, mut f: impl FnMut(WaveformBucket)) {
         if let Some(rt) = &mut self.runtime {
             rt.drain_waveform_buckets(&mut f);
             return;
         }
         #[cfg(all(unix, not(target_family = "wasm")))]
-        if let Some(rx) = &mut self.attached_wf_rx {
-            rx.drain_into(f);
+        {
+            if let Some(rx) = &mut self.attached_wf_rx {
+                rx.drain_into(&mut f);
+            }
+            if let Some(reader) = &mut self.telemetry_reader {
+                reader.drain_into(&mut f);
+                self.attached_telemetry_epoch = reader.last_epoch();
+                self.attached_telemetry_seq = reader.last_seq();
+            } else if self.mode == RuntimeMode::AttachedClient
+                && self.attached_telemetry_poll_enabled
+            {
+                let should_poll = self
+                    .last_telemetry_poll_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(25));
+                if should_poll {
+                    self.last_telemetry_poll_at = Some(Instant::now());
+                    if let Ok(IpcResponse::TelemetryBatch {
+                        epoch,
+                        latest_seq,
+                        buckets,
+                    }) = send_ipc_request(
+                        &self.socket_path,
+                        &IpcRequest::PollTelemetry {
+                            epoch: self.attached_telemetry_epoch,
+                            since_seq: self.attached_telemetry_seq,
+                            max_buckets: 512,
+                        },
+                    ) {
+                        self.attached_telemetry_epoch = epoch;
+                        self.attached_telemetry_seq = latest_seq;
+                        for b in buckets {
+                            f(b);
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    /// Explicitly stops the resident daemon via `IpcRequest::Shutdown` and then
+    /// shuts down the local bridge (used only by explicit "Stop Engine & Quit" actions).
+    pub fn stop_engine_and_shutdown(&mut self) -> Result<(), EngineError> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            let _ = send_ipc_request(&self.socket_path, &IpcRequest::Shutdown);
+        }
+        self.shutdown()
     }
 
     /// Gracefully shuts down the bridge.
@@ -2015,6 +2414,7 @@ impl GuiEngineBridge {
                 self.flush_pending_save()?;
             }
             RuntimeMode::AttachedClient => {
+                self.telemetry_reader.take();
                 self.flush_pending_save()?;
             }
             RuntimeMode::HeadlessDaemon | RuntimeMode::WasmInProcess => {}
@@ -2283,6 +2683,11 @@ impl GuiEngineBridge {
             )? {
                 IpcResponse::Config(committed) => {
                     self.config = committed;
+                    if let Ok(IpcResponse::Status(st)) =
+                        send_ipc_request(&self.socket_path, &IpcRequest::Status)
+                    {
+                        self.config_revision = st.config_revision;
+                    }
                     self.mark_dirty();
                     return Ok(());
                 }

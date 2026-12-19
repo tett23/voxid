@@ -75,6 +75,7 @@ fn adr0021_a4_gui_top_bar_mode_switch_and_reset() {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            config_revision: 0,
         },
     );
 

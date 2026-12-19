@@ -181,6 +181,7 @@ fn dynamic_io_management_multiple_virtual_outputs_and_routing() {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            config_revision: 0,
         },
     );
     let mut monitors = std::collections::HashMap::new();

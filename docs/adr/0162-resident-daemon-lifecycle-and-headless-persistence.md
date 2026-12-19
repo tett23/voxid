@@ -1,6 +1,6 @@
 # ADR 0162: 常駐デーモンライフサイクルとヘッドレス永続化
 
-Status: accepted-pending {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
+Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
 
 ## 文脈
 

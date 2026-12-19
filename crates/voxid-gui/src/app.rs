@@ -1298,12 +1298,39 @@ impl VoxidApp {
         Self::new_with_config_and_runtime_dir(cx, config_path, runtime_dir)
     }
 
+    pub fn new_with_config_and_policy(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        policy: crate::bridge::DaemonAttachPolicy,
+    ) -> Self {
+        let _ = policy;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let runtime_dir = voxid::engine::default_runtime_dir();
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        let runtime_dir = PathBuf::new();
+        Self::new_with_config_and_runtime_dir_inner(
+            cx,
+            config_path,
+            runtime_dir,
+            false,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            Some(policy),
+        )
+    }
+
     pub fn new_with_config_and_runtime_dir(
         cx: &mut Context<Self>,
         config_path: PathBuf,
         runtime_dir: PathBuf,
     ) -> Self {
-        Self::new_with_config_and_runtime_dir_inner(cx, config_path, runtime_dir, false)
+        Self::new_with_config_and_runtime_dir_inner(
+            cx,
+            config_path,
+            runtime_dir,
+            false,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            None,
+        )
     }
 
     /// Test-friendly constructor that isolates file-backed SHM under `runtime_dir/voxid-shm-v1`
@@ -1313,7 +1340,14 @@ impl VoxidApp {
         config_path: PathBuf,
         runtime_dir: PathBuf,
     ) -> Self {
-        Self::new_with_config_and_runtime_dir_inner(cx, config_path, runtime_dir, true)
+        Self::new_with_config_and_runtime_dir_inner(
+            cx,
+            config_path,
+            runtime_dir,
+            true,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            None,
+        )
     }
 
     fn new_with_config_and_runtime_dir_inner(
@@ -1321,6 +1355,9 @@ impl VoxidApp {
         config_path: PathBuf,
         runtime_dir: PathBuf,
         explicit_isolated_shm: bool,
+        #[cfg(all(unix, not(target_family = "wasm")))] attach_policy: Option<
+            crate::bridge::DaemonAttachPolicy,
+        >,
     ) -> Self {
         voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         let mut state = VoxidShellState::new(
@@ -1343,6 +1380,7 @@ impl VoxidApp {
                 recording_elapsed_ms: 0,
                 recording_dropped_frames: 0,
                 recording_output_path: None,
+                config_revision: 0,
             },
         );
 
@@ -1380,6 +1418,13 @@ impl VoxidApp {
         let mut bridge = match if explicit_isolated_shm {
             GuiEngineBridge::startup_for_test(config_path, runtime_dir)
         } else {
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            if let Some(policy) = attach_policy {
+                GuiEngineBridge::startup_with_policy(config_path, runtime_dir, policy)
+            } else {
+                GuiEngineBridge::startup(config_path, runtime_dir)
+            }
+            #[cfg(not(all(unix, not(target_family = "wasm"))))]
             GuiEngineBridge::startup(config_path, runtime_dir)
         } {
             Ok(mut b) => {

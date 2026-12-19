@@ -3,7 +3,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::EngineError;
@@ -11,10 +11,25 @@ use super::EngineError;
 const LOCK_FILENAME: &str = "engine.lock";
 const SOCKET_FILENAME: &str = "engine.sock";
 
+/// Returns the effective UID of the current process (`geteuid(2)`).
+#[must_use]
+pub fn current_euid() -> u32 {
+    // SAFETY: `geteuid` is thread-safe and has no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// Creates `dir` (and parents) if missing and enforces mode `0o700`.
+pub fn ensure_private_dir(dir: &Path) -> Result<(), EngineError> {
+    fs::create_dir_all(dir).map_err(|e| EngineError::Ipc(format!("create runtime dir: {e}")))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .map_err(|e| EngineError::Ipc(format!("chmod 0700 {}: {e}", dir.display())))?;
+    Ok(())
+}
+
 /// Resolves the per-user runtime directory for `engine.lock` and `engine.sock`.
 ///
 /// Order: `VOXID_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/voxid` on Linux or
-/// `$TMPDIR/voxid-<uid>` on macOS/other Unix.
+/// `$TMPDIR/voxid-<euid>` on macOS/other Unix.
 #[must_use]
 pub fn default_runtime_dir() -> PathBuf {
     if let Ok(explicit) = std::env::var("VOXID_RUNTIME_DIR")
@@ -31,7 +46,7 @@ pub fn default_runtime_dir() -> PathBuf {
     }
 
     let tmp = std::env::temp_dir();
-    let uid = fs::metadata(&tmp).map(|m| m.uid()).unwrap_or(0);
+    let uid = current_euid();
     tmp.join(format!("voxid-{uid}"))
 }
 
@@ -59,8 +74,7 @@ impl RuntimeLock {
     ///
     /// Returns [`EngineError::AlreadyRunning`] if another instance holds the lock.
     pub fn acquire(runtime_dir: &Path) -> Result<Self, EngineError> {
-        fs::create_dir_all(runtime_dir)
-            .map_err(|e| EngineError::Ipc(format!("create runtime dir: {e}")))?;
+        ensure_private_dir(runtime_dir)?;
         let lock_path = lock_file_path(runtime_dir);
         let mut file = OpenOptions::new()
             .read(true)
@@ -69,6 +83,7 @@ impl RuntimeLock {
             .truncate(false)
             .open(&lock_path)
             .map_err(|e| EngineError::Ipc(format!("open lock file: {e}")))?;
+        let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
 
         match file.try_lock() {
             Ok(()) => {

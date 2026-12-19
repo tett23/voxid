@@ -18,6 +18,7 @@ pub mod reconciler;
 pub mod reverb;
 pub mod runtime;
 pub mod smoothing;
+pub mod telemetry_shm;
 pub mod voice_conversion;
 
 use std::fmt;
@@ -33,7 +34,42 @@ use crate::config::{
 use crate::file_source::{DecodedAudioClip, FilePlaybackMode};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::recording::RecordingTap;
-use crate::ui_state::AudioEngineStatus;
+use crate::ui_state::{AudioEngineStatus, WaveformBucket};
+
+/// Explicit IPC wire protocol version negotiated during `IpcRequest::Hello` (ADR 0162).
+pub const IPC_PROTOCOL_VERSION: u32 = 1;
+
+/// IPC peer identity verification result obtained from OS socket credentials (ADR 0162).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerCredentials {
+    pub uid: u32,
+    pub pid: Option<u32>,
+}
+
+/// Validates `protocol_version` for `IpcRequest::Hello` and returns either
+/// `IpcResponse::Hello` or a `protocol_mismatch` error response.
+#[must_use]
+pub fn negotiate_hello_response(
+    protocol_version: u32,
+    telemetry_shm_name: Option<String>,
+    config_revision: u64,
+) -> IpcResponse {
+    if protocol_version != IPC_PROTOCOL_VERSION {
+        return IpcResponse::Error {
+            code: "protocol_mismatch".to_string(),
+            message: format!(
+                "IPC protocol mismatch: client={protocol_version}, daemon={IPC_PROTOCOL_VERSION}. Restart or update voxid daemon and GUI."
+            ),
+        };
+    }
+    IpcResponse::Hello {
+        protocol_version: IPC_PROTOCOL_VERSION,
+        engine_version: crate::VERSION.to_string(),
+        shm_protocol_version: crate::driver::SHM_PROTOCOL_VERSION,
+        telemetry_shm_name,
+        config_revision,
+    }
+}
 
 pub use binaural::{
     BinauralPannerProcessor, HRIR_AZIMUTH_POINTS, HRIR_ELEVATION_POINTS, HRIR_TAPS, HrirGridPoint,
@@ -47,11 +83,14 @@ pub use compiled_graph::{
 pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 #[cfg(all(unix, feature = "ipc"))]
-pub use ipc::{IpcClient, IpcServer, send_ipc_request};
+pub use ipc::{IpcClient, IpcServer, read_peer_credentials, send_ipc_request};
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub use local_bridge::LocalBridgeServer;
 #[cfg(all(unix, feature = "fs"))]
-pub use lock::{RuntimeLock, default_runtime_dir, lock_file_path, socket_file_path};
+pub use lock::{
+    RuntimeLock, current_euid, default_runtime_dir, ensure_private_dir, lock_file_path,
+    socket_file_path,
+};
 pub use queue::{
     DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandConsumer, EngineCommandProducer,
     EngineCommandQueue,
@@ -60,6 +99,13 @@ pub use reconciler::{EngineReconciler, ReconcilePlan};
 pub use reverb::ReverbProcessor;
 pub use runtime::{AudioEngineRuntime, commit_config_on_runtime, config_to_snapshot};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
+pub use telemetry_shm::{
+    TELEMETRY_FLAG_CLIPPED, TELEMETRY_SHM_CAPACITY, TELEMETRY_SHM_MAGIC, TELEMETRY_SHM_VERSION,
+    TelemetryBucketSlot, TelemetryHistoryBuffer, TelemetryShmHeader, default_telemetry_shm_name,
+    telemetry_shm_byte_len,
+};
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub use telemetry_shm::{TelemetryShmReader, TelemetryShmWriter, unlink_telemetry_shm};
 pub use voice_conversion::{VoiceConversionProcessor, calibrate_speaker_baseline};
 
 /// Errors produced by the audio engine runtime and control plane.
@@ -72,6 +118,11 @@ pub enum EngineError {
     Backend(AudioBackendError),
     Mixer(MixerError),
     Ipc(String),
+    ProtocolMismatch {
+        expected: u32,
+        actual: u32,
+        message: String,
+    },
     UnsupportedTarget(String),
 }
 
@@ -85,6 +136,7 @@ impl fmt::Display for EngineError {
             Self::Backend(err) => write!(f, "backend error: {err}"),
             Self::Mixer(err) => write!(f, "mixer error: {err}"),
             Self::Ipc(msg) => write!(f, "IPC error: {msg}"),
+            Self::ProtocolMismatch { message, .. } => write!(f, "IPC protocol mismatch: {message}"),
             Self::UnsupportedTarget(msg) => write!(f, "unsupported target: {msg}"),
         }
     }
@@ -328,6 +380,14 @@ pub struct AudioGraphStats {
 /// Newline-delimited JSON request sent over local Unix domain socket IPC.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcRequest {
+    Hello {
+        protocol_version: u32,
+    },
+    PollTelemetry {
+        epoch: u64,
+        since_seq: u64,
+        max_buckets: usize,
+    },
     Status,
     DevicesList {
         kind: Option<String>,
@@ -472,13 +532,28 @@ pub enum IpcRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcResponse {
     Ok,
+    Hello {
+        protocol_version: u32,
+        engine_version: String,
+        shm_protocol_version: u32,
+        telemetry_shm_name: Option<String>,
+        config_revision: u64,
+    },
+    TelemetryBatch {
+        epoch: u64,
+        latest_seq: u64,
+        buckets: Vec<WaveformBucket>,
+    },
     Status(AudioEngineStatus),
     Config(VoxidConfig),
     Catalog(CatalogSnapshot),
     SeQueueStatus(Vec<SeQueueStatusEntry>),
     ProfilerReport(crate::profiler::ProfilerReport),
     ProfilerTraceJson(String),
-    Error { code: String, message: String },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 /// Placement of the audio engine according to the launch mode.

@@ -6,23 +6,41 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 
 #[cfg(not(target_family = "wasm"))]
-fn resolve_cli_config_path() -> std::path::PathBuf {
+#[cfg_attr(not(feature = "native-window"), allow(dead_code))]
+struct GuiCliArgs {
+    config_path: std::path::PathBuf,
+    attach_policy: voxid_gui::bridge::DaemonAttachPolicy,
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn parse_cli_args() -> GuiCliArgs {
     let mut args = std::env::args_os().skip(1);
     let mut cli_arg = None;
+    let mut embedded_flag = false;
+    let mut allow_embedded_fallback = false;
     while let Some(arg) = args.next() {
         if arg == "--config" || arg == "-c" {
             cli_arg = args.next().map(std::path::PathBuf::from);
-            break;
-        }
-        if let Some(s) = arg.to_str()
+        } else if let Some(s) = arg.to_str()
             && let Some(rest) = s.strip_prefix("--config=")
         {
             cli_arg = Some(std::path::PathBuf::from(rest));
-            break;
+        } else if arg == "--embedded" {
+            embedded_flag = true;
+        } else if arg == "--allow-embedded-fallback" {
+            allow_embedded_fallback = true;
         }
     }
     let env_val = std::env::var("VOXID_CONFIG").ok();
-    voxid_gui::bridge::resolve_config_path(cli_arg.as_deref(), env_val.as_deref())
+    let env_embedded = std::env::var("VOXID_EMBEDDED").ok();
+    GuiCliArgs {
+        config_path: voxid_gui::bridge::resolve_config_path(cli_arg.as_deref(), env_val.as_deref()),
+        attach_policy: voxid_gui::bridge::resolve_daemon_attach_policy(
+            embedded_flag,
+            allow_embedded_fallback,
+            env_embedded.as_deref(),
+        ),
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -257,7 +275,9 @@ fn main() {
     use gpui_platform::application;
     use voxid_gui::app::VoxidApp;
 
-    let config_path = resolve_cli_config_path();
+    let cli_args = parse_cli_args();
+    let config_path = cli_args.config_path;
+    let attach_policy = cli_args.attach_policy;
     application().run(move |cx| {
         voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         cx.activate(true);
@@ -272,7 +292,7 @@ fn main() {
             },
             move |_, cx| {
                 let path = config_path.clone();
-                cx.new(|cx| VoxidApp::new_with_config(cx, path))
+                cx.new(|cx| VoxidApp::new_with_config_and_policy(cx, path, attach_policy))
             },
         )
         .detach();
@@ -286,7 +306,7 @@ fn main() {
 #[cfg(all(not(target_family = "wasm"), not(feature = "native-window")))]
 fn main() {
     let _ = std::any::type_name::<voxid_gui::app::VoxidApp>();
-    let _ = resolve_cli_config_path();
+    let _ = parse_cli_args();
     println!(
         "voxid-gui {} (build with `--features native-window` to launch OS window)",
         voxid::VERSION

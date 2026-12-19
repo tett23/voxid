@@ -377,6 +377,12 @@ Undo/Redo 履歴は `undo_stack` と `redo_stack`（`VoxidConfig` ベース）�
 `select_clock_plan_with_resolver` はマスター出力デバイスと同一 UID を指す物理出力バスを `IoClockPlan::duplicate_master_outputs` で識別し、`DirectCallbackProcessor::from_plan_with_fade` で重複する `extra_output_rings` の生成を抑止する（[ADR 0160](adr/0160-prevent-duplicate-master-output-stream.md)）。
 これにより、`Monitor Out` が `System Default` 等で出力バスと同一実機を指している場合でも二重の `MacOsOutputStream` オープンによるコムフィルタおよび二重音を防止する。
 
+非特権ユーザーレベルの常駐デーモンを音声処理の主所有者として運用するため、`voxid daemon install|uninstall|start|stop|status` および `voxid engine serve` エイリアスを提供し、Unix では `install` / `start` の root 実行を `EXIT_NOPERM`（77）で拒否する（[ADR 0162](adr/0162-resident-daemon-lifecycle-and-headless-persistence.md)）。
+OS 別サービス定義は macOS の `~/Library/LaunchAgents/com.voxid.engine.plist`（`RunAtLoad`、`KeepAlive` は `SuccessfulExit = false`）、Linux の `$XDG_CONFIG_HOME/systemd/user/voxid-engine.service`（既存 `voxid.service` 検出時は警告を表示）、Windows の非昇格タスク `VoxidEngine`（失敗時は `HKCU\...\Run` へフォールバック）を生成する。
+`default_runtime_dir()` は `geteuid()` で実行ユーザーを識別して `0o700` で作成し、`engine.sock` は `0o600` で作成する。
+`IpcServer` は接続ごとにピア UID（macOS/BSD は `getpeereid`、Linux は `SO_PEERCRED`）を検証し、不一致接続をハンドラ呼び出し前に切断するとともに、`IpcRequest::Hello { protocol_version }`（`IPC_PROTOCOL_VERSION = 1`）で不一致時に `protocol_mismatch` エラーを返す。
+波形とメーターの配信は `Voxid.driver` の `/voxid-shm-v1` から分離したユーザー限定共有メモリリング `TelemetryShmRing`（`/voxid-telemetry-<uid>-v1`、`0o600`、seqlock + `epoch` + `write_seq`、1 ライター / N リーダー）およびフォールバック `IpcRequest::PollTelemetry` を用い、`voxid-gui` は既定の `DaemonAttachPolicy::AttachOrAutoStart`（`--embedded` / `VOXID_EMBEDDED=1`、`--allow-embedded-fallback` で上書き可）で接続・自動起動し、`AttachedClient` 終了時は `IpcRequest::Shutdown` を送信せず常駐デーモンと音声処理を維持する（明示的停止は `stop_engine_and_shutdown` で行う）。
+
 ## 技術前提
 
 実装言語には Rust（edition 2024）を用いる。

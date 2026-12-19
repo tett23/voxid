@@ -32,7 +32,7 @@ pub const MIN_DELAY_MS: f32 = 0.0;
 /// Maximum allowed delay compensation in ms.
 pub const MAX_DELAY_MS: f32 = 500.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ChannelId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -371,10 +371,12 @@ pub struct AudioEngineStatus {
     pub recording_dropped_frames: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_output_path: Option<String>,
+    #[serde(default)]
+    pub config_revision: u64,
 }
 
 /// Fixed-size telemetry bucket sent from the audio thread over an SPSC ring buffer.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WaveformBucket {
     pub channel_id: ChannelId,
     pub seq: u64,
@@ -1116,6 +1118,7 @@ mod tests {
                 recording_elapsed_ms: 0,
                 recording_dropped_frames: 0,
                 recording_output_path: None,
+                config_revision: 0,
             },
         )
     }
