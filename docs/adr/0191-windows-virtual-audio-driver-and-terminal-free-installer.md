@@ -1,6 +1,6 @@
 # ADR 0191: Windows 仮想オーディオドライバおよびターミナル非表示インストーラの設計
 
-Status: proposed {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0050-sync-virtual-device-name-to-os.md","docs/adr/0107-sync-virtual-devices-linux-and-windows-ci.md","docs/adr/0121-ci-verify-windows-linux-audio-devices.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md"]}
+Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0050-sync-virtual-device-name-to-os.md","docs/adr/0107-sync-virtual-devices-linux-and-windows-ci.md","docs/adr/0121-ci-verify-windows-linux-audio-devices.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md"]}
 
 ## 文脈
 

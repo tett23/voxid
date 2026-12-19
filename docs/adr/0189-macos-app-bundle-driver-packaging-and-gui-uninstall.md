@@ -1,6 +1,6 @@
 # ADR 0189: macOS .app バンドルパッケージング、GUI ドライバ更新および削除、および sudo 案内除去
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
