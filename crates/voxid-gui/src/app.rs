@@ -6101,6 +6101,7 @@ impl VoxidApp {
             )
             .child(
                 pill_button("snapshot-cycle", snapshot_label, false)
+                    .px(px(6.0))
                     .flex_shrink_0()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.cycle_snapshot();
@@ -6109,6 +6110,7 @@ impl VoxidApp {
             )
             .child(
                 pill_button("profile-cycle", profile_label, false)
+                    .px(px(6.0))
                     .flex_shrink_0()
                     .debug_selector(|| "profile-cycle".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -6122,6 +6124,7 @@ impl VoxidApp {
                     config_profile_label,
                     self.config_profile_menu_open,
                 )
+                .px(px(6.0))
                 .flex_shrink_0()
                 .debug_selector(|| "config-profile-selector".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -6133,12 +6136,13 @@ impl VoxidApp {
                 pill_button(
                     "master-bypass",
                     if bypass_active {
-                        "Master Bypass: ON"
+                        "Bypass: ON"
                     } else {
-                        "Master Bypass: OFF"
+                        "Bypass: OFF"
                     },
                     bypass_active,
                 )
+                .px(px(6.0))
                 .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.apply_master_bypass();
@@ -6147,6 +6151,7 @@ impl VoxidApp {
             )
             .child(
                 pill_button("os-output-mute-toggle", os_mute_label, os_mute_active)
+                    .px(px(6.0))
                     .flex_shrink_0()
                     .debug_selector(|| "os-output-mute-toggle".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -6156,6 +6161,7 @@ impl VoxidApp {
             )
             .child(
                 pill_button("howling-guard-mode", guard_label, guard_tripped)
+                    .px(px(6.0))
                     .flex_shrink_0()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.apply_howling_protection_mode();
@@ -6192,6 +6198,7 @@ impl VoxidApp {
                     "Settings",
                     self.show_settings_panel,
                 )
+                .px(px(6.0))
                 .flex_shrink_0()
                 .debug_selector(|| "settings-toggle".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -6206,6 +6213,7 @@ impl VoxidApp {
                     right_label,
                     false,
                 )
+                .px(px(6.0))
                 .flex_shrink_0()
                 .debug_selector(|| "toggle-right-pane".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
