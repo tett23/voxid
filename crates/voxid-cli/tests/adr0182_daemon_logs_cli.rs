@@ -110,8 +110,15 @@ fn adr0182_i3_a2_service_templates_and_bootstrap_log_wiring() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("VOXID_LOG_DIR"), "stdout={stdout}");
-    assert!(stdout.contains("daemon-bootstrap.log"), "stdout={stdout}");
+    #[cfg(unix)]
+    {
+        assert!(stdout.contains("VOXID_LOG_DIR"), "stdout={stdout}");
+        assert!(stdout.contains("daemon-bootstrap.log"), "stdout={stdout}");
+    }
+    #[cfg(windows)]
+    {
+        assert!(stdout.contains("VoxidEngine.xml"), "stdout={stdout}");
+    }
 
     // `daemon install --no-start` creates log dir with 0o700 on Unix.
     #[cfg(unix)]
