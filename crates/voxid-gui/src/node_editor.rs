@@ -26,11 +26,14 @@ use voxid::ui_state::{
 
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
-    BORDER_SUBTLE, DraggedAsset, DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_PRIMARY,
-    VoxidApp, WCAG_TARGET_MIN_PX, ZoomControlIds, empty_state_card, normalize_layout_scale,
-    on_off_toggle, on_off_toggle_label, on_off_toggle_scaled, pill_button, pill_button_disabled,
-    pill_button_scaled, pill_button_with_icon, render_close_icon, render_zoom_controls,
-    small_toggle, small_toggle_scaled, with_abbreviated_tooltip, with_truncated_tooltip,
+    BORDER_SUBTLE, ControlVisualKind, ControlVisualPalette, ControlVisualStyle, DraggedAsset,
+    DraggedChannel, DspParamDragState, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, VoxidApp,
+    WCAG_TARGET_MIN_PX, ZoomControlIds, apply_interactive_feedback, control_visual_palette,
+    empty_state_card, normalize_layout_scale, on_off_toggle, on_off_toggle_label,
+    on_off_toggle_scaled, pill_button, pill_button_danger, pill_button_disabled,
+    pill_button_menu_item, pill_button_scaled, pill_button_with_icon, render_close_icon,
+    render_zoom_controls, small_icon_toggle, small_toggle, small_toggle_scaled,
+    with_abbreviated_tooltip, with_truncated_tooltip,
 };
 use crate::bridge::GuiEngineBridge;
 use crate::icons::{ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
@@ -1997,28 +2000,54 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let layout = EndpointZoomLayout::from_zoom(zoom);
-        let bg_color = match (direction, is_highlighted) {
-            (PortChipDirection::Input, true) => ACCENT_GREEN,
-            (PortChipDirection::Output, true) => ACCENT_AMBER,
-            (_, false) => BG_TRACK,
+        let palette = if is_highlighted {
+            let highlight_bg = match direction {
+                PortChipDirection::Input => ACCENT_GREEN,
+                PortChipDirection::Output => ACCENT_AMBER,
+            };
+            ControlVisualPalette {
+                default: ControlVisualStyle {
+                    bg_color: highlight_bg,
+                    border_color: Some(BORDER_SUBTLE),
+                    text_color: TEXT_PRIMARY,
+                },
+                hover: ControlVisualStyle {
+                    bg_color: highlight_bg,
+                    border_color: Some(TEXT_ON_ACCENT),
+                    text_color: TEXT_PRIMARY,
+                },
+                active: ControlVisualStyle {
+                    bg_color: highlight_bg,
+                    border_color: Some(ACCENT_BLUE),
+                    text_color: TEXT_PRIMARY,
+                },
+                is_disabled: false,
+            }
+        } else {
+            control_visual_palette(ControlVisualKind::MenuItem)
         };
         let dbg = debug_id.clone();
-        let chip = div()
-            .id(debug_id)
-            .debug_selector(move || dbg.clone())
-            .min_h(px(layout.port_chip_min_h))
-            .px(px(layout.port_chip_pad_x))
-            .py(px(layout.port_chip_pad_y))
-            .rounded_sm()
-            .bg(rgb(bg_color))
-            .flex()
-            .items_center()
-            .gap(px(layout.port_chip_gap))
-            .text_size(px(layout.port_chip_font_size))
-            .text_color(rgb(TEXT_PRIMARY))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            });
+        let chip = apply_interactive_feedback(
+            div()
+                .id(debug_id)
+                .debug_selector(move || dbg.clone())
+                .min_h(px(layout.port_chip_min_h))
+                .px(px(layout.port_chip_pad_x))
+                .py(px(layout.port_chip_pad_y))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+                .bg(rgb(palette.default.bg_color))
+                .flex()
+                .items_center()
+                .gap(px(layout.port_chip_gap))
+                .text_size(px(layout.port_chip_font_size))
+                .text_color(rgb(palette.default.text_color))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                }),
+            palette,
+        );
         match direction {
             PortChipDirection::Input => chip
                 .child(render_svg_icon(
@@ -3962,7 +3991,7 @@ impl VoxidApp {
                     .child(insert_list)
                     .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
                     .child(
-                        pill_button("ctx-edge-delete", "Delete Edge", true).on_click(cx.listener(
+                        pill_button_danger("ctx-edge-delete", "Delete Edge").on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.state.graph_selection =
                                     Some(GraphSelectionTarget::GraphEdge {
@@ -4019,7 +4048,7 @@ impl VoxidApp {
                         cx.stop_propagation();
                     })
                     .child(
-                        pill_button("ctx-node-edit-params", "Edit Parameters", false)
+                        pill_button_menu_item("ctx-node-edit-params", "Edit Parameters")
                             .debug_selector(|| "ctx-node-edit-params".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.state.graph_selection =
@@ -4031,14 +4060,13 @@ impl VoxidApp {
                             })),
                     )
                     .child(
-                        pill_button(
+                        pill_button_menu_item(
                             "ctx-node-enable",
                             if cur_enabled {
                                 "Disable Node"
                             } else {
                                 "Enable Node"
                             },
-                            false,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_graph_node_enabled_with_undo(&id_en, !cur_enabled);
@@ -4048,14 +4076,13 @@ impl VoxidApp {
                     )
                     .when(member_group_id.is_none(), |d| {
                         d.child(
-                            pill_button(
+                            pill_button_menu_item(
                                 "ctx-node-bypass",
                                 if cur_bypass {
                                     "Unbypass Node"
                                 } else {
                                     "Bypass Node"
                                 },
-                                false,
                             )
                             .debug_selector(|| "ctx-node-bypass".to_string())
                             .on_click(cx.listener(
@@ -4089,7 +4116,7 @@ impl VoxidApp {
                         )
                     })
                     .child(
-                        pill_button("ctx-node-delete", "Delete Node", true).on_click(cx.listener(
+                        pill_button_danger("ctx-node-delete", "Delete Node").on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.state.graph_selection =
                                     Some(GraphSelectionTarget::GraphNode(id_del.clone()));
@@ -4130,7 +4157,7 @@ impl VoxidApp {
                         cx.stop_propagation();
                     })
                     .child(
-                        pill_button("ctx-group-edit", "Edit Group", false)
+                        pill_button_menu_item("ctx-group-edit", "Edit Group")
                             .debug_selector(|| "ctx-group-edit".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_graph_group_on_left_click(&id_edit);
@@ -4141,7 +4168,7 @@ impl VoxidApp {
                             })),
                     )
                     .child(
-                        pill_button("ctx-group-rename", "Rename Group", false)
+                        pill_button_menu_item("ctx-group-rename", "Rename Group")
                             .debug_selector(|| "ctx-group-rename".to_string())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.group_context_menu = None;
@@ -4150,14 +4177,13 @@ impl VoxidApp {
                             })),
                     )
                     .child(
-                        pill_button(
+                        pill_button_menu_item(
                             "ctx-group-enable",
                             if cur_enabled {
                                 "Disable Group"
                             } else {
                                 "Enable Group"
                             },
-                            false,
                         )
                         .debug_selector(|| "ctx-group-enable".to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -4167,7 +4193,7 @@ impl VoxidApp {
                         })),
                     )
                     .child(
-                        pill_button("ctx-group-ungroup", "Ungroup", true)
+                        pill_button_danger("ctx-group-ungroup", "Ungroup")
                             .debug_selector(|| "ctx-group-ungroup".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.ungroup_node_group_with_undo(&id_ungroup);
@@ -4325,17 +4351,18 @@ impl VoxidApp {
                                     ))
                                 })
                                 .child(
-                                    div()
-                                        .id("inline-graph-param-close")
-                                        .cursor_pointer()
-                                        .p_1()
-                                        .rounded_sm()
-                                        .hover(|s| s.bg(rgb(BG_CARD)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    small_icon_toggle(
+                                        "inline-graph-param-close",
+                                        render_close_icon(TEXT_MUTED),
+                                        false,
+                                    )
+                                    .debug_selector(|| "inline-graph-param-close".to_string())
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.state.graph_selection = None;
                                             cx.notify();
-                                        }))
-                                        .child(render_close_icon(TEXT_MUTED)),
+                                        },
+                                    )),
                                 ),
                         ),
                 )

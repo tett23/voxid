@@ -632,6 +632,222 @@ pub(crate) const TEXT_PRIMARY: u32 = 0xe6eaf2;
 pub const TEXT_MUTED: u32 = 0xa0a8bc;
 pub const TEXT_ON_ACCENT: u32 = 0xffffff;
 
+pub const BG_CONTROL_HOVER: u32 = 0x2a303d;
+pub const BG_CONTROL_ACTIVE: u32 = 0x1a1e27;
+pub const BG_SELECTED: u32 = 0x1d4ed8;
+pub const BG_SELECTED_HOVER: u32 = 0x2563eb;
+pub const BG_SELECTED_ACTIVE: u32 = 0x1e40af;
+pub const BG_DANGER: u32 = 0x991b1b;
+pub const BG_DANGER_HOVER: u32 = 0xb91c1c;
+pub const BG_DANGER_ACTIVE: u32 = 0x7f1d1d;
+pub const BG_GHOST_HOVER: u32 = 0x262c38;
+pub const BG_GHOST_ACTIVE: u32 = 0x1e232d;
+pub const BG_TOGGLE_OFF: u32 = 0x262c38;
+pub const BG_TOGGLE_OFF_HOVER: u32 = 0x2d3544;
+pub const BG_TOGGLE_OFF_ACTIVE: u32 = 0x1f2530;
+pub const BG_REC_IDLE_ACTIVE: u32 = 0x2a1016;
+pub const BORDER_HOVER: u32 = 0x4b5563;
+pub const BORDER_SELECTED_HOVER: u32 = 0x60a5fa;
+pub const BORDER_DANGER_HOVER: u32 = 0xf87171;
+
+/// Visual category for interactive UI controls (ADR 0179).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlVisualKind {
+    Secondary,
+    Selected,
+    Danger,
+    SmallIconToggle { active: bool },
+    SmallToggle { active: bool },
+    MenuItem,
+    Disabled,
+}
+
+/// Colors for a single interactive state (`default`, `hover`, or `active`) (ADR 0179).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlVisualStyle {
+    pub bg_color: u32,
+    pub border_color: Option<u32>,
+    pub text_color: u32,
+}
+
+/// Full state palette applied by [`apply_interactive_feedback`] (ADR 0179).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlVisualPalette {
+    pub default: ControlVisualStyle,
+    pub hover: ControlVisualStyle,
+    pub active: ControlVisualStyle,
+    pub is_disabled: bool,
+}
+
+/// Returns the standardized state palette for `kind` (ADR 0179).
+#[must_use]
+pub const fn control_visual_palette(kind: ControlVisualKind) -> ControlVisualPalette {
+    match kind {
+        ControlVisualKind::Secondary => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_PRIMARY,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_CONTROL_HOVER,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_CONTROL_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::Selected => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_SELECTED,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_SELECTED_HOVER,
+                border_color: Some(BORDER_SELECTED_HOVER),
+                text_color: TEXT_ON_ACCENT,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_SELECTED_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::Danger => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_DANGER,
+                border_color: Some(ACCENT_RED),
+                text_color: TEXT_ON_ACCENT,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_DANGER_HOVER,
+                border_color: Some(BORDER_DANGER_HOVER),
+                text_color: TEXT_ON_ACCENT,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_DANGER_ACTIVE,
+                border_color: Some(ACCENT_RED),
+                text_color: TEXT_ON_ACCENT,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::SmallIconToggle { active: false } => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_PRIMARY,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_CONTROL_HOVER,
+                border_color: Some(BORDER_HOVER),
+                text_color: TEXT_PRIMARY,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_CONTROL_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::SmallIconToggle { active: true } => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_SELECTED,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_SELECTED_HOVER,
+                border_color: Some(BORDER_SELECTED_HOVER),
+                text_color: TEXT_ON_ACCENT,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_SELECTED_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::SmallToggle { active: false } => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_TOGGLE_OFF,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_PRIMARY,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_TOGGLE_OFF_HOVER,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_TOGGLE_OFF_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::SmallToggle { active: true } => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: ACCENT_BLUE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            hover: ControlVisualStyle {
+                bg_color: ACCENT_BLUE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_ON_ACCENT,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_SELECTED_HOVER,
+                border_color: Some(BORDER_SELECTED_HOVER),
+                text_color: TEXT_ON_ACCENT,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::MenuItem => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_TRACK,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_PRIMARY,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_GHOST_HOVER,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_GHOST_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
+                text_color: TEXT_PRIMARY,
+            },
+            is_disabled: false,
+        },
+        ControlVisualKind::Disabled => ControlVisualPalette {
+            default: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_MUTED,
+            },
+            hover: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_MUTED,
+            },
+            active: ControlVisualStyle {
+                bg_color: BG_CARD,
+                border_color: Some(BORDER_SUBTLE),
+                text_color: TEXT_MUTED,
+            },
+            is_disabled: true,
+        },
+    }
+}
+
 /// WCAG 2.2 SC 2.5.8 minimum pointer target dimension in CSS px (ADR 0056).
 pub const WCAG_TARGET_MIN_PX: f32 = 24.0;
 /// Minimum height for primary action buttons (`pill_button`) in CSS px (ADR 0056).
@@ -969,7 +1185,7 @@ pub enum RecordingToggleStyle {
     BrowserDemoDisabled,
 }
 
-/// Pure presentation model for the top-bar recording toggle button (ADR 0047, ADR 0075).
+/// Pure presentation model for the top-bar recording toggle button (ADR 0047, ADR 0075, ADR 0179).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingTogglePresentation {
     pub icon: Option<IconKind>,
@@ -980,9 +1196,11 @@ pub struct RecordingTogglePresentation {
     pub text_color: u32,
     pub hover_bg_color: u32,
     pub hover_border_color: u32,
+    pub active_bg_color: u32,
+    pub active_border_color: u32,
 }
 
-/// Computes icon, label, and colors for `recording-toggle` from runtime mode and recording state (ADR 0047, ADR 0075).
+/// Computes icon, label, and colors for `recording-toggle` from runtime mode and recording state (ADR 0047, ADR 0075, ADR 0179).
 #[must_use]
 pub fn recording_toggle_presentation(
     is_browser_demo: bool,
@@ -997,8 +1215,10 @@ pub fn recording_toggle_presentation(
             bg_color: BG_CARD,
             border_color: 0x9f1239,
             text_color: 0xfda4af,
-            hover_bg_color: 0x2b1720,
-            hover_border_color: 0xf43f5e,
+            hover_bg_color: BG_CARD,
+            hover_border_color: 0x9f1239,
+            active_bg_color: BG_CARD,
+            active_border_color: 0x9f1239,
         };
     }
     if recording_active {
@@ -1011,6 +1231,8 @@ pub fn recording_toggle_presentation(
             text_color: TEXT_ON_ACCENT,
             hover_bg_color: 0xdc2626,
             hover_border_color: 0xfca5a5,
+            active_bg_color: BG_DANGER_HOVER,
+            active_border_color: ACCENT_RED,
         };
     }
     RecordingTogglePresentation {
@@ -1022,6 +1244,8 @@ pub fn recording_toggle_presentation(
         text_color: 0xfca5a5,
         hover_bg_color: 0x3b1820,
         hover_border_color: 0xf87171,
+        active_bg_color: BG_REC_IDLE_ACTIVE,
+        active_border_color: ACCENT_RED,
     }
 }
 
@@ -2842,7 +3066,15 @@ impl VoxidApp {
             .child(
                 pill_button_with_icon(
                     format!("{id_prefix}-add-in"),
-                    render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    render_svg_icon(
+                        IconKind::Plus,
+                        ICON_SIZE_SM_PX,
+                        if self.active_picker == Some(PickerKind::InputSource) {
+                            TEXT_ON_ACCENT
+                        } else {
+                            TEXT_PRIMARY
+                        },
+                    ),
                     "Input",
                     self.active_picker == Some(PickerKind::InputSource),
                 )
@@ -2858,7 +3090,15 @@ impl VoxidApp {
             .child(
                 pill_button_with_icon(
                     format!("{id_prefix}-add-out"),
-                    render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    render_svg_icon(
+                        IconKind::Plus,
+                        ICON_SIZE_SM_PX,
+                        if self.active_picker == Some(PickerKind::OutputTarget) {
+                            TEXT_ON_ACCENT
+                        } else {
+                            TEXT_PRIMARY
+                        },
+                    ),
                     "Output",
                     self.active_picker == Some(PickerKind::OutputTarget),
                 )
@@ -6634,7 +6874,15 @@ impl VoxidApp {
             .child(
                 pill_button_with_icon(
                     "settings-toggle",
-                    render_svg_icon(IconKind::Settings, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    render_svg_icon(
+                        IconKind::Settings,
+                        ICON_SIZE_SM_PX,
+                        if self.show_settings_panel {
+                            TEXT_ON_ACCENT
+                        } else {
+                            TEXT_PRIMARY
+                        },
+                    ),
                     "Settings",
                     self.show_settings_panel,
                 )
@@ -6740,68 +6988,90 @@ impl VoxidApp {
             .items_center()
             .gap_2()
             .child(with_abbreviated_tooltip(
-                div()
-                    .id("recording-toggle")
-                    .debug_selector(|| "recording-toggle".to_string())
-                    .flex_shrink_0()
-                    .min_w(px(WCAG_TARGET_MIN_PX))
-                    .min_h(px(PRIMARY_ACTION_MIN_HEIGHT_PX))
-                    .px_3()
-                    .py(px(5.0))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(rec_presentation.border_color))
-                    .bg(rgb(rec_presentation.bg_color))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(rec_presentation.text_color))
-                    .hover(|style| {
-                        style
-                            .bg(rgb(rec_presentation.hover_bg_color))
-                            .border_color(rgb(rec_presentation.hover_border_color))
-                    })
-                    .when_some(rec_presentation.icon, |btn, icon| {
-                        btn.child(render_svg_icon(
-                            icon,
-                            ICON_SIZE_SM_PX,
-                            rec_presentation.text_color,
-                        ))
-                    })
-                    .child(rec_presentation.label.clone())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_recording();
-                        cx.notify();
-                    })),
+                {
+                    let rec_btn = div()
+                        .id("recording-toggle")
+                        .debug_selector(|| "recording-toggle".to_string())
+                        .flex_shrink_0()
+                        .min_w(px(WCAG_TARGET_MIN_PX))
+                        .min_h(px(PRIMARY_ACTION_MIN_HEIGHT_PX))
+                        .px_3()
+                        .py(px(5.0))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(rec_presentation.border_color))
+                        .bg(rgb(rec_presentation.bg_color))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(rec_presentation.text_color))
+                        .when_some(rec_presentation.icon, |btn, icon| {
+                            btn.child(render_svg_icon(
+                                icon,
+                                ICON_SIZE_SM_PX,
+                                rec_presentation.text_color,
+                            ))
+                        })
+                        .child(rec_presentation.label.clone())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_recording();
+                            cx.notify();
+                        }));
+                    if rec_presentation.style == RecordingToggleStyle::BrowserDemoDisabled {
+                        apply_disabled_feedback(rec_btn)
+                    } else {
+                        let rec_palette = ControlVisualPalette {
+                            default: ControlVisualStyle {
+                                bg_color: rec_presentation.bg_color,
+                                border_color: Some(rec_presentation.border_color),
+                                text_color: rec_presentation.text_color,
+                            },
+                            hover: ControlVisualStyle {
+                                bg_color: rec_presentation.hover_bg_color,
+                                border_color: Some(rec_presentation.hover_border_color),
+                                text_color: rec_presentation.text_color,
+                            },
+                            active: ControlVisualStyle {
+                                bg_color: rec_presentation.active_bg_color,
+                                border_color: Some(rec_presentation.active_border_color),
+                                text_color: rec_presentation.text_color,
+                            },
+                            is_disabled: false,
+                        };
+                        apply_interactive_feedback(rec_btn, rec_palette)
+                    }
+                },
                 "recording-toggle",
                 rec_presentation.label,
                 cx,
             ))
-            .child(
-                div()
-                    .id("recording-target-link")
-                    .debug_selector(|| "recording-target-link".to_string())
-                    .px_2()
-                    .py(px(4.0))
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(BG_CARD))
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .hover(|style| {
-                        style
-                            .border_color(rgb(ACCENT_BLUE))
-                            .text_color(rgb(TEXT_PRIMARY))
-                    })
-                    .child(target_summary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_settings_panel();
-                        cx.notify();
-                    })),
-            )
+            .child({
+                let link_palette = control_visual_palette(ControlVisualKind::MenuItem);
+                apply_interactive_feedback(
+                    div()
+                        .id("recording-target-link")
+                        .debug_selector(|| "recording-target-link".to_string())
+                        .px_2()
+                        .py(px(4.0))
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(link_palette
+                            .default
+                            .border_color
+                            .unwrap_or(BORDER_SUBTLE)))
+                        .bg(rgb(link_palette.default.bg_color))
+                        .text_xs()
+                        .text_color(rgb(link_palette.default.text_color))
+                        .child(target_summary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings_panel();
+                            cx.notify();
+                        })),
+                    link_palette,
+                )
+            })
             .when_some(self.recording_status_notice.clone(), |row, notice| {
                 row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
             })
@@ -7499,7 +7769,15 @@ impl VoxidApp {
                     .child(
                         pill_button_with_icon(
                             "add-in",
-                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            render_svg_icon(
+                                IconKind::Plus,
+                                ICON_SIZE_SM_PX,
+                                if self.active_picker == Some(PickerKind::InputSource) {
+                                    TEXT_ON_ACCENT
+                                } else {
+                                    TEXT_PRIMARY
+                                },
+                            ),
                             "Input",
                             self.active_picker == Some(PickerKind::InputSource),
                         )
@@ -7517,7 +7795,15 @@ impl VoxidApp {
                     .child(
                         pill_button_with_icon(
                             "add-out",
-                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            render_svg_icon(
+                                IconKind::Plus,
+                                ICON_SIZE_SM_PX,
+                                if self.active_picker == Some(PickerKind::OutputTarget) {
+                                    TEXT_ON_ACCENT
+                                } else {
+                                    TEXT_PRIMARY
+                                },
+                            ),
                             "Output",
                             self.active_picker == Some(PickerKind::OutputTarget),
                         )
@@ -7771,7 +8057,15 @@ impl VoxidApp {
                 .child(
                     pill_button_with_icon(
                         "asset-toggle-manual",
-                        render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                        render_svg_icon(
+                            IconKind::Plus,
+                            ICON_SIZE_SM_PX,
+                            if self.show_manual_asset_form {
+                                TEXT_ON_ACCENT
+                            } else {
+                                TEXT_PRIMARY
+                            },
+                        ),
                         "Register",
                         self.show_manual_asset_form,
                     )
@@ -9231,7 +9525,7 @@ impl VoxidApp {
                     cx.stop_propagation();
                 })
                 .child(
-                    pill_button("ctx-ch-rename", "Rename", false)
+                    pill_button_menu_item("ctx-ch-rename", "Rename")
                         .debug_selector(|| "ctx-ch-rename".to_string())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.close_channel_context_menu();
@@ -9240,10 +9534,9 @@ impl VoxidApp {
                         })),
                 )
                 .child(
-                    pill_button(
+                    pill_button_menu_item(
                         "ctx-ch-enable",
                         if ch.enabled { "Disable" } else { "Enable" },
-                        false,
                     )
                     .debug_selector(|| "ctx-ch-enable".to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -9254,10 +9547,9 @@ impl VoxidApp {
                     })),
                 )
                 .child(
-                    pill_button(
+                    pill_button_menu_item(
                         "ctx-ch-mute",
                         if ch.enabled { "Mute" } else { "Unmute" },
-                        false,
                     )
                     .debug_selector(|| "ctx-ch-mute".to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -9268,37 +9560,36 @@ impl VoxidApp {
                     })),
                 )
                 .child(
-                    pill_button(
-                        "ctx-ch-solo",
-                        if ch.solo { "Unsolo" } else { "Solo" },
-                        ch.solo,
-                    )
-                    .debug_selector(|| "ctx-ch-solo".to_string())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let cur = this.state.channel(cid).is_some_and(|c| c.solo);
-                        this.apply_channel_solo(cid, !cur);
-                        this.close_channel_context_menu();
-                        cx.notify();
-                    })),
+                    pill_button_menu_item("ctx-ch-solo", if ch.solo { "Unsolo" } else { "Solo" })
+                        .debug_selector(|| "ctx-ch-solo".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let cur = this.state.channel(cid).is_some_and(|c| c.solo);
+                            this.apply_channel_solo(cid, !cur);
+                            this.close_channel_context_menu();
+                            cx.notify();
+                        })),
                 )
                 .when(is_output, |menu| {
                     menu.child(
-                        pill_button("ctx-ch-monitor", "Monitor", is_mon)
-                            .debug_selector(|| "ctx-ch-monitor".to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let cur = this
-                                    .output_monitor_enabled
-                                    .get(&cid)
-                                    .copied()
-                                    .unwrap_or(false);
-                                this.apply_output_monitor(cid, !cur);
-                                this.close_channel_context_menu();
-                                cx.notify();
-                            })),
+                        pill_button_menu_item(
+                            "ctx-ch-monitor",
+                            if is_mon { "Monitor (ON)" } else { "Monitor" },
+                        )
+                        .debug_selector(|| "ctx-ch-monitor".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let cur = this
+                                .output_monitor_enabled
+                                .get(&cid)
+                                .copied()
+                                .unwrap_or(false);
+                            this.apply_output_monitor(cid, !cur);
+                            this.close_channel_context_menu();
+                            cx.notify();
+                        })),
                     )
                 })
                 .child(
-                    pill_button("ctx-ch-delete", "Delete", true)
+                    pill_button_danger("ctx-ch-delete", "Delete")
                         .debug_selector(|| "ctx-ch-delete".to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.close_channel_context_menu();
@@ -14210,14 +14501,16 @@ impl VoxidApp {
                                         .child(queue_name),
                                 );
                             let pad = if enabled {
-                                base.cursor_pointer()
-                                    .hover(|s| s.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x262c38)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                let pad_palette =
+                                    control_visual_palette(ControlVisualKind::MenuItem);
+                                apply_interactive_feedback(base, pad_palette).on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         this.trigger_se_button(&bid);
                                         cx.notify();
-                                    }))
+                                    },
+                                ))
                             } else {
-                                base.opacity(0.5)
+                                apply_disabled_feedback(base)
                             };
                             pad_list = pad_list.child(pad);
                         }
@@ -16229,9 +16522,8 @@ impl VoxidApp {
             );
         }
         actions = actions.child(
-            pill_button_container("quit-confirm-stop-btn", ACCENT_RED, 0x991b1b, TEXT_PRIMARY)
-                .child(plan.stop_and_quit_label)
-                .on_click(cx.listener(|this, _, _, cx| {
+            pill_button_danger("quit-confirm-stop-btn", plan.stop_and_quit_label).on_click(
+                cx.listener(|this, _, _, cx| {
                     if matches!(
                         this.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit),
                         QuitRequestOutcome::ProceedQuit(_)
@@ -16239,7 +16531,8 @@ impl VoxidApp {
                         cx.quit();
                     }
                     cx.notify();
-                })),
+                }),
+            ),
         );
         div()
             .id("quit-confirm-backdrop")
@@ -16349,21 +16642,17 @@ impl VoxidApp {
                                 )),
                             )
                             .child(
-                                div()
-                                    .id("consent-confirm-btn")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(rgb(ACCENT_RED))
-                                    .bg(rgb(0x991b1b))
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(prompt.confirm_label.clone())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                pill_button_danger(
+                                    "consent-confirm-btn",
+                                    prompt.confirm_label.clone(),
+                                )
+                                .debug_selector(|| "consent-confirm-btn".to_string())
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.confirm_consent_prompt();
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -16503,7 +16792,41 @@ fn render_vox_monogram_icon(size_px: f32) -> impl IntoElement {
         )
 }
 
-fn pill_button_container_scaled(
+/// Applies disabled pointer feedback (`cursor_default` + `opacity(0.5)`) without hover/active styles (ADR 0179).
+pub(crate) fn apply_disabled_feedback(el: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    el.cursor_default().opacity(0.5)
+}
+
+/// Applies standardized pointer, hover, and active visual feedback once per element (ADR 0179).
+pub(crate) fn apply_interactive_feedback(
+    el: gpui::Stateful<gpui::Div>,
+    palette: ControlVisualPalette,
+) -> gpui::Stateful<gpui::Div> {
+    if palette.is_disabled {
+        return apply_disabled_feedback(el);
+    }
+    el.cursor_pointer()
+        .hover(move |s| {
+            let s = s
+                .bg(rgb(palette.hover.bg_color))
+                .text_color(rgb(palette.hover.text_color));
+            match palette.hover.border_color {
+                Some(border_color) => s.border_color(rgb(border_color)),
+                None => s,
+            }
+        })
+        .active(move |s| {
+            let s = s
+                .bg(rgb(palette.active.bg_color))
+                .text_color(rgb(palette.active.text_color));
+            match palette.active.border_color {
+                Some(border_color) => s.border_color(rgb(border_color)),
+                None => s,
+            }
+        })
+}
+
+fn pill_button_shell_scaled(
     id: impl Into<SharedString>,
     border_color: u32,
     bg_color: u32,
@@ -16529,19 +16852,32 @@ fn pill_button_container_scaled(
         .text_color(rgb(text_color))
 }
 
+fn pill_button_container_scaled(
+    id: impl Into<SharedString>,
+    palette: ControlVisualPalette,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let el = pill_button_shell_scaled(
+        id,
+        palette.default.border_color.unwrap_or(BORDER_SUBTLE),
+        palette.default.bg_color,
+        palette.default.text_color,
+        scale,
+    );
+    apply_interactive_feedback(el, palette)
+}
+
 fn pill_button_container(
     id: impl Into<SharedString>,
-    border_color: u32,
-    bg_color: u32,
-    text_color: u32,
+    palette: ControlVisualPalette,
 ) -> gpui::Stateful<gpui::Div> {
-    pill_button_container_scaled(id, border_color, bg_color, text_color, 1.0)
+    pill_button_container_scaled(id, palette, 1.0)
 }
 
 pub fn pill_button_colors(active: bool) -> (u32, u32) {
     (
         if active { ACCENT_BLUE } else { BORDER_SUBTLE },
-        if active { 0x1d4ed8 } else { BG_CARD },
+        if active { BG_SELECTED } else { BG_CARD },
     )
 }
 
@@ -16559,8 +16895,26 @@ pub(crate) fn pill_button_scaled(
     active: bool,
     scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
-    let (border_color, bg_color) = pill_button_colors(active);
-    pill_button_container_scaled(id, border_color, bg_color, TEXT_PRIMARY, scale)
+    let kind = if active {
+        ControlVisualKind::Selected
+    } else {
+        ControlVisualKind::Secondary
+    };
+    pill_button_container_scaled(id, control_visual_palette(kind), scale).child(label.into())
+}
+
+pub(crate) fn pill_button_danger(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    pill_button_container(id, control_visual_palette(ControlVisualKind::Danger)).child(label.into())
+}
+
+pub(crate) fn pill_button_menu_item(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    pill_button_container(id, control_visual_palette(ControlVisualKind::MenuItem))
         .child(label.into())
 }
 
@@ -16569,8 +16923,12 @@ pub(crate) fn pill_icon_button(
     icon: impl IntoElement,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let (border_color, bg_color) = pill_button_colors(active);
-    pill_button_container(id, border_color, bg_color, TEXT_PRIMARY)
+    let kind = if active {
+        ControlVisualKind::Selected
+    } else {
+        ControlVisualKind::Secondary
+    };
+    pill_button_container(id, control_visual_palette(kind))
         .px_2()
         .flex_shrink_0()
         .child(icon)
@@ -16655,8 +17013,12 @@ pub(crate) fn pill_button_with_icon(
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let (border_color, bg_color) = pill_button_colors(active);
-    pill_button_container(id, border_color, bg_color, TEXT_PRIMARY)
+    let kind = if active {
+        ControlVisualKind::Selected
+    } else {
+        ControlVisualKind::Secondary
+    };
+    pill_button_container(id, control_visual_palette(kind))
         .child(icon)
         .child(label.into())
 }
@@ -16665,9 +17027,14 @@ pub(crate) fn pill_button_disabled(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
-    pill_button_container(id, BORDER_SUBTLE, BG_CARD, TEXT_MUTED)
-        .opacity(0.5)
-        .child(label.into())
+    apply_disabled_feedback(pill_button_shell_scaled(
+        id,
+        BORDER_SUBTLE,
+        BG_CARD,
+        TEXT_MUTED,
+        1.0,
+    ))
+    .child(label.into())
 }
 
 pub(crate) fn small_icon_toggle(
@@ -16676,19 +17043,26 @@ pub(crate) fn small_icon_toggle(
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let spec = button_target_spec(InteractiveButtonKind::SmallIconToggle);
-    div()
-        .id(id.into())
-        .min_w(px(spec.min_width_px))
-        .min_h(px(spec.min_height_px))
-        .flex_shrink_0()
-        .px_1()
-        .py(px(3.0))
-        .rounded_sm()
-        .bg(rgb(if active { ACCENT_BLUE } else { BG_CARD }))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon)
+    let palette = control_visual_palette(ControlVisualKind::SmallIconToggle { active });
+    apply_interactive_feedback(
+        div()
+            .id(id.into())
+            .min_w(px(spec.min_width_px))
+            .min_h(px(spec.min_height_px))
+            .flex_shrink_0()
+            .px_1()
+            .py(px(3.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+            .bg(rgb(palette.default.bg_color))
+            .text_color(rgb(palette.default.text_color))
+            .flex()
+            .items_center()
+            .justify_center(),
+        palette,
+    )
+    .child(icon)
 }
 
 pub(crate) fn render_close_icon(color: u32) -> impl IntoElement {
@@ -16719,24 +17093,14 @@ pub(crate) fn on_off_toggle_label(enabled: bool) -> &'static str {
 }
 
 pub(crate) fn on_off_toggle_presentation(enabled: bool) -> OnOffTogglePresentation {
-    if enabled {
-        OnOffTogglePresentation {
-            label: "ON",
-            active: true,
-            bg_color: ACCENT_BLUE,
-            hover_bg_color: ACCENT_BLUE,
-            border_color: ACCENT_BLUE,
-            text_color: TEXT_ON_ACCENT,
-        }
-    } else {
-        OnOffTogglePresentation {
-            label: "OFF",
-            active: false,
-            bg_color: 0x262c38,
-            hover_bg_color: 0x2d3544,
-            border_color: BORDER_SUBTLE,
-            text_color: TEXT_PRIMARY,
-        }
+    let palette = control_visual_palette(ControlVisualKind::SmallToggle { active: enabled });
+    OnOffTogglePresentation {
+        label: on_off_toggle_label(enabled),
+        active: enabled,
+        bg_color: palette.default.bg_color,
+        hover_bg_color: palette.hover.bg_color,
+        border_color: palette.default.border_color.unwrap_or(BORDER_SUBTLE),
+        text_color: palette.default.text_color,
     }
 }
 
@@ -16765,27 +17129,30 @@ fn small_toggle_container_scaled(
 ) -> gpui::Stateful<gpui::Div> {
     let m = scaled_button_metrics(InteractiveButtonKind::SmallToggle, scale);
     let pres = on_off_toggle_presentation(active);
-    div()
-        .id(id.into())
-        .min_w(px(m.min_width_px))
-        .min_h(px(m.min_height_px))
-        .px(px(m.pad_x_px))
-        .py(px(m.pad_y_px))
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(pres.border_color))
-        .bg(rgb(pres.bg_color))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(m.gap_px))
-        .text_size(px(m.font_size_px))
-        .text_color(rgb(pres.text_color))
-        .cursor_pointer()
-        .hover(move |s| {
-            s.border_color(rgb(ACCENT_BLUE))
-                .bg(rgb(pres.hover_bg_color))
-        })
+    let mut palette = control_visual_palette(ControlVisualKind::SmallToggle { active });
+    palette.default.bg_color = pres.bg_color;
+    palette.default.border_color = Some(pres.border_color);
+    palette.default.text_color = pres.text_color;
+    palette.hover.bg_color = pres.hover_bg_color;
+    apply_interactive_feedback(
+        div()
+            .id(id.into())
+            .min_w(px(m.min_width_px))
+            .min_h(px(m.min_height_px))
+            .px(px(m.pad_x_px))
+            .py(px(m.pad_y_px))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(pres.border_color))
+            .bg(rgb(pres.bg_color))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(m.gap_px))
+            .text_size(px(m.font_size_px))
+            .text_color(rgb(pres.text_color)),
+        palette,
+    )
 }
 
 fn small_toggle_container(id: impl Into<SharedString>, active: bool) -> gpui::Stateful<gpui::Div> {
@@ -16824,18 +17191,19 @@ pub(crate) fn small_toggle_disabled(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .px(px(5.0))
-        .py(px(1.0))
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
-        .bg(rgb(BG_CARD))
-        .text_xs()
-        .text_color(rgb(TEXT_MUTED))
-        .opacity(0.5)
-        .child(label.into())
+    apply_disabled_feedback(
+        div()
+            .id(id.into())
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_CARD))
+            .text_xs()
+            .text_color(rgb(TEXT_MUTED)),
+    )
+    .child(label.into())
 }
 
 #[cfg(not(target_family = "wasm"))]
