@@ -9,7 +9,8 @@ use crate::ui_state::{CenterPaneMode, SidebarTab, Timebase, WaveformScope};
 
 pub use crate::graph::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
-    GraphValidationError, NodeGroupConfig, NodePosition, PortDirection, default_group_position,
+    GraphValidationError, NodeGroupConfig, NodeGroupKind, NodePosition, PortDirection,
+    classify_node_group, default_group_position,
 };
 
 /// The only supported value of `schema_version`.

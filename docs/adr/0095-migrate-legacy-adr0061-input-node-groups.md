@@ -1,6 +1,6 @@
 # ADR 0095: 旧 [ADR 0061](0061-node-editor-node-grouping-and-arity.md) 形式の Input 所属グループと直接エッジの読み込み時マイグレーション
 
-Status: accepted
+Status: superseded [{"part":"validate_and_sort による単独 Input 所属拒否","by":["docs/adr/0194-endpoint-node-groups-without-in-or-out.md"]}]
 
 ## 文脈
 

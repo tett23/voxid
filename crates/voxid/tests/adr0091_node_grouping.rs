@@ -157,10 +157,8 @@ fn adr0091_i1_rejects_non_finite_position_duplicate_id_and_invalid_arity() {
         )) if id == "n-in"
     ));
 
-    // Input, Output, Splitter, Mixer rejected
+    // Splitter and Mixer rejected (Input and Output endpoint groups are allowed since ADR 0194)
     for (nid, kind) in [
-        ("n-in", GraphNodeKind::Input),
-        ("n-out", GraphNodeKind::Output),
         ("n-split", GraphNodeKind::Splitter),
         ("n-mix", GraphNodeKind::Mixer),
     ] {
@@ -184,6 +182,18 @@ fn adr0091_i1_rejects_non_finite_position_duplicate_id_and_invalid_arity() {
                 }
             )) if group_id == "grp-arity" && node_id == nid && err_kind == kind
         ));
+    }
+
+    for nid in ["n-in", "n-out"] {
+        cfg.graph = Some(AudioGraphConfig {
+            nodes: vec![
+                make_node("n-in", GraphNodeKind::Input, Some("in-1")),
+                make_node("n-out", GraphNodeKind::Output, Some("out-1")),
+            ],
+            edges: Vec::new(),
+            node_groups: vec![make_group("grp-ep", "Endpoint", vec![nid], true, false)],
+        });
+        assert!(cfg.validate().is_ok());
     }
 }
 
