@@ -362,6 +362,12 @@ pub struct AudioGraph {
 }
 
 impl AudioGraph {
+    /// Returns the active linear smoothing ramp length in samples.
+    #[must_use]
+    pub const fn ramp_samples(&self) -> usize {
+        self.ramp_samples
+    }
+
     /// Returns the active legacy-mixer ducking rules slice.
     #[must_use]
     pub fn ducking_rules(&self) -> &[CompiledDuckingRule] {
@@ -1258,8 +1264,8 @@ impl AudioGraph {
     }
 
     fn drain_commands(&mut self) {
-        let ramp = self.ramp_samples;
         while let Some(cmd) = self.cmd_rx.pop() {
+            let ramp = self.ramp_samples;
             match cmd {
                 EngineCommand::SetMasterBypass(bypass) => {
                     self.master_bypass = bypass;
@@ -1415,6 +1421,24 @@ impl AudioGraph {
                 EngineCommand::SetMonitorDevice(_) => {}
                 EngineCommand::SetMaxBlockFrames(frames) => {
                     self.set_max_block_frames(frames as usize);
+                }
+                EngineCommand::SetSmoothingMs(ms) => {
+                    let clamped = if ms.is_finite() {
+                        ms.clamp(0.0, crate::config::OBS_CROSSFADE_MS_MAX)
+                    } else {
+                        super::smoothing::DEFAULT_SMOOTHING_MS
+                    };
+                    let samples = if clamped == 0.0 {
+                        0
+                    } else {
+                        ((self.sample_rate_hz as f32) * clamped / 1000.0)
+                            .round()
+                            .max(1.0) as usize
+                    };
+                    self.ramp_samples = samples;
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.set_ramp_samples(samples);
+                    }
                 }
                 EngineCommand::ApplySnapshot(snapshot) => {
                     for snap_group in &snapshot.groups {

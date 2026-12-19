@@ -13,6 +13,8 @@ pub mod ipc;
 pub mod local_bridge;
 #[cfg(all(unix, feature = "fs"))]
 pub mod lock;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod obs_ws;
 pub mod queue;
 pub mod reconciler;
 pub mod reverb;
@@ -20,6 +22,8 @@ pub mod runtime;
 pub mod smoothing;
 pub mod telemetry_shm;
 pub mod voice_conversion;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+mod ws_common;
 
 use std::fmt;
 
@@ -91,13 +95,22 @@ pub use lock::{
     RuntimeLock, current_euid, default_runtime_dir, ensure_private_dir, lock_file_path,
     socket_file_path,
 };
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub use obs_ws::{
+    OBS_EVENT_CHANNEL_CAPACITY, ObsAuthSource, ObsConnectionState, ObsInboundEvent,
+    ObsWebSocketClient, apply_obs_disconnect_policy, apply_obs_scene_binding, compute_obs_auth,
+    find_obs_scene_binding, inspect_auth_source, sha256,
+};
 pub use queue::{
     DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandConsumer, EngineCommandProducer,
     EngineCommandQueue,
 };
 pub use reconciler::{EngineReconciler, ReconcilePlan};
 pub use reverb::ReverbProcessor;
-pub use runtime::{AudioEngineRuntime, commit_config_on_runtime, config_to_snapshot};
+pub use runtime::{
+    AudioEngineRuntime, commit_config_on_runtime, commit_config_on_runtime_with_crossfade,
+    config_to_snapshot,
+};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
 pub use telemetry_shm::{
     TELEMETRY_FLAG_CLIPPED, TELEMETRY_SHM_CAPACITY, TELEMETRY_SHM_MAGIC, TELEMETRY_SHM_VERSION,
@@ -237,6 +250,7 @@ pub enum EngineCommand {
     },
     SetMonitorDevice(Option<String>),
     SetMaxBlockFrames(u32),
+    SetSmoothingMs(f32),
     ApplySnapshot(MixerSnapshot),
     #[serde(skip)]
     SwapCompiledGraph(Box<CompiledAudioGraph>),

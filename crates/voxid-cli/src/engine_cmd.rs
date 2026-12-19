@@ -158,6 +158,15 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         None
     };
 
+    let mut obs_client = match voxid::engine::ObsWebSocketClient::start(&config.obs_websocket) {
+        Ok(client) => client,
+        Err(err) => {
+            eprintln!("voxid: warning: OBS WebSocket client disabled: {err}");
+            None
+        }
+    };
+    let mut last_obs_config = config.obs_websocket.clone();
+
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
     #[cfg(target_os = "macos")]
     {
@@ -303,6 +312,13 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                 )
             });
         }
+        if let Some(ref client) = obs_client {
+            let mut events = Vec::new();
+            client.poll(|ev| events.push(ev));
+            for ev in events {
+                handle_daemon_obs_event(path, &mut runtime, io_driver_opt.as_mut(), ev);
+            }
+        }
 
         let current_config_mtime = file_mtime(path);
         let current_snap_mtime =
@@ -319,6 +335,15 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             pending_reload_at = None;
             if let Err(err) = reload_from_disk(path, &mut runtime, io_driver_opt.as_mut()) {
                 eprintln!("voxid: hot-reload ignored: {err}");
+            } else if runtime.config().obs_websocket != last_obs_config {
+                last_obs_config = runtime.config().obs_websocket.clone();
+                obs_client = match voxid::engine::ObsWebSocketClient::start(&last_obs_config) {
+                    Ok(client) => client,
+                    Err(err) => {
+                        eprintln!("voxid: warning: OBS WebSocket client reload failed: {err}");
+                        None
+                    }
+                };
             }
         }
 
@@ -883,6 +908,117 @@ fn engine_err_response(err: EngineError) -> IpcResponse {
     IpcResponse::Error {
         code: "engine_error".to_string(),
         message: err.to_string(),
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn handle_daemon_obs_event(
+    path: &Path,
+    runtime: &mut AudioEngineRuntime,
+    io_driver: Option<&mut PlatformAudioIoDriver>,
+    event: voxid::engine::ObsInboundEvent,
+) {
+    match event {
+        voxid::engine::ObsInboundEvent::StateChanged(st) => {
+            eprintln!("voxid: OBS WebSocket state -> {}", st.label());
+        }
+        voxid::engine::ObsInboundEvent::Warning { message } => {
+            eprintln!("voxid: warning: {message}");
+        }
+        voxid::engine::ObsInboundEvent::Disconnected { reason } => {
+            if runtime.config().obs_websocket.on_disconnect
+                == voxid::config::ObsDisconnectPolicy::FallbackSnapshot
+                && let Some(ref fb_id) = runtime.config().obs_websocket.fallback_snapshot
+            {
+                let fb_snap = match voxid::fs::load_snapshot(path, fb_id) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        eprintln!("voxid: warning: failed to load OBS fallback snapshot: {err}");
+                        return;
+                    }
+                };
+                match voxid::engine::apply_obs_disconnect_policy(runtime.config(), Some(&fb_snap)) {
+                    Ok(Some(desired)) => {
+                        let crossfade_ms = runtime.config().obs_websocket.crossfade_ms;
+                        if let Err(err) = voxid::engine::commit_config_on_runtime_with_crossfade(
+                            runtime,
+                            desired,
+                            io_driver,
+                            Some(crossfade_ms),
+                        ) {
+                            eprintln!(
+                                "voxid: warning: OBS disconnect fallback ({reason}) failed: {err}"
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        eprintln!("voxid: warning: OBS disconnect policy ({reason}) failed: {err}");
+                    }
+                }
+            }
+        }
+        voxid::engine::ObsInboundEvent::ProgramSceneChanged { scene_name } => {
+            let Some(binding) =
+                voxid::engine::find_obs_scene_binding(&runtime.config().obs_websocket, &scene_name)
+                    .cloned()
+            else {
+                eprintln!(
+                    "voxid: warning: unbound OBS scene `{scene_name}`; keeping current preset"
+                );
+                return;
+            };
+            let snapshot = match binding.snapshot_id {
+                Some(ref snap_id) => match voxid::fs::load_snapshot(path, snap_id) {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        eprintln!(
+                            "voxid: warning: failed to load OBS bound snapshot `{snap_id}`: {err}"
+                        );
+                        return;
+                    }
+                },
+                None => None,
+            };
+            let profile = match binding.profile_id {
+                Some(ref prof_id) => match voxid::fs::load_profile(path, prof_id) {
+                    Ok(p) => Some(p),
+                    Err(err) => {
+                        eprintln!(
+                            "voxid: warning: failed to load OBS bound profile `{prof_id}`: {err}"
+                        );
+                        return;
+                    }
+                },
+                None => None,
+            };
+            match voxid::engine::apply_obs_scene_binding(
+                runtime.config(),
+                &scene_name,
+                snapshot.as_ref(),
+                profile.as_ref(),
+            ) {
+                Ok(Some(desired)) => {
+                    let crossfade_ms = runtime.config().obs_websocket.crossfade_ms;
+                    if let Err(err) = voxid::engine::commit_config_on_runtime_with_crossfade(
+                        runtime,
+                        desired,
+                        io_driver,
+                        Some(crossfade_ms),
+                    ) {
+                        eprintln!(
+                            "voxid: warning: failed to apply OBS scene `{scene_name}`: {err}"
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!(
+                        "voxid: warning: failed to build OBS scene `{scene_name}` config: {err}"
+                    );
+                }
+            }
+        }
     }
 }
 

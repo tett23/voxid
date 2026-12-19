@@ -48,7 +48,9 @@ use voxid::engine::{
 };
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::engine::{
-    IpcRequest, IpcResponse, IpcServer, LocalBridgeServer, RuntimeLock, send_ipc_request,
+    IpcRequest, IpcResponse, IpcServer, LocalBridgeServer, ObsConnectionState, ObsInboundEvent,
+    ObsWebSocketClient, RuntimeLock, apply_obs_disconnect_policy, apply_obs_scene_binding,
+    commit_config_on_runtime_with_crossfade, find_obs_scene_binding, send_ipc_request,
     socket_file_path,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -356,6 +358,11 @@ pub struct GuiEngineBridge {
     ipc_server: Option<IpcServer>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     local_bridge: Option<LocalBridgeServer>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    obs_ws_client: Option<ObsWebSocketClient>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    obs_connection_state: ObsConnectionState,
+    obs_warnings: Vec<String>,
     runtime: Option<AudioEngineRuntime>,
     #[cfg(all(unix, not(target_family = "wasm")))]
     io_driver: Option<voxid::io::PlatformAudioIoDriver>,
@@ -867,6 +874,9 @@ impl GuiEngineBridge {
             _lock: None,
             ipc_server: None,
             local_bridge: None,
+            obs_ws_client: None,
+            obs_connection_state: ObsConnectionState::Disabled,
+            obs_warnings: Vec::new(),
             runtime: None,
             io_driver: None,
             virtual_shm_arena: None,
@@ -989,6 +999,24 @@ impl GuiEngineBridge {
             None
         };
 
+        let (obs_ws_client, obs_connection_state, initial_obs_warnings) =
+            if config.obs_websocket.enabled {
+                match ObsWebSocketClient::start(&config.obs_websocket) {
+                    Ok(Some(client)) => {
+                        let st = client.state();
+                        (Some(client), st, Vec::new())
+                    }
+                    Ok(None) => (None, ObsConnectionState::Disabled, Vec::new()),
+                    Err(err) => (
+                        None,
+                        ObsConnectionState::Disconnected,
+                        vec![err.to_string()],
+                    ),
+                }
+            } else {
+                (None, ObsConnectionState::Disabled, Vec::new())
+            };
+
         #[cfg(target_os = "macos")]
         voxid::io_macos::ensure_service_restarted_listener_registered();
         let initial_callbacks = voxid::io::AudioIoDriver::stats(&io_driver).callbacks_processed;
@@ -1012,6 +1040,9 @@ impl GuiEngineBridge {
             _lock: Some(lock),
             ipc_server: Some(ipc_server),
             local_bridge,
+            obs_ws_client,
+            obs_connection_state,
+            obs_warnings: initial_obs_warnings,
             runtime: Some(runtime),
             io_driver: Some(io_driver),
             virtual_shm_arena,
@@ -1139,6 +1170,11 @@ impl GuiEngineBridge {
             ipc_server: None,
             #[cfg(all(unix, not(target_family = "wasm")))]
             local_bridge: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            obs_ws_client: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            obs_connection_state: ObsConnectionState::Disabled,
+            obs_warnings: Vec::new(),
             runtime: Some(runtime),
             #[cfg(all(unix, not(target_family = "wasm")))]
             io_driver: None,
@@ -1701,6 +1737,210 @@ impl GuiEngineBridge {
             let _ = bridge.poll(|req| self.handle_embedded_ipc(req));
             self.local_bridge = Some(bridge);
         }
+        self.poll_obs_events();
+    }
+
+    /// Returns a human-readable OBS WebSocket connection lifecycle label.
+    #[must_use]
+    pub fn obs_connection_state_label(&self) -> &'static str {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.obs_connection_state.label()
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            if self.config.obs_websocket.enabled {
+                "Disconnected"
+            } else {
+                "Disabled"
+            }
+        }
+    }
+
+    /// Returns recent redacted OBS WebSocket warnings.
+    #[must_use]
+    pub fn obs_warnings(&self) -> &[String] {
+        &self.obs_warnings
+    }
+
+    /// Updates `[obs_websocket]` settings, validates invariants, and restarts the worker thread.
+    pub fn update_obs_websocket_config(
+        &mut self,
+        obs_cfg: voxid::config::ObsWebSocketConfig,
+    ) -> Result<(), EngineError> {
+        voxid::config::validate_obs_websocket_config(&obs_cfg)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let mut next = self.config.clone();
+        next.obs_websocket = obs_cfg.clone();
+        next.validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.config = next.normalized();
+        if let Some(rt) = self.runtime.as_mut() {
+            rt.sync_config(self.config.clone());
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.obs_ws_client = None;
+            if obs_cfg.enabled {
+                match ObsWebSocketClient::start(&obs_cfg) {
+                    Ok(Some(client)) => {
+                        self.obs_connection_state = client.state();
+                        self.obs_ws_client = Some(client);
+                    }
+                    Ok(None) => {
+                        self.obs_connection_state = ObsConnectionState::Disabled;
+                    }
+                    Err(err) => {
+                        self.obs_connection_state = ObsConnectionState::Disconnected;
+                        self.push_obs_warning(err.to_string());
+                        self.mark_dirty();
+                        return Err(err);
+                    }
+                }
+            } else {
+                self.obs_connection_state = ObsConnectionState::Disabled;
+            }
+        }
+        self.mark_dirty();
+        Ok(())
+    }
+
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    fn push_obs_warning(&mut self, msg: String) {
+        if self.obs_warnings.len() >= 16 {
+            self.obs_warnings.remove(0);
+        }
+        self.obs_warnings.push(msg);
+    }
+
+    /// Non-blockingly drains pending OBS WebSocket events and applies scene bindings
+    /// through `EngineReconciler::diff_with_crossfade` / `commit_config_on_runtime_with_crossfade`.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn poll_obs_events(&mut self) {
+        let mut events = Vec::new();
+        if let Some(client) = self.obs_ws_client.as_ref() {
+            client.poll(|ev| events.push(ev));
+        }
+        for ev in events {
+            self.handle_obs_event(ev);
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn handle_obs_event(&mut self, event: ObsInboundEvent) {
+        match event {
+            ObsInboundEvent::StateChanged(st) => {
+                self.obs_connection_state = st;
+            }
+            ObsInboundEvent::Warning { message } => {
+                self.push_obs_warning(message);
+            }
+            ObsInboundEvent::Disconnected { reason } => {
+                if self.obs_connection_state == ObsConnectionState::Connected {
+                    self.obs_connection_state = ObsConnectionState::Disconnected;
+                }
+                if let Err(err) = self.apply_obs_disconnect() {
+                    self.push_obs_warning(format!(
+                        "OBS disconnect policy skipped ({reason}): {err}"
+                    ));
+                }
+            }
+            ObsInboundEvent::ProgramSceneChanged { scene_name } => {
+                if let Err(err) = self.apply_obs_scene(&scene_name) {
+                    self.push_obs_warning(format!("OBS scene `{scene_name}` switch failed: {err}"));
+                }
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn apply_obs_scene(&mut self, scene_name: &str) -> Result<(), EngineError> {
+        let Some(binding) = find_obs_scene_binding(&self.config.obs_websocket, scene_name).cloned()
+        else {
+            return Ok(());
+        };
+        let snapshot = if let Some(ref snap_id) = binding.snapshot_id {
+            Some(
+                vfs::load_snapshot(&self.config_path, snap_id)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let profile = if let Some(ref prof_id) = binding.profile_id {
+            Some(
+                vfs::load_profile(&self.config_path, prof_id)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let Some(desired) = apply_obs_scene_binding(
+            &self.config,
+            scene_name,
+            snapshot.as_ref(),
+            profile.as_ref(),
+        )?
+        else {
+            return Ok(());
+        };
+        let crossfade_ms = self.config.obs_websocket.crossfade_ms;
+        if let Some(rt) = self.runtime.as_mut() {
+            let plan = commit_config_on_runtime_with_crossfade(
+                rt,
+                desired.clone(),
+                self.io_driver.as_mut(),
+                Some(crossfade_ms),
+            )?;
+            if matches!(plan, voxid::engine::ReconcilePlan::Structural { .. }) {
+                self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
+            }
+            self.config = rt.config().clone();
+            self.mark_dirty();
+        } else {
+            self.config = desired.normalized();
+            self.mark_dirty();
+        }
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn apply_obs_disconnect(&mut self) -> Result<(), EngineError> {
+        if self.config.obs_websocket.on_disconnect
+            == voxid::config::ObsDisconnectPolicy::KeepCurrent
+        {
+            return Ok(());
+        }
+        let fallback_snap = if let Some(ref snap_id) = self.config.obs_websocket.fallback_snapshot {
+            Some(
+                vfs::load_snapshot(&self.config_path, snap_id)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let Some(desired) = apply_obs_disconnect_policy(&self.config, fallback_snap.as_ref())?
+        else {
+            return Ok(());
+        };
+        let crossfade_ms = self.config.obs_websocket.crossfade_ms;
+        if let Some(rt) = self.runtime.as_mut() {
+            let plan = commit_config_on_runtime_with_crossfade(
+                rt,
+                desired.clone(),
+                self.io_driver.as_mut(),
+                Some(crossfade_ms),
+            )?;
+            if matches!(plan, voxid::engine::ReconcilePlan::Structural { .. }) {
+                self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
+            }
+            self.config = rt.config().clone();
+            self.mark_dirty();
+        } else {
+            self.config = desired.normalized();
+            self.mark_dirty();
+        }
+        Ok(())
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]

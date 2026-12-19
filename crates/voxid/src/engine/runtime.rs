@@ -1287,12 +1287,25 @@ impl AudioEngineRuntime {
 pub fn commit_config_on_runtime(
     runtime: &mut AudioEngineRuntime,
     desired: VoxidConfig,
+    io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+) -> Result<super::ReconcilePlan, EngineError> {
+    commit_config_on_runtime_with_crossfade(runtime, desired, io_driver, None)
+}
+
+/// Applies `desired` onto `runtime` using `crossfade_ms` as the linear ramp duration
+/// for live parameter commands (ADR 0161).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn commit_config_on_runtime_with_crossfade(
+    runtime: &mut AudioEngineRuntime,
+    desired: VoxidConfig,
     mut io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    crossfade_ms: Option<f32>,
 ) -> Result<super::ReconcilePlan, EngineError> {
     use crate::file_source::SymphoniaAudioDecoder;
     use crate::io::AudioIoDriver;
 
-    let plan = super::EngineReconciler::diff(runtime.config(), &desired)?;
+    let plan =
+        super::EngineReconciler::diff_with_crossfade(runtime.config(), &desired, crossfade_ms)?;
     let norm = desired.normalized();
 
     match &plan {
@@ -1377,7 +1390,18 @@ pub fn commit_config_on_runtime(
     runtime: &mut AudioEngineRuntime,
     desired: VoxidConfig,
 ) -> Result<super::ReconcilePlan, EngineError> {
-    let plan = super::EngineReconciler::diff(runtime.config(), &desired)?;
+    commit_config_on_runtime_with_crossfade(runtime, desired, None)
+}
+
+/// Applies `desired` onto `runtime` on `wasm32` targets with an optional crossfade ramp (ADR 0161).
+#[cfg(target_arch = "wasm32")]
+pub fn commit_config_on_runtime_with_crossfade(
+    runtime: &mut AudioEngineRuntime,
+    desired: VoxidConfig,
+    crossfade_ms: Option<f32>,
+) -> Result<super::ReconcilePlan, EngineError> {
+    let plan =
+        super::EngineReconciler::diff_with_crossfade(runtime.config(), &desired, crossfade_ms)?;
     let norm = desired.normalized();
     match &plan {
         super::ReconcilePlan::NoOp => {

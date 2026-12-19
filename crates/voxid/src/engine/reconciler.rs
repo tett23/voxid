@@ -43,6 +43,25 @@ impl EngineReconciler {
         committed: &VoxidConfig,
         desired: &VoxidConfig,
     ) -> Result<ReconcilePlan, EngineError> {
+        Self::diff_with_crossfade(committed, desired, None)
+    }
+
+    /// Computes the minimal [`ReconcilePlan`] to transition from `committed` to `desired`,
+    /// wrapping live command batches with `SetSmoothingMs(crossfade_ms)` when requested
+    /// (ADR 0161) and restoring the engine default ramp immediately afterward.
+    pub fn diff_with_crossfade(
+        committed: &VoxidConfig,
+        desired: &VoxidConfig,
+        crossfade_ms: Option<f32>,
+    ) -> Result<ReconcilePlan, EngineError> {
+        if let Some(ms) = crossfade_ms
+            && (!ms.is_finite() || !(0.0..=crate::config::OBS_CROSSFADE_MS_MAX).contains(&ms))
+        {
+            return Err(EngineError::InvalidConfig(format!(
+                "crossfade_ms `{ms}` must be finite and within 0.0..={}",
+                crate::config::OBS_CROSSFADE_MS_MAX
+            )));
+        }
         desired
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -98,6 +117,17 @@ impl EngineReconciler {
         if commands.is_empty() && output_toggles.is_empty() && input_toggles.is_empty() {
             Ok(ReconcilePlan::NoOp)
         } else {
+            if let Some(ms) = crossfade_ms
+                && !commands.is_empty()
+            {
+                let mut wrapped = Vec::with_capacity(commands.len() + 2);
+                wrapped.push(EngineCommand::SetSmoothingMs(ms));
+                wrapped.extend(commands);
+                wrapped.push(EngineCommand::SetSmoothingMs(
+                    super::smoothing::DEFAULT_SMOOTHING_MS,
+                ));
+                commands = wrapped;
+            }
             Ok(ReconcilePlan::LiveCommands {
                 commands,
                 output_driver_toggles: output_toggles,

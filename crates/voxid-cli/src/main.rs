@@ -5,6 +5,7 @@ mod driver_cmd;
 mod engine_cmd;
 mod help_cmd;
 mod mixer_cmd;
+mod obs_cmd;
 mod perf_cmd;
 mod profile_cmd;
 
@@ -143,6 +144,11 @@ enum Command {
     Se {
         #[command(subcommand)]
         command: SeCommand,
+    },
+    #[command(about = "Manage OBS WebSocket v5 scene-triggered preset switching")]
+    Obs {
+        #[command(subcommand)]
+        command: obs_cmd::ObsCommand,
     },
     #[command(about = "Show human-readable or AI-structured help for voxid commands")]
     Help(help_cmd::HelpArgs),
@@ -468,6 +474,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Ducking { command } => mixer_cmd::run_ducking(path, command),
         Command::Bgm { command } => run_bgm(path, command),
         Command::Se { command } => run_se(path, command),
+        Command::Obs { command } => obs_cmd::run_obs(path, command),
         Command::Driver { .. } | Command::Service { .. } => unreachable!(),
     }
 }
