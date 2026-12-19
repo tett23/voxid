@@ -1,6 +1,6 @@
 # ADR 0025: 異種クロック入力間の適応型サンプルレート追従 (ASRC) と最小リング充填量の維持
 
-Status: superseded-pending [{"part":"無フェード discard_frames と xrun 時ゼロクリア","by":["docs/adr/0183-capture-ring-crossfade-and-asrc-burst-smoothing.md"],"kind":"replace"}]
+Status: superseded [{"part":"無フェード discard_frames と xrun 時ゼロクリア","by":["docs/adr/0183-capture-ring-crossfade-and-asrc-burst-smoothing.md"],"kind":"replace"}]
 
 ## 文脈
 

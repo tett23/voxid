@@ -1,6 +1,6 @@
 # ADR 0183: キャプチャリング境界クロスフェードおよび ASRC バースト平滑化
 
-Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0022-callback-driven-low-latency-audio-io.md","docs/adr/0025-adaptive-asrc-for-async-inputs.md","docs/adr/0123-fix-buf-512-crackling-and-low-latency.md","docs/adr/0134-startup-master-and-bus-fade-in-ramp.md"]}
+Status: accepted {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0022-callback-driven-low-latency-audio-io.md","docs/adr/0025-adaptive-asrc-for-async-inputs.md","docs/adr/0123-fix-buf-512-crackling-and-low-latency.md","docs/adr/0134-startup-master-and-bus-fade-in-ramp.md"]}
 
 ## 文脈
 
