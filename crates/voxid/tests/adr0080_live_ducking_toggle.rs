@@ -211,7 +211,7 @@ fn adr0080_i2_i3_a2_zero_alloc_live_ducking_toggle_in_graph_and_compiled() {
         );
     }
     let graph_ducked = avg_abs_l(&out_buf);
-    let expected_graph_unity = bgm_level * std::f32::consts::FRAC_1_SQRT_2;
+    let expected_graph_unity = bgm_level;
     assert!(
         graph_ducked < expected_graph_unity * 0.5,
         "expected AudioGraph ducking attenuation, got {graph_ducked}"

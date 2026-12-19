@@ -188,7 +188,7 @@ fn adr0005_i2_a2_audio_graph_order_and_zero_allocations() {
         "audio block processing must not deallocate"
     );
 
-    // ConversionStage inverted input 0 (+0.5 -> -0.5), equal-power center pan (~0.7071),
+    // ConversionStage inverted input 0 (+0.5 -> -0.5), unity center pan (1.0),
     // so bus 0 and monitor should be negative.
     assert!(
         out_storage2[0][0][0] < -0.1,

@@ -79,8 +79,8 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 起動時に `EngineSettings` で指定したサンプルレート（既定値 48,000 Hz）、最大ディレイ時間（既定値 500.0 ms）、および最大ブロックフレーム数（既定値 1024）に基づき、必要なバッファを事前確保する。
 `MixerEngine::prepare` でスナップショットの検証とバッファ確保を済ませてから `MixerEngine::install` または `MixerEngine::apply_snapshot` で状態を置き換えるため、`MixerEngine::process` は動的メモリ確保とロックを行わずに動作する。
 
-各入力チャンネルは、有効化（`enabled`）とミュート（`muted`）、モノラル/ステレオ入力チャンネルルーティング（`channel_mode`：`Stereo`、`MonoL`、`MonoR`、`MonoSum`、[ADR 0077](adr/0077-input-mono-channel-routing-to-stereo.md)）、位相反転（`phase_invert`）、ディレイ補正（`delay_ms`）、変換ステージ（`ConversionStage`、`conversion_bypass` で素通し可能）、ゲイン（`gain_db`）、等電力ステレオ定位（`pan`）、およびソロモニター（`SoloMode::Off`、`Pfl`、`Afl`）を持つ。
-等電力ステレオ定位は `pan` を `[-100.0, 100.0]` にクランプして角度へ変換し、左ゲインの二乗と右ゲインの二乗の和を 1.0 に保つ。
+各入力チャンネルは、有効化（`enabled`）とミュート（`muted`）、モノラル/ステレオ入力チャンネルルーティング（`channel_mode`：`Stereo`、`MonoL`、`MonoR`、`MonoSum`、[ADR 0077](adr/0077-input-mono-channel-routing-to-stereo.md)）、位相反転（`phase_invert`）、ディレイ補正（`delay_ms`）、変換ステージ（`ConversionStage`、`conversion_bypass` で素通し可能）、ゲイン（`gain_db`）、線形ステレオバランス定位（`pan`、[ADR 0168](adr/0168-unity-gain-center-pan-balance-law.md)）、およびソロモニター（`SoloMode::Off`、`Pfl`、`Afl`）を持つ。
+線形ステレオバランス定位は `pan` を `[-100.0, 100.0]`（`NaN` は `0.0`）にクランプし、中央（`0.0`）で `(1.0, 1.0)`、左端（`-100.0`）で `(1.0, 0.0)`、右端（`+100.0`）で `(0.0, 1.0)` となるように片側チャンネルのみを線形に減衰させる。
 ディレイ補正は、`round(delay_ms * sample_rate / 1000.0)` サンプル分の遅延をブロックをまたいで維持する。
 
 DCA グループ（`DcaGroupConfig`）は、メンバー入力を論理的に束ねる制御層であり、折りたたみ状態（`collapsed`）、有効化、ミュート、ソロ、およびグループマスターゲイン（`master_gain_db`）を保持する。

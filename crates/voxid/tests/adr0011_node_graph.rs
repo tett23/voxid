@@ -402,10 +402,10 @@ fn compiled_graph_applies_input_and_bus_gain_and_mute() {
         rt.process_block(&[&in_buf], &mut [&mut out_buf], &mut mon, 64);
     }
     let last = out_buf[63][0];
-    let expected = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    let expected = 0.5;
     assert!(
         (last - expected).abs() < 0.05,
-        "expected ~{expected} (-6 dB with center pan) after gain command, got {last}"
+        "expected ~{expected} (-6 dB with unity center pan) after gain command, got {last}"
     );
 
     rt.send_command(EngineCommand::SetBusMute {

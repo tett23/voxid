@@ -124,7 +124,7 @@ fn adr0129_a1_bus_mute_unmute_restores_master_gain_linear() {
         .iter()
         .map(|f| f[0].abs().max(f[1].abs()))
         .fold(0.0_f32, f32::max);
-    let expected_initial = 0.5 * std::f32::consts::FRAC_1_SQRT_2 * 10.0_f32.powf(-6.0 / 20.0);
+    let expected_initial = 0.5 * 10.0_f32.powf(-6.0 / 20.0);
     assert!(
         (restored_peak - expected_initial).abs() < 1e-3,
         "unmuted bus output should restore to {expected_initial}, got {restored_peak}"
@@ -168,7 +168,7 @@ fn adr0129_a1_bus_mute_unmute_restores_master_gain_linear() {
         .iter()
         .map(|f| f[0].abs().max(f[1].abs()))
         .fold(0.0_f32, f32::max);
-    let expected_updated = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    let expected_updated = 0.5;
     assert!(
         (updated_peak - expected_updated).abs() < 1e-3,
         "unmuting after SetBusGainDb while muted should restore new 0 dB gain ({expected_updated}), got {updated_peak}"
@@ -442,7 +442,7 @@ fn adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor() {
         .iter()
         .map(|f| f[0].abs().max(f[1].abs()))
         .fold(0.0_f32, f32::max);
-    let expected_afl = 0.5 * std::f32::consts::FRAC_1_SQRT_2 * 10.0_f32.powf(-12.0 / 20.0);
+    let expected_afl = 0.5 * 10.0_f32.powf(-12.0 / 20.0);
     assert!(
         (afl_peak - expected_afl).abs() < 1e-3,
         "compiled graph AFL monitor should be post-fader in-0 ({expected_afl}), got {afl_peak}"
@@ -462,7 +462,7 @@ fn adr0129_a3_compiled_graph_solo_routes_only_solo_to_monitor() {
         .iter()
         .map(|f| f[0].abs().max(f[1].abs()))
         .fold(0.0_f32, f32::max);
-    let expected_bus_mon = expected_afl + 0.25 * std::f32::consts::FRAC_1_SQRT_2;
+    let expected_bus_mon = expected_afl + 0.25;
     assert!(
         (bus_mon_peak - expected_bus_mon).abs() < 1e-3,
         "when solo is off, bus.monitor should output ({expected_bus_mon}), got {bus_mon_peak}"

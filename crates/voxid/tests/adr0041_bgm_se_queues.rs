@@ -150,7 +150,7 @@ fn adr0041_i1_a1_bgm_deck_fade_zero_alloc_and_clamping() {
     let mut out = vec![[0.0, 0.0]; 256];
     let mut monitor = vec![[0.0, 0.0]; 256];
 
-    let pan_center = std::f32::consts::FRAC_1_SQRT_2;
+    let pan_center = 1.0_f32;
 
     // Warm up smoothing before counting allocations
     for _ in 0..8 {
@@ -283,7 +283,7 @@ fn adr0041_i2_a2_se_queue_fifo_parallel_and_overflow() {
     assert_eq!(thread_alloc_count(), 0);
     assert_eq!(thread_dealloc_count(), 0);
 
-    let pan_center = std::f32::consts::FRAC_1_SQRT_2;
+    let pan_center = 1.0_f32;
     assert!(
         (blk1 - 0.35 * pan_center).abs() < 0.02,
         "block 1 expected ~{}, got {blk1}",

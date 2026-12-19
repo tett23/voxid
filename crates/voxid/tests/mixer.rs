@@ -177,22 +177,111 @@ fn adr0003_i2_phase_invert_negates_signal() {
 }
 
 #[test]
-fn adr0003_i3_equal_power_pan_law_and_clamping() {
+fn adr0168_i1_pan_gains_bounded_and_peak_unity() {
     for step in 0..=600 {
         let pan = -150.0 + step as f32 * 0.5;
         let (l, r) = pan_gains(pan);
-        assert!((l * l + r * r - 1.0).abs() <= 1e-6, "pan {pan}: {l} {r}");
-        if pan <= -100.0 {
-            assert!(r.abs() <= 1e-6, "pan {pan}: right {r}");
-        }
-        if pan >= 100.0 {
-            assert!(l.abs() <= 1e-6, "pan {pan}: left {l}");
-        }
+        assert!(
+            l.is_finite() && r.is_finite(),
+            "pan {pan}: non-finite ({l}, {r})"
+        );
+        assert!(
+            (0.0..=1.0).contains(&l),
+            "pan {pan}: left {l} out of [0, 1]"
+        );
+        assert!(
+            (0.0..=1.0).contains(&r),
+            "pan {pan}: right {r} out of [0, 1]"
+        );
+        assert_eq!(l.max(r), 1.0, "pan {pan}: max({l}, {r}) != 1.0");
     }
-    let (l, r) = pan_gains(0.0);
-    assert!(approx(l, r));
-    assert_eq!(pan_gains(-150.0), pan_gains(-100.0));
-    assert_eq!(pan_gains(150.0), pan_gains(100.0));
+    for special in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+        let (l, r) = pan_gains(special);
+        assert!(
+            l.is_finite() && r.is_finite(),
+            "pan {special}: non-finite ({l}, {r})"
+        );
+        assert!(
+            (0.0..=1.0).contains(&l),
+            "pan {special}: left {l} out of [0, 1]"
+        );
+        assert!(
+            (0.0..=1.0).contains(&r),
+            "pan {special}: right {r} out of [0, 1]"
+        );
+        assert_eq!(l.max(r), 1.0, "pan {special}: max({l}, {r}) != 1.0");
+    }
+}
+
+#[test]
+fn adr0168_i2_center_and_nan_return_exact_unity() {
+    let one_bits = 1.0_f32.to_bits();
+    for pan in [0.0_f32, -0.0_f32, f32::NAN] {
+        let (l, r) = pan_gains(pan);
+        assert_eq!(
+            (l.to_bits(), r.to_bits()),
+            (one_bits, one_bits),
+            "pan {pan}: expected exact (1.0, 1.0), got ({l}, {r})"
+        );
+    }
+}
+
+#[test]
+fn adr0168_i3_hard_pan_clamping_and_monotonicity() {
+    let zero_bits = 0.0_f32.to_bits();
+    let one_bits = 1.0_f32.to_bits();
+    for pan in [-150.0_f32, f32::NEG_INFINITY, -100.0_f32] {
+        let (l, r) = pan_gains(pan);
+        assert_eq!(
+            (l.to_bits(), r.to_bits()),
+            (one_bits, zero_bits),
+            "pan {pan}: expected exact (1.0, 0.0), got ({l}, {r})"
+        );
+    }
+    for pan in [100.0_f32, 150.0_f32, f32::INFINITY] {
+        let (l, r) = pan_gains(pan);
+        assert_eq!(
+            (l.to_bits(), r.to_bits()),
+            (zero_bits, one_bits),
+            "pan {pan}: expected exact (0.0, 1.0), got ({l}, {r})"
+        );
+    }
+    let (l_neg50, r_neg50) = pan_gains(-50.0);
+    assert!((l_neg50 - 1.0).abs() <= 1e-6 && (r_neg50 - 0.5).abs() <= 1e-6);
+    let (l_pos50, r_pos50) = pan_gains(50.0);
+    assert!((l_pos50 - 0.5).abs() <= 1e-6 && (r_pos50 - 1.0).abs() <= 1e-6);
+
+    let mut prev = pan_gains(-100.0);
+    for step in 1..=400 {
+        let pan = -100.0 + step as f32 * 0.5;
+        let curr = pan_gains(pan);
+        assert!(
+            curr.0 <= prev.0,
+            "left gain must be monotonically non-increasing at pan {pan}: {} > {}",
+            curr.0,
+            prev.0
+        );
+        assert!(
+            curr.1 >= prev.1,
+            "right gain must be monotonically non-decreasing at pan {pan}: {} < {}",
+            curr.1,
+            prev.1
+        );
+        prev = curr;
+    }
+}
+
+#[test]
+fn adr0168_i4_pan_gains_symmetry() {
+    for step in 0..=400 {
+        let pan = -100.0 + step as f32 * 0.5;
+        let (l1, r1) = pan_gains(pan);
+        let (l2, r2) = pan_gains(-pan);
+        assert!(
+            (l1 - r2).abs() <= 1e-6 && (r1 - l2).abs() <= 1e-6,
+            "pan {pan}: ({l1}, {r1}) vs ({l2}, {r2})"
+        );
+    }
 }
 
 #[test]

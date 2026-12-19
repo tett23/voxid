@@ -102,7 +102,7 @@ fn adr0134_a1_direct_callback_startup_fade_all_outputs() {
         }
     }
 
-    let expected_steady = 0.8 * std::f32::consts::FRAC_1_SQRT_2;
+    let expected_steady = 0.8;
     assert_eq!(all_master[0], [0.0, 0.0], "master sample 0 must be 0.0");
     assert_eq!(all_extra[0], [0.0, 0.0], "extra ring sample 0 must be 0.0");
     assert!(
@@ -217,7 +217,7 @@ fn adr0134_a3_capture_producer_initial_frames_fade_in() {
         recorded.extend_from_slice(&out);
     }
 
-    let expected_steady = 0.8 * std::f32::consts::FRAC_1_SQRT_2;
+    let expected_steady = 0.8;
     assert_eq!(recorded[0], [0.0, 0.0], "captured sample 0 must be 0.0");
     assert!(
         (recorded[960][0] - expected_steady).abs() < 1e-2,
@@ -402,7 +402,7 @@ fn adr0134_a6_stream_preserving_graph_swap_and_stop_fade() {
     for _ in 0..10 {
         let _ = graph.process_block(&[&input], &mut [&mut out], &mut mon, BLOCK_FRAMES);
     }
-    let expected_steady = 0.8 * std::f32::consts::FRAC_1_SQRT_2;
+    let expected_steady = 0.8;
     assert!((out[0][0] - expected_steady).abs() < 1e-3);
 
     // Send SwapCompiledGraph and verify 10 ms (480 samples) fade-in from 0.0.

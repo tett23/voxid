@@ -11,10 +11,10 @@ pub fn db_to_linear(db: f32) -> f32 {
     }
 }
 
-/// Returns `(left_gain, right_gain)` of the equal-power pan law.
+/// Returns `(left_gain, right_gain)` of the unity-gain-center linear stereo balance law.
 ///
-/// `pan` is clamped to `[-100.0, 100.0]`, where `-100.0` is hard left,
-/// `0.0` is center, and `+100.0` is hard right.
+/// `pan` is clamped to `[-100.0, 100.0]`, where `-100.0` is hard left `(1.0, 0.0)`,
+/// `0.0` is center `(1.0, 1.0)` (0 dB unity gain), and `+100.0` is hard right `(0.0, 1.0)`.
 pub fn pan_gains(pan: f32) -> (f32, f32) {
     let clamped = if pan.is_nan() {
         0.0
@@ -22,6 +22,9 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
         pan.clamp(-100.0, 100.0)
     };
     let p = (clamped + 100.0) / 200.0;
-    let theta = p * std::f32::consts::FRAC_PI_2;
-    (theta.cos(), theta.sin())
+    if p <= 0.5 {
+        (1.0, p * 2.0)
+    } else {
+        ((1.0 - p) * 2.0, 1.0)
+    }
 }
