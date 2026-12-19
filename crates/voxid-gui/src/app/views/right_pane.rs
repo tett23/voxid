@@ -93,6 +93,7 @@ impl VoxidApp {
                                 let _ = b.activate_preset_profile(preset);
                             }
                             this.sync_desired_from_bridge();
+                            this.refresh_group_sync_conflicts_on_load();
                         }
                         cx.notify();
                     }),
@@ -225,6 +226,7 @@ impl VoxidApp {
                                                 } else if let Some(b) = &mut this.bridge {
                                                     let _ = b.switch_profile(&pid_sel);
                                                     this.sync_desired_from_bridge();
+                                                    this.refresh_group_sync_conflicts_on_load();
                                                 }
                                                 cx.notify();
                                             },

@@ -129,8 +129,8 @@ fn adr0194_i6_a3_renders_unidirectional_group_ports_and_rejects_incompatible_dro
     assert!(vcx.debug_bounds("port-group-in-grp-1").is_none());
     assert!(vcx.debug_bounds("port-group-out-grp-1").is_some());
     // OutputEndpoint renders only in port
-    assert!(vcx.debug_bounds("port-group-in-grp-2").is_some());
-    assert!(vcx.debug_bounds("port-group-out-grp-2").is_none());
+    assert!(vcx.debug_bounds("port-group-in-out-grp-1").is_some());
+    assert!(vcx.debug_bounds("port-group-out-out-grp-1").is_none());
 
     // Empty group specializes into InputEndpoint when an Input is added
     let dir2 = temp_dir("specialize-empty");

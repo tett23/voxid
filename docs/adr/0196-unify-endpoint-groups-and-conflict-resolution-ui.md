@@ -1,6 +1,6 @@
 # ADR 0196: エンドポイントグループの単一正本化と齟齬解消 UI
 
-Status: proposed {"depends":["docs/adr/0100-enabled-only-waveform-excludes-muted-group.md","docs/adr/0109-sync-device-enabled-between-sidebar-and-node-editor.md","docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md","docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0194-endpoint-node-groups-without-in-or-out.md"]}
+Status: accepted {"depends":["docs/adr/0100-enabled-only-waveform-excludes-muted-group.md","docs/adr/0109-sync-device-enabled-between-sidebar-and-node-editor.md","docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md","docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0194-endpoint-node-groups-without-in-or-out.md"]}
 
 ## 文脈
 

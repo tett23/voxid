@@ -1,6 +1,6 @@
 # ADR 0194: `in` または `out` を持たないエンドポイントノードグループ
 
-Status: accepted
+Status: superseded [{"part":"文脈（13-14行目）および実装すること / 5. 左サイドバーの ChannelGroup との独立性（127-131行目：同一 device_id の複数 Input 分割を含む）","by":["docs/adr/0196-unify-endpoint-groups-and-conflict-resolution-ui.md"]},{"part":"実装すること / 3. エンドポイントグループの enabled 変更が ChannelGroup 同期を起こさない前提（100行目）","by":["docs/adr/0196-unify-endpoint-groups-and-conflict-resolution-ui.md"],"kind":"supplement"},{"part":"実装しないこと / InputEndpoint や OutputEndpoint と左サイドバーの ChannelGroup との自動双方向生成・同期禁止（141行目、ゲインフェーダー等の NodeGroupConfig 複製禁止は継続）","by":["docs/adr/0196-unify-endpoint-groups-and-conflict-resolution-ui.md"]}]
 
 ## 文脈
 

@@ -836,7 +836,7 @@ impl crate::app::VoxidApp {
                     pan,
                     zoom,
                 );
-                evaluate_drop_target_group_at(
+                evaluate_drop_target_group_at_with_groups(
                     &graph,
                     self.drag_start_config_snapshot
                         .as_ref()
@@ -844,6 +844,7 @@ impl crate::app::VoxidApp {
                     nid,
                     Some(pointer_world),
                     zoom,
+                    &self.desired_config.groups,
                 )
             }
             _ => None,

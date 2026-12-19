@@ -396,10 +396,11 @@ pub(super) fn derive_group_kind(
     classify_node_group(group, &node_map).unwrap_or(NodeGroupKind::Empty)
 }
 
-pub(super) fn evaluate_group_drop_compatibility(
+pub(super) fn evaluate_group_drop_compatibility_with_groups(
     graph: &AudioGraphConfig,
     group: &NodeGroupConfig,
     node: &GraphNodeConfig,
+    channel_groups: &[voxid::config::ChannelGroup],
 ) -> DropTargetEvaluation {
     let Some(node_cat) = node_group_category(node.kind) else {
         return DropTargetEvaluation::Incompatible {
@@ -423,6 +424,27 @@ pub(super) fn evaluate_group_drop_compatibility(
             };
         }
     };
+
+    // Endpoint-origin empty groups (registered in `VoxidConfig::groups`) reject DSP nodes
+    // and opposite-direction endpoints (root ADR 0196, invariant I6).
+    if group_kind == NodeGroupKind::Empty
+        && let Some(cg) = channel_groups.iter().find(|cg| cg.id == group.id)
+    {
+        let expected_cat = if cg.kind.is_output() {
+            NodeGroupKind::OutputEndpoint
+        } else {
+            NodeGroupKind::InputEndpoint
+        };
+        if node_cat != expected_cat {
+            return DropTargetEvaluation::Incompatible {
+                group_id: group.id.clone(),
+                reason: format!(
+                    "endpoint-origin empty group `{}` ({expected_cat:?}) cannot accept node `{}` ({node_cat:?})",
+                    group.id, node.id
+                ),
+            };
+        }
+    }
 
     match (group_kind, node_cat) {
         (NodeGroupKind::Empty, NodeGroupKind::InputEndpoint) => {
@@ -490,12 +512,13 @@ pub(super) fn node_world_rect(node: &GraphNodeConfig, in_group: bool) -> (f32, f
     )
 }
 
-pub(super) fn evaluate_drop_target_group_at(
+pub(super) fn evaluate_drop_target_group_at_with_groups(
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
     pointer_world: Option<(f32, f32)>,
     zoom: f32,
+    channel_groups: &[voxid::config::ChannelGroup],
 ) -> Option<DropTargetEvaluation> {
     let node = graph.nodes.iter().find(|n| n.id == node_id)?;
 
@@ -585,7 +608,23 @@ pub(super) fn evaluate_drop_target_group_at(
         best.map(|(_, g)| g)?
     };
 
-    Some(evaluate_group_drop_compatibility(graph, target_group, node))
+    Some(evaluate_group_drop_compatibility_with_groups(
+        graph,
+        target_group,
+        node,
+        channel_groups,
+    ))
+}
+
+#[cfg(test)]
+pub(super) fn evaluate_drop_target_group_at(
+    graph: &AudioGraphConfig,
+    prev_graph: Option<&AudioGraphConfig>,
+    node_id: &str,
+    pointer_world: Option<(f32, f32)>,
+    zoom: f32,
+) -> Option<DropTargetEvaluation> {
+    evaluate_drop_target_group_at_with_groups(graph, prev_graph, node_id, pointer_world, zoom, &[])
 }
 
 #[cfg(test)]
@@ -674,17 +713,6 @@ pub(super) fn reorder_group_members_by_y(
         layout_group_members(&group, &mut graph.nodes);
     }
     Ok(())
-}
-
-pub(super) fn next_node_group_id(groups: &[NodeGroupConfig]) -> String {
-    let mut n = 1usize;
-    loop {
-        let candidate = format!("grp-{n}");
-        if !groups.iter().any(|g| g.id == candidate) {
-            return candidate;
-        }
-        n += 1;
-    }
 }
 
 /// Clamps context menu coordinates `(raw_x, raw_y)` to stay inside the canvas bounds.

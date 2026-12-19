@@ -285,17 +285,32 @@ impl VoxidApp {
     }
 
     pub(super) fn add_new_group(&mut self) {
-        if let Some(bridge) = &mut self.bridge {
-            let (str_id, name) = bridge.next_unique_group_id();
-            if let Err(err) = bridge.add_group(&str_id, &name) {
-                self.last_error = Some(err.to_string());
+        if self.bridge.is_some() {
+            let kind = voxid::config::GroupKind::Dca;
+            let str_id = voxid::group_sync::next_unique_group_id(
+                &self.desired_config,
+                voxid::group_sync::group_id_prefix_for_kind(kind),
+            );
+            let name = voxid::group_sync::next_unique_group_name(
+                &self.desired_config,
+                voxid::group_sync::group_name_prefix_for_kind(kind),
+            );
+            if !self.dispatch_with_undo(crate::state_actions::StateAction::CreateChannelGroup {
+                id: str_id.clone(),
+                name,
+                kind,
+                member_ids: Vec::new(),
+            }) {
                 return;
             }
-            self.sync_desired_from_bridge();
-            if let Some(idx) = self.desired_config.groups.len().checked_sub(1) {
+            if let Some(idx) = self
+                .desired_config
+                .groups
+                .iter()
+                .position(|g| g.id == str_id)
+            {
                 self.state.selected_target = Some(SelectionTarget::Group(GroupId(idx as u32)));
             }
-            self.last_error = None;
             return;
         }
 
@@ -318,16 +333,24 @@ impl VoxidApp {
     }
 
     pub fn add_new_output_group(&mut self) {
-        if let Some(bridge) = &mut self.bridge {
-            let (str_id, name) =
-                bridge.next_unique_group_id_for_kind(voxid::config::GroupKind::Output);
-            if let Err(err) =
-                bridge.add_group_with_kind(&str_id, &name, voxid::config::GroupKind::Output)
-            {
-                self.last_error = Some(err.to_string());
+        if self.bridge.is_some() {
+            let kind = voxid::config::GroupKind::Output;
+            let str_id = voxid::group_sync::next_unique_group_id(
+                &self.desired_config,
+                voxid::group_sync::group_id_prefix_for_kind(kind),
+            );
+            let name = voxid::group_sync::next_unique_group_name(
+                &self.desired_config,
+                voxid::group_sync::group_name_prefix_for_kind(kind),
+            );
+            if !self.dispatch_with_undo(crate::state_actions::StateAction::CreateChannelGroup {
+                id: str_id.clone(),
+                name,
+                kind,
+                member_ids: Vec::new(),
+            }) {
                 return;
             }
-            self.sync_desired_from_bridge();
             if let Some(idx) = self
                 .desired_config
                 .groups
@@ -336,7 +359,6 @@ impl VoxidApp {
             {
                 self.state.selected_target = Some(SelectionTarget::Group(GroupId(idx as u32)));
             }
-            self.last_error = None;
             return;
         }
 
@@ -359,16 +381,14 @@ impl VoxidApp {
     }
 
     pub(super) fn remove_group(&mut self, gid: GroupId) {
-        if let Some(bridge) = &mut self.bridge {
-            let Some(str_id) = bridge.group_config_id(gid) else {
+        if self.bridge.is_some() {
+            let Some(str_id) = self.group_id_for_ui(gid) else {
                 return;
             };
-            if let Err(err) = bridge.remove_group(&str_id) {
-                self.last_error = Some(err.to_string());
-                return;
-            }
-            self.sync_desired_from_bridge();
-            self.last_error = None;
+            let _ =
+                self.dispatch_with_undo(crate::state_actions::StateAction::DeleteChannelGroup {
+                    id: str_id,
+                });
             return;
         }
         self.state.groups.retain(|g| g.id != gid);
@@ -410,13 +430,26 @@ impl VoxidApp {
     }
 
     pub fn assign_channel_group(&mut self, cid: ChannelId, gid: Option<GroupId>) {
-        if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.assign_device_group(cid, gid) {
-                self.last_error = Some(err.to_string());
+        if let Some(bridge) = &self.bridge {
+            let Some(device_id) = bridge.channel_config_id(cid) else {
+                self.last_error = Some(format!("unknown channel `{}`", cid.0));
                 return;
-            }
-            self.sync_desired_from_bridge();
-            self.last_error = None;
+            };
+            let group_id = match gid {
+                Some(g) => match bridge.group_config_id(g) {
+                    Some(id) => Some(id),
+                    None => {
+                        self.last_error = Some(format!("unknown group `{}`", g.0));
+                        return;
+                    }
+                },
+                None => None,
+            };
+            let _ =
+                self.dispatch_with_undo(crate::state_actions::StateAction::AssignDeviceToGroup {
+                    device_id,
+                    group_id,
+                });
             return;
         }
         if self.state.assign_channel_group(cid, gid) {
@@ -450,13 +483,55 @@ impl VoxidApp {
             self.last_error = Some("cannot reorder channel across opposite directions".to_string());
             return;
         }
-        if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.reorder_channel(cid, placement, target_group) {
-                self.last_error = Some(err.to_string());
+        if let Some(bridge) = &self.bridge {
+            let direction = match src_dir {
+                IoDirection::Input => voxid::edit::DeviceKind::Input,
+                IoDirection::Output => voxid::edit::DeviceKind::Output,
+            };
+            let Some(source_id) = bridge.channel_config_id(cid) else {
+                self.last_error = Some(format!("unknown channel `{}`", cid.0));
                 return;
+            };
+            let target = match placement {
+                ReorderPlacement::Top => voxid::edit::ChannelReorderTarget::Top,
+                ReorderPlacement::Bottom => voxid::edit::ChannelReorderTarget::Bottom,
+                ReorderPlacement::Before(anchor_cid) => {
+                    let Some(anchor_id) = bridge.channel_config_id(anchor_cid) else {
+                        self.last_error = Some(format!("unknown channel `{}`", anchor_cid.0));
+                        return;
+                    };
+                    voxid::edit::ChannelReorderTarget::Before(anchor_id)
+                }
+                ReorderPlacement::After(anchor_cid) => {
+                    let Some(anchor_id) = bridge.channel_config_id(anchor_cid) else {
+                        self.last_error = Some(format!("unknown channel `{}`", anchor_cid.0));
+                        return;
+                    };
+                    voxid::edit::ChannelReorderTarget::After(anchor_id)
+                }
+            };
+            let target_group_id = match target_group {
+                None => None,
+                Some(None) => Some(None),
+                Some(Some(gid)) => match bridge.group_config_id(gid) {
+                    Some(id) => Some(Some(id)),
+                    None => {
+                        self.last_error = Some(format!("unknown group `{}`", gid.0));
+                        return;
+                    }
+                },
+            };
+            let action = crate::state_actions::StateAction::ReorderChannel {
+                direction,
+                source_id,
+                target,
+                target_group_id: target_group_id.clone(),
+            };
+            if target_group_id.is_some() {
+                let _ = self.dispatch_with_undo(action);
+            } else {
+                let _ = self.dispatch_action(action);
             }
-            self.sync_desired_from_bridge();
-            self.last_error = None;
             return;
         }
         self.state.reorder_channel(cid, placement, target_group);
@@ -511,16 +586,31 @@ impl VoxidApp {
             return;
         };
 
-        if let Some(bridge) = &mut self.bridge {
-            let res = match target {
-                SelectionTarget::Channel(cid) => bridge.rename_device(cid, &trimmed),
-                SelectionTarget::Group(gid) => bridge.rename_group(gid, &trimmed),
-            };
-            if let Err(err) = res {
-                self.last_error = Some(err.to_string());
-                return;
+        if self.bridge.is_some() {
+            match target {
+                SelectionTarget::Channel(cid) => {
+                    if let Some(bridge) = &mut self.bridge {
+                        if let Err(err) = bridge.rename_device(cid, &trimmed) {
+                            self.last_error = Some(err.to_string());
+                            return;
+                        }
+                        self.sync_desired_from_bridge();
+                    }
+                }
+                SelectionTarget::Group(gid) => {
+                    let Some(id) = self.group_id_for_ui(gid) else {
+                        return;
+                    };
+                    if !self.dispatch_with_undo(
+                        crate::state_actions::StateAction::RenameChannelGroup {
+                            id,
+                            new_name: trimmed,
+                        },
+                    ) {
+                        return;
+                    }
+                }
             }
-            self.sync_desired_from_bridge();
         } else {
             match target {
                 SelectionTarget::Channel(cid) => {
@@ -801,6 +891,7 @@ impl VoxidApp {
             Ok(_) => {
                 self.last_error = None;
                 self.sync_desired_from_bridge();
+                self.refresh_group_sync_conflicts_on_load();
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
