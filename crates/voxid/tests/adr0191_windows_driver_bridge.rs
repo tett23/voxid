@@ -2,6 +2,8 @@
 //! SID-restricted SDDL, protocol version checks, mock IOCTL bridge, silence fallback,
 //! and terminal-free installer launcher.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

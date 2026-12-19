@@ -181,10 +181,13 @@ fn adr0121_i3_windows_default_shm_runtime_sync() {
     assert_eq!(runtime.virtual_backend_devices().len(), 1);
     assert!(runtime.virtual_backend_devices()[0].enabled);
 
-    let (_, _, removed_out_active, _) = observer
-        .read_slot_snapshot(DeviceDirection::Output, DeviceId(out_id.0))
-        .unwrap();
-    assert!(!removed_out_active);
+    // ADR 0191 aligns Windows remove_device with macOS SHM semantics by setting present=false,
+    // so read_slot_snapshot returns None for the removed output slot.
+    assert!(
+        observer
+            .read_slot_snapshot(DeviceDirection::Output, DeviceId(out_id.0))
+            .is_none()
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
