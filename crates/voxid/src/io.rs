@@ -2987,6 +2987,7 @@ mod tests {
             IoClockMode::OutputCallbackDirect,
             &select_clock_plan_with_resolver(&cfg, |_| None),
             Arc::new(AtomicU64::new(0)),
+            Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             false,
         );
         proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
@@ -3085,6 +3086,7 @@ mod tests {
             plan.mode,
             &plan,
             Arc::new(AtomicU64::new(0)),
+            Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             false,
         );
         let ring = proc.extra_output_ring(0).expect("extra ring allocated");
