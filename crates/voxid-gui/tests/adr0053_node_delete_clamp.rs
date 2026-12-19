@@ -203,8 +203,8 @@ fn adr0053_i1_delete_node_records_single_undo_step(cx: &mut gpui::TestAppContext
             assert_eq!(graph.edges[0].from.node_id, "mic");
             assert_eq!(graph.edges[0].to.node_id, "out");
             assert!(graph.edges[0].enabled);
-            assert_eq!(this.graph_undo_stack.len(), 1);
-            assert!(this.graph_redo_stack.is_empty());
+            assert_eq!(this.undo_stack.len(), 1);
+            assert!(this.redo_stack.is_empty());
             assert!(this.last_error.is_none());
             assert!(this.state.graph_selection.is_none());
         })
@@ -224,8 +224,8 @@ fn adr0053_i1_delete_node_records_single_undo_step(cx: &mut gpui::TestAppContext
             let graph = this.current_graph_snapshot().unwrap();
             assert!(graph.nodes.iter().any(|n| n.id == "eq"));
             assert_eq!(graph.edges.len(), 2);
-            assert!(this.graph_undo_stack.is_empty());
-            assert_eq!(this.graph_redo_stack.len(), 1);
+            assert!(this.undo_stack.is_empty());
+            assert_eq!(this.redo_stack.len(), 1);
         })
         .unwrap();
 }

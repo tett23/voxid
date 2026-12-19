@@ -1,6 +1,6 @@
 # ADR 0159: 非表示のレガシーデバイス別 EQ の可視化とワンクリック解除
 
-Status: proposed {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
+Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
 
 ## 文脈
 

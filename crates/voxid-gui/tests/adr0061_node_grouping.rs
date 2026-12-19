@@ -110,7 +110,7 @@ fn adr0061_i3_create_group_arity_error_sets_last_error_without_modifying_graph(
                 snap.node_groups.is_empty(),
                 "failed group creation must leave graph unchanged"
             );
-            assert!(this.graph_undo_stack.is_empty());
+            assert!(this.undo_stack.is_empty());
         })
         .unwrap();
 }
@@ -206,6 +206,147 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
             // Undo ungroup restores empty group
             assert!(this.undo_graph());
             assert_eq!(this.current_graph_snapshot().unwrap().node_groups.len(), 1);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn adr0155_i2_a2_node_group_toggle_dispatches_lightweight_command_without_swap(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = temp_dir("i2-a2-grp");
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = sample_config();
+    // Mark an unrelated node (`n-lim`) as disabled & bypassed before creating/toggling the group.
+    if let Some(graph) = cfg.graph.as_mut()
+        && let Some(lim) = graph.nodes.iter_mut().find(|n| n.id == "n-lim")
+    {
+        lim.enabled = false;
+        lim.bypass = true;
+    }
+    vfs::save_config(&cfg_path, &cfg).unwrap();
+
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, _cx| {
+            this.selected_graph_nodes.clear();
+            this.selected_graph_nodes.insert("n-comp".to_string());
+            assert!(
+                this.create_node_group_from_selection(Some("Dynamics")),
+                "create_node_group_from_selection failed: {:?}",
+                this.last_error
+            );
+            let gid = this.current_graph_snapshot().unwrap().node_groups[0]
+                .id
+                .clone();
+
+            let swaps_before = this
+                .bridge()
+                .as_ref()
+                .expect("bridge")
+                .structural_graph_swap_count();
+
+            // Toggle group enabled OFF -> ON and bypass ON -> OFF without triggering SwapCompiledGraph.
+            assert!(this.set_node_group_enabled_with_undo(&gid, false));
+            assert!(!this.current_graph_snapshot().unwrap().node_groups[0].enabled);
+            assert!(this.set_node_group_bypass_with_undo(&gid, true));
+            assert!(this.current_graph_snapshot().unwrap().node_groups[0].bypass);
+
+            let swaps_after = this
+                .bridge()
+                .as_ref()
+                .expect("bridge")
+                .structural_graph_swap_count();
+            assert_eq!(
+                swaps_after, swaps_before,
+                "node group ON/OFF/BYP must not trigger SwapCompiledGraph (set_graph)"
+            );
+
+            // Unrelated node's disabled/bypassed state must be preserved in both GUI snapshot and engine runtime.
+            let snap = this.current_graph_snapshot().unwrap();
+            let lim = snap.nodes.iter().find(|n| n.id == "n-lim").unwrap();
+            assert!(!lim.enabled);
+            assert!(lim.bypass);
+            let rt_cfg = this
+                .bridge()
+                .as_ref()
+                .expect("bridge")
+                .runtime_config_for_test()
+                .expect("in-process runtime config");
+            let rt_graph = rt_cfg.graph.as_ref().unwrap();
+            let rt_lim = rt_graph.nodes.iter().find(|n| n.id == "n-lim").unwrap();
+            assert!(!rt_lim.enabled);
+            assert!(rt_lim.bypass);
+            assert!(!rt_graph.node_groups[0].enabled);
+            assert!(rt_graph.node_groups[0].bypass);
+
+            // Verify actual audio processing preserves compiled_graph and reflects group enabled/bypass.
+            let mut audio_cfg = rt_cfg.clone();
+            if let Some(ref mut g) = audio_cfg.graph {
+                if let Some(n) = g.nodes.iter_mut().find(|n| n.id == "n-lim") {
+                    n.enabled = true;
+                    n.bypass = true;
+                }
+                g.node_groups[0].enabled = true;
+                g.node_groups[0].bypass = false;
+            }
+            let mut rt = voxid::engine::AudioEngineRuntime::new_in_process(
+                audio_cfg,
+                voxid::engine::RuntimeMode::EmbeddedInGui,
+            )
+            .unwrap();
+            let grp_idx = rt.graph_node_group_index(&gid).unwrap();
+            let in_block = [[0.25_f32, 0.25_f32]; 64];
+            let mut out_block = [[0.0_f32, 0.0_f32]; 64];
+            let mut mon_block = [[0.0_f32, 0.0_f32]; 64];
+            rt.process_block(&[&in_block], &mut [&mut out_block], &mut mon_block, 64);
+            assert!(out_block.iter().any(|f| f[0].abs() > 1e-4));
+
+            let expected_dry = 0.25_f32 * std::f32::consts::FRAC_1_SQRT_2;
+            rt.send_command(voxid::engine::EngineCommand::SetNodeGroupEnabled {
+                group_index: grp_idx,
+                enabled: false,
+            })
+            .unwrap();
+            for _ in 0..16 {
+                rt.process_block(&[&in_block], &mut [&mut out_block], &mut mon_block, 64);
+            }
+            assert!(
+                out_block.iter().any(|f| (f[0] - expected_dry).abs() < 1e-4),
+                "disabled node group must pass dry signal through without rebuilding compiled_graph, got {:?}",
+                &out_block[..4]
+            );
+
+            rt.send_command(voxid::engine::EngineCommand::SetNodeGroupEnabled {
+                group_index: grp_idx,
+                enabled: true,
+            })
+            .unwrap();
+            rt.send_command(voxid::engine::EngineCommand::SetNodeGroupBypass {
+                group_index: grp_idx,
+                bypass: true,
+            })
+            .unwrap();
+            for _ in 0..16 {
+                rt.process_block(&[&in_block], &mut [&mut out_block], &mut mon_block, 64);
+            }
+            assert!(
+                out_block.iter().any(|f| (f[0] - expected_dry).abs() < 1e-4),
+                "bypassed node group must pass input audio through"
+            );
+
+            // Undo/Redo restores group states.
+            assert!(this.undo_graph());
+            assert!(!this.current_graph_snapshot().unwrap().node_groups[0].bypass);
+            assert!(this.undo_graph());
+            assert!(this.current_graph_snapshot().unwrap().node_groups[0].enabled);
+            assert!(this.redo_graph());
+            assert!(!this.current_graph_snapshot().unwrap().node_groups[0].enabled);
         })
         .unwrap();
 }

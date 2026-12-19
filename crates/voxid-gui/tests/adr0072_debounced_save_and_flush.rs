@@ -212,7 +212,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     assert_debounced_save(
         &mut bridge,
         &cfg_path,
-        |b| b.set_input_pan(ChannelId(0), 0.005).unwrap(),
+        |b| b.set_input_pan(ChannelId(0), 0.5).unwrap(),
         |s| assert!((s.inputs[0].pan - 0.5).abs() < 1e-3),
     );
     assert_debounced_save(
@@ -502,6 +502,7 @@ fn adr0072_i1_i2_a2_continuous_drag_trailing_debounce_and_no_mid_drag_io(
                     },
                 )
                 .unwrap();
+            this.sync_desired_from_bridge();
             this.set_graph_node_param_live(
                 "gain-1",
                 "gain_db",

@@ -121,7 +121,10 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let server = voxid::engine::IpcServer::bind(&sock_path)?;
 
     let local_bridge = if config.local_bridge.enabled {
-        let bridge = voxid::engine::LocalBridgeServer::start(config.local_bridge.port)?;
+        let bridge = voxid::engine::LocalBridgeServer::start_with_token(
+            config.local_bridge.port,
+            config.local_bridge.auth_token.as_deref(),
+        )?;
         eprintln!(
             "voxid: local HTTP/WebSocket bridge listening on http://{}",
             bridge.local_addr()
@@ -242,9 +245,13 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             }
         }
 
-        let _ = server.poll(|req| handle_ipc_request(path, &mut runtime, req, &stop_flag));
+        let _ = server.poll(|req| {
+            handle_ipc_request(path, &mut runtime, io_driver_opt.as_mut(), req, &stop_flag)
+        });
         if let Some(ref bridge) = local_bridge {
-            let _ = bridge.poll(|req| handle_ipc_request(path, &mut runtime, req, &stop_flag));
+            let _ = bridge.poll(|req| {
+                handle_ipc_request(path, &mut runtime, io_driver_opt.as_mut(), req, &stop_flag)
+            });
         }
 
         let current_config_mtime = file_mtime(path);
@@ -260,7 +267,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             && Instant::now() >= deadline
         {
             pending_reload_at = None;
-            if let Err(err) = reload_from_disk(path, &mut runtime) {
+            if let Err(err) = reload_from_disk(path, &mut runtime, io_driver_opt.as_mut()) {
                 eprintln!("voxid: hot-reload ignored: {err}");
             }
         }
@@ -355,6 +362,7 @@ fn spawn_cli_io_restart(
 fn handle_ipc_request(
     config_path: &Path,
     runtime: &mut AudioEngineRuntime,
+    mut io_driver: Option<&mut PlatformAudioIoDriver>,
     req: IpcRequest,
     stop_flag: &AtomicBool,
 ) -> IpcResponse {
@@ -386,7 +394,7 @@ fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::DevicesPan { id, pan } => {
@@ -408,7 +416,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::DevicesMute { id, kind, muted } => {
@@ -445,7 +453,7 @@ fn handle_ipc_request(
             if let Err(err) = runtime.send_command(cmd) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::DevicesSolo { id, solo } => {
@@ -466,7 +474,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::DevicesPhase { id, phase_invert } => {
@@ -482,7 +490,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::DevicesDelay { id, ms } => {
@@ -504,7 +512,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::DevicesBypass { id, bypass } => {
@@ -520,7 +528,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::GroupGain { id, db } => {
@@ -542,7 +550,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::GroupEnabled { id, enabled } => {
@@ -558,7 +566,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::GroupSolo { id, solo } => {
@@ -573,7 +581,7 @@ fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::SendSet {
@@ -594,7 +602,7 @@ fn handle_ipc_request(
                     message: format!("unknown send endpoint `{input_id}` -> `{output_id}`"),
                 };
             }
-            match reload_from_disk(config_path, runtime) {
+            match reload_from_disk(config_path, runtime, io_driver.as_deref_mut()) {
                 Ok(()) => IpcResponse::Ok,
                 Err(err) => IpcResponse::Error {
                     code: "reload_failed".to_string(),
@@ -621,7 +629,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::BusMute { id, muted } => {
@@ -635,23 +643,40 @@ fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::SnapshotApply { .. }
         | IpcRequest::ProfileUse { .. }
-        | IpcRequest::ReloadConfig => match reload_from_disk(config_path, runtime) {
-            Ok(()) => IpcResponse::Ok,
-            Err(err) => IpcResponse::Error {
-                code: "reload_failed".to_string(),
-                message: err.to_string(),
-            },
-        },
+        | IpcRequest::ReloadConfig => {
+            match reload_from_disk(config_path, runtime, io_driver.as_deref_mut()) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => IpcResponse::Error {
+                    code: "reload_failed".to_string(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        IpcRequest::CommitConfig { config } => {
+            match voxid::engine::commit_config_on_runtime(
+                runtime,
+                *config,
+                io_driver.as_deref_mut(),
+            ) {
+                Ok(_plan) => {
+                    for warning in runtime.take_backend_warnings() {
+                        eprintln!("voxid: warning: {warning}");
+                    }
+                    IpcResponse::Config(runtime.config().clone())
+                }
+                Err(err) => engine_err_response(err),
+            }
+        }
         IpcRequest::MonitorSet { device } => {
             if let Err(err) = runtime.send_command(EngineCommand::SetMonitorDevice(device)) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::BusMonitor { id, enabled } => {
@@ -667,7 +692,7 @@ fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime);
+            let _ = reload_from_disk(config_path, runtime, io_driver);
             IpcResponse::Ok
         }
         IpcRequest::Shutdown => {
@@ -787,14 +812,17 @@ fn engine_err_response(err: EngineError) -> IpcResponse {
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-fn reload_from_disk(path: &Path, runtime: &mut AudioEngineRuntime) -> CliResult<()> {
+fn reload_from_disk(
+    path: &Path,
+    runtime: &mut AudioEngineRuntime,
+    io_driver: Option<&mut PlatformAudioIoDriver>,
+) -> CliResult<()> {
     let text = fs::read_to_string(path)?;
-    runtime.reload_config_str(&text)?;
+    let next = VoxidConfig::from_toml_str(&text)
+        .map_err(|e| voxid::engine::EngineError::InvalidConfig(e.to_string()))?;
+    voxid::engine::commit_config_on_runtime(runtime, next, io_driver)?;
     for warning in runtime.take_backend_warnings() {
         eprintln!("voxid: warning: {warning}");
-    }
-    for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-        eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
     }
     Ok(())
 }

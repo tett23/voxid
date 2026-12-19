@@ -164,6 +164,9 @@ pub struct IoClockPlan {
     pub master_output_bus: Option<usize>,
     /// Per-input-slot flag indicating direct synchronous delivery (no input SPSC ring).
     pub direct_input_slots: [bool; MAX_IO_SLOTS],
+    /// Per-output-slot flag indicating the physical output matches the master output device
+    /// and must not open a duplicate extra output stream.
+    pub duplicate_master_outputs: [bool; MAX_IO_SLOTS],
 }
 
 /// Resolves the [`IoClockPlan`] from `config`, optionally resolving OS default device UIDs
@@ -178,6 +181,7 @@ where
     F: FnMut(bool) -> Option<String>,
 {
     let mut direct_input_slots = [false; MAX_IO_SLOTS];
+    let mut duplicate_master_outputs = [false; MAX_IO_SLOTS];
 
     let (master_output_uid, master_output_bus) =
         if let Some(mon) = config.monitor_device.as_deref().filter(|s| !s.is_empty()) {
@@ -205,6 +209,7 @@ where
                 master_output_uid: None,
                 master_output_bus: None,
                 direct_input_slots,
+                duplicate_master_outputs,
             };
         };
 
@@ -212,6 +217,27 @@ where
         .clone()
         .or_else(|| resolve_default_uid(false));
     let mut resolved_default_in_uid: Option<Option<String>> = None;
+
+    for (idx, out) in config.outputs.iter().enumerate().take(MAX_IO_SLOTS) {
+        if out.target_kind != OutputTargetKind::PhysicalDevice {
+            continue;
+        }
+        if master_output_bus == Some(idx) {
+            duplicate_master_outputs[idx] = true;
+            continue;
+        }
+        if let Some(ref master_uid) = resolved_master_uid {
+            let out_uid_opt = out
+                .driver_device
+                .as_deref()
+                .filter(|s| !s.is_empty() && *s != "System Default")
+                .map(str::to_string);
+            let resolved_out_uid = out_uid_opt.or_else(|| resolved_master_uid.clone());
+            if resolved_out_uid.as_deref() == Some(master_uid.as_str()) {
+                duplicate_master_outputs[idx] = true;
+            }
+        }
+    }
 
     let mut has_same_device_input = false;
     if let Some(ref master_uid) = resolved_master_uid {
@@ -248,6 +274,7 @@ where
         master_output_uid,
         master_output_bus,
         direct_input_slots,
+        duplicate_master_outputs,
     }
 }
 
@@ -461,6 +488,7 @@ impl DirectCallbackProcessor {
         for (idx, out) in config.outputs.iter().enumerate().take(out_count) {
             if out.target_kind == OutputTargetKind::PhysicalDevice
                 && plan.master_output_bus != Some(idx)
+                && !plan.duplicate_master_outputs[idx]
             {
                 let ring = Arc::new(OwnedSharedRing::new((n * 16).max(4096)));
                 ring.reset(true);
@@ -1025,6 +1053,7 @@ pub struct PlatformAudioIoDriver {
     input_producers: Vec<Option<CaptureProducer>>,
     #[cfg(target_os = "macos")]
     output_configs: Vec<crate::config::OutputDevice>,
+    last_output_enabled_call: Option<(usize, bool)>,
     #[cfg(target_os = "macos")]
     extra_output_rings: Vec<Option<Arc<OwnedSharedRing>>>,
     #[cfg(unix)]
@@ -1060,6 +1089,7 @@ impl PlatformAudioIoDriver {
             input_producers: Vec::new(),
             #[cfg(target_os = "macos")]
             output_configs: Vec::new(),
+            last_output_enabled_call: None,
             #[cfg(target_os = "macos")]
             extra_output_rings: Vec::new(),
             #[cfg(unix)]
@@ -1209,8 +1239,15 @@ impl PlatformAudioIoDriver {
         }
     }
 
+    /// Returns the last `(bus_idx, enabled)` passed to [`Self::set_output_enabled`] (ADR 0155).
+    #[must_use]
+    pub const fn last_output_enabled_call(&self) -> Option<(usize, bool)> {
+        self.last_output_enabled_call
+    }
+
     /// Dynamically opens or closes the extra OS output stream for `bus_idx` (ADR 0140).
     pub fn set_output_enabled(&mut self, bus_idx: usize, enabled: bool) -> Result<(), EngineError> {
+        self.last_output_enabled_call = Some((bus_idx, enabled));
         #[cfg(target_os = "macos")]
         {
             if let Some(out) = self.output_configs.get_mut(bus_idx) {
@@ -2004,5 +2041,55 @@ mod tests {
         assert_eq!(hdr.magic, crate::backend::SHM_ARENA_MAGIC);
         assert_eq!(hdr.protocol_version, crate::driver::SHM_PROTOCOL_VERSION);
         assert_eq!(hdr.engine_pid.load(Ordering::Acquire), std::process::id());
+    }
+
+    #[test]
+    fn adr0160_duplicate_master_output_skips_extra_output_ring() {
+        let mut cfg = VoxidConfig {
+            monitor_device: Some("System Default".to_string()),
+            ..Default::default()
+        };
+
+        let mut fostex = OutputDevice::new("out-2", "FOSTEX");
+        fostex.target_kind = OutputTargetKind::PhysicalDevice;
+        fostex.driver_device = Some("FOSTEX-UID".to_string());
+        cfg.outputs.push(fostex);
+
+        let mut airpods = OutputDevice::new("out-5", "AirPods");
+        airpods.target_kind = OutputTargetKind::PhysicalDevice;
+        airpods.driver_device = Some("AIRPODS-UID".to_string());
+        cfg.outputs.push(airpods);
+
+        let plan = select_clock_plan_with_resolver(&cfg, |is_input| {
+            if is_input {
+                None
+            } else {
+                Some("FOSTEX-UID".to_string())
+            }
+        });
+        assert!(plan.duplicate_master_outputs[0]);
+        assert!(!plan.duplicate_master_outputs[1]);
+
+        let graph = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+            .expect("runtime")
+            .take_graph()
+            .expect("graph");
+        let proc = DirectCallbackProcessor::from_plan_with_fade(
+            graph,
+            &cfg,
+            128,
+            plan.mode,
+            &plan,
+            Arc::new(AtomicU64::new(0)),
+            false,
+        );
+        assert!(
+            proc.extra_output_ring(0).is_none(),
+            "master-matching physical output must not allocate duplicate extra_output_ring"
+        );
+        assert!(
+            proc.extra_output_ring(1).is_some(),
+            "distinct physical output must still allocate extra_output_ring"
+        );
     }
 }

@@ -1,6 +1,6 @@
 # ADR 0156: CompiledNode のクリックレスランプとバイパス統一、BinauralPanner 状態リセット、および Bridge/IPC 状態同期の修正
 
-Status: proposed {"depends":["docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md"]}
+Status: accepted {"depends":["docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md"]}
 
 ## 文脈
 

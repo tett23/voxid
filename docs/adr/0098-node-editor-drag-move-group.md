@@ -1,6 +1,6 @@
 # ADR 0098: ノードエディタのグループ枠ドラッグ移動とグループ枠レイアウト修正
 
-Status: accepted
+Status: superseded [{"part":"グループ枠ドラッグ確定時の StateAction::SetGraph と即時保存","by":["docs/adr/0158-declarative-state-reconciler-architecture.md"],"kind":"supplement"}]
 
 ## 文脈
 

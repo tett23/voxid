@@ -152,7 +152,7 @@ pub fn inspect_installed_bundle(hal_dir: &Path) -> DriverInstallState {
 pub fn current_privilege() -> Privilege {
     #[cfg(unix)]
     {
-        if let Ok(output) = Command::new("id").arg("-u").output()
+        if let Ok(output) = Command::new("/usr/bin/id").arg("-u").output()
             && output.status.success()
             && String::from_utf8_lossy(&output.stdout).trim() == "0"
         {
@@ -406,10 +406,23 @@ pub fn shell_single_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
-/// Escapes backslashes and double quotes for an AppleScript double-quoted string literal.
+/// Escapes backslashes, double quotes, and common whitespace escapes (`\n`, `\r`, `\t`)
+/// for an AppleScript double-quoted string literal, stripping all other control characters.
 #[must_use]
 pub fn applescript_escape(raw: &str) -> String {
-    raw.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Builds the AppleScript `do shell script "..." with administrator privileges` expression
@@ -428,21 +441,10 @@ pub fn build_osascript_install_script(voxid_bin: &Path, bundle_path: &Path) -> S
 }
 
 #[cfg(target_os = "macos")]
-fn find_dev_build_driver_script(ctx: &BundleSearchContext) -> Option<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(cwd) = &ctx.cwd {
-        roots.extend(cwd.ancestors());
-    }
-    if let Some(exe) = &ctx.exe_path
-        && let Some(dir) = exe.parent()
-    {
-        for ancestor in dir.ancestors() {
-            if !roots.contains(&ancestor) {
-                roots.push(ancestor);
-            }
-        }
-    }
-    for root in roots {
+pub(super) fn find_dev_build_driver_script(ctx: &BundleSearchContext) -> Option<PathBuf> {
+    let exe = ctx.exe_path.as_ref()?;
+    let dir = exe.parent()?;
+    for root in dir.ancestors() {
         let candidate = root.join("scripts/macos/build-driver-bundle.sh");
         if candidate.is_file() {
             return Some(candidate);
@@ -452,16 +454,22 @@ fn find_dev_build_driver_script(ctx: &BundleSearchContext) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn resolve_voxid_cli_bin() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
+pub(super) fn resolve_voxid_cli_bin_from(exe_path: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(exe) = exe_path
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join("voxid");
         if sibling.is_file() {
-            return sibling;
+            return Ok(sibling);
         }
     }
-    PathBuf::from("voxid")
+    Err("voxid CLI binary not found next to current executable".to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_voxid_cli_bin() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().ok();
+    resolve_voxid_cli_bin_from(exe.as_deref())
 }
 
 /// Production GUI driver installer using macOS `osascript` administrator privileges dialog.
@@ -476,7 +484,7 @@ impl GuiDriverInstaller for OsascriptDriverInstaller {
                 DriverBundleResolution::Found(path) => path,
                 DriverBundleResolution::NotFound { searched_paths } => {
                     if let Some(script) = find_dev_build_driver_script(&ctx) {
-                        match Command::new("sh").arg(&script).output() {
+                        match Command::new("/bin/sh").arg(&script).output() {
                             Ok(out) if out.status.success() => {
                                 match resolve_driver_bundle_path(&ctx) {
                                     DriverBundleResolution::Found(path) => path,
@@ -508,9 +516,15 @@ impl GuiDriverInstaller for OsascriptDriverInstaller {
                 }
             };
 
-            let voxid_bin = resolve_voxid_cli_bin();
+            let voxid_bin = match resolve_voxid_cli_bin() {
+                Ok(bin) => bin,
+                Err(err) => return GuiDriverInstallOutcome::Failed(err),
+            };
             let script = build_osascript_install_script(&voxid_bin, &bundle_path);
-            match Command::new("osascript").args(["-e", &script]).output() {
+            match Command::new("/usr/bin/osascript")
+                .args(["-e", &script])
+                .output()
+            {
                 Ok(out) if out.status.success() => GuiDriverInstallOutcome::Installed(bundle_path),
                 Ok(out) => {
                     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -556,7 +570,7 @@ impl SystemSettingsOpener for MacOsSystemSettingsOpener {
     fn open_pane(&mut self, pane: SystemSettingsPane) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         {
-            let status = Command::new("open")
+            let status = Command::new("/usr/bin/open")
                 .arg(pane.url())
                 .status()
                 .map_err(|err| format!("failed to launch System Settings: {err}"))?;
@@ -639,7 +653,7 @@ impl PrivilegedOps for RealPrivilegedOps {
                 #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
                 let default_snapshot = crate::io_macos::capture_os_audio_defaults();
 
-                let status = Command::new("killall")
+                let status = Command::new("/usr/bin/killall")
                     .arg("coreaudiod")
                     .status()
                     .map_err(&io_err)?;
@@ -692,7 +706,7 @@ fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
 fn normalize_tree(root: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let status = Command::new("chown")
+        let status = Command::new("/usr/sbin/chown")
             .args(["-R", "root:wheel"])
             .arg(root)
             .status()?;

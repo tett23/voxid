@@ -1,6 +1,6 @@
 # ADR 0160: マスター出力と同一デバイスへの重複出力ストリーム生成の防止
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

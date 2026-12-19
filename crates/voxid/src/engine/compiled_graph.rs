@@ -36,6 +36,15 @@ pub(crate) fn sanitize_sample(x: f32) -> f32 {
     if x.is_finite() { x } else { 0.0 }
 }
 
+#[inline]
+fn effective_enable_bypass(node: &CompiledNode) -> (bool, bool) {
+    if node.group_index.is_some() {
+        (true, !node.enabled || node.bypass)
+    } else {
+        (node.enabled, node.bypass)
+    }
+}
+
 fn fill_compiled_input_node(
     node: &mut CompiledNode,
     inputs: &[&[StereoFrame]],
@@ -44,32 +53,66 @@ fn fill_compiled_input_node(
     n: usize,
     apply_input_routing: bool,
 ) {
-    if node.enabled
-        && let Some(dev_idx) = node.device_index
-        && let Some(in_buf) = inputs.get(dev_idx)
-    {
-        let copy_n = n.min(in_buf.len());
-        let duck = input_duck_gains.get(dev_idx);
-        for i in 0..copy_n {
-            let dg = duck.map_or(1.0, |v| v[i]);
-            let routed = if apply_input_routing {
-                node.channel_mode.route_frame(in_buf[i])
-            } else {
-                in_buf[i]
-            };
-            node.output_buffer[i] = [
-                sanitize_sample(routed[0] * dg),
-                sanitize_sample(routed[1] * dg),
-            ];
-        }
-        if copy_n < n {
-            node.output_buffer[copy_n..n].fill([0.0, 0.0]);
-        }
-        if let Some(eq) = input_eqs.get_mut(dev_idx) {
-            eq.process_block(&mut node.output_buffer[..n]);
-        }
-    } else {
+    let (eff_enabled, _) = effective_enable_bypass(node);
+    if !eff_enabled && node.enable_gain.is_settled() && node.enable_gain.current <= 0.0 {
         node.output_buffer[..n].fill([0.0, 0.0]);
+        return;
+    }
+    let Some(dev_idx) = node.device_index else {
+        node.output_buffer[..n].fill([0.0, 0.0]);
+        return;
+    };
+    let Some(in_buf) = inputs.get(dev_idx) else {
+        node.output_buffer[..n].fill([0.0, 0.0]);
+        return;
+    };
+
+    let copy_n = n.min(in_buf.len());
+    let duck = input_duck_gains.get(dev_idx);
+    let mut eq_opt = input_eqs.get_mut(dev_idx);
+    for i in 0..n {
+        let dry = if i < copy_n {
+            [sanitize_sample(in_buf[i][0]), sanitize_sample(in_buf[i][1])]
+        } else {
+            [0.0, 0.0]
+        };
+        let dg = duck.and_then(|v| v.get(i).copied()).unwrap_or(1.0);
+        let routed = if apply_input_routing {
+            node.channel_mode.route_frame(dry)
+        } else {
+            dry
+        };
+        let pre_eq = [
+            sanitize_sample(routed[0] * dg),
+            sanitize_sample(routed[1] * dg),
+        ];
+        let wet = if let Some(eq) = eq_opt.as_deref_mut() {
+            let out = eq.process_frame(pre_eq);
+            [sanitize_sample(out[0]), sanitize_sample(out[1])]
+        } else {
+            pre_eq
+        };
+        let g = node.enable_gain.next_sample();
+        let w = node.wet_mix.next_sample();
+        let out = crossfade_wet_dry(dry, wet, w, g);
+        node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+    }
+}
+
+#[inline]
+fn process_passthrough_node(node: &mut CompiledNode, scratch: &[StereoFrame], n: usize) {
+    if !try_output_settled_node(node, scratch, n) {
+        for i in 0..n {
+            let dry = [
+                sanitize_sample(scratch[i][0]),
+                sanitize_sample(scratch[i][1]),
+            ];
+            let g = node.enable_gain.next_sample();
+            let w = node.wet_mix.next_sample();
+            let out = crossfade_wet_dry(dry, dry, w, g);
+            node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+        }
+        maybe_reset_settled_node_state(node);
     }
 }
 
@@ -1100,6 +1143,9 @@ impl CompiledAudioGraph {
         let sorted_ids = graph_cfg
             .validate_and_sort(&norm.inputs, &norm.outputs)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let sorted_node_ids = graph_cfg
+            .sorted_node_ids(&norm.inputs, &norm.outputs)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
         let max_block_frames = max_block_frames.clamp(
             crate::config::MIN_BUFFER_FRAMES as usize,
@@ -1132,7 +1178,7 @@ impl CompiledAudioGraph {
 
         let mut nodes = Vec::with_capacity(graph_cfg.nodes.len());
         let mut node_index_by_id: BTreeMap<&str, usize> = BTreeMap::new();
-        for id in &sorted_ids {
+        for id in &sorted_node_ids {
             let Some(&cfg) = node_cfg_map.get(id.as_str()) else {
                 continue;
             };
@@ -1533,6 +1579,11 @@ impl CompiledAudioGraph {
         }
     }
 
+    /// Clears all compiled ducking rules without releasing capacity.
+    pub fn clear_ducking_rules(&mut self) {
+        self.ducking_rules.clear();
+    }
+
     /// Updates `enabled` on node group `group_index` without allocating.
     pub fn set_node_group_enabled(&mut self, group_index: usize, enabled: bool) {
         if let Some(group) = self.node_groups.get_mut(group_index)
@@ -1927,14 +1978,24 @@ fn process_compiled_node(
         }
         GraphNodeKind::Output => {
             profile_scope!(SPAN_COMPILED_NODE_OUTPUT);
-            if node.enabled
+            let (eff_enabled, _) = effective_enable_bypass(node);
+            if !(!eff_enabled && node.enable_gain.is_settled() && node.enable_gain.current <= 0.0)
                 && let Some(dev_idx) = node.device_index
                 && let Some(out_buf) = outputs.get_mut(dev_idx)
             {
                 let out_n = n.min(out_buf.len());
-                for i in 0..out_n {
-                    out_buf[i][0] += sanitize_sample(scratch[i][0]);
-                    out_buf[i][1] += sanitize_sample(scratch[i][1]);
+                for i in 0..n {
+                    let dry = [
+                        sanitize_sample(scratch[i][0]),
+                        sanitize_sample(scratch[i][1]),
+                    ];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    if i < out_n {
+                        let out = crossfade_wet_dry(dry, dry, w, g);
+                        out_buf[i][0] += sanitize_sample(out[0]);
+                        out_buf[i][1] += sanitize_sample(out[1]);
+                    }
                 }
             }
             node.output_buffer[..n].fill([0.0, 0.0]);
@@ -1998,29 +2059,11 @@ fn process_compiled_node(
         }
         GraphNodeKind::Splitter => {
             profile_scope!(SPAN_COMPILED_NODE_SPLITTER);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else {
-                for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
-                }
-            }
+            process_passthrough_node(node, scratch, n);
         }
         GraphNodeKind::Mixer => {
             profile_scope!(SPAN_COMPILED_NODE_SUM);
-            if !node.enabled {
-                node.output_buffer[..n].fill([0.0, 0.0]);
-            } else {
-                for i in 0..n {
-                    node.output_buffer[i] = [
-                        sanitize_sample(scratch[i][0]),
-                        sanitize_sample(scratch[i][1]),
-                    ];
-                }
-            }
+            process_passthrough_node(node, scratch, n);
         }
         GraphNodeKind::Compressor => {
             profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
@@ -2222,14 +2265,13 @@ fn reset_compiled_node_state(node: &mut CompiledNode) {
     if let Some(ref mut vc) = node.voice_conversion {
         vc.reset_dsp_state();
     }
+    if let Some(ref mut bin) = node.binaural {
+        bin.reset_dsp_state();
+    }
 }
 
 fn maybe_reset_settled_node_state(node: &mut CompiledNode) {
-    let (eff_enabled, eff_bypass) = if node.group_index.is_some() {
-        (true, !node.enabled || node.bypass)
-    } else {
-        (node.enabled, node.bypass)
-    };
+    let (eff_enabled, eff_bypass) = effective_enable_bypass(node);
     if node.needs_state_reset
         && ((!eff_enabled && node.enable_gain.is_settled() && node.enable_gain.current <= 0.0)
             || (eff_bypass && node.wet_mix.is_settled() && node.wet_mix.current <= 0.0))
@@ -2240,11 +2282,7 @@ fn maybe_reset_settled_node_state(node: &mut CompiledNode) {
 }
 
 fn try_output_settled_node(node: &mut CompiledNode, scratch: &[StereoFrame], n: usize) -> bool {
-    let (eff_enabled, eff_bypass) = if node.group_index.is_some() {
-        (true, !node.enabled || node.bypass)
-    } else {
-        (node.enabled, node.bypass)
-    };
+    let (eff_enabled, eff_bypass) = effective_enable_bypass(node);
     if !eff_enabled && node.enable_gain.is_settled() && node.enable_gain.current <= 0.0 {
         if node.needs_state_reset {
             reset_compiled_node_state(node);

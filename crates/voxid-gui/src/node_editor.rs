@@ -2102,32 +2102,35 @@ impl VoxidApp {
         next: AudioGraphConfig,
         mutation_res: Result<(), String>,
     ) {
+        let mut prev_cfg = self.desired_config.clone();
+        prev_cfg.graph = Some(prev.clone());
         match mutation_res {
             Ok(()) => {
                 let should_clear_pending = self
                     .pending_wire_from
                     .as_ref()
                     .is_some_and(|p| is_node_in_any_group(&p.node_id, &next.node_groups));
-                if let Some(bridge) = &mut self.bridge {
-                    match bridge.set_graph(next) {
-                        Ok(()) => {
-                            if should_clear_pending {
-                                self.pending_wire_from = None;
-                            }
-                            self.push_graph_undo(prev);
-                            self.last_error = None;
-                        }
-                        Err(err) => {
-                            let _ = bridge.set_graph(prev);
-                            self.last_error = Some(err.to_string());
-                        }
+                self.desired_config = prev_cfg.clone();
+                if self
+                    .dispatch_with_undo(crate::state_actions::StateAction::SetGraph { graph: next })
+                {
+                    if should_clear_pending {
+                        self.pending_wire_from = None;
                     }
+                } else {
+                    if let Some(bridge) = &mut self.bridge {
+                        let _ = bridge.commit(prev_cfg.clone());
+                    }
+                    self.desired_config = prev_cfg;
+                    self.project_desired_config_into_state();
                 }
             }
             Err(err) => {
                 if let Some(bridge) = &mut self.bridge {
-                    let _ = bridge.set_graph(prev);
+                    let _ = bridge.commit(prev_cfg.clone());
                 }
+                self.desired_config = prev_cfg;
+                self.project_desired_config_into_state();
                 self.last_error = Some(err);
             }
         }
@@ -2197,9 +2200,12 @@ impl VoxidApp {
         }
         let dragged_endpoint = self.dragging_endpoint.take().map(|(target, _, _)| target);
         self.dragging_endpoint_raw = None;
+        let _ = self.drag_start_config_snapshot.take();
         if let Some(prev) = self.drag_start_graph_snapshot.take()
             && let Some(curr) = self.current_graph_snapshot()
         {
+            let mut prev_cfg = self.desired_config.clone();
+            prev_cfg.graph = Some(prev.clone());
             let moved = prev.nodes.iter().any(|pn| {
                 curr.nodes
                     .iter()
@@ -2221,16 +2227,17 @@ impl VoxidApp {
                                 || (cg.position.y - pg.position.y).abs() > f32::EPSILON
                         });
                     if group_moved {
-                        if let Some(bridge) = &mut self.bridge {
-                            match bridge.persist_graph_positions() {
-                                Ok(()) => {
-                                    self.push_graph_undo(prev);
-                                    self.last_error = None;
-                                }
-                                Err(err) => self.last_error = Some(err.to_string()),
+                        self.desired_config = prev_cfg.clone();
+                        if !self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph {
+                            graph: curr,
+                        }) {
+                            if let Some(bridge) = &mut self.bridge {
+                                let _ = bridge.commit(prev_cfg.clone());
                             }
-                        } else {
-                            self.push_graph_undo(prev);
+                            self.desired_config = prev_cfg;
+                            self.project_desired_config_into_state();
+                        } else if let Some(bridge) = &mut self.bridge {
+                            let _ = bridge.save_config_now();
                         }
                     }
                 }
@@ -2293,17 +2300,8 @@ impl VoxidApp {
 
                             if still_inside_orig {
                                 let mut next = curr.clone();
-                                if let Err(err) = reorder_group_members_by_y(&mut next, &gid) {
-                                    self.last_error = Some(err);
-                                } else if let Some(bridge) = &mut self.bridge {
-                                    match bridge.set_graph(next) {
-                                        Ok(()) => {
-                                            self.push_graph_undo(prev);
-                                            self.last_error = None;
-                                        }
-                                        Err(err) => self.last_error = Some(err.to_string()),
-                                    }
-                                }
+                                let res = reorder_group_members_by_y(&mut next, &gid);
+                                self.commit_graph_drop_mutation(prev, next, res);
                             } else {
                                 let mut next = curr.clone();
                                 if let Some(group) =
@@ -2323,12 +2321,34 @@ impl VoxidApp {
                         let res = insert_node_into_group(&mut next, &target_gid, nid);
                         self.commit_graph_drop_mutation(prev, next, res);
                     } else if moved {
-                        self.push_graph_undo(prev);
+                        self.desired_config = prev_cfg.clone();
+                        if !self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph {
+                            graph: curr,
+                        }) {
+                            if let Some(bridge) = &mut self.bridge {
+                                let _ = bridge.commit(prev_cfg.clone());
+                            }
+                            self.desired_config = prev_cfg;
+                            self.project_desired_config_into_state();
+                        } else if let Some(bridge) = &mut self.bridge {
+                            let _ = bridge.save_config_now();
+                        }
                     }
                 }
                 None => {
                     if moved {
-                        self.push_graph_undo(prev);
+                        self.desired_config = prev_cfg.clone();
+                        if !self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph {
+                            graph: curr,
+                        }) {
+                            if let Some(bridge) = &mut self.bridge {
+                                let _ = bridge.commit(prev_cfg.clone());
+                            }
+                            self.desired_config = prev_cfg;
+                            self.project_desired_config_into_state();
+                        } else if let Some(bridge) = &mut self.bridge {
+                            let _ = bridge.save_config_now();
+                        }
                     }
                 }
             }
@@ -2352,14 +2372,19 @@ impl VoxidApp {
     pub(crate) fn ensure_graph_initialized(&mut self) {
         if let Some(bridge) = &mut self.bridge
             && bridge.config().graph.is_none()
-            && let Err(err) = bridge.ensure_graph()
         {
-            self.last_error = Some(err.to_string());
+            match bridge.ensure_graph() {
+                Ok(()) => self.sync_desired_from_bridge(),
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
         }
     }
 
     pub(crate) fn add_intermediate_node(&mut self, kind: GraphNodeKind) {
         self.ensure_graph_initialized();
+        if self.bridge.is_none() {
+            return;
+        }
         let seq = self.next_node_seq;
         self.next_node_seq = self.next_node_seq.saturating_add(1);
         let offset = (seq as f32 % 5.0) * 32.0;
@@ -2379,53 +2404,42 @@ impl VoxidApp {
             voxid::edit::populate_voice_profile_node_params(&mut node.params, profile);
         }
         let id = node.id.clone();
-        let prev = self.current_graph_snapshot();
-        if let Some(bridge) = &mut self.bridge {
-            match bridge.add_graph_node(node) {
-                Ok(()) => {
-                    if let Some(prev) = prev {
-                        self.push_graph_undo(prev);
-                    }
-                    self.last_error = None;
-                    self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(id));
-                }
-                Err(err) => self.last_error = Some(err.to_string()),
-            }
+        if self.apply_graph_mutation_with_undo(move |graph| {
+            graph.nodes.push(node);
+            Ok(())
+        }) {
+            self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(id));
         }
     }
 
     /// Inserts a new intermediate node of `kind` onto the edge `from -> to`
-    /// as an atomic single-step graph replacement, returning the previous
-    /// `AudioGraphConfig` snapshot on success for Undo history integration.
+    /// as an atomic single-step graph replacement with Undo history integration.
     pub(crate) fn insert_node_on_edge(
         &mut self,
         from: &GraphPortRef,
         to: &GraphPortRef,
         kind: GraphNodeKind,
-    ) -> Option<AudioGraphConfig> {
+    ) -> bool {
         self.ensure_graph_initialized();
         let seq = self.next_node_seq;
-        let prev_graph = self.bridge.as_ref()?.config().graph.clone()?;
+        let Some(prev_graph) = self.current_graph_snapshot() else {
+            return false;
+        };
         let plan = match compute_insert_node_on_edge(&prev_graph, from, to, kind, seq) {
             Ok(plan) => plan,
             Err(err) => {
                 self.last_error = Some(err);
-                return None;
+                return false;
             }
         };
-        let bridge = self.bridge.as_mut()?;
-        match bridge.set_graph(plan.next_graph) {
-            Ok(()) => {
-                self.next_node_seq = seq.saturating_add(1);
-                self.last_error = None;
-                self.state.graph_selection =
-                    Some(GraphSelectionTarget::GraphNode(plan.new_node_id));
-                Some(plan.prev_graph)
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                None
-            }
+        if self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph {
+            graph: plan.next_graph,
+        }) {
+            self.next_node_seq = seq.saturating_add(1);
+            self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(plan.new_node_id));
+            true
+        } else {
+            false
         }
     }
 
@@ -2438,45 +2452,40 @@ impl VoxidApp {
             }
             return;
         };
-        let prev = self.current_graph_snapshot();
-        let res = match target {
+        if self.bridge.is_none() {
+            return;
+        }
+        let ok = match target {
             GraphSelectionTarget::GraphNode(id) => {
-                if let Some(prev_graph) = prev.as_ref() {
-                    match build_graph_after_node_delete_with_reconnect(prev_graph, &id) {
-                        Ok(next_graph) => {
-                            let Some(bridge) = &mut self.bridge else {
-                                return;
-                            };
-                            bridge.set_graph(next_graph).map_err(|err| err.to_string())
-                        }
-                        Err(err) => Err(err),
+                let Some(prev_graph) = self.current_graph_snapshot() else {
+                    return;
+                };
+                match build_graph_after_node_delete_with_reconnect(&prev_graph, &id) {
+                    Ok(next_graph) => {
+                        self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph {
+                            graph: next_graph,
+                        })
                     }
-                } else {
-                    let Some(bridge) = &mut self.bridge else {
-                        return;
-                    };
-                    bridge.remove_graph_node(&id).map_err(|err| err.to_string())
+                    Err(err) => {
+                        self.last_error = Some(err);
+                        false
+                    }
                 }
             }
             GraphSelectionTarget::GraphEdge { from, to } => {
-                let Some(bridge) = &mut self.bridge else {
-                    return;
-                };
-                bridge
-                    .remove_graph_edge(&from, &to)
-                    .map_err(|err| err.to_string())
+                self.apply_graph_mutation_with_undo(move |graph| {
+                    let before = graph.edges.len();
+                    graph.edges.retain(|e| !(e.from == from && e.to == to));
+                    if graph.edges.len() == before {
+                        return Err("graph edge not found".to_string());
+                    }
+                    Ok(())
+                })
             }
             _ => return,
         };
-        match res {
-            Ok(()) => {
-                if let Some(prev) = prev {
-                    self.push_graph_undo(prev);
-                }
-                self.last_error = None;
-                self.state.graph_selection = None;
-            }
-            Err(err) => self.last_error = Some(err),
+        if ok {
+            self.state.graph_selection = None;
         }
     }
 
@@ -2484,22 +2493,19 @@ impl VoxidApp {
         let Some(from) = self.pending_wire_from.take() else {
             return;
         };
-        let prev = self.current_graph_snapshot();
-        if let Some(bridge) = &mut self.bridge {
-            match bridge.add_graph_edge(GraphEdgeConfig {
-                from: from.clone(),
-                to: to.clone(),
-                enabled: true,
-            }) {
-                Ok(()) => {
-                    if let Some(prev) = prev {
-                        self.push_graph_undo(prev);
-                    }
-                    self.last_error = None;
-                    self.state.graph_selection = Some(GraphSelectionTarget::GraphEdge { from, to });
-                }
-                Err(err) => self.last_error = Some(err.to_string()),
-            }
+        if self.bridge.is_none() {
+            return;
+        }
+        let edge = GraphEdgeConfig {
+            from: from.clone(),
+            to: to.clone(),
+            enabled: true,
+        };
+        if self.apply_graph_mutation_with_undo(move |graph| {
+            graph.edges.push(edge);
+            Ok(())
+        }) {
+            self.state.graph_selection = Some(GraphSelectionTarget::GraphEdge { from, to });
         }
     }
 
@@ -2515,20 +2521,7 @@ impl VoxidApp {
             self.last_error = Some(err);
             return false;
         }
-        let Some(bridge) = &mut self.bridge else {
-            return false;
-        };
-        match bridge.set_graph(next) {
-            Ok(()) => {
-                self.push_graph_undo(prev);
-                self.last_error = None;
-                true
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                false
-            }
-        }
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph { graph: next })
     }
 
     pub fn add_empty_group(&mut self) -> bool {
@@ -2713,24 +2706,16 @@ impl VoxidApp {
     }
 
     pub fn set_node_group_enabled_with_undo(&mut self, group_id: &str, enabled: bool) -> bool {
-        let gid = group_id.to_string();
-        self.apply_graph_mutation_with_undo(|graph| {
-            let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
-                return Err(format!("node group `{gid}` not found"));
-            };
-            group.enabled = enabled;
-            Ok(())
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetNodeGroupEnabled {
+            group_id: group_id.to_string(),
+            enabled,
         })
     }
 
     pub fn set_node_group_bypass_with_undo(&mut self, group_id: &str, bypass: bool) -> bool {
-        let gid = group_id.to_string();
-        self.apply_graph_mutation_with_undo(|graph| {
-            let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
-                return Err(format!("node group `{gid}` not found"));
-            };
-            group.bypass = bypass;
-            Ok(())
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetNodeGroupBypass {
+            group_id: group_id.to_string(),
+            bypass,
         })
     }
 
@@ -2785,26 +2770,30 @@ impl VoxidApp {
         channel_id: ChannelId,
         position: NodePosition,
     ) {
-        let prev = self.current_graph_snapshot();
-        let Some(bridge) = &mut self.bridge else {
-            return;
+        let prev = self.desired_config.clone();
+        let res = {
+            let Some(bridge) = &mut self.bridge else {
+                return;
+            };
+            let Some((device_id, is_input)) = bridge
+                .resolve_channel_device(channel_id)
+                .map(|(id, is_in)| (id.to_string(), is_in))
+            else {
+                return;
+            };
+            let snapped = bridge
+                .config()
+                .graph
+                .as_ref()
+                .map(|g| snap_endpoint_position(position, None, g).0)
+                .unwrap_or(position);
+            place_or_move_channel_node_at(bridge, &device_id, is_input, snapped)
         };
-        let Some((device_id, is_input)) = bridge
-            .resolve_channel_device(channel_id)
-            .map(|(id, is_in)| (id.to_string(), is_in))
-        else {
-            return;
-        };
-        let snapped = bridge
-            .config()
-            .graph
-            .as_ref()
-            .map(|g| snap_endpoint_position(position, None, g).0)
-            .unwrap_or(position);
-        match place_or_move_channel_node_at(bridge, &device_id, is_input, snapped) {
+        match res {
             Ok(node_id) => {
-                if let Some(prev) = prev {
-                    self.push_graph_undo(prev);
+                self.sync_desired_from_bridge();
+                if prev != self.desired_config {
+                    self.push_config_undo(prev);
                 }
                 self.last_error = None;
                 self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
@@ -2825,27 +2814,34 @@ impl VoxidApp {
             category: dragged.category,
             is_manual: false,
         };
-        let prev = self.current_graph_snapshot();
-        let Some(bridge) = &mut self.bridge else {
-            return;
+        let prev = self.desired_config.clone();
+        let outcome = {
+            let Some(bridge) = &mut self.bridge else {
+                return;
+            };
+            let snapped = bridge
+                .config()
+                .graph
+                .as_ref()
+                .map(|g| snap_endpoint_position(position, None, g).0)
+                .unwrap_or(position);
+            bridge
+                .add_file_audio_input_from_asset(&entry, None, None)
+                .map(|input_id| {
+                    let node_res = place_or_move_channel_node_at(bridge, &input_id, true, snapped);
+                    (input_id, node_res)
+                })
         };
-        let snapped = bridge
-            .config()
-            .graph
-            .as_ref()
-            .map(|g| snap_endpoint_position(position, None, g).0)
-            .unwrap_or(position);
-        match bridge.add_file_audio_input_from_asset(&entry, None, None) {
-            Ok(input_id) => {
-                let node_res = place_or_move_channel_node_at(bridge, &input_id, true, snapped);
+        match outcome {
+            Ok((input_id, node_res)) => {
                 if entry.category == voxid::config::AudioAssetCategory::Bgm {
-                    self.file_loop_playing.insert(input_id.clone(), true);
+                    self.file_loop_playing.insert(input_id, true);
                 }
-                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+                self.sync_desired_from_bridge();
                 match node_res {
                     Ok(node_id) => {
-                        if let Some(prev) = prev {
-                            self.push_graph_undo(prev);
+                        if prev != self.desired_config {
+                            self.push_config_undo(prev);
                         }
                         self.last_error = None;
                         self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
@@ -2923,103 +2919,104 @@ impl VoxidApp {
         ) || self.selected_graph_group.is_some();
         let selected_count = self.selected_graph_nodes.len();
 
-        let sub_toolbar = div()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_PANEL))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(add_bar)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .when(pending_from.is_some(), |d| {
-                        d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.pending_wire_from = None;
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .when(selected_count > 0, |d| {
-                        d.child(
-                            pill_button(
-                                "group-selected-nodes",
-                                format!("Group ({selected_count})"),
-                                false,
+        let sub_toolbar =
+            div()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_PANEL))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(add_bar)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(pending_from.is_some(), |d| {
+                            d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pending_wire_from = None;
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .when(selected_count > 0, |d| {
+                            d.child(
+                                pill_button(
+                                    "group-selected-nodes",
+                                    format!("Group ({selected_count})"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.create_node_group_from_selection(None);
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.create_node_group_from_selection(None);
-                                cx.notify();
-                            })),
+                        })
+                        .when(has_graph_sel, |d| {
+                            d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.delete_selected_graph_target();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(
+                            pill_button("graph-undo", "Undo", !self.undo_stack.is_empty())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.undo_graph() {
+                                        cx.notify();
+                                    }
+                                })),
                         )
-                    })
-                    .when(has_graph_sel, |d| {
-                        d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
+                        .child(
+                            pill_button("graph-redo", "Redo", !self.redo_stack.is_empty())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.redo_graph() {
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(pill_button("auto-align", "Auto Align", false).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.delete_selected_graph_target();
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(
-                        pill_button("graph-undo", "Undo", !self.graph_undo_stack.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.undo_graph() {
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        pill_button("graph-redo", "Redo", !self.graph_redo_stack.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.redo_graph() {
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        pill_button("auto-align", "Auto Align", false).on_click(cx.listener(
-                            |this, _, _, cx| {
                                 if this.auto_align_graph() {
                                     cx.notify();
                                 }
+                            }),
+                        ))
+                        .child(render_zoom_controls(
+                            ZoomControlIds {
+                                zoom_out: "zoom-out",
+                                label: "zoom-level-label",
+                                zoom_in: "zoom-in",
+                                reset: "zoom-reset",
+                            },
+                            zoom,
+                            cx,
+                            |this, _, cx| {
+                                this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                            |this, _, cx| {
+                                this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                            |this, _, cx| {
+                                this.graph_zoom = 1.0;
+                                this.graph_pan = (0.0, 0.0);
+                                this.persist_ui_layout();
+                                cx.notify();
                             },
                         )),
-                    )
-                    .child(render_zoom_controls(
-                        ZoomControlIds {
-                            zoom_out: "zoom-out",
-                            label: "zoom-level-label",
-                            zoom_in: "zoom-in",
-                            reset: "zoom-reset",
-                        },
-                        zoom,
-                        cx,
-                        |this, _, cx| {
-                            this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                        |this, _, cx| {
-                            this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                        |this, _, cx| {
-                            this.graph_zoom = 1.0;
-                            this.graph_pan = (0.0, 0.0);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                    )),
-            );
+                );
 
         // Precompute node screen rects for edge rendering.
         let node_positions: BTreeMap<String, (f32, f32, usize, usize)> = graph
@@ -3516,6 +3513,7 @@ impl VoxidApp {
                             let px_x: f32 = ev.position.x.into();
                             let px_y: f32 = ev.position.y.into();
                             this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                            this.drag_start_config_snapshot = Some(this.desired_config.clone());
                             let target = EndpointDragTarget::Group(gid_sel.clone());
                             this.dragging_endpoint_raw = this
                                 .bridge
@@ -3697,6 +3695,7 @@ impl VoxidApp {
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                        this.drag_start_config_snapshot = Some(this.desired_config.clone());
                         let target = EndpointDragTarget::Node(node_id_drag.clone());
                         this.dragging_endpoint_raw = this
                             .bridge
@@ -3789,9 +3788,7 @@ impl VoxidApp {
                         false,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(prev) = this.insert_node_on_edge(&from_ins, &to_ins, kind) {
-                            this.push_graph_undo(prev);
-                        }
+                        let _ = this.insert_node_on_edge(&from_ins, &to_ins, kind);
                         this.edge_context_menu = None;
                         cx.notify();
                     })),
@@ -4594,13 +4591,13 @@ impl VoxidApp {
                         pill_button(full_id, label, active)
                             .debug_selector(move || dbg_id.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(b) = &mut this.bridge {
-                                    let _ = b.set_graph_node_param(
-                                        &nid,
-                                        "voice_tuning_mode",
-                                        toml::Value::String(mode.as_str().to_string()),
-                                    );
-                                }
+                                this.dispatch_with_undo(
+                                    crate::state_actions::StateAction::SetGraphNodeParam {
+                                        node_id: nid.clone(),
+                                        key: "voice_tuning_mode".to_string(),
+                                        value: toml::Value::String(mode.as_str().to_string()),
+                                    },
+                                );
                                 cx.notify();
                             }))
                     }),
@@ -4638,13 +4635,13 @@ impl VoxidApp {
                         pill_button(full_id, label, active)
                             .debug_selector(move || dbg_id.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(b) = &mut this.bridge {
-                                    let _ = b.set_graph_node_param(
-                                        &nid,
-                                        "latency_mode",
-                                        toml::Value::String(mode.as_str().to_string()),
-                                    );
-                                }
+                                this.dispatch_with_undo(
+                                    crate::state_actions::StateAction::SetGraphNodeParam {
+                                        node_id: nid.clone(),
+                                        key: "latency_mode".to_string(),
+                                        value: toml::Value::String(mode.as_str().to_string()),
+                                    },
+                                );
                                 cx.notify();
                             }))
                     }),
@@ -4798,13 +4795,13 @@ impl VoxidApp {
                         pill_button(full_id, label, active)
                             .debug_selector(move || dbg_id.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(b) = &mut this.bridge {
-                                    let _ = b.set_graph_node_param(
-                                        &nid,
-                                        "latency_mode",
-                                        toml::Value::String(mode.as_str().to_string()),
-                                    );
-                                }
+                                this.dispatch_with_undo(
+                                    crate::state_actions::StateAction::SetGraphNodeParam {
+                                        node_id: nid.clone(),
+                                        key: "latency_mode".to_string(),
+                                        value: toml::Value::String(mode.as_str().to_string()),
+                                    },
+                                );
                                 cx.notify();
                             }))
                     }),
@@ -4953,6 +4950,7 @@ impl VoxidApp {
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                    this.drag_start_config_snapshot = Some(this.desired_config.clone());
                     this.binaural_dragging_node = Some((pad_nid_down.clone(), is_inline));
                     this.apply_binaural_pad_drag(&pad_nid_down, is_inline, event.position);
                     cx.notify();
@@ -5030,6 +5028,7 @@ impl VoxidApp {
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                    this.drag_start_config_snapshot = Some(this.desired_config.clone());
                     this.binaural_elev_dragging_node = Some((elev_nid_down.clone(), is_inline));
                     this.apply_binaural_elev_drag(&elev_nid_down, is_inline, event.position);
                     cx.notify();
@@ -5138,12 +5137,16 @@ impl VoxidApp {
         let lx = f32::from(pos.x) - x0;
         let ly = f32::from(pos.y) - y0;
         let (az, dist) = binaural_pad_pos_to_polar(lx, ly, w, h);
-        if let Some(b) = &mut self.bridge {
-            let _ =
-                b.set_graph_node_param(node_id, "azimuth_deg", toml::Value::Float(f64::from(az)));
-            let _ =
-                b.set_graph_node_param(node_id, "distance_m", toml::Value::Float(f64::from(dist)));
-        }
+        let _ = self.set_graph_node_param_live(
+            node_id,
+            "azimuth_deg",
+            toml::Value::Float(f64::from(az)),
+        );
+        let _ = self.set_graph_node_param_live(
+            node_id,
+            "distance_m",
+            toml::Value::Float(f64::from(dist)),
+        );
     }
 
     fn apply_binaural_elev_drag(
@@ -5168,23 +5171,18 @@ impl VoxidApp {
         let norm_y = ((f32::from(pos.y) - y0) / h).clamp(0.0, 1.0);
         let elev = ((1.0 - 2.0 * norm_y) * 90.0)
             .clamp(BINAURAL_MIN_ELEVATION_DEG, BINAURAL_MAX_ELEVATION_DEG);
-        if let Some(b) = &mut self.bridge {
-            let _ = b.set_graph_node_param(
-                node_id,
-                "elevation_deg",
-                toml::Value::Float(f64::from(elev)),
-            );
-        }
+        let _ = self.set_graph_node_param_live(
+            node_id,
+            "elevation_deg",
+            toml::Value::Float(f64::from(elev)),
+        );
     }
 
     fn finish_binaural_drag(&mut self) {
         self.binaural_dragging_node = None;
         self.binaural_elev_dragging_node = None;
-        if let Some(prev) = self.drag_start_graph_snapshot.take()
-            && self.current_graph_snapshot().as_ref() != Some(&prev)
-        {
-            self.push_graph_undo(prev);
-        }
+        let _ = self.drag_start_graph_snapshot.take();
+        let _ = self.finish_config_drag();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5319,6 +5317,7 @@ impl VoxidApp {
                                 return;
                             }
                             this.drag_start_graph_snapshot = this.current_graph_snapshot();
+                            this.drag_start_config_snapshot = Some(this.desired_config.clone());
                             let pos_x: f32 = event.position.x.into();
                             let r = ((pos_x - left_x) / width).clamp(0.0, 1.0) as f64;
                             let (pmin, pmax) = dsp_node_param_range(kind, key);
@@ -9140,7 +9139,7 @@ mod tests {
             .read_with(&vcx, |this, _| {
                 assert!(this.group_rename_input.is_none());
                 assert!(this.last_error.is_none());
-                assert_eq!(this.graph_undo_stack.len(), 1);
+                assert_eq!(this.undo_stack.len(), 1);
                 let g = this.current_graph_snapshot().unwrap();
                 let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
                 assert_eq!(grp.name, "Vocals");
@@ -9213,7 +9212,7 @@ mod tests {
             .read_with(&vcx, |this, _| {
                 assert!(this.last_error.is_some());
                 assert!(this.group_rename_input.is_some());
-                assert_eq!(this.graph_undo_stack.len(), 0);
+                assert_eq!(this.undo_stack.len(), 0);
                 let g = this.current_graph_snapshot().unwrap();
                 let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
                 assert_eq!(grp.name, "Group 1");
@@ -9229,7 +9228,7 @@ mod tests {
             .read_with(&vcx, |this, _| {
                 assert!(this.last_error.is_some());
                 assert!(this.group_rename_input.is_some());
-                assert_eq!(this.graph_undo_stack.len(), 0);
+                assert_eq!(this.undo_stack.len(), 0);
                 let g = this.current_graph_snapshot().unwrap();
                 let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
                 assert_eq!(grp.name, "Group 1");
@@ -9256,7 +9255,7 @@ mod tests {
         window
             .read_with(&vcx, |this, _| {
                 assert!(this.group_rename_input.is_none());
-                assert_eq!(this.graph_undo_stack.len(), 0);
+                assert_eq!(this.undo_stack.len(), 0);
                 let g = this.current_graph_snapshot().unwrap();
                 let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
                 assert_eq!(grp.name, "Group 1");
@@ -9271,7 +9270,7 @@ mod tests {
         window
             .read_with(&vcx, |this, _| {
                 assert!(this.group_rename_input.is_none());
-                assert_eq!(this.graph_undo_stack.len(), 0);
+                assert_eq!(this.undo_stack.len(), 0);
                 let g = this.current_graph_snapshot().unwrap();
                 let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
                 assert_eq!(grp.name, "Group 1");

@@ -123,9 +123,9 @@ fn adr0045_i1_undo_redo_caps_at_64_and_clears_redo_on_edit(cx: &mut gpui::TestAp
                     toml::Value::Float(ratio),
                 ));
             }
-            assert_eq!(this.graph_undo_stack.len(), GRAPH_UNDO_LIMIT);
-            assert!(this.graph_redo_stack.is_empty());
-            let oldest = this.graph_undo_stack.front().unwrap();
+            assert_eq!(this.undo_stack.len(), GRAPH_UNDO_LIMIT);
+            assert!(this.redo_stack.is_empty());
+            let oldest = this.undo_stack.front().unwrap().graph.as_ref().unwrap();
             let oldest_ratio = oldest
                 .nodes
                 .iter()
@@ -163,8 +163,8 @@ fn adr0045_i1_undo_redo_caps_at_64_and_clears_redo_on_edit(cx: &mut gpui::TestAp
 
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(this.graph_undo_stack.len(), GRAPH_UNDO_LIMIT - 1);
-            assert_eq!(this.graph_redo_stack.len(), 1);
+            assert_eq!(this.undo_stack.len(), GRAPH_UNDO_LIMIT - 1);
+            assert_eq!(this.redo_stack.len(), 1);
             let ratio = this
                 .current_graph_snapshot()
                 .unwrap()
@@ -197,8 +197,8 @@ fn adr0045_i1_undo_redo_caps_at_64_and_clears_redo_on_edit(cx: &mut gpui::TestAp
 
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(this.graph_undo_stack.len(), GRAPH_UNDO_LIMIT);
-            assert!(this.graph_redo_stack.is_empty());
+            assert_eq!(this.undo_stack.len(), GRAPH_UNDO_LIMIT);
+            assert!(this.redo_stack.is_empty());
             let ratio = this
                 .current_graph_snapshot()
                 .unwrap()
@@ -218,9 +218,9 @@ fn adr0045_i1_undo_redo_caps_at_64_and_clears_redo_on_edit(cx: &mut gpui::TestAp
     window
         .update(&mut vcx, |this, _, _| {
             assert!(this.undo_graph());
-            assert_eq!(this.graph_redo_stack.len(), 1);
+            assert_eq!(this.redo_stack.len(), 1);
             assert!(this.set_graph_node_enabled_with_undo("n-comp", false));
-            assert!(this.graph_redo_stack.is_empty());
+            assert!(this.redo_stack.is_empty());
         })
         .unwrap();
 }
@@ -484,7 +484,7 @@ fn adr0045_i4_rename_ignores_blank_input(cx: &mut gpui::TestAppContext) {
                 .label
                 .clone();
             assert_eq!(label_after_valid.as_deref(), Some("Vocal Comp"));
-            assert!(!this.graph_undo_stack.is_empty());
+            assert!(!this.undo_stack.is_empty());
         })
         .unwrap();
 }

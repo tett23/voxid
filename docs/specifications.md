@@ -350,6 +350,30 @@ GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`
 
 ヘッドレス検証向けの `wasm32-wasip2` ビルドでは、`voxid` の `MemoryAudioBackend` 単体テストおよび `voxid-cli` の `--help` 表示が `wasmtime` ランナー上で動作する。
 
+### 宣言的状態同期、セキュリティ強化、レガシー EQ 可視化、重複出力抑止
+
+オーディオグラフのノード添字解決は、`node_groups` を除外した `AudioGraphConfig::sorted_node_ids` に統一して `CompiledAudioGraph::compile`、`build_graph_node_index_map`、および `resolve_graph_node_index` で共有する（[ADR 0155](adr/0155-fix-graph-node-index-offset-and-group-live-ops.md)）。
+ノードグループの ON/OFF および BYP 切替は `SwapCompiledGraph` を伴わない軽量ライブコマンド `SetNodeGroupEnabled` と `SetNodeGroupBypass` で適用し、`set_bus_enabled` は `driver.set_output_enabled` を呼び出して実ドライバ状態を同期する。
+`AudioGraph::process_block` のコンパイル済みグラフ経路では DCA および出力グループのゲインをサンプル単位で適用し、`ApplySnapshot` ではグループ・センド・`master_gain_linear` を、`ClearDuckingRules` では `compiled_graph` 側のダッキングルールを同期する。
+
+`CompiledAudioGraph` では `Input`、`Output`、`Splitter`、`Mixer` ノードにも `enable_gain` と `wet_mix` によるクリックレスランプと一貫した `bypass` 意味論を適用する（[ADR 0156](adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md)）。
+また、`reset_compiled_node_state` で `BinauralPannerProcessor::reset_dsp_state` を呼び出してバイパス整定後の残留状態を消去し、`AttachedClient` モードでも `SetGraphNodeEnabled` および `SetGraphNodeBypass` を IPC 送信して `bridge.config` と `AudioEngineRuntime::config` を同期する。
+
+macOS ドライバ導入とローカルブリッジおよび CoreAudio 境界ではセキュリティ検証を強化している（[ADR 0157](adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md)）。
+`driver/inspect.rs` は `cwd` 祖先探索と裸コマンド呼び出しを廃止して絶対パスと制御文字サニタイズを用い、`LocalBridgeServer` は `LocalBridgeServer::start_with_token` で Bearer トークン認証・ループバック `Host`/`Origin` 検証・同時接続 32 件とヘッダおよび本文長の上限を強制する。
+`io_macos.rs` と `voxid-hal-driver/src/macos.rs` は `AudioBufferList`、UID 変換 `qualifier_data`、および `do_io_operation` バッファ長（上限 16,384 フレーム）を `unsafe` 参照前に検証する。
+
+GUI とエンジン間の状態同期は、単一正本 `VoxidConfig`（`desired_config`）と純粋差分計算器 `EngineReconciler::diff(committed, desired)` に基づく単方向パイプラインへ統合している（[ADR 0158](adr/0158-declarative-state-reconciler-architecture.md)）。
+UI 操作は `StateAction` と `reduce` を経由して `desired_config` を更新し、`GuiEngineBridge::commit` が `NoOp`、`LiveCommands`（`input_driver_toggles` と `output_driver_toggles` を含む）、または `Structural` を最小差分で適用する。
+`EmbeddedInGui` と `AttachedClient`（`IpcRequest::CommitConfig { config: Box<VoxidConfig> }`）および `HeadlessDaemon` のディスク監視リロードはいずれも `commit_config_on_runtime` を共有し、`InputDevice::pan` は `VoxidConfig` 上で `[-1.0, 1.0]` に統一して `EngineCommand::SetInputPan` 送信時のみ `100.0` 倍する。
+Undo/Redo 履歴は `undo_stack` と `redo_stack`（`VoxidConfig` ベース）に一元化し、グループ名確定とノードまたはグループ枠ドラッグ確定時は即時保存（`save_config_now()`）を維持する。
+
+下部 EQ パネルは `Master EQ` 専用を維持したまま、`has_active_legacy_eq` が真となるレガシーデバイス別 EQ（`inputs[i].eq` または `outputs[i].eq`）が存在する場合はサイドバー行の `EQ` バッジ（`sb-eq-badge-{cid}`）、左インスペクタの警告行と `Clear EQ` ボタン（`insp-clear-device-eq`）、および `Master EQ` ヘッダの `Device EQ Active (N)` バッジ（`eq-legacy-device-badge`）と `Clear` ボタン（`eq-legacy-device-clear`）を表示する（[ADR 0159](adr/0159-surface-active-legacy-device-eq-indicator.md)）。
+解除操作は `EngineReconciler` 経由のライブ更新と単一ステップ Undo に対応する。
+
+`select_clock_plan_with_resolver` はマスター出力デバイスと同一 UID を指す物理出力バスを `IoClockPlan::duplicate_master_outputs` で識別し、`DirectCallbackProcessor::from_plan_with_fade` で重複する `extra_output_rings` の生成を抑止する（[ADR 0160](adr/0160-prevent-duplicate-master-output-stream.md)）。
+これにより、`Monitor Out` が `System Default` 等で出力バスと同一実機を指している場合でも二重の `MacOsOutputStream` オープンによるコムフィルタおよび二重音を防止する。
+
 ## 技術前提
 
 実装言語には Rust（edition 2024）を用いる。

@@ -1,6 +1,6 @@
 # ADR 0136: ノードエディタでのグループ名インライン変更
 
-Status: accepted
+Status: superseded [{"part":"グループ名確定時の即時保存 (save_config_now)","by":["docs/adr/0158-declarative-state-reconciler-architecture.md"],"kind":"supplement"}]
 
 ## 文脈
 

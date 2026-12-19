@@ -1,6 +1,6 @@
 # ADR 0158: 宣言的状態管理と Reconciler アーキテクチャへの移行
 
-Status: proposed {"depends":["docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md","docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md"]}
+Status: accepted {"depends":["docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md","docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md"]}
 
 ## 文脈
 

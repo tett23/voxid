@@ -1,6 +1,6 @@
 # ADR 0073: 下部 EQ パネルからの Device EQ タブ削除と Master EQ 専用化
 
-Status: accepted
+Status: superseded [{"part":"非表示レガシーデバイス EQ の検出バッジとワンクリック解除 UI","by":["docs/adr/0159-surface-active-legacy-device-eq-indicator.md"],"kind":"supplement"}]
 
 ## 文脈
 

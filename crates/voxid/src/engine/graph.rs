@@ -320,6 +320,7 @@ pub struct AudioGraph {
     ducking_rules: Vec<CompiledDuckingRule>,
     input_duck_gains: Vec<Vec<f32>>,
     output_duck_gains: Vec<Vec<f32>>,
+    group_gain_scratch: Vec<Vec<f32>>,
     graph_swap_fade: SmoothedParam,
     stats: AudioGraphStats,
 }
@@ -449,6 +450,8 @@ impl AudioGraph {
             })
             .collect();
 
+        let num_groups = groups.len();
+
         let buses: Vec<GraphBus> = snapshot
             .buses
             .iter()
@@ -575,6 +578,7 @@ impl AudioGraph {
             ducking_rules: Vec::with_capacity(MAX_DUCKING_RULES),
             input_duck_gains: vec![vec![1.0_f32; alloc_frames]; num_inputs],
             output_duck_gains: vec![vec![1.0_f32; alloc_frames]; num_buses],
+            group_gain_scratch: vec![vec![1.0_f32; alloc_frames]; num_groups],
             graph_swap_fade: SmoothedParam::new(1.0),
             stats: AudioGraphStats::default(),
         })
@@ -849,6 +853,14 @@ impl AudioGraph {
             let m_len = monitor.len().min(n);
             monitor[..m_len].fill([0.0, 0.0]);
             let count = self.inputs.len().min(32);
+            for (gi, group) in self.groups.iter_mut().enumerate() {
+                if let Some(buf) = self.group_gain_scratch.get_mut(gi) {
+                    let len = n.min(buf.len());
+                    for sample in &mut buf[..len] {
+                        *sample = group.gain.next_sample();
+                    }
+                }
+            }
             for i in 0..count {
                 let raw_in = inputs.get(i).copied().unwrap_or(&[]);
                 let file_active = self.file_slots.get(i).is_some_and(|s| s.clip.is_some());
@@ -856,14 +868,13 @@ impl AudioGraph {
                     self.file_slots[i].fill_block(&mut self.file_scratch[..n]);
                 }
                 let bgm_for_input = bgm_active && bgm_target_input == Some(i);
-                let group_solo = self.inputs[i]
-                    .group_idx
+                let group_idx = self.inputs[i].group_idx;
+                let group_solo = group_idx
                     .and_then(|gi| self.groups.get(gi))
                     .is_some_and(|g| g.solo);
-                let group_gain_target = self.inputs[i]
-                    .group_idx
-                    .and_then(|gi| self.groups.get(gi))
-                    .map_or(1.0, |g| g.gain.current);
+                let group_gain_slice = group_idx
+                    .and_then(|gi| self.group_gain_scratch.get(gi))
+                    .map(|v| &v[..n.min(v.len())]);
                 let input = &mut self.inputs[i];
                 for f in 0..n {
                     let base = if f < raw_in.len() {
@@ -894,18 +905,21 @@ impl AudioGraph {
                     let fad = input.fader_gain.next_sample();
                     let pl = input.pan_left.next_sample();
                     let pr = input.pan_right.next_sample();
+                    let grp_gain = group_gain_slice
+                        .and_then(|s| s.get(f).copied())
+                        .unwrap_or(1.0);
                     let pre_l = san(routed[0] * act * input.phase_sign);
                     let pre_r = san(routed[1] * act * input.phase_sign);
-                    let post_l = san(pre_l * fad * pl);
-                    let post_r = san(pre_r * fad * pr);
+                    let post_l = san(pre_l * fad * pl * grp_gain);
+                    let post_r = san(pre_r * fad * pr * grp_gain);
                     input.compiled_scratch[f] = [post_l, post_r];
                     if f < monitor.len() {
                         if input.solo == SoloMode::Pfl {
                             monitor[f][0] += pre_l;
                             monitor[f][1] += pre_r;
                         } else if input.solo == SoloMode::Afl || group_solo {
-                            monitor[f][0] += post_l * group_gain_target;
-                            monitor[f][1] += post_r * group_gain_target;
+                            monitor[f][0] += post_l;
+                            monitor[f][1] += post_r;
                         }
                     }
                 }
@@ -927,20 +941,21 @@ impl AudioGraph {
                     &mut self.waveform_tx,
                 );
             }
-            for group in &mut self.groups {
-                for _ in 0..processed {
-                    let _ = group.gain.next_sample();
-                }
-            }
             for (i, out_buf) in outputs.iter_mut().enumerate().take(self.buses.len()) {
                 let len = processed.min(out_buf.len());
-                let (group_gain, group_monitor) = self.buses[i]
-                    .group_idx
+                let group_idx = self.buses[i].group_idx;
+                let group_monitor = group_idx
                     .and_then(|gi| self.groups.get(gi))
-                    .map_or((1.0, false), |gr| (gr.gain.current, gr.monitor));
+                    .is_some_and(|gr| gr.monitor);
+                let group_gain_slice = group_idx
+                    .and_then(|gi| self.group_gain_scratch.get(gi))
+                    .map(|v| &v[..len.min(v.len())]);
                 let bus = &mut self.buses[i];
                 for f in 0..len {
-                    let g = bus.master_gain.next_sample() * group_gain;
+                    let grp_gain = group_gain_slice
+                        .and_then(|s| s.get(f).copied())
+                        .unwrap_or(1.0);
+                    let g = bus.master_gain.next_sample() * grp_gain;
                     let l = san(out_buf[f][0] * g);
                     let r = san(out_buf[f][1] * g);
                     out_buf[f] = [l, r];
@@ -1366,6 +1381,23 @@ impl AudioGraph {
                     self.set_max_block_frames(frames as usize);
                 }
                 EngineCommand::ApplySnapshot(snapshot) => {
+                    for snap_group in &snapshot.groups {
+                        if let Some(group) = self.groups.iter_mut().find(|g| g.id == snap_group.id)
+                        {
+                            group.enabled = snap_group.enabled;
+                            group.muted = snap_group.muted;
+                            group.solo = snap_group.solo;
+                            group.monitor = snap_group.monitor;
+                            let linear = db_to_linear(snap_group.master_gain_db);
+                            group.master_gain_linear = linear;
+                            let target = if snap_group.enabled && !snap_group.muted {
+                                linear
+                            } else {
+                                0.0
+                            };
+                            group.gain.set_target(target, ramp);
+                        }
+                    }
                     for snap_in in &snapshot.inputs {
                         if let Some((idx, input)) = self
                             .inputs
@@ -1378,6 +1410,9 @@ impl AudioGraph {
                             input.conversion_bypass = snap_in.conversion_bypass;
                             input.channel_mode = snap_in.channel_mode;
                             input.solo = snap_in.solo;
+                            input.group_idx = snap_in
+                                .group_id
+                                .and_then(|gid| self.groups.iter().position(|g| g.id == gid));
                             if let Some(ref mut cg) = self.compiled_graph {
                                 cg.set_input_channel_mode(idx, snap_in.channel_mode);
                             }
@@ -1393,17 +1428,28 @@ impl AudioGraph {
                             let (pl, pr) = pan_gains(snap_in.pan);
                             input.pan_left.set_target(pl, ramp);
                             input.pan_right.set_target(pr, ramp);
+                            for snap_send in snap_in.sends.values() {
+                                if let Some(send) = input
+                                    .sends
+                                    .iter_mut()
+                                    .find(|s| s.bus_id == snap_send.bus_id)
+                                {
+                                    send.tap = snap_send.tap;
+                                    send.gain.set_target(db_to_linear(snap_send.level_db), ramp);
+                                }
+                            }
                         }
                     }
                     for snap_bus in &snapshot.buses {
                         if let Some(bus) = self.buses.iter_mut().find(|b| b.id == snap_bus.id) {
                             bus.muted = snap_bus.muted;
                             bus.monitor = snap_bus.monitor;
-                            let target = if snap_bus.muted {
-                                0.0
-                            } else {
-                                db_to_linear(snap_bus.gain_db_or_zero())
-                            };
+                            let linear = db_to_linear(snap_bus.gain_db_or_zero());
+                            bus.master_gain_linear = linear;
+                            bus.group_idx = snap_bus
+                                .group_id
+                                .and_then(|gid| self.groups.iter().position(|g| g.id == gid));
+                            let target = if snap_bus.muted { 0.0 } else { linear };
                             bus.master_gain.set_target(target, ramp);
                         }
                     }
@@ -1536,6 +1582,9 @@ impl AudioGraph {
                 }
                 EngineCommand::ClearDuckingRules => {
                     self.ducking_rules.clear();
+                    if let Some(ref mut cg) = self.compiled_graph {
+                        cg.clear_ducking_rules();
+                    }
                 }
                 EngineCommand::SetDuckingRule { index, rule } => {
                     if let Some(existing) = self.ducking_rules.get_mut(index) {

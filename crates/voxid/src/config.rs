@@ -158,6 +158,8 @@ pub struct LocalBridgeConfig {
     pub enabled: bool,
     #[serde(default = "default_local_bridge_port")]
     pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_token: Option<String>,
 }
 
 impl Default for LocalBridgeConfig {
@@ -165,6 +167,7 @@ impl Default for LocalBridgeConfig {
         Self {
             enabled: false,
             port: DEFAULT_LOCAL_BRIDGE_PORT,
+            auth_token: None,
         }
     }
 }

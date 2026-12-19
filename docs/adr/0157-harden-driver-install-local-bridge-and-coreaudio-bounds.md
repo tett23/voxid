@@ -1,6 +1,6 @@
 # ADR 0157: macOS ドライバ導入、LocalBridgeServer、および CoreAudio 境界検証のセキュリティ強化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

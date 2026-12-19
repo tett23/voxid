@@ -1,6 +1,6 @@
 # ADR 0109: 左サイドバーとノードエディタの入出力デバイス ON/OFF 状態の双方向同期
 
-Status: accepted
+Status: superseded [{"part":"Reducer と Reconciler での双方向同期および未変更エンドポイントの既存不整合許容","by":["docs/adr/0158-declarative-state-reconciler-architecture.md"],"kind":"supplement"}]
 
 ## 文脈
 

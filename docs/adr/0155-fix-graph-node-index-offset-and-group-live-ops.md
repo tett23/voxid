@@ -1,6 +1,6 @@
 # ADR 0155: グラフ `node_index` ズレ解消とグループおよびスナップショットのライブ更新整合化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

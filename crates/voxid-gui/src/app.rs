@@ -1242,9 +1242,11 @@ pub struct VoxidApp {
     pub se_page_index: usize,
     pub se_panel_collapsed: bool,
     pub stage_rename: Option<StageRenameState>,
-    pub graph_undo_stack: VecDeque<AudioGraphConfig>,
-    pub graph_redo_stack: VecDeque<AudioGraphConfig>,
     pub drag_start_graph_snapshot: Option<AudioGraphConfig>,
+    pub desired_config: VoxidConfig,
+    pub undo_stack: VecDeque<VoxidConfig>,
+    pub redo_stack: VecDeque<VoxidConfig>,
+    pub drag_start_config_snapshot: Option<VoxidConfig>,
     pub selected_graph_nodes: std::collections::BTreeSet<String>,
     pub selected_graph_group: Option<String>,
     pub(crate) marquee_select: Option<((f32, f32), (f32, f32))>,
@@ -1504,6 +1506,10 @@ impl VoxidApp {
         let (os_output_muted, os_output_mute_supported) =
             Self::probe_os_output_mute_state(os_output_mute_backend.as_ref());
 
+        let desired_config = bridge
+            .as_ref()
+            .map_or_else(VoxidConfig::default, |b| b.committed_config().clone());
+
         let mut app = Self {
             state,
             trial_banner,
@@ -1620,9 +1626,11 @@ impl VoxidApp {
             se_page_index: 0,
             se_panel_collapsed: ui_layout.se_panel_collapsed,
             stage_rename: None,
-            graph_undo_stack: VecDeque::new(),
-            graph_redo_stack: VecDeque::new(),
             drag_start_graph_snapshot: None,
+            desired_config,
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
+            drag_start_config_snapshot: None,
             selected_graph_nodes: std::collections::BTreeSet::new(),
             selected_graph_group: None,
             marquee_select: None,
@@ -1653,6 +1661,7 @@ impl VoxidApp {
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
+        app.project_selected_monitor_device_idx();
         app
     }
 
@@ -1700,13 +1709,13 @@ impl VoxidApp {
         match outcome {
             ConfigReloadOutcome::Ignored => false,
             ConfigReloadOutcome::Applied { ui_layout_changed } => {
-                if let Some(bridge) = &self.bridge {
-                    bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
-                    if ui_layout_changed {
-                        let layout = bridge.config().ui_layout.clamped();
-                        let se_queues = bridge.config().se_queues.clone();
-                        self.apply_ui_layout_config(&layout, &se_queues);
-                    }
+                self.sync_desired_from_bridge();
+                if let Some(bridge) = &self.bridge
+                    && ui_layout_changed
+                {
+                    let layout = bridge.config().ui_layout.clamped();
+                    let se_queues = bridge.config().se_queues.clone();
+                    self.apply_ui_layout_config(&layout, &se_queues);
                 }
                 self.last_error = None;
                 self.drain_bridge_warnings();
@@ -2534,8 +2543,14 @@ impl VoxidApp {
             .and_then(|id| profiles.iter().position(|p| p.id == id))
             .map_or(0, |idx| (idx + 1) % profiles.len());
         let target_id = profiles[cur].id.clone();
-        if let Err(err) = bridge.switch_profile(&target_id) {
-            self.last_error = Some(err.to_string());
+        match bridge.switch_profile(&target_id) {
+            Ok(_) => {
+                self.sync_desired_from_bridge();
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+            }
         }
     }
 
@@ -2655,6 +2670,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             if let Some(cid) = bridge
                 .config()
@@ -2692,6 +2708,7 @@ impl VoxidApp {
             if source_kind == InputSourceKind::LoopAudio {
                 self.file_loop_playing.insert(str_id.clone(), auto_play);
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             if let Some(cid) = bridge
                 .config()
@@ -2722,6 +2739,7 @@ impl VoxidApp {
         };
         match bridge.add_se_queue_input(queue_id, name) {
             Ok(new_id) => {
+                self.desired_config = bridge.committed_config().clone();
                 bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 if let Some(pos) = bridge.config().inputs.iter().position(|d| d.id == new_id) {
                     self.state.selected_target =
@@ -2877,6 +2895,7 @@ impl VoxidApp {
                     first_err = Some(err.to_string());
                 }
             }
+            self.sync_desired_from_bridge();
         }
         self.last_error = first_err;
     }
@@ -2920,11 +2939,13 @@ impl VoxidApp {
                 for &(rev_cid, rev_prev) in applied.iter().rev() {
                     let _ = bridge.set_system_audio_mute_direct(rev_cid, rev_prev);
                 }
+                self.sync_desired_from_bridge();
                 self.last_error = Some(err.to_string());
                 return;
             }
             applied.push((cid, prev_muted));
         }
+        self.sync_desired_from_bridge();
         self.os_mute_tap_fallback = OsMuteTapFallbackGuard {
             active: true,
             previous_states: sys_channels,
@@ -3008,6 +3029,7 @@ impl VoxidApp {
         if let Some(bridge) = &mut self.bridge {
             match bridge.set_system_audio_mute_direct(cid, next) {
                 Ok(()) => {
+                    self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
                 Err(err) => {
@@ -3067,6 +3089,7 @@ impl VoxidApp {
             match bridge.set_file_playback_loop_enabled(&id, loop_enabled) {
                 Ok(()) => {
                     self.file_loop_playing.insert(id, loop_enabled);
+                    self.desired_config = bridge.committed_config().clone();
                     bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                     self.last_error = None;
                 }
@@ -3263,6 +3286,7 @@ impl VoxidApp {
                 if entry.category == AudioAssetCategory::Bgm {
                     self.file_loop_playing.insert(new_id, true);
                 }
+                self.desired_config = bridge.committed_config().clone();
                 bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 if let Some(cid) = bridge
                     .config()
@@ -3289,6 +3313,7 @@ impl VoxidApp {
         let preferred = self.se_selected_queue_id.clone();
         match bridge.add_se_button_from_asset(entry, preferred.as_deref()) {
             Ok(_) => {
+                self.desired_config = bridge.committed_config().clone();
                 bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 self.se_panel_collapsed = false;
                 self.persist_ui_layout();
@@ -3376,6 +3401,7 @@ impl VoxidApp {
         }
         match bridge.add_file_audio_input_from_asset(entry, None, Some(false)) {
             Ok(new_id) => {
+                self.desired_config = bridge.committed_config().clone();
                 bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
                 if let Err(err) = bridge.trigger_one_shot(&new_id) {
                     self.last_error = Some(err.to_string());
@@ -3460,6 +3486,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             if let Some(cid) = bridge
                 .config()
@@ -3478,7 +3505,7 @@ impl VoxidApp {
         self.active_picker = None;
     }
 
-    fn select_monitor_device(&mut self, label: String, device: Option<String>) {
+    fn select_monitor_device(&mut self, _label: String, device: Option<String>) {
         let now_ms = self.now_ms();
         let mut switch_started = false;
         if let Some(bridge) = &mut self.bridge {
@@ -3487,6 +3514,8 @@ impl VoxidApp {
                 return;
             }
             switch_started = bridge.is_monitor_device_switch_in_progress();
+        } else {
+            self.desired_config.monitor_device = device;
         }
         if switch_started && self.monitor_device_switch_op_id.is_none() {
             let op_id = self
@@ -3495,17 +3524,12 @@ impl VoxidApp {
                 .start("Switching monitor device", now_ms, false);
             self.monitor_device_switch_op_id = Some(op_id);
         }
-        if let Some(idx) = self.monitor_devices.iter().position(|d| d == &label) {
-            self.selected_monitor_device_idx = idx;
-        } else {
-            self.monitor_devices.push(label);
-            self.selected_monitor_device_idx = self.monitor_devices.len() - 1;
-        }
+        self.sync_desired_from_bridge();
         self.last_error = None;
         self.active_picker = None;
     }
 
-    fn drain_bridge_warnings(&mut self) -> bool {
+    pub(crate) fn drain_bridge_warnings(&mut self) -> bool {
         let Some(bridge) = &mut self.bridge else {
             return false;
         };
@@ -3518,14 +3542,11 @@ impl VoxidApp {
     }
 
     fn poll_monitor_device_switch(&mut self) -> bool {
-        let mut dirty = {
+        let dirty = {
             let Some(bridge) = &mut self.bridge else {
                 return false;
             };
             let completed = bridge.poll_monitor_device_switch();
-            if completed {
-                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
-            }
             let still_running = bridge.is_monitor_device_switch_in_progress();
             let mut finished_op = false;
             if (completed || !still_running)
@@ -3534,8 +3555,12 @@ impl VoxidApp {
                 self.state.loading_tracker.finish(op_id);
                 finished_op = true;
             }
-            completed || finished_op
+            (completed, completed || finished_op)
         };
+        let (completed, mut dirty) = dirty;
+        if completed {
+            self.sync_desired_from_bridge();
+        }
         dirty |= self.drain_bridge_warnings();
         dirty
     }
@@ -3554,6 +3579,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             let new_cid = match direction {
                 IoDirection::Input => bridge
@@ -3643,6 +3669,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             self.last_error = None;
             return;
@@ -3663,6 +3690,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             if let Some(idx) = bridge.config().groups.len().checked_sub(1) {
                 self.state.selected_target = Some(SelectionTarget::Group(GroupId(idx as u32)));
@@ -3699,6 +3727,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             if let Some(idx) = bridge.config().groups.iter().position(|g| g.id == str_id) {
                 self.state.selected_target = Some(SelectionTarget::Group(GroupId(idx as u32)));
@@ -3734,6 +3763,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             self.last_error = None;
             return;
@@ -3777,6 +3807,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             self.last_error = None;
             return;
@@ -3817,6 +3848,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
             self.last_error = None;
             return;
@@ -3882,6 +3914,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
                 return;
             }
+            self.desired_config = bridge.committed_config().clone();
             bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
         } else {
             match target {
@@ -3943,6 +3976,9 @@ impl VoxidApp {
             return;
         }
         if self.rename_node_group_with_undo(&gid, &trimmed) {
+            if let Some(bridge) = &mut self.bridge {
+                let _ = bridge.save_config_now();
+            }
             self.group_rename_input = None;
             self.last_error = None;
         }
@@ -4149,6 +4185,7 @@ impl VoxidApp {
             .is_ok()
         {
             let _ = bridge.switch_profile(&id);
+            self.sync_desired_from_bridge();
         }
     }
 
@@ -4174,6 +4211,7 @@ impl VoxidApp {
         }
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.rename_profile(&id, &trimmed);
+            self.sync_desired_from_bridge();
         }
     }
 
@@ -4212,121 +4250,205 @@ impl VoxidApp {
         }
     }
 
-    pub fn current_graph_snapshot(&self) -> Option<AudioGraphConfig> {
-        self.bridge.as_ref().and_then(|b| b.config().graph.clone())
+    /// Projects `self.desired_config.monitor_device` into `self.selected_monitor_device_idx`.
+    pub(crate) fn project_selected_monitor_device_idx(&mut self) {
+        let target_label = match self.desired_config.monitor_device.as_deref() {
+            None => "None",
+            Some(dev) => dev,
+        };
+        if let Some(idx) = self.monitor_devices.iter().position(|d| d == target_label) {
+            self.selected_monitor_device_idx = idx;
+        } else {
+            self.monitor_devices.push(target_label.to_string());
+            self.selected_monitor_device_idx = self.monitor_devices.len() - 1;
+        }
     }
 
-    pub fn push_graph_undo(&mut self, prev: AudioGraphConfig) {
-        self.graph_redo_stack.clear();
-        while self.graph_undo_stack.len() >= GRAPH_UNDO_LIMIT {
-            self.graph_undo_stack.pop_front();
+    /// Projects `self.desired_config` into `self.state` and UI selection fields (ADR 0158).
+    pub(crate) fn project_desired_config_into_state(&mut self) {
+        crate::bridge::sync_config_into_shell_state(
+            &self.desired_config,
+            &mut self.state,
+            &mut self.output_monitor_enabled,
+        );
+        if let Some(bridge) = &self.bridge {
+            self.state.audio_status = bridge.status();
         }
-        self.graph_undo_stack.push_back(prev);
+        self.project_selected_monitor_device_idx();
+    }
+
+    /// Synchronizes `self.desired_config` from `bridge.committed_config()` and re-projects `self.state`.
+    pub fn sync_desired_from_bridge(&mut self) {
+        if let Some(bridge) = &self.bridge {
+            self.desired_config = bridge.committed_config().clone();
+        }
+        self.project_desired_config_into_state();
+    }
+
+    pub(crate) fn push_config_undo(&mut self, prev: VoxidConfig) {
+        self.redo_stack.clear();
+        while self.undo_stack.len() >= GRAPH_UNDO_LIMIT {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(prev);
+    }
+
+    /// Reduces `action` against `self.desired_config`, commits via `bridge.commit()`,
+    /// projects `self.state`, and optionally records an undo snapshot (ADR 0158).
+    pub fn commit_config_with_action(
+        &mut self,
+        action: crate::state_actions::StateAction,
+        record_undo: bool,
+    ) -> bool {
+        let prev = self.desired_config.clone();
+        let next = match crate::state_actions::reduce(&prev, action) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+        };
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.commit(next.clone()) {
+                self.desired_config = prev;
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+            self.desired_config = bridge.committed_config().clone();
+        } else {
+            self.desired_config = next;
+        }
+        if record_undo && prev != self.desired_config {
+            self.push_config_undo(prev);
+        }
+        self.project_desired_config_into_state();
+        self.last_error = None;
+        self.drain_bridge_warnings();
+        true
+    }
+
+    /// Dispatches `action` and records a single undo entry if `desired_config` changed (ADR 0158).
+    pub fn dispatch_with_undo(&mut self, action: crate::state_actions::StateAction) -> bool {
+        self.commit_config_with_action(action, true)
+    }
+
+    /// Dispatches `action` live without recording an undo entry (ADR 0158).
+    pub fn commit_config_live(&mut self, action: crate::state_actions::StateAction) -> bool {
+        self.commit_config_with_action(action, false)
+    }
+
+    /// Finalizes an active config drag (fader or DSP param), pushing one undo entry if changed (ADR 0158).
+    pub fn finish_config_drag(&mut self) -> bool {
+        let Some(prev) = self.drag_start_config_snapshot.take() else {
+            return false;
+        };
+        if prev != self.desired_config {
+            self.push_config_undo(prev);
+        }
+        true
+    }
+
+    /// Undoes the most recent `VoxidConfig` transition via `bridge.commit()` (ADR 0158).
+    pub fn undo_config(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop_back() else {
+            return false;
+        };
+        let current = self.desired_config.clone();
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.commit(prev.clone()) {
+                self.undo_stack.push_back(prev);
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+            self.desired_config = bridge.committed_config().clone();
+        } else {
+            self.desired_config = prev;
+        }
+        while self.redo_stack.len() >= GRAPH_UNDO_LIMIT {
+            self.redo_stack.pop_front();
+        }
+        self.redo_stack.push_back(current);
+        self.project_desired_config_into_state();
+        self.last_error = None;
+        self.drain_bridge_warnings();
+        true
+    }
+
+    /// Redoes the most recently undone `VoxidConfig` transition via `bridge.commit()` (ADR 0158).
+    pub fn redo_config(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop_back() else {
+            return false;
+        };
+        let current = self.desired_config.clone();
+        if let Some(bridge) = &mut self.bridge {
+            if let Err(err) = bridge.commit(next.clone()) {
+                self.redo_stack.push_back(next);
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+            self.desired_config = bridge.committed_config().clone();
+        } else {
+            self.desired_config = next;
+        }
+        while self.undo_stack.len() >= GRAPH_UNDO_LIMIT {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(current);
+        self.project_desired_config_into_state();
+        self.last_error = None;
+        self.drain_bridge_warnings();
+        true
+    }
+
+    pub(crate) fn input_id_for_channel(&self, cid: ChannelId) -> Option<String> {
+        self.desired_config
+            .inputs
+            .get(cid.0 as usize)
+            .map(|d| d.id.clone())
+    }
+
+    pub(crate) fn output_id_for_channel(&self, cid: ChannelId) -> Option<String> {
+        let bus_idx = cid.0.checked_sub(crate::bridge::OUTPUT_CHANNEL_ID_OFFSET)?;
+        self.desired_config
+            .outputs
+            .get(bus_idx as usize)
+            .map(|d| d.id.clone())
+    }
+
+    pub(crate) fn group_id_for_ui(&self, gid: GroupId) -> Option<String> {
+        self.desired_config
+            .groups
+            .get(gid.0 as usize)
+            .map(|g| g.id.clone())
+    }
+
+    pub fn current_graph_snapshot(&self) -> Option<AudioGraphConfig> {
+        self.bridge.as_ref().map_or_else(
+            || self.desired_config.graph.clone(),
+            |b| b.config().graph.clone(),
+        )
     }
 
     pub fn undo_graph(&mut self) -> bool {
-        let Some(prev) = self.graph_undo_stack.pop_back() else {
-            return false;
-        };
-        let Some(current) = self.current_graph_snapshot() else {
-            self.graph_undo_stack.push_back(prev);
-            return false;
-        };
-        let Some(bridge) = &mut self.bridge else {
-            self.graph_undo_stack.push_back(prev);
-            return false;
-        };
-        match bridge.set_graph(prev.clone()) {
-            Ok(()) => {
-                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
-                while self.graph_redo_stack.len() >= GRAPH_UNDO_LIMIT {
-                    self.graph_redo_stack.pop_front();
-                }
-                self.graph_redo_stack.push_back(current);
-                self.last_error = None;
-                self.drain_bridge_warnings();
-                true
-            }
-            Err(err) => {
-                self.graph_undo_stack.push_back(prev);
-                self.last_error = Some(err.to_string());
-                false
-            }
-        }
+        self.undo_config()
     }
 
     pub fn redo_graph(&mut self) -> bool {
-        let Some(next) = self.graph_redo_stack.pop_back() else {
-            return false;
-        };
-        let Some(current) = self.current_graph_snapshot() else {
-            self.graph_redo_stack.push_back(next);
-            return false;
-        };
-        let Some(bridge) = &mut self.bridge else {
-            self.graph_redo_stack.push_back(next);
-            return false;
-        };
-        match bridge.set_graph(next.clone()) {
-            Ok(()) => {
-                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
-                while self.graph_undo_stack.len() >= GRAPH_UNDO_LIMIT {
-                    self.graph_undo_stack.pop_front();
-                }
-                self.graph_undo_stack.push_back(current);
-                self.last_error = None;
-                self.drain_bridge_warnings();
-                true
-            }
-            Err(err) => {
-                self.graph_redo_stack.push_back(next);
-                self.last_error = Some(err.to_string());
-                false
-            }
-        }
+        self.redo_config()
     }
 
     pub fn set_graph_node_enabled_with_undo(&mut self, node_id: &str, enabled: bool) -> bool {
-        let prev = self.current_graph_snapshot();
-        let Some(bridge) = &mut self.bridge else {
-            return false;
-        };
-        match bridge.set_graph_node_enabled(node_id, enabled) {
-            Ok(()) => {
-                bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
-                if let Some(prev) = prev {
-                    self.push_graph_undo(prev);
-                }
-                self.last_error = None;
-                self.drain_bridge_warnings();
-                true
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                false
-            }
-        }
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetGraphNodeEnabled {
+            node_id: node_id.to_string(),
+            enabled,
+        })
     }
 
     pub fn set_graph_node_bypass_with_undo(&mut self, node_id: &str, bypass: bool) -> bool {
-        let prev = self.current_graph_snapshot();
-        let Some(bridge) = &mut self.bridge else {
-            return false;
-        };
-        match bridge.set_graph_node_bypass(node_id, bypass) {
-            Ok(()) => {
-                if let Some(prev) = prev {
-                    self.push_graph_undo(prev);
-                }
-                self.last_error = None;
-                self.drain_bridge_warnings();
-                true
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                false
-            }
-        }
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetGraphNodeBypass {
+            node_id: node_id.to_string(),
+            bypass,
+        })
     }
 
     /// Updates a graph node parameter on the live bridge without pushing an Undo entry (ADR 0066).
@@ -4336,45 +4458,20 @@ impl VoxidApp {
         key: &str,
         value: toml::Value,
     ) -> bool {
-        let Some(bridge) = &mut self.bridge else {
-            return false;
-        };
-        match bridge.set_graph_node_param(node_id, key, value) {
-            Ok(()) => {
-                self.last_error = None;
-                self.drain_bridge_warnings();
-                true
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                false
-            }
-        }
+        self.commit_config_live(crate::state_actions::StateAction::SetGraphNodeParam {
+            node_id: node_id.to_string(),
+            key: key.to_string(),
+            value,
+        })
     }
 
     /// Finalizes an active DSP parameter slider drag, pushing a single Undo entry if changed (ADR 0066).
     pub fn finish_dsp_param_drag(&mut self) -> bool {
-        let Some(drag) = self.dragging_dsp_param.take() else {
+        let Some(_drag) = self.dragging_dsp_param.take() else {
             return false;
         };
-        if let Some(prev) = self.drag_start_graph_snapshot.take() {
-            let changed = self.current_graph_snapshot().as_ref().is_some_and(|curr| {
-                let prev_params = prev
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == drag.node_id)
-                    .map(|n| &n.params);
-                let curr_params = curr
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == drag.node_id)
-                    .map(|n| &n.params);
-                prev_params != curr_params
-            });
-            if changed {
-                self.push_graph_undo(prev);
-            }
-        }
+        let _ = self.drag_start_graph_snapshot.take();
+        let _ = self.finish_config_drag();
         true
     }
 
@@ -4384,24 +4481,11 @@ impl VoxidApp {
         key: &str,
         value: toml::Value,
     ) -> bool {
-        let prev = self.current_graph_snapshot();
-        let Some(bridge) = &mut self.bridge else {
-            return false;
-        };
-        match bridge.set_graph_node_param(node_id, key, value) {
-            Ok(()) => {
-                if let Some(prev) = prev {
-                    self.push_graph_undo(prev);
-                }
-                self.last_error = None;
-                self.drain_bridge_warnings();
-                true
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                false
-            }
-        }
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetGraphNodeParam {
+            node_id: node_id.to_string(),
+            key: key.to_string(),
+            value,
+        })
     }
 
     /// Applies `profile` to a `VoiceProfile` node via live `SetGraphNodeParam`
@@ -4411,27 +4495,30 @@ impl VoxidApp {
         node_id: &str,
         profile: &voxid::config::VoiceProfileConfig,
     ) -> bool {
-        let prev = self.current_graph_snapshot();
-        let Some(bridge) = &mut self.bridge else {
+        if self.bridge.is_none() {
             return false;
-        };
-        match bridge.set_voice_profile_node(node_id, profile) {
-            Ok(()) => {
-                if let Some(prev) = prev {
-                    self.push_graph_undo(prev);
-                }
-                self.last_error = None;
-                self.drain_bridge_warnings();
-                true
-            }
+        }
+        let next = match voxid::edit::apply_voice_profile_to_node(
+            &self.desired_config,
+            node_id,
+            profile,
+        ) {
+            Ok(cfg) => cfg,
             Err(err) => {
                 self.last_error = Some(err.to_string());
-                false
+                return false;
             }
-        }
+        };
+        let Some(graph) = next.graph else {
+            return false;
+        };
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph { graph })
     }
 
     pub fn auto_align_graph(&mut self) -> bool {
+        if self.bridge.is_none() {
+            return false;
+        }
         let Some(prev) = self.current_graph_snapshot() else {
             return false;
         };
@@ -4439,21 +4526,7 @@ impl VoxidApp {
         if !crate::node_editor::apply_auto_align_layout(&mut next) {
             return false;
         }
-        let Some(bridge) = &mut self.bridge else {
-            return false;
-        };
-        match bridge.set_graph(next) {
-            Ok(()) => {
-                self.push_graph_undo(prev);
-                self.last_error = None;
-                self.drain_bridge_warnings();
-                true
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                false
-            }
-        }
+        self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph { graph: next })
     }
 
     pub fn begin_stage_rename(
@@ -4480,20 +4553,14 @@ impl VoxidApp {
         if trimmed.is_empty() {
             return;
         }
-        let prev = self.current_graph_snapshot();
-        if let Some(bridge) = &mut self.bridge {
-            match bridge.rename_graph_node(&rename.node_id, &trimmed) {
-                Ok(()) => {
-                    if let Some(prev) = prev {
-                        self.push_graph_undo(prev);
-                    }
-                    self.last_error = None;
-                }
-                Err(err) => {
-                    self.last_error = Some(err.to_string());
-                }
-            }
-        }
+        let node_id = rename.node_id;
+        let _ = self.apply_graph_mutation_with_undo(move |graph| {
+            let Some(node) = graph.nodes.iter_mut().find(|n| n.id == node_id) else {
+                return Err(format!("graph node `{node_id}` not found"));
+            };
+            node.label = Some(trimmed);
+            Ok(())
+        });
     }
 
     pub fn cancel_stage_rename(&mut self) {
@@ -4564,28 +4631,28 @@ impl VoxidApp {
         mode: PrePostMode,
         enabled: bool,
     ) {
-        let clamped = voxid::ui_state::clamp_gain_db(level_db);
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_send(input_cid, bus_id, clamped, mode, enabled)
-        {
-            self.last_error = Some(err.to_string());
+        let Some(input_id) = self.input_id_for_channel(input_cid) else {
             return;
-        }
-        if let Some(ch) = self.state.channel_mut(input_cid) {
-            if let Some(existing) = ch.bus_sends.iter_mut().find(|s| s.bus_id == bus_id) {
-                existing.level_db = clamped;
-                existing.mode = mode;
-                existing.enabled = enabled;
-            } else {
-                ch.bus_sends.push(BusSend {
-                    bus_id,
-                    level_db: clamped,
-                    mode,
-                    enabled,
-                });
-            }
-        }
-        self.last_error = None;
+        };
+        let Some(output_id) = self
+            .desired_config
+            .outputs
+            .get(bus_id.0 as usize)
+            .map(|o| o.id.clone())
+        else {
+            return;
+        };
+        let tap = match mode {
+            PrePostMode::PreFader => voxid::config::SendTap::PreFader,
+            PrePostMode::PostFader => voxid::config::SendTap::PostFader,
+        };
+        self.commit_config_live(crate::state_actions::StateAction::SetSend {
+            input_id,
+            output_id,
+            level_db,
+            tap,
+            enabled,
+        });
     }
 
     fn apply_master_bypass(&mut self) {
@@ -4596,10 +4663,10 @@ impl VoxidApp {
     }
 
     fn apply_howling_protection_mode(&mut self) {
-        let next = self.state.cycle_howling_protection_mode();
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_howling_protection_mode(next);
-        }
+        let next = self.desired_config.howling_guard.mode.next();
+        self.commit_config_live(
+            crate::state_actions::StateAction::SetHowlingProtectionMode { mode: next },
+        );
     }
 
     fn apply_reset_howling_guard(&mut self) {
@@ -4611,66 +4678,98 @@ impl VoxidApp {
     }
 
     pub fn apply_channel_enabled(&mut self, cid: ChannelId, enabled: bool) {
-        self.state.set_channel_enabled(cid, enabled);
-        if let Some(bridge) = &mut self.bridge {
-            if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
-                let _ = bridge.set_bus_enabled(cid, enabled);
-            } else {
-                let _ = bridge.set_input_enabled(cid, enabled);
+        if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
+            if let Some(id) = self.output_id_for_channel(cid) {
+                self.commit_config_live(crate::state_actions::StateAction::SetBusEnabled {
+                    id,
+                    enabled,
+                });
             }
+        } else if let Some(id) = self.input_id_for_channel(cid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetInputEnabled {
+                id,
+                enabled,
+            });
         }
     }
 
     fn apply_channel_solo(&mut self, cid: ChannelId, solo: bool) {
-        self.state.set_channel_solo(cid, solo);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_input_solo(cid, solo);
+        if let Some(id) = self.input_id_for_channel(cid) {
+            let solo_mode = if solo {
+                voxid::config::InputSoloMode::Afl
+            } else {
+                voxid::config::InputSoloMode::Off
+            };
+            self.commit_config_live(crate::state_actions::StateAction::SetInputSolo {
+                id,
+                solo: solo_mode,
+            });
         }
     }
 
     pub fn apply_channel_gain_db(&mut self, cid: ChannelId, gain_db: f32) {
-        self.state.set_channel_gain_db(cid, gain_db);
-        if let Some(bridge) = &mut self.bridge {
-            if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
-                let _ = bridge.set_bus_gain_db(cid, gain_db);
-            } else {
-                let _ = bridge.set_input_gain_db(cid, gain_db);
+        self.apply_channel_gain_db_internal(cid, gain_db, false);
+    }
+
+    pub fn apply_channel_gain_db_with_undo(&mut self, cid: ChannelId, gain_db: f32) {
+        self.apply_channel_gain_db_internal(cid, gain_db, true);
+    }
+
+    fn apply_channel_gain_db_internal(&mut self, cid: ChannelId, gain_db: f32, record_undo: bool) {
+        if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
+            if let Some(id) = self.output_id_for_channel(cid) {
+                self.commit_config_with_action(
+                    crate::state_actions::StateAction::SetBusGainDb { id, gain_db },
+                    record_undo,
+                );
             }
+        } else if let Some(id) = self.input_id_for_channel(cid) {
+            self.commit_config_with_action(
+                crate::state_actions::StateAction::SetInputGainDb { id, gain_db },
+                record_undo,
+            );
         }
     }
 
     fn apply_channel_pan(&mut self, cid: ChannelId, pan: f32) {
-        self.state.set_channel_pan(cid, pan);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_input_pan(cid, pan);
+        if let Some(id) = self.input_id_for_channel(cid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetInputPan { id, pan });
         }
     }
 
     fn apply_channel_delay_ms(&mut self, cid: ChannelId, delay_ms: f32) {
-        self.state.set_channel_delay_ms(cid, delay_ms);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_input_delay_ms(cid, delay_ms);
+        if let Some(id) = self.input_id_for_channel(cid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetInputDelayMs {
+                id,
+                delay_ms,
+            });
         }
     }
 
     fn apply_channel_phase_inverted(&mut self, cid: ChannelId, phase_inverted: bool) {
-        self.state.set_channel_phase_inverted(cid, phase_inverted);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_input_phase_invert(cid, phase_inverted);
+        if let Some(id) = self.input_id_for_channel(cid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetInputPhaseInvert {
+                id,
+                phase_invert: phase_inverted,
+            });
         }
     }
 
     fn apply_channel_conversion_bypass(&mut self, cid: ChannelId, bypass: bool) {
-        self.state.set_channel_conversion_bypass(cid, bypass);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_input_bypass(cid, bypass);
+        if let Some(id) = self.input_id_for_channel(cid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetInputBypass {
+                id,
+                bypass,
+            });
         }
     }
 
     pub(crate) fn apply_channel_mode(&mut self, cid: ChannelId, mode: InputChannelMode) {
-        self.state.set_channel_mode(cid, mode);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_input_channel_mode(cid, mode);
+        if let Some(id) = self.input_id_for_channel(cid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetInputChannelMode {
+                id,
+                channel_mode: mode,
+            });
         }
     }
 
@@ -4713,9 +4812,11 @@ impl VoxidApp {
     }
 
     fn apply_output_monitor(&mut self, cid: ChannelId, monitor: bool) {
-        self.output_monitor_enabled.insert(cid, monitor);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_bus_monitor(cid, monitor);
+        if let Some(id) = self.output_id_for_channel(cid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetBusMonitor {
+                id,
+                monitor,
+            });
         }
     }
 
@@ -4726,62 +4827,113 @@ impl VoxidApp {
     }
 
     pub fn add_ducking_rule_for_channel(&mut self, cid: ChannelId) {
-        let Some(bridge) = &mut self.bridge else {
-            return;
+        let res = {
+            let Some(bridge) = &mut self.bridge else {
+                return;
+            };
+            let Some(target_id) = bridge.channel_ducking_target(cid) else {
+                return;
+            };
+            let triggers = bridge.eligible_ducking_triggers(cid);
+            let Some((trigger_id, _)) = triggers.first() else {
+                return;
+            };
+            let rule_id = bridge.next_unique_ducking_id("duck");
+            let rule = SidechainDuckingConfig::new(rule_id, trigger_id.clone(), target_id);
+            bridge.add_ducking_rule(rule)
         };
-        let Some(target_id) = bridge.channel_ducking_target(cid) else {
-            return;
-        };
-        let triggers = bridge.eligible_ducking_triggers(cid);
-        let Some((trigger_id, _)) = triggers.first() else {
-            return;
-        };
-        let rule_id = bridge.next_unique_ducking_id("duck");
-        let rule = SidechainDuckingConfig::new(rule_id, trigger_id.clone(), target_id);
-        let _ = bridge.add_ducking_rule(rule);
+        match res {
+            Ok(()) => {
+                self.sync_desired_from_bridge();
+                self.last_error = None;
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
+        }
     }
 
     pub fn toggle_ducking_rule_enabled(&mut self, rule_id: &str, enabled: bool) {
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_ducking_rule_enabled(rule_id, enabled);
+        let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.set_ducking_rule_enabled(rule_id, enabled))
+        else {
+            return;
+        };
+        match res {
+            Ok(()) => {
+                self.sync_desired_from_bridge();
+                self.last_error = None;
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
         }
     }
 
     pub fn cycle_ducking_trigger(&mut self, cid: ChannelId, rule_id: &str) {
-        let Some(bridge) = &mut self.bridge else {
-            return;
+        let res = {
+            let Some(bridge) = &mut self.bridge else {
+                return;
+            };
+            let triggers = bridge.eligible_ducking_triggers(cid);
+            if triggers.is_empty() {
+                return;
+            }
+            let current = bridge
+                .ducking_rules()
+                .iter()
+                .find(|r| r.id == rule_id)
+                .map(|r| r.trigger_source_id.as_str());
+            let next_idx = current
+                .and_then(|cur| triggers.iter().position(|(id, _)| id == cur))
+                .map_or(0, |i| (i + 1) % triggers.len());
+            let next_trigger = triggers[next_idx].0.clone();
+            bridge.update_ducking_rule(
+                rule_id,
+                DuckingRuleUpdate {
+                    trigger_source_id: Some(next_trigger),
+                    ..Default::default()
+                },
+            )
         };
-        let triggers = bridge.eligible_ducking_triggers(cid);
-        if triggers.is_empty() {
-            return;
+        match res {
+            Ok(()) => {
+                self.sync_desired_from_bridge();
+                self.last_error = None;
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
         }
-        let current = bridge
-            .ducking_rules()
-            .iter()
-            .find(|r| r.id == rule_id)
-            .map(|r| r.trigger_source_id.as_str());
-        let next_idx = current
-            .and_then(|cur| triggers.iter().position(|(id, _)| id == cur))
-            .map_or(0, |i| (i + 1) % triggers.len());
-        let next_trigger = triggers[next_idx].0.clone();
-        let _ = bridge.update_ducking_rule(
-            rule_id,
-            DuckingRuleUpdate {
-                trigger_source_id: Some(next_trigger),
-                ..Default::default()
-            },
-        );
     }
 
     pub fn update_ducking_rule_param(&mut self, rule_id: &str, update: DuckingRuleUpdate) {
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.update_ducking_rule(rule_id, update);
+        let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.update_ducking_rule(rule_id, update))
+        else {
+            return;
+        };
+        match res {
+            Ok(()) => {
+                self.sync_desired_from_bridge();
+                self.last_error = None;
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
         }
     }
 
     pub fn remove_ducking_rule(&mut self, rule_id: &str) {
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.remove_ducking_rule(rule_id);
+        let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.remove_ducking_rule(rule_id))
+        else {
+            return;
+        };
+        match res {
+            Ok(()) => {
+                self.sync_desired_from_bridge();
+                self.last_error = None;
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
         }
     }
 
@@ -4798,34 +4950,35 @@ impl VoxidApp {
     }
 
     pub fn apply_group_enabled(&mut self, gid: GroupId, enabled: bool) {
-        self.state.set_group_enabled(gid, enabled);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_group_enabled(gid, enabled);
+        if let Some(id) = self.group_id_for_ui(gid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetGroupEnabled {
+                id,
+                enabled,
+            });
         }
     }
 
     pub fn apply_group_solo(&mut self, gid: GroupId, solo: bool) {
-        self.state.set_group_solo(gid, solo);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_group_solo(gid, solo);
+        if let Some(id) = self.group_id_for_ui(gid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetGroupSolo { id, solo });
         }
     }
 
     pub fn apply_group_monitor(&mut self, gid: GroupId, monitor: bool) {
-        self.state.set_group_monitor(gid, monitor);
-        if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.set_group_monitor(gid, monitor) {
-                self.last_error = Some(err.to_string());
-            } else {
-                self.last_error = None;
-            }
+        if let Some(id) = self.group_id_for_ui(gid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetGroupMonitor {
+                id,
+                monitor,
+            });
         }
     }
 
     pub fn apply_group_gain_db(&mut self, gid: GroupId, gain_db: f32) {
-        self.state.set_group_gain_db(gid, gain_db);
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_group_gain_db(gid, gain_db);
+        if let Some(id) = self.group_id_for_ui(gid) {
+            self.commit_config_live(crate::state_actions::StateAction::SetGroupGainDb {
+                id,
+                gain_db,
+            });
         }
     }
 
@@ -4875,13 +5028,19 @@ impl VoxidApp {
         }
 
         if self.sync_buffer_switch {
-            if let Some(bridge) = &mut self.bridge {
-                match bridge.set_buffer_frames(buffer_frames) {
+            if let Some(res) = self
+                .bridge
+                .as_mut()
+                .map(|bridge| bridge.set_buffer_frames(buffer_frames))
+            {
+                match res {
                     Ok(status) => {
                         self.state.audio_status = status;
+                        self.sync_desired_from_bridge();
                         self.last_error = None;
                     }
                     Err(err) => {
+                        self.sync_desired_from_bridge();
                         self.last_error = Some(err.to_string());
                     }
                 }
@@ -4909,6 +5068,7 @@ impl VoxidApp {
                 if let Some(bridge) = &self.bridge {
                     self.state.audio_status = bridge.status();
                 }
+                self.sync_desired_from_bridge();
                 self.last_error = None;
             }
             Err(err) => {
@@ -4944,6 +5104,7 @@ impl VoxidApp {
                 }
                 self.buffer_switch_target_frames = None;
                 self.state.audio_status = status;
+                self.sync_desired_from_bridge();
                 self.last_error = None;
                 self.drain_bridge_warnings();
                 true
@@ -4954,6 +5115,7 @@ impl VoxidApp {
                 }
                 self.buffer_switch_target_frames = None;
                 self.state.audio_status = status;
+                self.sync_desired_from_bridge();
                 self.last_error = Some(error);
                 true
             }
@@ -5932,6 +6094,7 @@ impl VoxidApp {
                                         && let Some(bridge) = &mut this.bridge
                                     {
                                         let _ = bridge.set_group_collapsed(gid, collapsed);
+                                        this.sync_desired_from_bridge();
                                     }
                                     cx.notify();
                                 },
@@ -7979,6 +8142,22 @@ impl VoxidApp {
                                 cx,
                             )
                         })
+                        .when(self.channel_has_active_legacy_eq(cid), |el| {
+                            let badge_dbg = format!("sb-eq-badge-{}", cid.0);
+                            el.child(
+                                div()
+                                    .id(SharedString::from(badge_dbg.clone()))
+                                    .debug_selector(move || badge_dbg.clone())
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(rgb(0x451a03))
+                                    .border_1()
+                                    .border_color(rgb(0xf59e0b))
+                                    .text_xs()
+                                    .text_color(rgb(0xfbbf24))
+                                    .child("EQ"),
+                            )
+                        })
                         .child(with_abbreviated_tooltip(
                             small_icon_toggle(
                                 format!("ch-del-{}", cid.0),
@@ -8553,7 +8732,36 @@ impl VoxidApp {
                             14.0,
                             ACCENT_BLUE,
                             cx,
-                        ));
+                        ))
+                        .when(self.channel_has_active_legacy_eq(cid), |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(0x451a03))
+                                    .border_1()
+                                    .border_color(rgb(0xf59e0b))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0xfbbf24))
+                                            .child("Legacy Device EQ Active"),
+                                    )
+                                    .child(
+                                        small_toggle("insp-clear-device-eq", "Clear EQ", false)
+                                            .debug_selector(|| "insp-clear-device-eq".to_string())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.clear_channel_legacy_eq_with_undo(cid);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        });
 
                     if !is_output {
                         content = content
@@ -9711,6 +9919,7 @@ impl VoxidApp {
         };
         if let Some(bridge) = &mut self.bridge {
             bridge.set_ui_layout(layout);
+            self.sync_desired_from_bridge();
         }
     }
 
@@ -10367,13 +10576,12 @@ impl VoxidApp {
             )
     }
 
-    /// Returns a snapshot of the current [`VoxidConfig`] (ADR 0040).
+    /// Returns a snapshot of the current [`VoxidConfig`] (ADR 0040, ADR 0158).
     #[must_use]
     pub fn config_snapshot(&self) -> VoxidConfig {
         self.bridge
             .as_ref()
-            .map(|b| b.config().clone())
-            .unwrap_or_default()
+            .map_or_else(|| self.desired_config.clone(), |b| b.config().clone())
     }
 
     /// Flushes any pending debounced configuration save immediately (ADR 0041, ADR 0072).
@@ -10410,14 +10618,105 @@ impl VoxidApp {
         self.config_snapshot().master_eq
     }
 
+    pub fn has_active_legacy_eq(eq: &ParametricEqConfig) -> bool {
+        !eq.bypass
+            && eq.bands.iter().any(|b| {
+                b.enabled
+                    && (b.gain_db.abs() > 0.01
+                        || matches!(
+                            b.filter_type,
+                            EqFilterType::HighPass | EqFilterType::LowPass
+                        ))
+            })
+    }
+
+    pub fn channel_has_active_legacy_eq(&self, cid: ChannelId) -> bool {
+        if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
+            let idx = (cid.0 - crate::bridge::OUTPUT_CHANNEL_ID_OFFSET) as usize;
+            self.desired_config
+                .outputs
+                .get(idx)
+                .is_some_and(|o| Self::has_active_legacy_eq(&o.eq))
+        } else {
+            self.desired_config
+                .inputs
+                .get(cid.0 as usize)
+                .is_some_and(|i| Self::has_active_legacy_eq(&i.eq))
+        }
+    }
+
+    pub fn active_legacy_device_eq_count(&self) -> usize {
+        self.desired_config
+            .inputs
+            .iter()
+            .filter(|i| Self::has_active_legacy_eq(&i.eq))
+            .count()
+            + self
+                .desired_config
+                .outputs
+                .iter()
+                .filter(|o| Self::has_active_legacy_eq(&o.eq))
+                .count()
+    }
+
+    pub fn clear_channel_legacy_eq_with_undo(&mut self, cid: ChannelId) -> bool {
+        let action = if cid.0 >= crate::bridge::OUTPUT_CHANNEL_ID_OFFSET {
+            let idx = (cid.0 - crate::bridge::OUTPUT_CHANNEL_ID_OFFSET) as usize;
+            let Some(out) = self.desired_config.outputs.get(idx) else {
+                return false;
+            };
+            crate::state_actions::StateAction::SetBusEq {
+                id: out.id.clone(),
+                eq: ParametricEqConfig::default(),
+            }
+        } else {
+            let Some(inp) = self.desired_config.inputs.get(cid.0 as usize) else {
+                return false;
+            };
+            crate::state_actions::StateAction::SetInputEq {
+                id: inp.id.clone(),
+                eq: ParametricEqConfig::default(),
+            }
+        };
+        self.dispatch_with_undo(action)
+    }
+
+    pub fn clear_all_legacy_device_eq_with_undo(&mut self) -> bool {
+        let mut next = self.desired_config.clone();
+        let mut changed = false;
+        for inp in &mut next.inputs {
+            if Self::has_active_legacy_eq(&inp.eq) {
+                inp.eq = ParametricEqConfig::default();
+                changed = true;
+            }
+        }
+        for out in &mut next.outputs {
+            if Self::has_active_legacy_eq(&out.eq) {
+                out.eq = ParametricEqConfig::default();
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let prev = self.desired_config.clone();
+        let norm = next.normalized();
+        self.desired_config = norm.clone();
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.commit(norm)
+        {
+            self.desired_config = prev;
+            self.last_error = Some(err.to_string());
+            return false;
+        }
+        self.push_config_undo(prev);
+        self.project_desired_config_into_state();
+        true
+    }
+
     /// Applies an updated [`ParametricEqConfig`] to Master EQ and the engine (ADR 0040, ADR 0073).
     pub fn apply_active_eq_config(&mut self, eq: ParametricEqConfig) {
-        let norm_eq = eq.normalized();
-        if let Some(bridge) = &mut self.bridge
-            && let Err(err) = bridge.set_master_eq(norm_eq)
-        {
-            self.last_error = Some(err.to_string());
-        }
+        self.commit_config_live(crate::state_actions::StateAction::SetMasterEq { eq });
     }
 
     /// Updates a specific band (initializing default 4-band EQ if empty) and syncs to config/runtime (ADR 0040).
@@ -10495,18 +10794,47 @@ impl VoxidApp {
         let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
         let selected_band = self.eq_selected_band.min(eq.bands.len().saturating_sub(1));
 
+        let legacy_eq_count = self.active_legacy_device_eq_count();
+
         let header = div()
             .flex()
             .items_center()
             .justify_between()
             .gap_2()
             .child(
-                div().flex().items_center().gap_1().child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child("Master EQ"),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Master EQ"),
+                    )
+                    .when(legacy_eq_count > 0, |el| {
+                        el.child(
+                            div()
+                                .id("eq-legacy-device-badge")
+                                .debug_selector(|| "eq-legacy-device-badge".to_string())
+                                .px_1()
+                                .rounded_sm()
+                                .bg(rgb(0x451a03))
+                                .border_1()
+                                .border_color(rgb(0xf59e0b))
+                                .text_xs()
+                                .text_color(rgb(0xfbbf24))
+                                .child(format!("Device EQ Active ({legacy_eq_count})")),
+                        )
+                        .child(
+                            small_toggle("eq-legacy-device-clear", "Clear", false)
+                                .debug_selector(|| "eq-legacy-device-clear".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_all_legacy_device_eq_with_undo();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -11052,6 +11380,7 @@ impl VoxidApp {
                             } else {
                                 let _ = b.activate_preset_profile(preset);
                             }
+                            this.sync_desired_from_bridge();
                         }
                         cx.notify();
                     }),
@@ -11183,6 +11512,7 @@ impl VoxidApp {
                                                     );
                                                 } else if let Some(b) = &mut this.bridge {
                                                     let _ = b.switch_profile(&pid_sel);
+                                                    this.sync_desired_from_bridge();
                                                 }
                                                 cx.notify();
                                             },
@@ -11396,6 +11726,7 @@ impl Render for VoxidApp {
                     && let Some(bridge) = &mut this.bridge
                 {
                     let _ = bridge.set_window_bounds(wb);
+                    this.sync_desired_from_bridge();
                 }
             })
             .detach();
@@ -11571,6 +11902,12 @@ impl Render for VoxidApp {
                     return;
                 }
                 if let Some((cid, left_x, width)) = this.dragging_fader {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.dragging_fader = None;
+                        this.finish_config_drag();
+                        cx.notify();
+                        return;
+                    }
                     let pos_x: f32 = event.position.x.into();
                     let db = gain_db_from_bar_x(pos_x - left_x, width);
                     this.apply_channel_gain_db(cid, db);
@@ -11586,7 +11923,9 @@ impl Render for VoxidApp {
                     if this.finish_dsp_param_drag() {
                         cx.notify();
                     }
-                    this.dragging_fader = None;
+                    if this.dragging_fader.take().is_some() && this.finish_config_drag() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_up_out(
@@ -11598,7 +11937,9 @@ impl Render for VoxidApp {
                     if this.finish_dsp_param_drag() {
                         cx.notify();
                     }
-                    this.dragging_fader = None;
+                    if this.dragging_fader.take().is_some() && this.finish_config_drag() {
+                        cx.notify();
+                    }
                 }),
             )
             .child(bounds_tracker(Rc::clone(&self.window_root_bounds)))
@@ -11711,10 +12052,15 @@ impl VoxidApp {
         let track_id = self.bgm_selected_track_id.clone();
         let mode = Some(self.bgm_transition_mode);
         let fade = Some(self.bgm_fade_seconds);
-        if let Some(ref mut bridge) = self.bridge {
-            match bridge.bgm_play(track_id.as_deref(), mode, fade) {
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_play(track_id.as_deref(), mode, fade))
+        {
+            match res {
                 Ok(()) => {
                     self.bgm_playing = true;
+                    self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
                 Err(err) => self.last_error = Some(err.to_string()),
@@ -11729,10 +12075,15 @@ impl VoxidApp {
         }
         let mode = Some(self.bgm_transition_mode);
         let fade = Some(self.bgm_fade_seconds);
-        if let Some(ref mut bridge) = self.bridge {
-            match bridge.bgm_stop(mode, fade) {
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_stop(mode, fade))
+        {
+            match res {
                 Ok(()) => {
                     self.bgm_playing = false;
+                    self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
                 Err(err) => self.last_error = Some(err.to_string()),
@@ -11752,10 +12103,15 @@ impl VoxidApp {
         self.bgm_selected_track_id = Some(track_id.to_string());
         let mode = Some(self.bgm_transition_mode);
         let fade = Some(self.bgm_fade_seconds);
-        if let Some(ref mut bridge) = self.bridge {
-            match bridge.bgm_switch(track_id, mode, fade) {
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_switch(track_id, mode, fade))
+        {
+            match res {
                 Ok(()) => {
                     self.bgm_playing = true;
+                    self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
                 Err(err) => self.last_error = Some(err.to_string()),
@@ -11769,10 +12125,18 @@ impl VoxidApp {
             return;
         }
         self.bgm_transition_mode = mode;
-        if let Some(ref mut bridge) = self.bridge
-            && let Err(err) = bridge.bgm_set_transition_mode(mode)
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_set_transition_mode(mode))
         {
-            self.last_error = Some(err.to_string());
+            match res {
+                Ok(()) => {
+                    self.sync_desired_from_bridge();
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
         }
     }
 
@@ -11783,9 +12147,16 @@ impl VoxidApp {
         }
         let clamped = voxid::config::BgmDeckConfig::clamp_fade_seconds(seconds);
         self.bgm_fade_seconds = clamped;
-        if let Some(ref mut bridge) = self.bridge {
-            match bridge.bgm_set_fade(clamped) {
-                Ok(()) => self.last_error = None,
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_set_fade(clamped))
+        {
+            match res {
+                Ok(()) => {
+                    self.sync_desired_from_bridge();
+                    self.last_error = None;
+                }
                 Err(err) => self.last_error = Some(err.to_string()),
             }
         }
@@ -13402,7 +13773,8 @@ impl VoxidApp {
                     }
                     if event.click_count >= 2 {
                         this.dragging_fader = None;
-                        this.apply_channel_gain_db(cid, 0.0);
+                        this.drag_start_config_snapshot = None;
+                        this.apply_channel_gain_db_with_undo(cid, 0.0);
                         cx.notify();
                         return;
                     }
@@ -13410,6 +13782,7 @@ impl VoxidApp {
                         this.dismiss_tooltip();
                         let pos_x: f32 = event.position.x.into();
                         let db = gain_db_from_bar_x(pos_x - left_x, width);
+                        this.drag_start_config_snapshot = Some(this.desired_config.clone());
                         this.dragging_fader = Some((cid, left_x, width));
                         this.apply_channel_gain_db(cid, db);
                         cx.notify();

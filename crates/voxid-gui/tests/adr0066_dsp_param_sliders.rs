@@ -251,7 +251,7 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
     // 1. Compressor threshold_db inline slider drag -> 1 undo entry
     let comp_slider = vcx.debug_bounds("inline-dsp-threshold_db-slider").unwrap();
     let start_undo_len = window
-        .read_with(&vcx, |app, _| app.graph_undo_stack.len())
+        .read_with(&vcx, |app, _| app.undo_stack.len())
         .unwrap();
     let initial_thresh = window
         .read_with(&vcx, |app, _| {
@@ -287,7 +287,7 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
         vcx.run_until_parked();
 
         let undo_len_during = window
-            .read_with(&vcx, |app, _| app.graph_undo_stack.len())
+            .read_with(&vcx, |app, _| app.undo_stack.len())
             .unwrap();
         assert_eq!(
             undo_len_during, start_undo_len,
@@ -315,7 +315,7 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
                 .and_then(|n| n.params.get("threshold_db"))
                 .and_then(|v| v.as_float())
                 .unwrap_or(-18.0);
-            (app.graph_undo_stack.len(), val)
+            (app.undo_stack.len(), val)
         })
         .unwrap();
     assert_eq!(undo_len_after, start_undo_len + 1);
@@ -347,7 +347,7 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
     // 2. Right pane VoiceConversion pitch_semitones slider: click at same value position -> 0 undo
     let vc_slider = vcx.debug_bounds("dsp-pitch_semitones-slider").unwrap();
     let undo_before_noop = window
-        .read_with(&vcx, |app, _| app.graph_undo_stack.len())
+        .read_with(&vcx, |app, _| app.undo_stack.len())
         .unwrap();
     let vc_center = vc_slider.center();
     vcx.simulate_event(MouseDownEvent {
@@ -367,7 +367,7 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
     vcx.run_until_parked();
 
     let undo_after_noop = window
-        .read_with(&vcx, |app, _| app.graph_undo_stack.len())
+        .read_with(&vcx, |app, _| app.undo_stack.len())
         .unwrap();
     assert_eq!(
         undo_after_noop, undo_before_noop,
@@ -409,7 +409,7 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
                 .and_then(|n| n.params.get("pitch_semitones"))
                 .and_then(|v| v.as_float())
                 .unwrap_or(0.0);
-            (app.graph_undo_stack.len(), val)
+            (app.undo_stack.len(), val)
         })
         .unwrap();
     assert_eq!(undo_after_vc, undo_before_noop + 1);

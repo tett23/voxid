@@ -1,6 +1,6 @@
 # ADR 0064: バイノーラル定位ノードと空間音響処理（ITD、ILD、HRTF、および距離モデル）
 
-Status: accepted
+Status: superseded [{"part":"reset_compiled_node_state での BinauralPannerProcessor::reset_dsp_state 呼び出し","by":["docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md"],"kind":"supplement"}]
 
 ## 文脈
 

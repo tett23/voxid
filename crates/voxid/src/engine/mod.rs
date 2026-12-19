@@ -14,6 +14,7 @@ pub mod local_bridge;
 #[cfg(all(unix, feature = "fs"))]
 pub mod lock;
 pub mod queue;
+pub mod reconciler;
 pub mod runtime;
 pub mod smoothing;
 pub mod voice_conversion;
@@ -54,7 +55,8 @@ pub use queue::{
     DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandConsumer, EngineCommandProducer,
     EngineCommandQueue,
 };
-pub use runtime::{AudioEngineRuntime, config_to_snapshot};
+pub use reconciler::{EngineReconciler, ReconcilePlan};
+pub use runtime::{AudioEngineRuntime, commit_config_on_runtime, config_to_snapshot};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
 pub use voice_conversion::{VoiceConversionProcessor, calibrate_speaker_baseline};
 
@@ -397,6 +399,9 @@ pub enum IpcRequest {
         device: Option<String>,
     },
     ReloadConfig,
+    CommitConfig {
+        config: Box<VoxidConfig>,
+    },
     Shutdown,
     GetConfig,
     CatalogList,

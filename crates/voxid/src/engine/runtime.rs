@@ -282,6 +282,11 @@ impl AudioEngineRuntime {
         &self.config
     }
 
+    /// Replaces the control-thread snapshot of `config` without rebuilding the audio graph.
+    pub fn sync_config(&mut self, config: VoxidConfig) {
+        self.config = config;
+    }
+
     /// Updates `config.audio.buffer_frames` after validating the configuration (ADR 0023).
     pub fn update_buffer_frames(&mut self, buffer_frames: u32) -> Result<(), EngineError> {
         let mut next = self.config.clone();
@@ -942,7 +947,7 @@ fn build_graph_node_index_map(config: &VoxidConfig) -> BTreeMap<String, usize> {
     let Some(ref graph) = config.graph else {
         return BTreeMap::new();
     };
-    let Ok(sorted) = graph.validate_and_sort(&config.inputs, &config.outputs) else {
+    let Ok(sorted) = graph.sorted_node_ids(&config.inputs, &config.outputs) else {
         return BTreeMap::new();
     };
     sorted
@@ -1256,4 +1261,93 @@ impl AudioEngineRuntime {
             _ => None,
         }
     }
+}
+
+/// Applies `desired` onto `runtime` (and an optional `io_driver`) via
+/// [`super::EngineReconciler::diff`], returning the executed [`super::ReconcilePlan`].
+pub fn commit_config_on_runtime(
+    runtime: &mut AudioEngineRuntime,
+    desired: VoxidConfig,
+    mut io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+) -> Result<super::ReconcilePlan, EngineError> {
+    use crate::file_source::SymphoniaAudioDecoder;
+    use crate::io::AudioIoDriver;
+
+    let plan = super::EngineReconciler::diff(runtime.config(), &desired)?;
+    let norm = desired.normalized();
+
+    match &plan {
+        super::ReconcilePlan::NoOp => {
+            if runtime.config() != &norm {
+                runtime.sync_config(norm);
+            }
+        }
+        super::ReconcilePlan::LiveCommands {
+            commands,
+            output_driver_toggles,
+            input_driver_toggles,
+        } => {
+            if let Some(driver) = io_driver.as_deref_mut() {
+                for &(idx, enabled) in input_driver_toggles {
+                    let _ = driver.set_input_enabled(idx, enabled);
+                }
+                for &(bus_idx, enabled) in output_driver_toggles {
+                    let _ = driver.set_output_enabled(bus_idx, enabled);
+                }
+            }
+            for cmd in commands {
+                runtime.send_command(cmd.clone())?;
+            }
+            runtime.sync_config(norm);
+        }
+        super::ReconcilePlan::Structural {
+            requires_stream_rebuild,
+            output_driver_toggles,
+            input_driver_toggles,
+        } => {
+            if *requires_stream_rebuild {
+                if let Some(driver) = io_driver.as_deref_mut()
+                    && let Ok(Some(graph)) = AudioIoDriver::stop(driver)
+                {
+                    runtime.restore_graph(graph);
+                }
+                runtime.reload_config(norm.clone())?;
+                for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
+                    runtime.push_backend_warning(format!(
+                        "failed to load audio file for `{id}`: {err}"
+                    ));
+                }
+                if let Some(driver) = io_driver.as_deref_mut()
+                    && let Some(graph) = runtime.take_graph()
+                {
+                    if let Err((graph, err)) = driver.start_with_config_recoverable(graph, &norm) {
+                        runtime.push_backend_warning(format!(
+                            "audio driver config reload failed ({err}); falling back to timer mode"
+                        ));
+                        if let Err((graph, fb_err)) = driver.start_timer_fallback(graph, &norm) {
+                            runtime.push_backend_warning(format!(
+                                "audio driver config reload timer fallback failed ({fb_err})"
+                            ));
+                            runtime.restore_graph(graph);
+                        }
+                    }
+                    for warning in driver.take_warnings() {
+                        runtime.push_backend_warning(warning);
+                    }
+                }
+            } else {
+                runtime.reload_config(norm)?;
+                if let Some(driver) = io_driver {
+                    for &(idx, enabled) in input_driver_toggles {
+                        let _ = driver.set_input_enabled(idx, enabled);
+                    }
+                    for &(bus_idx, enabled) in output_driver_toggles {
+                        let _ = driver.set_output_enabled(bus_idx, enabled);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(plan)
 }

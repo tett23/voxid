@@ -4,6 +4,7 @@ pub mod cpu_usage;
 pub mod foley_editor;
 pub mod icons;
 pub mod node_editor;
+pub mod state_actions;
 pub mod tooltip;
 #[cfg(target_family = "wasm")]
 pub mod web_bridge;

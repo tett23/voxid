@@ -6,7 +6,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -15,6 +15,15 @@ use super::{EngineError, IpcRequest, IpcResponse};
 
 const BRIDGE_CHANNEL_CAPACITY: usize = 64;
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// Maximum number of concurrent active client connections handled by `LocalBridgeServer`.
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+/// Maximum byte length of a single HTTP request or header line.
+pub const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
+/// Maximum number of HTTP header lines accepted per request.
+pub const MAX_HEADER_COUNT: usize = 64;
+/// Maximum HTTP POST body or WebSocket frame payload size in bytes.
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// Pending request received by the bridge thread and awaiting control-thread execution.
 pub struct BridgePendingRequest {
@@ -25,14 +34,23 @@ pub struct BridgePendingRequest {
 /// Loopback-only HTTP/WebSocket bridge server bound strictly to `127.0.0.1`.
 pub struct LocalBridgeServer {
     local_addr: SocketAddr,
+    auth_token: String,
     stop_flag: Arc<AtomicBool>,
     rx: Receiver<BridgePendingRequest>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl LocalBridgeServer {
-    /// Starts the bridge bound strictly to `127.0.0.1:<port>` (pass `0` for ephemeral test port).
+    /// Starts the bridge bound strictly to `127.0.0.1:<port>` with an auto-generated
+    /// 32-byte random Bearer token (pass `0` for ephemeral test port).
     pub fn start(port: u16) -> Result<Self, EngineError> {
+        Self::start_with_token(port, None)
+    }
+
+    /// Starts the bridge bound strictly to `127.0.0.1:<port>`, using the provided
+    /// `auth_token` if non-empty or auto-generating a 32-byte random token otherwise.
+    pub fn start_with_token(port: u16, auth_token: Option<&str>) -> Result<Self, EngineError> {
+        let resolved_token = resolve_auth_token(auth_token)?;
         let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
         let listener = TcpListener::bind(addr)
             .map_err(|e| EngineError::Ipc(format!("bind local bridge {addr}: {e}")))?;
@@ -46,14 +64,17 @@ impl LocalBridgeServer {
         let (tx, rx) = mpsc::sync_channel::<BridgePendingRequest>(BRIDGE_CHANNEL_CAPACITY);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop_flag);
+        let thread_token = Arc::new(resolved_token.clone());
+        let bound_port = local_addr.port();
 
         let handle = std::thread::Builder::new()
             .name("voxid-local-bridge".to_string())
-            .spawn(move || accept_loop(listener, tx, thread_stop))
+            .spawn(move || accept_loop(listener, tx, thread_stop, thread_token, bound_port))
             .map_err(|e| EngineError::Ipc(format!("spawn local bridge thread: {e}")))?;
 
         Ok(Self {
             local_addr,
+            auth_token: resolved_token,
             stop_flag,
             rx,
             handle: Some(handle),
@@ -64,6 +85,12 @@ impl LocalBridgeServer {
     #[must_use]
     pub const fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Returns the active Bearer authentication token required on all requests.
+    #[must_use]
+    pub fn auth_token(&self) -> &str {
+        &self.auth_token
     }
 
     /// Non-blockingly drains pending requests on the control thread and replies to each caller.
@@ -88,22 +115,191 @@ impl Drop for LocalBridgeServer {
     }
 }
 
+struct ConnectionGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn resolve_auth_token(auth_token: Option<&str>) -> Result<String, EngineError> {
+    if let Some(token) = auth_token {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    generate_random_token()
+}
+
+fn generate_random_token() -> Result<String, EngineError> {
+    let mut bytes = [0u8; 32];
+    #[cfg(unix)]
+    {
+        let mut urandom = std::fs::File::open("/dev/urandom")
+            .map_err(|e| EngineError::Ipc(format!("open /dev/urandom for bridge token: {e}")))?;
+        urandom
+            .read_exact(&mut bytes)
+            .map_err(|e| EngineError::Ipc(format!("read /dev/urandom for bridge token: {e}")))?;
+    }
+    #[cfg(not(unix))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = u128::from(std::process::id());
+        let seed = format!("{nanos}:{pid}:{:p}", &bytes);
+        let d1 = sha1(seed.as_bytes());
+        let d2 = sha1(&d1);
+        bytes[..20].copy_from_slice(&d1);
+        bytes[20..].copy_from_slice(&d2[..12]);
+    }
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn verify_bearer_token(header_val: &str, expected_token: &str) -> bool {
+    let mut parts = header_val.splitn(2, char::is_whitespace);
+    let Some(scheme) = parts.next() else {
+        return false;
+    };
+    let Some(rest) = parts.next() else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("Bearer") {
+        return false;
+    }
+    let token = rest.trim();
+    !token.is_empty() && constant_time_eq(token.as_bytes(), expected_token.as_bytes())
+}
+
+fn is_valid_loopback_host(host: &str, bound_port: u16) -> bool {
+    let trimmed = host.trim();
+    if trimmed.eq_ignore_ascii_case("localhost") || trimmed == "127.0.0.1" {
+        return true;
+    }
+    if let Some((h, p)) = trimmed.rsplit_once(':')
+        && (h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1")
+        && let Ok(parsed_port) = p.parse::<u16>()
+    {
+        return parsed_port == bound_port;
+    }
+    false
+}
+
+fn is_valid_loopback_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+    else {
+        return false;
+    };
+    if rest.eq_ignore_ascii_case("localhost") || rest == "127.0.0.1" {
+        return true;
+    }
+    if let Some((h, p)) = rest.rsplit_once(':')
+        && (h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1")
+    {
+        return !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok();
+    }
+    false
+}
+
+enum LineReadError {
+    TooLong,
+    Io,
+}
+
+fn read_bounded_line(
+    reader: &mut BufReader<TcpStream>,
+    max_bytes: usize,
+) -> Result<Option<String>, LineReadError> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().map_err(|_| LineReadError::Io)?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let take = nl_pos + 1;
+            if buf.len() + take > max_bytes {
+                return Err(LineReadError::TooLong);
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        }
+        if buf.len() + available.len() > max_bytes {
+            return Err(LineReadError::TooLong);
+        }
+        let len = available.len();
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| LineReadError::Io)
+}
+
 fn accept_loop(
     listener: TcpListener,
     tx: SyncSender<BridgePendingRequest>,
     stop_flag: Arc<AtomicBool>,
+    auth_token: Arc<String>,
+    bound_port: u16,
 ) {
+    let active_connections = Arc::new(AtomicUsize::new(0));
     while !stop_flag.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _peer)) => {
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }
+                let acquired = active_connections
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                        if cur < MAX_CONCURRENT_CONNECTIONS {
+                            Some(cur + 1)
+                        } else {
+                            None
+                        }
+                    })
+                    .is_ok();
+                if !acquired {
+                    drop(stream);
+                    continue;
+                }
+                let guard = ConnectionGuard(Arc::clone(&active_connections));
                 let tx_clone = tx.clone();
                 let stop_clone = Arc::clone(&stop_flag);
+                let token_clone = Arc::clone(&auth_token);
                 let _ = std::thread::Builder::new()
                     .name("voxid-bridge-conn".to_string())
-                    .spawn(move || handle_client(stream, &tx_clone, &stop_clone));
+                    .spawn(move || {
+                        let _guard = guard;
+                        handle_client(stream, &tx_clone, &stop_clone, &token_clone, bound_port);
+                    });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -137,6 +333,8 @@ fn handle_client(
     mut stream: TcpStream,
     tx: &SyncSender<BridgePendingRequest>,
     stop_flag: &AtomicBool,
+    auth_token: &str,
+    bound_port: u16,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -147,10 +345,21 @@ fn handle_client(
         Err(_) => return,
     };
 
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-        return;
-    }
+    let request_line = match read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES) {
+        Ok(Some(line)) => line,
+        Ok(None) | Err(LineReadError::Io) => return,
+        Err(LineReadError::TooLong) => {
+            let _ = write_http_json(
+                &mut stream,
+                431,
+                &IpcResponse::Error {
+                    code: "header_too_large".to_string(),
+                    message: "HTTP request line exceeds maximum length".to_string(),
+                },
+            );
+            return;
+        }
+    };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
         let _ = write_http_json(
@@ -167,29 +376,128 @@ fn handle_client(
     let path = parts[1];
 
     let mut content_length = 0usize;
+    let mut invalid_content_length = false;
     let mut is_websocket = false;
     let mut ws_key: Option<String> = None;
+    let mut host_header: Option<String> = None;
+    let mut origin_header: Option<String> = None;
+    let mut auth_header: Option<String> = None;
+    let mut header_count = 0usize;
 
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return;
-        }
+        let line = match read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) | Err(LineReadError::Io) => return,
+            Err(LineReadError::TooLong) => {
+                let _ = write_http_json(
+                    &mut stream,
+                    431,
+                    &IpcResponse::Error {
+                        code: "header_too_large".to_string(),
+                        message: "HTTP header line exceeds 8 KiB limit".to_string(),
+                    },
+                );
+                return;
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             break;
         }
+        header_count += 1;
+        if header_count > MAX_HEADER_COUNT {
+            let _ = write_http_json(
+                &mut stream,
+                431,
+                &IpcResponse::Error {
+                    code: "header_too_large".to_string(),
+                    message: "HTTP header count exceeds 64-line limit".to_string(),
+                },
+            );
+            return;
+        }
         if let Some((name, val)) = trimmed.split_once(':') {
             let name_lower = name.trim().to_ascii_lowercase();
             let val_trimmed = val.trim();
-            if name_lower == "content-length" {
-                content_length = val_trimmed.parse::<usize>().unwrap_or(0);
-            } else if name_lower == "upgrade" && val_trimmed.eq_ignore_ascii_case("websocket") {
-                is_websocket = true;
-            } else if name_lower == "sec-websocket-key" {
-                ws_key = Some(val_trimmed.to_string());
+            match name_lower.as_str() {
+                "content-length" => match val_trimmed.parse::<usize>() {
+                    Ok(len) => content_length = len,
+                    Err(_) => invalid_content_length = true,
+                },
+                "upgrade" if val_trimmed.eq_ignore_ascii_case("websocket") => {
+                    is_websocket = true;
+                }
+                "sec-websocket-key" => {
+                    ws_key = Some(val_trimmed.to_string());
+                }
+                "host" => {
+                    host_header = Some(val_trimmed.to_string());
+                }
+                "origin" => {
+                    origin_header = Some(val_trimmed.to_string());
+                }
+                "authorization" => {
+                    auth_header = Some(val_trimmed.to_string());
+                }
+                _ => {}
             }
         }
+    }
+
+    if !host_header
+        .as_deref()
+        .is_some_and(|h| is_valid_loopback_host(h, bound_port))
+    {
+        let _ = write_http_json(
+            &mut stream,
+            403,
+            &IpcResponse::Error {
+                code: "forbidden_host".to_string(),
+                message: "missing or non-loopback Host header".to_string(),
+            },
+        );
+        return;
+    }
+
+    if let Some(origin) = origin_header.as_deref()
+        && !is_valid_loopback_origin(origin)
+    {
+        let _ = write_http_json(
+            &mut stream,
+            403,
+            &IpcResponse::Error {
+                code: "forbidden_origin".to_string(),
+                message: "non-loopback Origin header is not allowed".to_string(),
+            },
+        );
+        return;
+    }
+
+    if !auth_header
+        .as_deref()
+        .is_some_and(|auth| verify_bearer_token(auth, auth_token))
+    {
+        let _ = write_http_json(
+            &mut stream,
+            401,
+            &IpcResponse::Error {
+                code: "unauthorized".to_string(),
+                message: "missing or invalid Bearer token".to_string(),
+            },
+        );
+        return;
+    }
+
+    if invalid_content_length {
+        let _ = write_http_json(
+            &mut stream,
+            400,
+            &IpcResponse::Error {
+                code: "invalid_content_length".to_string(),
+                message: "Content-Length header must be a valid non-negative integer".to_string(),
+            },
+        );
+        return;
     }
 
     if is_websocket {
@@ -227,7 +535,7 @@ fn handle_client(
         return;
     }
 
-    if content_length > 64 * 1024 {
+    if content_length > MAX_BODY_BYTES {
         let _ = write_http_json(
             &mut stream,
             413,
@@ -284,8 +592,11 @@ fn write_http_json(
     let reason = match status_code {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
         _ => "Error",
     };
     let json = serde_json::to_string(response).unwrap_or_else(|_| {

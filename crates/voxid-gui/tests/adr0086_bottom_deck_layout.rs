@@ -123,6 +123,7 @@ fn rich_deck_config(se_button_count: usize, bridge_enabled: bool) -> VoxidConfig
             } else {
                 voxid::config::DEFAULT_LOCAL_BRIDGE_PORT
             },
+            auth_token: None,
         },
         ..VoxidConfig::default()
     }
