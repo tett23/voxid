@@ -765,7 +765,7 @@ mod unix {
                     seq = latest - cap;
                 }
             }
-            self.last_seq = write_seq.max(self.region.header().write_seq.load(Ordering::Acquire));
+            self.last_seq = seq;
             count
         }
     }

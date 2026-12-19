@@ -1033,6 +1033,16 @@ pub fn open_macos_capture_stream_for_test(
     open_macos_capture_stream(inp, producer, requested_frames).map(|opt| opt.is_some())
 }
 
+/// Result of starting a [`PlatformAudioIoDriver`] with config-driven selection
+/// and automatic `TimerFallback` recovery (ADR 0173).
+#[cfg(not(target_arch = "wasm32"))]
+pub struct IoStartupOutcome {
+    /// Returned only when both config-driven startup and timer fallback failed.
+    pub unrecovered_graph: Option<AudioGraph>,
+    /// Non-fatal warnings collected during startup, fallback, and capture open.
+    pub warnings: Vec<String>,
+}
+
 /// Native audio I/O driver selecting direct hardware callbacks (`OutputCallbackDirect`,
 /// `FullDuplexCallback`) when physical output is present, or `TimerFallback` otherwise.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1600,6 +1610,32 @@ impl PlatformAudioIoDriver {
         self.start_timer_fallback_inner(graph, config)
     }
 
+    /// Starts the driver using `config` (`start_with_config_recoverable`), falling
+    /// back to `start_timer_fallback` with warning capture if hardware output open fails (ADR 0173).
+    pub fn start_with_config_and_fallback(
+        &mut self,
+        graph: AudioGraph,
+        config: &VoxidConfig,
+        context_label: &str,
+    ) -> IoStartupOutcome {
+        let mut warnings = Vec::new();
+        let mut unrecovered_graph = None;
+        if let Err((graph, err)) = self.start_with_config_recoverable(graph, config) {
+            warnings.push(format!(
+                "{context_label} failed ({err}); falling back to timer mode"
+            ));
+            if let Err((graph, fb_err)) = self.start_timer_fallback(graph, config) {
+                warnings.push(format!("{context_label} timer fallback failed ({fb_err})"));
+                unrecovered_graph = Some(graph);
+            }
+        }
+        warnings.extend(self.take_warnings());
+        IoStartupOutcome {
+            unrecovered_graph,
+            warnings,
+        }
+    }
+
     #[allow(clippy::result_large_err)]
     fn start_timer_fallback_inner(
         &mut self,
@@ -1763,6 +1799,10 @@ impl Default for PlatformAudioIoDriver {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AudioIoDriver for PlatformAudioIoDriver {
+    /// Starts a config-less `TimerFallback` loop only (no physical capture/output streams
+    /// and no virtual SHM wiring). Production callers should use
+    /// [`PlatformAudioIoDriver::start_with_config_recoverable`] or
+    /// [`PlatformAudioIoDriver::start_with_config_and_fallback`] instead (ADR 0173).
     fn start(&mut self, graph: AudioGraph) -> Result<(), EngineError> {
         if !matches!(self.backend, IoDriverBackend::Idle) {
             return Err(EngineError::AlreadyRunning);

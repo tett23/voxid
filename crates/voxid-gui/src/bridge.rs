@@ -316,18 +316,9 @@ fn start_driver_with_fallback(
     context_label: &str,
     warnings: &mut Vec<String>,
 ) -> Option<voxid::engine::AudioGraph> {
-    let mut unrecovered_graph = None;
-    if let Err((graph, err)) = driver.start_with_config_recoverable(graph, config) {
-        warnings.push(format!(
-            "{context_label} failed ({err}); falling back to timer mode"
-        ));
-        if let Err((graph, fb_err)) = driver.start_timer_fallback(graph, config) {
-            warnings.push(format!("{context_label} timer fallback failed ({fb_err})"));
-            unrecovered_graph = Some(graph);
-        }
-    }
-    warnings.extend(driver.take_warnings());
-    unrecovered_graph
+    let outcome = driver.start_with_config_and_fallback(graph, config, context_label);
+    warnings.extend(outcome.warnings);
+    outcome.unrecovered_graph
 }
 
 pub struct GuiEngineBridge {
