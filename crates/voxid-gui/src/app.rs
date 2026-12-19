@@ -13724,7 +13724,13 @@ impl Render for VoxidApp {
                     let db = gain_db_from_bar_x(pos_x - left_x, width);
                     this.apply_channel_gain_db(cid, db);
                     cx.notify();
+                    return;
                 }
+                let _ = this.handle_endpoint_drag_mouse_move(
+                    event.position.x.into(),
+                    event.position.y.into(),
+                    cx,
+                );
             }))
             .on_mouse_up(
                 MouseButton::Left,

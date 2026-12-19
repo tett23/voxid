@@ -2409,6 +2409,50 @@ impl VoxidApp {
         self.dragging_endpoint.is_some()
     }
 
+    pub(crate) fn handle_endpoint_drag_mouse_move(
+        &mut self,
+        cur_x: f32,
+        cur_y: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((target, last_x, last_y)) = self.dragging_endpoint.clone() else {
+            return false;
+        };
+        let dx = (cur_x - last_x) / self.graph_zoom;
+        let dy = (cur_y - last_y) / self.graph_zoom;
+        if let Some(bridge) = &mut self.bridge
+            && let Some(graph) = bridge.config().graph.as_ref().cloned()
+        {
+            let base = self.dragging_endpoint_raw.unwrap_or_else(|| {
+                endpoint_position(&graph, &target).unwrap_or(NodePosition { x: 0.0, y: 0.0 })
+            });
+            let raw = NodePosition {
+                x: base.x + dx,
+                y: base.y + dy,
+            };
+            self.dragging_endpoint_raw = Some(raw);
+            let endpoint_id = match &target {
+                EndpointDragTarget::Node(id) | EndpointDragTarget::Group(id) => id.as_str(),
+            };
+            let (snapped, gx, gy) = snap_endpoint_position(raw, Some(endpoint_id), &graph);
+            self.active_snap_guides = (gx, gy);
+            let moved_ok = match &target {
+                EndpointDragTarget::Node(node_id) => {
+                    bridge.move_graph_node(node_id, snapped).is_ok()
+                }
+                EndpointDragTarget::Group(group_id) => {
+                    bridge.move_node_group(group_id, snapped).is_ok()
+                }
+            };
+            if moved_ok {
+                self.bump_graph_revision();
+            }
+        }
+        self.dragging_endpoint = Some((target, cur_x, cur_y));
+        cx.notify();
+        true
+    }
+
     pub(crate) fn select_graph_node_on_left_click(&mut self, node_id: &str, shift: bool) {
         if shift {
             if !self.selected_graph_nodes.remove(node_id) {
@@ -3711,43 +3755,9 @@ impl VoxidApp {
                 }
                 let cur_x: f32 = ev.position.x.into();
                 let cur_y: f32 = ev.position.y.into();
-                if let Some((target, last_x, last_y)) = this.dragging_endpoint.clone() {
-                    let dx = (cur_x - last_x) / this.graph_zoom;
-                    let dy = (cur_y - last_y) / this.graph_zoom;
-                    if let Some(bridge) = &mut this.bridge
-                        && let Some(graph) = bridge.config().graph.as_ref().cloned()
-                    {
-                        let base = this.dragging_endpoint_raw.unwrap_or_else(|| {
-                            endpoint_position(&graph, &target)
-                                .unwrap_or(NodePosition { x: 0.0, y: 0.0 })
-                        });
-                        let raw = NodePosition {
-                            x: base.x + dx,
-                            y: base.y + dy,
-                        };
-                        this.dragging_endpoint_raw = Some(raw);
-                        let endpoint_id = match &target {
-                            EndpointDragTarget::Node(id) | EndpointDragTarget::Group(id) => {
-                                id.as_str()
-                            }
-                        };
-                        let (snapped, gx, gy) =
-                            snap_endpoint_position(raw, Some(endpoint_id), &graph);
-                        this.active_snap_guides = (gx, gy);
-                        let moved_ok = match &target {
-                            EndpointDragTarget::Node(node_id) => {
-                                bridge.move_graph_node(node_id, snapped).is_ok()
-                            }
-                            EndpointDragTarget::Group(group_id) => {
-                                bridge.move_node_group(group_id, snapped).is_ok()
-                            }
-                        };
-                        if moved_ok {
-                            this.bump_graph_revision();
-                        }
-                    }
-                    this.dragging_endpoint = Some((target, cur_x, cur_y));
-                    cx.notify();
+                if this.dragging_endpoint.is_some() {
+                    // Handled at root level so drags continue even if the canvas hitbox lags or exits bounds.
+                    return;
                 } else if let Some((start, _)) = this.marquee_select {
                     let (ox, oy) = this.graph_canvas_origin.get();
                     this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
