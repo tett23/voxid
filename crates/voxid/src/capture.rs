@@ -471,6 +471,11 @@ impl CaptureBridgePool {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_max_block_frames_for_test(&mut self, max_block_frames: usize) {
+        self.max_block_frames = max_block_frames;
+    }
+
     /// Returns a producer handle for slot `index`.
     #[must_use]
     pub fn producer(&self, index: usize) -> Option<CaptureProducer> {
@@ -643,7 +648,10 @@ impl CaptureBridgePool {
         monitor: &mut [StereoFrame],
         frames: usize,
     ) -> usize {
-        let n = frames.min(self.max_block_frames).min(monitor.len());
+        let n = frames
+            .min(self.max_block_frames)
+            .min(monitor.len())
+            .min(graph.max_block_frames());
         self.consume_slots(n, direct_slots, direct_input.is_some());
 
         let mut slice_refs: [&[StereoFrame]; MAX_CAPTURE_SLOTS] = [&[]; MAX_CAPTURE_SLOTS];

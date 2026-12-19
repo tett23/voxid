@@ -478,6 +478,27 @@ struct DaemonTelemetryContext<'a> {
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+fn merge_io_driver_stats(
+    mut status: AudioEngineStatus,
+    io_driver_state: Option<(voxid::io::IoDriverStats, bool)>,
+) -> AudioEngineStatus {
+    if let Some((stats, is_running)) = io_driver_state {
+        status.clock_mode = stats.clock_mode;
+        if !is_running {
+            status.running = false;
+        }
+        if stats.latency_metrics.actual_buffer_frames > 0 {
+            status.latency_metrics = stats.latency_metrics;
+            status.block_size_frames = stats.latency_metrics.actual_buffer_frames;
+            status.estimated_latency_ms = stats
+                .latency_metrics
+                .total_latency_ms(status.sample_rate_hz);
+        }
+    }
+    status
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn handle_ipc_request(
     config_path: &Path,
     runtime: &mut AudioEngineRuntime,
@@ -508,7 +529,10 @@ fn handle_ipc_request(
                 buckets,
             }
         }
-        IpcRequest::Status => IpcResponse::Status(runtime.status()),
+        IpcRequest::Status => IpcResponse::Status(merge_io_driver_stats(
+            runtime.status(),
+            io_driver.as_ref().map(|d| (d.stats(), d.is_running())),
+        )),
         IpcRequest::DevicesList { .. } => IpcResponse::Config(runtime.config().clone()),
         IpcRequest::DevicesGain { id, db } => {
             if !db.is_finite() {
@@ -1380,5 +1404,80 @@ mod tests {
         drop(backend);
         let _ = fs::remove_file(&shm_path);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn adr0180_i6_a4_merge_io_driver_stats_propagates_latency_and_clock_mode() {
+        use voxid::io::IoDriverStats;
+        use voxid::ui_state::{DeviceLatencyMetrics, IoClockMode};
+
+        let base_metrics = DeviceLatencyMetrics {
+            actual_buffer_frames: 512,
+            ..Default::default()
+        };
+        let base = AudioEngineStatus {
+            running: true,
+            sample_rate_hz: 48_000,
+            block_size_frames: 512,
+            estimated_latency_ms: base_metrics.total_latency_ms(48_000),
+            latency_metrics: base_metrics,
+            clock_mode: IoClockMode::TimerFallback,
+            howling_mode: voxid::config::HowlingProtectionMode::default(),
+            howling_tripped: false,
+            current_attenuation_db: 0.0,
+            recording_active: false,
+            recording_elapsed_ms: 0,
+            recording_dropped_frames: 0,
+            recording_output_path: None,
+            config_revision: 3,
+        };
+
+        let measured = DeviceLatencyMetrics {
+            actual_buffer_frames: 256,
+            device_latency_frames: 48,
+            safety_offset_frames: 16,
+            graph_latency_frames: 128,
+            input_device_latency_frames: 32,
+            asrc_buffer_frames: 128,
+        };
+        let stats = IoDriverStats {
+            clock_mode: IoClockMode::OutputCallbackDirect,
+            latency_metrics: measured,
+            ..IoDriverStats::default()
+        };
+
+        // Running driver with all 6 non-zero latency fields.
+        let merged = merge_io_driver_stats(base.clone(), Some((stats, true)));
+        assert!(merged.running);
+        assert_eq!(merged.clock_mode, IoClockMode::OutputCallbackDirect);
+        assert_eq!(merged.block_size_frames, 256);
+        assert_eq!(merged.latency_metrics, measured);
+        let expected_ms = measured.total_latency_ms(48_000);
+        assert!((merged.estimated_latency_ms - expected_ms).abs() < 1e-4);
+        assert!((merged.estimated_latency_ms - (608.0 * 1000.0 / 48_000.0)).abs() < 1e-3);
+
+        // Stopped driver sets `running = false`.
+        let stopped = merge_io_driver_stats(base.clone(), Some((stats, false)));
+        assert!(!stopped.running);
+        assert_eq!(stopped.clock_mode, IoClockMode::OutputCallbackDirect);
+        assert_eq!(stopped.block_size_frames, 256);
+        assert_eq!(stopped.latency_metrics, measured);
+
+        // `actual_buffer_frames == 0` updates `clock_mode` only, preserving base metrics.
+        let zero_buf_stats = IoDriverStats {
+            clock_mode: IoClockMode::OutputCallbackDirect,
+            latency_metrics: DeviceLatencyMetrics::default(),
+            ..IoDriverStats::default()
+        };
+        let zero_buf = merge_io_driver_stats(base.clone(), Some((zero_buf_stats, true)));
+        assert!(zero_buf.running);
+        assert_eq!(zero_buf.clock_mode, IoClockMode::OutputCallbackDirect);
+        assert_eq!(zero_buf.block_size_frames, 512);
+        assert_eq!(zero_buf.latency_metrics, base_metrics);
+        assert!((zero_buf.estimated_latency_ms - base.estimated_latency_ms).abs() < 1e-4);
+
+        // `None` leaves status untouched.
+        let none_merged = merge_io_driver_stats(base.clone(), None);
+        assert_eq!(none_merged, base);
     }
 }

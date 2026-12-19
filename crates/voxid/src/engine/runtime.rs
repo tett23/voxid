@@ -1357,22 +1357,30 @@ pub fn commit_config_on_runtime_with_crossfade(
                         "failed to load audio file for `{id}`: {err}"
                     ));
                 }
-                if let Some(driver) = io_driver.as_deref_mut()
-                    && let Some(graph) = runtime.take_graph()
-                {
-                    if let Err((graph, err)) = driver.start_with_config_recoverable(graph, &norm) {
+                if let Some(driver) = io_driver.as_deref_mut() {
+                    if let Err(err) = driver.set_block_frames(norm.audio.buffer_frames as usize) {
                         runtime.push_backend_warning(format!(
-                            "audio driver config reload failed ({err}); falling back to timer mode"
+                            "failed to update audio driver block frames ({err})"
                         ));
-                        if let Err((graph, fb_err)) = driver.start_timer_fallback(graph, &norm) {
-                            runtime.push_backend_warning(format!(
-                                "audio driver config reload timer fallback failed ({fb_err})"
-                            ));
-                            runtime.restore_graph(graph);
-                        }
                     }
-                    for warning in driver.take_warnings() {
-                        runtime.push_backend_warning(warning);
+                    if let Some(graph) = runtime.take_graph() {
+                        if let Err((graph, err)) =
+                            driver.start_with_config_recoverable(graph, &norm)
+                        {
+                            runtime.push_backend_warning(format!(
+                                "audio driver config reload failed ({err}); falling back to timer mode"
+                            ));
+                            if let Err((graph, fb_err)) = driver.start_timer_fallback(graph, &norm)
+                            {
+                                runtime.push_backend_warning(format!(
+                                    "audio driver config reload timer fallback failed ({fb_err})"
+                                ));
+                                runtime.restore_graph(graph);
+                            }
+                        }
+                        for warning in driver.take_warnings() {
+                            runtime.push_backend_warning(warning);
+                        }
                     }
                 }
             } else {

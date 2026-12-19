@@ -1899,7 +1899,17 @@ impl GuiEngineBridge {
         }
 
         #[cfg(all(unix, not(target_family = "wasm")))]
-        let recovered_graph = if let Some(mut driver) = self.io_driver.take() {
+        if self.mode == RuntimeMode::AttachedClient {
+            let norm = next.normalized();
+            self.send_full_config_commit(norm)?;
+            let _ = self.save_config_now();
+            return Ok(self.status());
+        }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let recovered_graph = if self.mode == RuntimeMode::EmbeddedInGui
+            && let Some(mut driver) = self.io_driver.take()
+        {
             use voxid::io::AudioIoDriver;
             driver.stop()?
         } else {
@@ -1912,7 +1922,7 @@ impl GuiEngineBridge {
         }
 
         #[cfg(all(unix, not(target_family = "wasm")))]
-        {
+        if self.mode == RuntimeMode::EmbeddedInGui {
             let mut graph_opt =
                 recovered_graph.or_else(|| self.runtime.as_mut().and_then(|rt| rt.take_graph()));
             if let Some(ref mut graph) = graph_opt {

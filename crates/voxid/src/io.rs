@@ -650,6 +650,13 @@ impl DirectCallbackProcessor {
             frames,
         );
 
+        if processed < frames {
+            for bus in &mut self.out_bufs[..self.out_count] {
+                bus[processed..frames].fill([0.0, 0.0]);
+            }
+            self.monitor_buf[processed..frames].fill([0.0, 0.0]);
+        }
+
         if !self.startup_fade.is_settled() || !self.stop_fade.is_settled() || self.stop_fade_started
         {
             for f in 0..frames {
@@ -707,10 +714,15 @@ impl DirectCallbackProcessor {
         master_output: &mut [StereoFrame],
     ) -> usize {
         let total = master_output.len();
+        let chunk_limit = self.max_block_frames.min(self.graph.max_block_frames());
         let mut offset = 0;
         let mut total_processed = 0;
+        if chunk_limit == 0 {
+            master_output[offset..total].fill([0.0, 0.0]);
+            return total_processed;
+        }
         while offset < total {
-            let chunk = (total - offset).min(self.max_block_frames);
+            let chunk = (total - offset).min(chunk_limit);
             let direct_chunk = direct_input.and_then(|d| d.get(offset..offset + chunk));
             total_processed += self.process_single_chunk(direct_chunk, chunk);
             let src = match self.master_output_bus {
@@ -736,10 +748,15 @@ impl DirectCallbackProcessor {
         master_output_interleaved: &mut [f32],
     ) -> usize {
         let total_frames = master_output_interleaved.len() / 2;
+        let chunk_limit = self.max_block_frames.min(self.graph.max_block_frames());
         let mut offset = 0;
         let mut total_processed = 0;
+        if chunk_limit == 0 {
+            master_output_interleaved[offset * 2..total_frames * 2].fill(0.0);
+            return total_processed;
+        }
         while offset < total_frames {
-            let chunk = (total_frames - offset).min(self.max_block_frames);
+            let chunk = (total_frames - offset).min(chunk_limit);
             let direct_chunk = direct_input.and_then(|d| d.get(offset..offset + chunk));
             total_processed += self.process_single_chunk(direct_chunk, chunk);
             let src = match self.master_output_bus {
@@ -1141,6 +1158,21 @@ impl PlatformAudioIoDriver {
     #[must_use]
     pub const fn block_frames(&self) -> usize {
         self.block_frames
+    }
+
+    /// Updates `block_frames` while the driver is `Idle`, clamping to
+    /// `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` and syncing `latency_metrics.actual_buffer_frames`.
+    pub fn set_block_frames(&mut self, block_frames: usize) -> Result<(), EngineError> {
+        if !matches!(self.backend, IoDriverBackend::Idle) {
+            return Err(EngineError::AlreadyRunning);
+        }
+        let clamped = block_frames.clamp(
+            crate::config::MIN_BUFFER_FRAMES as usize,
+            crate::config::MAX_BUFFER_FRAMES as usize,
+        );
+        self.block_frames = clamped;
+        self.latency_metrics.actual_buffer_frames = clamped as u32;
+        Ok(())
     }
 
     /// Returns `true` when the driver is currently running with a `std::thread::sleep` timer loop.
@@ -2130,6 +2162,58 @@ mod tests {
         assert!(
             proc.extra_output_ring(1).is_some(),
             "distinct physical output must still allocate extra_output_ring"
+        );
+    }
+
+    #[test]
+    fn adr0180_i3_zero_processed_and_zero_chunk_limit_zero_fills_without_loop() {
+        let mut cfg = VoxidConfig {
+            monitor_device: Some("System Default".to_string()),
+            ..Default::default()
+        };
+        cfg.audio.buffer_frames = 64;
+        cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+
+        let graph = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+            .expect("runtime")
+            .take_graph()
+            .expect("graph");
+        let mut proc = DirectCallbackProcessor::from_config(
+            graph,
+            &cfg,
+            64,
+            IoClockMode::OutputCallbackDirect,
+        );
+
+        // Simulate `processed == 0` in `process_single_chunk`.
+        proc.pool.set_max_block_frames_for_test(0);
+        proc.out_bufs[0].fill([0.75, -0.75]);
+        proc.monitor_buf.fill([0.75, -0.75]);
+        let processed = proc.process_single_chunk(None, 64);
+        assert_eq!(processed, 0);
+        assert!(
+            proc.out_bufs[0].iter().all(|&f| f == [0.0, 0.0]),
+            "out_bufs must be zero-filled when processed == 0"
+        );
+        assert!(
+            proc.monitor_buf.iter().all(|&f| f == [0.0, 0.0]),
+            "monitor_buf must be zero-filled when processed == 0"
+        );
+
+        // Simulate `chunk_limit == 0` in both `process_callback` and `process_callback_interleaved`.
+        proc.max_block_frames = 0;
+        let mut master_out = vec![[0.5_f32, -0.5_f32]; 64];
+        assert_eq!(proc.process_callback(None, &mut master_out), 0);
+        assert!(
+            master_out.iter().all(|&f| f == [0.0, 0.0]),
+            "process_callback must zero-fill without looping when chunk_limit == 0"
+        );
+
+        let mut interleaved = vec![0.5_f32; 64 * 2];
+        assert_eq!(proc.process_callback_interleaved(None, &mut interleaved), 0);
+        assert!(
+            interleaved.iter().all(|&s| s == 0.0),
+            "process_callback_interleaved must zero-fill without looping when chunk_limit == 0"
         );
     }
 }
