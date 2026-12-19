@@ -369,7 +369,7 @@ mod live {
         };
         let guard = backend.enter_rt_thread(&rt_cfg);
         assert!(matches!(
-            guard.mode(),
+            guard.outcome().mode,
             voxid::rt_workgroup::RtScheduleMode::RtPriority
                 | voxid::rt_workgroup::RtScheduleMode::Standard
         ));
