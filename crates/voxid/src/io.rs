@@ -572,6 +572,187 @@ impl VirtualShmIo {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct VirtualRingRoute {
+    bus_idx: usize,
+    slot_idx: usize,
+    producer: Option<CaptureProducer>,
+    enabled: Arc<AtomicBool>,
+    reset_generation: Arc<AtomicU64>,
+    observed_generation: u64,
+}
+
+#[cfg(target_os = "linux")]
+struct VirtualRingIo {
+    arena: Arc<crate::backend::VirtualRingArena>,
+    inputs: Vec<VirtualRingRoute>,
+    outputs: Vec<VirtualRingRoute>,
+    scratch: Vec<f32>,
+    enable_fades: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl VirtualRingIo {
+    fn new(
+        arena: Arc<crate::backend::VirtualRingArena>,
+        config: &VoxidConfig,
+        max_frames: usize,
+        pool: &CaptureBridgePool,
+        device_ids: &std::collections::BTreeMap<
+            (crate::backend::DeviceDirection, String),
+            crate::backend::DeviceId,
+        >,
+        input_enabled_flags: &[Option<Arc<AtomicBool>>],
+        enable_fades: bool,
+    ) -> (Self, usize) {
+        let mut inputs = Vec::new();
+        let mut truncated = 0usize;
+        for (bus_idx, inp) in config.inputs.iter().enumerate() {
+            if inp.source_kind != InputSourceKind::Virtual {
+                continue;
+            }
+            if bus_idx >= MAX_IO_SLOTS {
+                truncated = truncated.saturating_add(1);
+                continue;
+            }
+            let Some(&dev_id) =
+                device_ids.get(&(crate::backend::DeviceDirection::Input, inp.id.clone()))
+            else {
+                continue;
+            };
+            let Some(slot_idx) =
+                arena.slot_index_for(crate::backend::DeviceDirection::Input, dev_id)
+            else {
+                continue;
+            };
+            let enabled = input_enabled_flags
+                .get(bus_idx)
+                .and_then(Clone::clone)
+                .unwrap_or_else(|| Arc::new(AtomicBool::new(inp.enabled)));
+            let reset_generation = pool
+                .slot_reset_handle(bus_idx)
+                .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
+            let observed_generation = reset_generation.load(Ordering::Acquire);
+            inputs.push(VirtualRingRoute {
+                bus_idx,
+                slot_idx,
+                producer: pool.producer(bus_idx),
+                enabled,
+                reset_generation,
+                observed_generation,
+            });
+        }
+
+        let mut outputs = Vec::new();
+        for (bus_idx, out) in config.outputs.iter().enumerate() {
+            if out.target_kind != OutputTargetKind::Virtual {
+                continue;
+            }
+            if bus_idx >= MAX_IO_SLOTS {
+                truncated = truncated.saturating_add(1);
+                continue;
+            }
+            let Some(&dev_id) =
+                device_ids.get(&(crate::backend::DeviceDirection::Output, out.id.clone()))
+            else {
+                continue;
+            };
+            let Some(slot_idx) =
+                arena.slot_index_for(crate::backend::DeviceDirection::Output, dev_id)
+            else {
+                continue;
+            };
+            outputs.push(VirtualRingRoute {
+                bus_idx,
+                slot_idx,
+                producer: None,
+                enabled: Arc::new(AtomicBool::new(out.enabled)),
+                reset_generation: Arc::new(AtomicU64::new(0)),
+                observed_generation: 0,
+            });
+        }
+
+        (
+            Self {
+                arena,
+                inputs,
+                outputs,
+                scratch: vec![0.0_f32; max_frames.max(64) * 2],
+                enable_fades,
+            },
+            truncated,
+        )
+    }
+
+    fn pump_inputs(&mut self, frames: usize) {
+        let chunk_frames = frames.min(self.scratch.len() / 2);
+        if chunk_frames == 0 {
+            return;
+        }
+        let sample_len = chunk_frames * 2;
+        for route in &mut self.inputs {
+            if !route.enabled.load(Ordering::Acquire) {
+                continue;
+            }
+            let Some(ref producer) = route.producer else {
+                continue;
+            };
+            let generation = route.reset_generation.load(Ordering::Acquire);
+            if generation != route.observed_generation {
+                route.observed_generation = generation;
+                producer.reset_for_reconnect(self.enable_fades);
+            }
+            let Some(slot) = self
+                .arena
+                .slot(crate::backend::DeviceDirection::Input, route.slot_idx)
+            else {
+                continue;
+            };
+            if !slot.is_streaming_ready() {
+                continue;
+            }
+            let _ = slot
+                .ring
+                .as_view()
+                .read_frames(&mut self.scratch[..sample_len]);
+            let _ = producer.push_interleaved_frames(&self.scratch[..sample_len], 2);
+        }
+    }
+
+    fn write_outputs_from_slices(&mut self, out_bufs: &[Vec<StereoFrame>], frames: usize) {
+        let chunk_frames = frames.min(self.scratch.len() / 2);
+        if chunk_frames == 0 {
+            return;
+        }
+        let sample_len = chunk_frames * 2;
+        for route in &self.outputs {
+            if !route.enabled.load(Ordering::Acquire) {
+                continue;
+            }
+            let Some(buf) = out_bufs.get(route.bus_idx) else {
+                continue;
+            };
+            let Some(slot) = self
+                .arena
+                .slot(crate::backend::DeviceDirection::Output, route.slot_idx)
+            else {
+                continue;
+            };
+            if !slot.is_streaming_ready() {
+                continue;
+            }
+            for (f, &[l, r]) in buf[..chunk_frames].iter().enumerate() {
+                self.scratch[f * 2] = if l.is_finite() { l } else { 0.0 };
+                self.scratch[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
+            }
+            let _ = slot
+                .ring
+                .as_view()
+                .write_frames(&self.scratch[..sample_len]);
+        }
+    }
+}
+
 #[cfg(unix)]
 fn open_default_virtual_shm(config: &VoxidConfig) -> Option<Arc<crate::backend::ShmArena>> {
     let needs_virtual = config
@@ -1403,6 +1584,13 @@ pub struct PlatformAudioIoDriver {
     extra_output_enabled: Vec<Arc<AtomicBool>>,
     #[cfg(unix)]
     virtual_shm_arena: Option<Arc<crate::backend::ShmArena>>,
+    #[cfg(target_os = "linux")]
+    virtual_ring_arena: Option<Arc<crate::backend::VirtualRingArena>>,
+    #[cfg(target_os = "linux")]
+    virtual_device_ids: std::collections::BTreeMap<
+        (crate::backend::DeviceDirection, String),
+        crate::backend::DeviceId,
+    >,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1448,7 +1636,37 @@ impl PlatformAudioIoDriver {
             extra_output_enabled: Vec::new(),
             #[cfg(unix)]
             virtual_shm_arena: None,
+            #[cfg(target_os = "linux")]
+            virtual_ring_arena: None,
+            #[cfg(target_os = "linux")]
+            virtual_device_ids: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Attaches an in-process virtual ring arena for Linux virtual audio I/O (ADR 0190).
+    #[cfg(target_os = "linux")]
+    pub fn set_virtual_ring_arena(&mut self, arena: Arc<crate::backend::VirtualRingArena>) {
+        self.virtual_ring_arena = Some(arena);
+    }
+
+    /// Returns the attached in-process virtual ring arena, if any (ADR 0190).
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn virtual_ring_arena(&self) -> Option<&Arc<crate::backend::VirtualRingArena>> {
+        self.virtual_ring_arena.as_ref()
+    }
+
+    /// Updates the deterministic `(direction, config_id) -> DeviceId` map used by
+    /// `VirtualRingIo` to resolve arena slots (ADR 0190).
+    #[cfg(target_os = "linux")]
+    pub fn set_virtual_device_ids(
+        &mut self,
+        device_ids: std::collections::BTreeMap<
+            (crate::backend::DeviceDirection, String),
+            crate::backend::DeviceId,
+        >,
+    ) {
+        self.virtual_device_ids = device_ids;
     }
 
     /// Attaches a shared-memory arena for virtual audio I/O (ADR 0125).
@@ -1891,6 +2109,8 @@ impl PlatformAudioIoDriver {
             keep_inputs,
             #[cfg(unix)]
             None,
+            #[cfg(target_os = "linux")]
+            None,
         )
         .map_err(|(_, err)| err)
     }
@@ -1904,6 +2124,7 @@ impl PlatformAudioIoDriver {
         stop: Arc<std::sync::atomic::AtomicBool>,
         callbacks: Arc<AtomicU64>,
         #[cfg(unix)] mut virtual_shm: Option<VirtualShmIo>,
+        #[cfg(target_os = "linux")] mut virtual_ring: Option<VirtualRingIo>,
     ) -> AudioGraph {
         let period = std::time::Duration::from_nanos(
             ((n as u64) * 1_000_000_000) / u64::from(crate::backend::SAMPLE_RATE_HZ),
@@ -1931,6 +2152,10 @@ impl PlatformAudioIoDriver {
                     if let Some(ref mut vshm) = virtual_shm {
                         vshm.pump_inputs(n);
                     }
+                    #[cfg(target_os = "linux")]
+                    if let Some(ref mut vring) = virtual_ring {
+                        vring.pump_inputs(n);
+                    }
                 }
                 let _ = pool.process_graph_block(
                     &mut graph,
@@ -1945,6 +2170,10 @@ impl PlatformAudioIoDriver {
             #[cfg(unix)]
             if let Some(ref mut vshm) = virtual_shm {
                 vshm.write_outputs_from_slices(&out_bufs, n);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(ref mut vring) = virtual_ring {
+                vring.write_outputs_from_slices(&out_bufs, n);
             }
             callbacks.fetch_add(1, Ordering::Relaxed);
             if _rt_guard.is_none() {
@@ -2397,6 +2626,20 @@ impl PlatformAudioIoDriver {
                 record_virtual_shm_truncation(&mut self.warnings, truncated);
                 vshm
             });
+        #[cfg(target_os = "linux")]
+        let virtual_ring = self.virtual_ring_arena.clone().map(|arena| {
+            let (vring, truncated) = VirtualRingIo::new(
+                arena,
+                config,
+                n,
+                &pool,
+                &self.virtual_device_ids,
+                &virtual_input_enabled,
+                true,
+            );
+            record_virtual_shm_truncation(&mut self.warnings, truncated);
+            vring
+        });
         let res = self.spawn_timer_loop_recoverable(
             graph,
             Some(pool),
@@ -2405,6 +2648,8 @@ impl PlatformAudioIoDriver {
             input_streams,
             #[cfg(unix)]
             virtual_shm,
+            #[cfg(target_os = "linux")]
+            virtual_ring,
         );
         if res.is_err() {
             self.active_config = None;
@@ -2421,6 +2666,7 @@ impl PlatformAudioIoDriver {
         out_count: usize,
         #[cfg(target_os = "macos")] input_streams: Vec<Option<crate::io_macos::MacOsCaptureStream>>,
         #[cfg(unix)] virtual_shm: Option<VirtualShmIo>,
+        #[cfg(target_os = "linux")] virtual_ring: Option<VirtualRingIo>,
     ) -> Result<(), (AudioGraph, EngineError)> {
         let slot = Arc::new(std::sync::Mutex::new(Some(graph)));
         let slot_for_thread = Arc::clone(&slot);
@@ -2446,6 +2692,8 @@ impl PlatformAudioIoDriver {
                     callbacks_processed,
                     #[cfg(unix)]
                     virtual_shm,
+                    #[cfg(target_os = "linux")]
+                    virtual_ring,
                 )
             });
         match handle {
@@ -3167,5 +3415,232 @@ mod tests {
                 let _ = driver.stop();
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn adr0190_i2_a2_slot_mapping_survives_deletion_and_config_re_sorting() {
+        use crate::backend::{DeviceDirection, DeviceId, VirtualRingArena};
+        use crate::config::{InputDevice, OutputDevice, OutputTargetKind};
+        use std::collections::BTreeMap;
+
+        let arena = Arc::new(VirtualRingArena::new());
+        let dev_b_in = DeviceId(10);
+        let dev_a_in = DeviceId(11);
+        let dev_b_out = DeviceId(20);
+        let slot_b_in = arena
+            .allocate_slot(DeviceDirection::Input, dev_b_in, true)
+            .expect("alloc b in");
+        let slot_a_in = arena
+            .allocate_slot(DeviceDirection::Input, dev_a_in, true)
+            .expect("alloc a in");
+        let slot_b_out = arena
+            .allocate_slot(DeviceDirection::Output, dev_b_out, true)
+            .expect("alloc b out");
+
+        let mut device_ids = BTreeMap::new();
+        device_ids.insert((DeviceDirection::Input, "in-b".to_string()), dev_b_in);
+        device_ids.insert((DeviceDirection::Input, "in-a".to_string()), dev_a_in);
+        device_ids.insert((DeviceDirection::Output, "out-b".to_string()), dev_b_out);
+
+        let mut cfg = VoxidConfig::default();
+        let mut in_b = InputDevice::new("in-b", "B");
+        in_b.source_kind = InputSourceKind::Virtual;
+        in_b.enabled = true;
+        let mut in_a = InputDevice::new("in-a", "A");
+        in_a.source_kind = InputSourceKind::Virtual;
+        in_a.enabled = true;
+        let mut out_b = OutputDevice::new("out-b", "Out B");
+        out_b.target_kind = OutputTargetKind::Virtual;
+        out_b.enabled = true;
+        cfg.inputs.push(in_b);
+        cfg.inputs.push(in_a);
+        cfg.outputs.push(out_b);
+        let cfg = cfg.normalized();
+
+        let pool = CaptureBridgePool::new(&build_asrc_slot_configs(&cfg, 64, false), 64);
+        let flags = build_virtual_input_enabled_flags(&cfg);
+        let (vring, truncated) = VirtualRingIo::new(
+            Arc::clone(&arena),
+            &cfg,
+            64,
+            &pool,
+            &device_ids,
+            &flags,
+            false,
+        );
+        assert_eq!(truncated, 0);
+        let route_b_in = vring
+            .inputs
+            .iter()
+            .find(|r| r.bus_idx == cfg.inputs.iter().position(|i| i.id == "in-b").unwrap())
+            .expect("route b in");
+        assert_eq!(route_b_in.slot_idx, slot_b_in);
+        assert_ne!(route_b_in.slot_idx, slot_a_in);
+        assert_eq!(vring.outputs[0].slot_idx, slot_b_out);
+
+        // Delete `in-a` and re-normalize; `in-b` must remain bound to `slot_b_in`.
+        let _ = arena.release_slot(DeviceDirection::Input, dev_a_in);
+        device_ids.remove(&(DeviceDirection::Input, "in-a".to_string()));
+        let mut cfg_after = cfg.clone();
+        cfg_after.inputs.retain(|i| i.id != "in-a");
+        let cfg_after = cfg_after.normalized();
+        let pool_after =
+            CaptureBridgePool::new(&build_asrc_slot_configs(&cfg_after, 64, false), 64);
+        let flags_after = build_virtual_input_enabled_flags(&cfg_after);
+        let (vring_after, _) = VirtualRingIo::new(
+            Arc::clone(&arena),
+            &cfg_after,
+            64,
+            &pool_after,
+            &device_ids,
+            &flags_after,
+            false,
+        );
+        assert_eq!(vring_after.inputs.len(), 1);
+        assert_eq!(vring_after.inputs[0].slot_idx, slot_b_in);
+        assert_eq!(
+            arena.slot_index_for(DeviceDirection::Input, dev_b_in),
+            Some(slot_b_in)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[global_allocator]
+    static TEST_ALLOC: crate::profiler::alloc::CountingAllocator =
+        crate::profiler::alloc::CountingAllocator;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn adr0190_i3_a2_virtual_ring_bridge_roundtrip_and_zero_alloc() {
+        use crate::backend::{DeviceDirection, DeviceId, DeviceLifecycleState, VirtualRingArena};
+        use crate::config::{InputDevice, OutputDevice, OutputTargetKind};
+        use crate::profiler::alloc::{
+            reset_thread_counters, set_thread_counting, thread_alloc_count, thread_dealloc_count,
+        };
+        use std::collections::BTreeMap;
+
+        let arena = Arc::new(VirtualRingArena::new());
+        let dev_in = DeviceId(1);
+        let dev_out = DeviceId(2);
+        let in_slot_idx = arena
+            .allocate_slot(DeviceDirection::Input, dev_in, true)
+            .expect("alloc in");
+        let out_slot_idx = arena
+            .allocate_slot(DeviceDirection::Output, dev_out, true)
+            .expect("alloc out");
+
+        let mut device_ids = BTreeMap::new();
+        device_ids.insert((DeviceDirection::Input, "vin".to_string()), dev_in);
+        device_ids.insert((DeviceDirection::Output, "vout".to_string()), dev_out);
+
+        let mut cfg = VoxidConfig::default();
+        let mut vin = InputDevice::new("vin", "Virtual In");
+        vin.source_kind = InputSourceKind::Virtual;
+        vin.enabled = true;
+        let mut vout = OutputDevice::new("vout", "Virtual Out");
+        vout.target_kind = OutputTargetKind::Virtual;
+        vout.enabled = true;
+        cfg.inputs.push(vin);
+        cfg.outputs.push(vout);
+
+        let pool = CaptureBridgePool::new(&build_asrc_slot_configs(&cfg, 64, false), 64);
+        let flags = build_virtual_input_enabled_flags(&cfg);
+        let (mut vring, _) = VirtualRingIo::new(
+            Arc::clone(&arena),
+            &cfg,
+            64,
+            &pool,
+            &device_ids,
+            &flags,
+            false,
+        );
+
+        // Input roundtrip through VirtualRingIo::pump_inputs (zero-alloc).
+        let in_slot = arena.slot(DeviceDirection::Input, in_slot_idx).unwrap();
+        let samples = vec![0.25_f32; 64 * 2];
+        assert_eq!(in_slot.ring.as_view().write_frames(&samples), 64);
+        reset_thread_counters();
+        set_thread_counting(true);
+        vring.pump_inputs(64);
+        let in_allocs = thread_alloc_count();
+        let in_deallocs = thread_dealloc_count();
+        set_thread_counting(false);
+        assert_eq!((in_allocs, in_deallocs), (0, 0));
+
+        // Disabled input must skip ring reads and leave xrun_count unchanged.
+        flags[0].as_ref().unwrap().store(false, Ordering::Release);
+        let xruns_before = in_slot
+            .ring
+            .as_view()
+            .header()
+            .xrun_count
+            .load(Ordering::Acquire);
+        vring.pump_inputs(64);
+        assert_eq!(
+            in_slot
+                .ring
+                .as_view()
+                .header()
+                .xrun_count
+                .load(Ordering::Acquire),
+            xruns_before
+        );
+
+        // Re-enable and bump reset_generation -> reconnect reset path executes cleanly.
+        flags[0].as_ref().unwrap().store(true, Ordering::Release);
+        pool.slot_reset_handle(0)
+            .unwrap()
+            .fetch_add(1, Ordering::Release);
+        reset_thread_counters();
+        set_thread_counting(true);
+        vring.pump_inputs(64);
+        let reset_allocs = thread_alloc_count();
+        let reset_deallocs = thread_dealloc_count();
+        set_thread_counting(false);
+        assert_eq!((reset_allocs, reset_deallocs), (0, 0));
+
+        // Output roundtrip + NaN sanitization + disabled/faulted skip (zero-alloc).
+        let mut out_bufs = vec![vec![[0.5_f32, -0.5_f32]; 64]];
+        out_bufs[0][0] = [f32::NAN, f32::INFINITY];
+        reset_thread_counters();
+        set_thread_counting(true);
+        vring.write_outputs_from_slices(&out_bufs, 64);
+        let out_allocs = thread_alloc_count();
+        let out_deallocs = thread_dealloc_count();
+        set_thread_counting(false);
+        assert_eq!((out_allocs, out_deallocs), (0, 0));
+        let out_slot = arena.slot(DeviceDirection::Output, out_slot_idx).unwrap();
+        let mut read_back = vec![0.0_f32; 64 * 2];
+        assert_eq!(out_slot.ring.as_view().read_frames(&mut read_back), 64);
+        assert_eq!(read_back[0], 0.0);
+        assert_eq!(read_back[1], 0.0);
+        assert_eq!(read_back[2], 0.5);
+        assert_eq!(read_back[3], -0.5);
+
+        out_slot.store_state(DeviceLifecycleState::Disabled);
+        out_slot.set_active(false);
+        let out_xruns = out_slot
+            .ring
+            .as_view()
+            .header()
+            .xrun_count
+            .load(Ordering::Acquire);
+        vring.write_outputs_from_slices(&out_bufs, 64);
+        assert_eq!(
+            out_slot
+                .ring
+                .as_view()
+                .header()
+                .xrun_count
+                .load(Ordering::Acquire),
+            out_xruns
+        );
+        assert_eq!(out_slot.ring.as_view().available_frames(), 0);
+
+        out_slot.store_state(DeviceLifecycleState::Faulted);
+        out_slot.set_peer_alive(false);
+        vring.write_outputs_from_slices(&out_bufs, 64);
+        assert_eq!(out_slot.ring.as_view().available_frames(), 0);
     }
 }

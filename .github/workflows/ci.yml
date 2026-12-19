@@ -91,7 +91,7 @@ jobs:
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin pipewire-pulse pulseaudio-utils libasound2-plugins
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin pipewire-pulse pulseaudio-utils libasound2-plugins libpipewire-0.3-dev libclang-dev pkg-config
           mkdir -p /tmp/voxid-ci-runtime
           chmod 700 /tmp/voxid-ci-runtime
           echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
@@ -109,6 +109,11 @@ jobs:
           pactl list short sinks
           pactl list short sources
       - run: cargo test --workspace --exclude voxid-gui
+      - name: Test native-pipewire feature on live headless PipeWire daemon
+        run: |
+          cargo test -p voxid-pipewire --features native-pipewire
+          cargo test -p voxid-cli --features native-pipewire
+          cargo clippy -p voxid-pipewire -p voxid-cli --features native-pipewire --all-targets -- -D warnings
 
   test-gui:
     needs: changes

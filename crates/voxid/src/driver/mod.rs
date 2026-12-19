@@ -724,9 +724,16 @@ pub fn render_systemd_unit(voxid_bin: &Path, config_path: &Path) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreflightWarning {
     DriverNotInstalled,
-    DriverProtocolMismatch { driver: u32, engine: u32 },
+    DriverProtocolMismatch {
+        driver: u32,
+        engine: u32,
+    },
     MicrophonePermissionNotAuthorized(MicrophonePermission),
     SystemAudioPermissionNotAuthorized(SystemAudioPermission),
+    /// Linux PipeWire session is unavailable (non-fatal degraded mode, no sudo required).
+    PipeWireUnavailable {
+        reason: String,
+    },
 }
 
 /// Result of `voxid run` pre-flight driver and permission diagnostics (ADR 0009, ADR 0013).
@@ -764,6 +771,14 @@ pub fn evaluate_preflight(status: &DriverStatus, _config: &VoxidConfig) -> Prefl
         warnings.push(PreflightWarning::SystemAudioPermissionNotAuthorized(
             status.system_audio,
         ));
+    }
+
+    if status.platform == Platform::Linux
+        && let Some(PipeWireStatus::Unreachable { reason }) = &status.pipewire
+    {
+        warnings.push(PreflightWarning::PipeWireUnavailable {
+            reason: reason.clone(),
+        });
     }
 
     PreflightReport {
@@ -807,6 +822,9 @@ pub fn format_preflight_warning_for(platform: Platform, warning: &PreflightWarni
             "voxid: warning: system audio recording permission is `{}` (allow access in system privacy settings)",
             perm.as_str()
         ),
+        (_, PreflightWarning::PipeWireUnavailable { reason }) => format!(
+            "voxid: warning: PipeWire audio session is unavailable ({reason}); virtual devices are running in in-app mode only (not exposed to the OS)"
+        ),
     }
 }
 
@@ -847,6 +865,9 @@ pub fn format_preflight_warning_for_gui(platform: Platform, warning: &PreflightW
         (_, PreflightWarning::SystemAudioPermissionNotAuthorized(perm)) => format!(
             "System audio recording permission is `{}` (allow access in system privacy settings).",
             perm.as_str()
+        ),
+        (_, PreflightWarning::PipeWireUnavailable { reason }) => format!(
+            "PipeWire audio session is unavailable ({reason}). Virtual devices are running in in-app mode only and are not exposed to the OS. Start your PipeWire user session and click Refresh."
         ),
     }
 }

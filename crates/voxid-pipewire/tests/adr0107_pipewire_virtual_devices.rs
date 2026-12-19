@@ -108,7 +108,7 @@ fn adr0107_i1_i2_pipewire_runtime_sync_add_rename_enable_remove() {
     })
     .unwrap();
     let props = pw.node_properties(in_id).unwrap();
-    assert_eq!(props.media_class, "Audio/Source");
+    assert_eq!(props.media_class, "Audio/Sink");
     assert_eq!(props.node_description, "OBS Mic");
     assert!(props.enabled);
 

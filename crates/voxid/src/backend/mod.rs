@@ -4,6 +4,7 @@
 pub mod memory;
 pub mod ring;
 pub mod shm;
+pub mod virtual_arena;
 
 #[cfg(all(target_arch = "wasm32", feature = "web-audio"))]
 pub mod web_audio;
@@ -23,6 +24,9 @@ pub use shm::{
     SHM_ARENA_TOTAL_SLOTS, SHM_DEVICE_NAME_MAX_BYTES, SHM_FILE_FALLBACK_PATH,
     SHM_HEADER_FLAG_WORLD_RW, SHM_SLOT_FRAMES, ShmArenaHeader, ShmArenaLayout, ShmDeviceNameSlot,
     ShmSlotRegion, shm_name_for_uid, shm_slot_index, truncate_utf8_bytes,
+};
+pub use virtual_arena::{
+    VIRTUAL_RING_FRAMES, VIRTUAL_SLOT_EMPTY, VirtualRingArena, VirtualRingSlot,
 };
 #[cfg(target_os = "windows")]
 pub use windows::{DEFAULT_WINDOWS_SHM_NAME, WindowsVirtualAudioBackend};
@@ -155,6 +159,11 @@ pub trait AudioBackend: Send {
     fn set_device_enabled(&mut self, id: DeviceId, enabled: bool) -> Result<(), AudioBackendError>;
     fn device_state(&self, id: DeviceId) -> Result<DeviceLifecycleState, AudioBackendError>;
     fn list_devices(&self) -> Vec<VirtualDeviceSpec>;
+
+    /// Drains non-fatal warnings emitted by the backend (e.g. daemon disconnect events).
+    fn take_warnings(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Real-time per-device audio buffer view passed to audio callbacks.

@@ -66,7 +66,14 @@ jobs:
         run: cargo build --workspace --release --target ${{ matrix.target }}
 
       - name: Build voxid-gui with native-window and system-tray (release)
+        if: runner.os != 'Linux'
         run: cargo build -p voxid-gui --features native-window,system-tray --release --target ${{ matrix.target }}
+
+      - name: Build Linux binaries with native-pipewire (release)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p voxid-cli --features native-pipewire --release --target ${{ matrix.target }}
+          cargo build -p voxid-gui --features native-window,system-tray,native-pipewire --release --target ${{ matrix.target }}
 
       - name: Package macOS Voxid.app bundle
         if: matrix.target == 'aarch64-apple-darwin'
@@ -98,4 +105,12 @@ jobs:
           if-no-files-found: error
 
       - name: Run workspace tests
+        if: runner.os != 'Linux'
         run: cargo test --workspace --target ${{ matrix.target }}
+
+      - name: Run workspace and native-pipewire tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --workspace --target ${{ matrix.target }}
+          cargo test -p voxid-pipewire --features native-pipewire --target ${{ matrix.target }}
+          cargo test -p voxid-cli --features native-pipewire --target ${{ matrix.target }}

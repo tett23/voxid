@@ -989,6 +989,65 @@ fn adr0189_i2_osascript_uninstall_script_escapes_special_characters() {
 }
 
 #[test]
+fn adr0190_i5_a3_degraded_fallback_and_preflight_contain_no_sudo() {
+    let empty_cfg = VoxidConfig::default();
+    let status_unreachable = DriverStatus {
+        platform: Platform::Linux,
+        install: DriverInstallState::NotApplicable,
+        engine_version: crate::VERSION.to_string(),
+        engine_protocol_version: SHM_PROTOCOL_VERSION,
+        compatibility: Compatibility::NotApplicable,
+        microphone: MicrophonePermission::NotApplicable,
+        system_audio: SystemAudioPermission::NotApplicable,
+        pipewire: Some(PipeWireStatus::Unreachable {
+            reason: "no pipewire socket".to_string(),
+        }),
+    };
+    let report = evaluate_preflight(&status_unreachable, &empty_cfg);
+    assert_eq!(
+        report.warnings,
+        vec![PreflightWarning::PipeWireUnavailable {
+            reason: "no pipewire socket".to_string(),
+        }]
+    );
+    let cli_msg = format_preflight_warning_for(Platform::Linux, &report.warnings[0]);
+    let gui_msg = format_preflight_warning_for_gui(Platform::Linux, &report.warnings[0]);
+    assert!(cli_msg.contains("PipeWire audio session is unavailable (no pipewire socket)"));
+    assert!(gui_msg.contains("PipeWire audio session is unavailable (no pipewire socket)"));
+    assert!(gui_msg.contains("Refresh"));
+    for msg in [&cli_msg, &gui_msg] {
+        assert!(!msg.contains("sudo"));
+        assert!(!msg.contains("pkexec"));
+        assert!(!msg.contains("Voxid.driver"));
+    }
+
+    // Connected PipeWire on Linux produces no PipeWireUnavailable warning.
+    let status_connected = DriverStatus {
+        pipewire: Some(PipeWireStatus::Connected {
+            server_version: "1.0.5".to_string(),
+        }),
+        ..status_unreachable.clone()
+    };
+    assert!(
+        evaluate_preflight(&status_connected, &empty_cfg)
+            .warnings
+            .is_empty()
+    );
+
+    // Unreachable PipeWire status on macOS must not emit PipeWireUnavailable.
+    let status_macos = DriverStatus {
+        platform: Platform::MacOs,
+        ..status_unreachable
+    };
+    assert!(
+        !evaluate_preflight(&status_macos, &empty_cfg)
+            .warnings
+            .iter()
+            .any(|w| matches!(w, PreflightWarning::PipeWireUnavailable { .. }))
+    );
+}
+
+#[test]
 fn adr0189_i3_a2_preflight_warnings_contain_no_sudo_and_point_to_gui() {
     let warnings = [
         PreflightWarning::DriverNotInstalled,

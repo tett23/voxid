@@ -6,8 +6,14 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+native-pipewire = ["dep:pipewire"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 voxid = { workspace = true }
+libc = "0.2"
+pipewire = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 toml = { workspace = true }

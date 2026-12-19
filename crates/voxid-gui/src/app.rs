@@ -2967,13 +2967,15 @@ impl VoxidApp {
                             .text_color(rgb(ACCENT_AMBER))
                             .child("Preflight Warnings"),
                     )
-                    .child(pill_button("preflight-refresh", "Refresh", false).on_click(
-                        cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                            this.preflight_status_message = None;
-                            this.refresh_preflight();
-                            cx.notify();
-                        }),
-                    )),
+                    .child(
+                        pill_button("preflight-refresh", "Refresh", false)
+                            .debug_selector(|| "preflight-refresh".to_string())
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                                this.preflight_status_message = None;
+                                this.refresh_preflight();
+                                cx.notify();
+                            })),
+                    ),
             );
 
         let op_in_progress = self.is_driver_operation_in_progress();
@@ -3042,6 +3044,7 @@ impl VoxidApp {
                             },
                         )),
                     ),
+                    PreflightWarning::PipeWireUnavailable { .. } => None,
                 };
 
             let mut item = div().flex().flex_col().gap_1().child(

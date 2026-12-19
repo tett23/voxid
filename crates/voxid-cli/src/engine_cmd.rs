@@ -98,10 +98,22 @@ impl ToggleState {
 fn prepare_daemon_io_driver(
     block_frames: usize,
     virtual_shm_arena: Option<&Arc<voxid::backend::ShmArena>>,
+    #[cfg(target_os = "linux")] virtual_ring_arena: Option<&Arc<voxid::backend::VirtualRingArena>>,
+    #[cfg(target_os = "linux")] virtual_device_ids: &std::collections::BTreeMap<
+        (voxid::backend::DeviceDirection, String),
+        voxid::backend::DeviceId,
+    >,
 ) -> PlatformAudioIoDriver {
     let mut driver = PlatformAudioIoDriver::new(block_frames);
     if let Some(arena) = virtual_shm_arena {
         driver.set_virtual_shm_arena(Arc::clone(arena));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(arena) = virtual_ring_arena {
+            driver.set_virtual_ring_arena(Arc::clone(arena));
+        }
+        driver.set_virtual_device_ids(virtual_device_ids.clone());
     }
     driver
 }
@@ -338,8 +350,9 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         }
     }
     #[cfg(target_os = "linux")]
-    {
+    let (virtual_ring_arena, virtual_device_ids) = {
         let (backend, warning) = voxid_pipewire::linux::PipeWireBackend::open_default();
+        let arena = backend.virtual_ring_arena();
         if let Some(w) = warning {
             logger.warn("backend", &w);
             runtime.push_backend_warning(w);
@@ -348,7 +361,8 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         for w in runtime.take_backend_warnings() {
             logger.warn("backend", &w);
         }
-    }
+        (Some(arena), runtime.virtual_backend_device_ids().clone())
+    };
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
         logger.warn(
             "file_source",
@@ -356,7 +370,14 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         );
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
-    let mut io_driver = prepare_daemon_io_driver(block_frames, virtual_shm_arena.as_ref());
+    let mut io_driver = prepare_daemon_io_driver(
+        block_frames,
+        virtual_shm_arena.as_ref(),
+        #[cfg(target_os = "linux")]
+        virtual_ring_arena.as_ref(),
+        #[cfg(target_os = "linux")]
+        &virtual_device_ids,
+    );
     if let Some(graph) = runtime.take_graph() {
         let outcome = io_driver.start_with_config_and_fallback(
             graph,
@@ -1800,7 +1821,14 @@ mod tests {
         let backend = MacOsShmAudioBackend::open_file(&shm_path).expect("open_file");
         let arena = backend.shared_arena();
 
-        let driver_with_arena = prepare_daemon_io_driver(128, Some(&arena));
+        let driver_with_arena = prepare_daemon_io_driver(
+            128,
+            Some(&arena),
+            #[cfg(target_os = "linux")]
+            None,
+            #[cfg(target_os = "linux")]
+            &std::collections::BTreeMap::new(),
+        );
         assert!(
             driver_with_arena
                 .virtual_shm_arena()
@@ -1808,7 +1836,14 @@ mod tests {
             "prepare_daemon_io_driver must retain the provided shared ShmArena"
         );
 
-        let driver_without_arena = prepare_daemon_io_driver(128, None);
+        let driver_without_arena = prepare_daemon_io_driver(
+            128,
+            None,
+            #[cfg(target_os = "linux")]
+            None,
+            #[cfg(target_os = "linux")]
+            &std::collections::BTreeMap::new(),
+        );
         assert!(
             driver_without_arena.virtual_shm_arena().is_none(),
             "prepare_daemon_io_driver(None) must leave virtual_shm_arena empty"
