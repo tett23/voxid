@@ -440,6 +440,15 @@ GUI のトップバーは `Config: <name>`（未設定時は `Config: (inline)`�
 GUI はノードエディタツールバーおよび構成プロファイル管理モーダルに Export Shareable TOML / Import Shareable TOML の導線と、Preview & Slot Mapping ダイアログ（要約表示、単一一致時の自動選択、デバイス不在警告、現行設定への挿入または新規構成プロファイル保存）、ならびに 1 ステップ Undo 付きトースト（`undo_last_chain_import`）を提供する。
 CLI は `voxid chain`（`export`、`import <FILE|->`、`--map <SLOT=DEV_ID>`、`--dry-run`、`--as-config-profile <ID>`、`--mode <insert|replace>`）を提供する。
 
+## バージョニングとリリースの付け方
+
+`voxid` の版番号はセマンティックバージョニング（`vMAJOR.MINOR.PATCH`）に従う。
+正式版 `v1.0.0` へ向けたプレリリースは `v1.0.0-rc.N` の形式（`N` は 1 から始まる連番）で発行する。
+
+リリースタグは `v*` 形式で作成する。
+`v*` タグのプッシュを契機に `.github/workflows/release-and-nightly.yml` が実行され、各ターゲットのリリースビルド、テスト、およびプレビュー生成を行う。
+次に出す版と各版の実装予定は [docs/roadmap.md](roadmap.md) で管理する。
+
 ## 技術前提
 
 実装言語には Rust（edition 2024）を用いる。
