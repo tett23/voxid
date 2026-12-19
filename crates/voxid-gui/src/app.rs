@@ -15272,9 +15272,9 @@ impl VoxidApp {
                 let pid = profile.id.clone();
                 let is_active = active_id.as_deref() == Some(pid.as_str());
                 let label = if is_active {
-                    format!("● {} ({})", profile.name, profile.id)
+                    format!("{} ({}) [active]", profile.name, profile.id)
                 } else {
-                    format!("  {} ({})", profile.name, profile.id)
+                    format!("{} ({})", profile.name, profile.id)
                 };
                 let pid_click = pid.clone();
                 let pid_dbg = pid.clone();
