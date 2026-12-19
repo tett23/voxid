@@ -1082,6 +1082,11 @@ impl VoxidShellState {
         self.consent_prompt = Some(ConsentPromptState::delete_group(group_id, name));
     }
 
+    /// Requests user consent before uninstalling the native driver (ADR 0189).
+    pub fn request_uninstall_driver_consent(&mut self) {
+        self.consent_prompt = Some(ConsentPromptState::uninstall_driver());
+    }
+
     /// Confirms the active consent prompt and returns its action, clearing the modal state.
     pub fn confirm_consent(&mut self) -> Option<ConsentAction> {
         self.consent_prompt.take().map(|p| p.action)

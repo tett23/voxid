@@ -29,17 +29,18 @@ use voxid::config::{
     SidechainDuckingConfig, SpeakerBaseline, UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode,
     VoxidConfig,
 };
-#[cfg(not(all(unix, not(target_family = "wasm"))))]
-use voxid::driver::Compatibility;
 #[cfg(all(unix, not(target_family = "wasm")))]
 use voxid::driver::inspect::{
     MacOsSystemSettingsOpener, OsascriptDriverInstaller, SystemAudioPermissionDetector,
     SystemMicrophonePermissionProvider, collect_status,
 };
+#[cfg(not(all(unix, not(target_family = "wasm"))))]
+use voxid::driver::{Compatibility, DriverInstallState, SHM_PROTOCOL_VERSION};
 use voxid::driver::{
-    GuiDriverInstallOutcome, GuiDriverInstaller, HAL_PLUGIN_DIR, MicrophonePermission,
-    MicrophonePermissionProvider, Platform, PreflightReport, SystemAudioPermission,
-    SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane, evaluate_preflight,
+    DriverStatus, GuiDriverInstallOutcome, GuiDriverInstaller, GuiDriverUninstallOutcome,
+    HAL_PLUGIN_DIR, MicrophonePermission, MicrophonePermissionProvider, Platform, PreflightReport,
+    SystemAudioPermission, SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane,
+    evaluate_preflight,
 };
 use voxid::edit::{self, ChannelReorderTarget, DeviceKind, DuckingRuleUpdate};
 use voxid::engine::audio_edit::AudioExportFormat;
@@ -355,15 +356,22 @@ pub trait DaemonRestartController: Send + 'static {
 pub struct CliDaemonRestartController;
 
 #[cfg(all(unix, not(target_family = "wasm")))]
-impl DaemonRestartController for CliDaemonRestartController {
-    fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
-        let mut candidates = Vec::new();
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
+fn voxid_cli_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(dir) = resolved.parent() {
             candidates.push(dir.join("voxid"));
         }
-        candidates.push(PathBuf::from("voxid"));
+    }
+    candidates.push(PathBuf::from("voxid"));
+    candidates
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+impl DaemonRestartController for CliDaemonRestartController {
+    fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
+        let candidates = voxid_cli_candidates();
         let mut last_err = String::from("voxid binary not found");
         for bin in candidates {
             let output = std::process::Command::new(&bin)
@@ -899,13 +907,7 @@ fn spawn_default_detached_daemon(
 ) -> Result<(), EngineError> {
     use std::os::unix::process::CommandExt;
 
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("voxid"));
-    }
-    candidates.push(PathBuf::from("voxid"));
+    let candidates = voxid_cli_candidates();
 
     let mut last_err = None;
     for bin in candidates {
@@ -1765,18 +1767,46 @@ impl GuiEngineBridge {
         self.settings_opener = settings_opener;
     }
 
-    /// Evaluates current driver installation and OS TCC permission state without prompting.
+    /// Returns the configured target [`Platform`] for this bridge (ADR 0189).
     #[must_use]
-    pub fn refresh_preflight(&self) -> PreflightReport {
+    pub fn platform(&self) -> Platform {
+        self.platform
+    }
+
+    /// Returns the full read-only [`DriverStatus`] snapshot for this bridge (ADR 0189).
+    #[must_use]
+    pub fn driver_status(&self) -> DriverStatus {
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
-            let status = collect_status(
+            collect_status(
                 self.platform,
                 &self.hal_dir,
                 self.mic_provider.as_ref(),
                 self.sys_audio_provider.as_ref(),
                 None,
-            );
+            )
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            DriverStatus {
+                platform: self.platform,
+                install: DriverInstallState::NotApplicable,
+                engine_version: voxid::VERSION.to_string(),
+                engine_protocol_version: SHM_PROTOCOL_VERSION,
+                compatibility: Compatibility::NotApplicable,
+                microphone: MicrophonePermission::NotApplicable,
+                system_audio: SystemAudioPermission::NotApplicable,
+                pipewire: None,
+            }
+        }
+    }
+
+    /// Evaluates current driver installation and OS TCC permission state without prompting.
+    #[must_use]
+    pub fn refresh_preflight(&self) -> PreflightReport {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let status = self.driver_status();
             evaluate_preflight(&status, &self.config)
         }
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
@@ -1816,6 +1846,19 @@ impl GuiEngineBridge {
         &mut self,
     ) -> Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>> {
         self.driver_installer.spawn_install()
+    }
+
+    /// Triggers privileged driver uninstallation via the configured installer (ADR 0189).
+    pub fn uninstall_driver(&mut self) -> GuiDriverUninstallOutcome {
+        self.driver_installer.uninstall_driver()
+    }
+
+    /// Spawns privileged driver uninstallation in a background thread when supported (ADR 0189).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn spawn_uninstall_driver(
+        &mut self,
+    ) -> Option<std::sync::mpsc::Receiver<GuiDriverUninstallOutcome>> {
+        self.driver_installer.spawn_uninstall()
     }
 
     /// Requests macOS microphone permission when `NotDetermined`.

@@ -23,6 +23,7 @@ pub enum ConsentAction {
     DeleteGroup { group_id: GroupId, name: String },
     OverwritePreset { name: String },
     PrivilegedDriverInstall,
+    UninstallDriver,
     RequestPermission { target: String },
 }
 
@@ -62,6 +63,19 @@ impl ConsentPromptState {
             action: ConsentAction::DeleteGroup { group_id, name },
             title: "Delete Group".to_string(),
             confirm_label: "Delete".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+
+    /// ドライバ削除の同意確認プロンプトを生成する (ADR 0189)。
+    #[must_use]
+    pub fn uninstall_driver() -> Self {
+        Self {
+            reason: UiBlockingReason::UserConsentRequired,
+            action: ConsentAction::UninstallDriver,
+            title: "Uninstall Driver".to_string(),
+            message: "Remove /Library/Audio/Plug-Ins/HAL/Voxid.driver? coreaudiod will restart, briefly interrupting audio, and virtual audio devices will stop working.".to_string(),
+            confirm_label: "Uninstall".to_string(),
             cancel_label: "Cancel".to_string(),
         }
     }

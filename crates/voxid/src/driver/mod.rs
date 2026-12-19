@@ -356,7 +356,17 @@ pub enum GuiDriverInstallOutcome {
     Failed(String),
 }
 
-/// Abstracts privileged driver installation from the GUI (production vs. mock).
+/// Outcome of a GUI-initiated privileged driver uninstallation (ADR 0189).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuiDriverUninstallOutcome {
+    Uninstalled,
+    NotInstalled,
+    BundleMissing { searched_paths: Vec<PathBuf> },
+    Cancelled,
+    Failed(String),
+}
+
+/// Abstracts privileged driver installation and removal from the GUI (production vs. mock).
 pub trait GuiDriverInstaller {
     fn install_driver(&mut self) -> GuiDriverInstallOutcome;
 
@@ -364,6 +374,17 @@ pub trait GuiDriverInstaller {
     /// `None` を返す場合は呼び出し元が同期の `install_driver` にフォールバックする。
     #[cfg(not(target_family = "wasm"))]
     fn spawn_install(&mut self) -> Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>> {
+        None
+    }
+
+    /// Removes the installed native driver bundle (ADR 0189).
+    fn uninstall_driver(&mut self) -> GuiDriverUninstallOutcome {
+        GuiDriverUninstallOutcome::Failed("driver uninstallation is not implemented".to_string())
+    }
+
+    /// Spawns driver uninstallation on a background thread when supported (ADR 0189).
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_uninstall(&mut self) -> Option<std::sync::mpsc::Receiver<GuiDriverUninstallOutcome>> {
         None
     }
 }
@@ -754,22 +775,77 @@ pub fn evaluate_preflight(status: &DriverStatus, _config: &VoxidConfig) -> Prefl
     }
 }
 
-/// Formats a [`PreflightWarning`] as a `voxid: warning:` diagnostic line for stderr.
+/// Formats a [`PreflightWarning`] as a `voxid: warning:` diagnostic line for the given [`Platform`].
 #[must_use]
-pub fn format_preflight_warning(warning: &PreflightWarning) -> String {
-    match warning {
-        PreflightWarning::DriverNotInstalled => {
-            "voxid: warning: Voxid.driver is not installed; run `sudo voxid driver install --bundle <PATH>` to enable CoreAudio virtual devices".to_string()
+pub fn format_preflight_warning_for(platform: Platform, warning: &PreflightWarning) -> String {
+    match (platform, warning) {
+        (Platform::MacOs, PreflightWarning::DriverNotInstalled) => {
+            "voxid: warning: Voxid.driver is not installed; use Install Driver in the Voxid app (or Settings -> Driver) to enable CoreAudio virtual devices".to_string()
         }
-        PreflightWarning::DriverProtocolMismatch { driver, engine } => format!(
-            "voxid: warning: Voxid.driver protocol version {driver} mismatches engine {engine}; rebuild and reinstall with `sudo voxid driver install --bundle <PATH>`"
+        (_, PreflightWarning::DriverNotInstalled) => {
+            "voxid: warning: virtual audio driver is not installed; use Install Driver in the Voxid app (or Settings -> Driver) to enable virtual audio devices".to_string()
+        }
+        (Platform::MacOs, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
+            "voxid: warning: Voxid.driver protocol version {driver} mismatches engine {engine}; use Update Driver in the Voxid app (or Settings -> Driver) to update"
         ),
-        PreflightWarning::MicrophonePermissionNotAuthorized(perm) => format!(
+        (_, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
+            "voxid: warning: virtual audio driver protocol version {driver} mismatches engine {engine}; use Update Driver in the Voxid app (or Settings -> Driver) to update"
+        ),
+        (Platform::MacOs, PreflightWarning::MicrophonePermissionNotAuthorized(perm)) => format!(
             "voxid: warning: macOS microphone permission is `{}` (allow microphone access in System Settings -> Privacy & Security -> Microphone)",
             perm.as_str()
         ),
-        PreflightWarning::SystemAudioPermissionNotAuthorized(perm) => format!(
+        (_, PreflightWarning::MicrophonePermissionNotAuthorized(perm)) => format!(
+            "voxid: warning: microphone permission is `{}` (allow microphone access in system privacy settings)",
+            perm.as_str()
+        ),
+        (Platform::MacOs, PreflightWarning::SystemAudioPermissionNotAuthorized(perm)) => format!(
             "voxid: warning: macOS system audio recording permission is `{}` (allow access in System Settings -> Privacy & Security -> Screen & System Audio Recording)",
+            perm.as_str()
+        ),
+        (_, PreflightWarning::SystemAudioPermissionNotAuthorized(perm)) => format!(
+            "voxid: warning: system audio recording permission is `{}` (allow access in system privacy settings)",
+            perm.as_str()
+        ),
+    }
+}
+
+/// Formats a [`PreflightWarning`] as a `voxid: warning:` diagnostic line for [`Platform::current()`].
+#[must_use]
+pub fn format_preflight_warning(warning: &PreflightWarning) -> String {
+    format_preflight_warning_for(Platform::current(), warning)
+}
+
+/// Formats a [`PreflightWarning`] for GUI banner display without CLI prefixes or `sudo` commands.
+#[must_use]
+pub fn format_preflight_warning_for_gui(platform: Platform, warning: &PreflightWarning) -> String {
+    match (platform, warning) {
+        (Platform::MacOs, PreflightWarning::DriverNotInstalled) => {
+            "Voxid.driver is not installed. Click Install Driver below (or open Settings -> Driver) to enable CoreAudio virtual devices.".to_string()
+        }
+        (_, PreflightWarning::DriverNotInstalled) => {
+            "Virtual audio driver is not installed. Click Install Driver below (or open Settings -> Driver) to enable virtual audio devices.".to_string()
+        }
+        (Platform::MacOs, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
+            "Voxid.driver protocol version {driver} does not match engine {engine}. Click Update Driver below (or open Settings -> Driver) to update."
+        ),
+        (_, PreflightWarning::DriverProtocolMismatch { driver, engine }) => format!(
+            "Virtual audio driver protocol version {driver} does not match engine {engine}. Click Update Driver below (or open Settings -> Driver) to update."
+        ),
+        (Platform::MacOs, PreflightWarning::MicrophonePermissionNotAuthorized(perm)) => format!(
+            "macOS microphone permission is `{}` (allow access in System Settings -> Privacy & Security -> Microphone).",
+            perm.as_str()
+        ),
+        (_, PreflightWarning::MicrophonePermissionNotAuthorized(perm)) => format!(
+            "Microphone permission is `{}` (allow access in system privacy settings).",
+            perm.as_str()
+        ),
+        (Platform::MacOs, PreflightWarning::SystemAudioPermissionNotAuthorized(perm)) => format!(
+            "macOS system audio recording permission is `{}` (allow access in System Settings -> Privacy & Security -> Screen & System Audio Recording).",
+            perm.as_str()
+        ),
+        (_, PreflightWarning::SystemAudioPermissionNotAuthorized(perm)) => format!(
+            "System audio recording permission is `{}` (allow access in system privacy settings).",
             perm.as_str()
         ),
     }

@@ -6,7 +6,8 @@ use std::process::Command;
 
 pub use super::{
     BundleSearchContext, DriverBundleResolution, GuiDriverInstallOutcome, GuiDriverInstaller,
-    PipeWireStatus, SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane,
+    GuiDriverUninstallOutcome, PipeWireStatus, SystemAudioPermissionProvider, SystemSettingsOpener,
+    SystemSettingsPane,
 };
 use super::{
     DRIVER_BUNDLE_NAME, DriverBundleInfo, DriverError, DriverInstallState, DriverStatus,
@@ -25,7 +26,9 @@ impl BundleSearchContext {
             env_override: std::env::var_os("VOXID_DRIVER_BUNDLE")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
-            exe_path: std::env::current_exe().ok(),
+            exe_path: std::env::current_exe()
+                .ok()
+                .map(|p| fs::canonicalize(&p).unwrap_or(p)),
             cwd: std::env::current_dir().ok(),
         }
     }
@@ -52,7 +55,12 @@ pub fn resolve_driver_bundle_path(ctx: &BundleSearchContext) -> DriverBundleReso
         push_unique_candidate(&mut candidates, env_path.clone());
     }
 
-    if let Some(exe_path) = &ctx.exe_path
+    let canonical_exe = ctx
+        .exe_path
+        .as_ref()
+        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+
+    if let Some(exe_path) = &canonical_exe
         && let Some(exe_dir) = exe_path.parent()
     {
         push_unique_candidate(&mut candidates, exe_dir.join(DRIVER_BUNDLE_NAME));
@@ -70,7 +78,7 @@ pub fn resolve_driver_bundle_path(ctx: &BundleSearchContext) -> DriverBundleReso
             search_roots.push(ancestor);
         }
     }
-    if let Some(exe_path) = &ctx.exe_path
+    if let Some(exe_path) = &canonical_exe
         && let Some(exe_dir) = exe_path.parent()
     {
         for ancestor in exe_dir.ancestors() {
@@ -472,6 +480,13 @@ pub fn applescript_escape(raw: &str) -> String {
     out
 }
 
+fn wrap_osascript_admin_shell(shell_cmd: &str) -> String {
+    format!(
+        "do shell script \"{}\" with administrator privileges",
+        applescript_escape(shell_cmd)
+    )
+}
+
 /// Builds the AppleScript `do shell script "..." with administrator privileges` expression
 /// that invokes `voxid driver install --bundle <bundle_path>`.
 #[must_use]
@@ -481,10 +496,18 @@ pub fn build_osascript_install_script(voxid_bin: &Path, bundle_path: &Path) -> S
         shell_single_quote(&voxid_bin.to_string_lossy()),
         shell_single_quote(&bundle_path.to_string_lossy()),
     );
-    format!(
-        "do shell script \"{}\" with administrator privileges",
-        applescript_escape(&shell_cmd)
-    )
+    wrap_osascript_admin_shell(&shell_cmd)
+}
+
+/// Builds the AppleScript `do shell script "..." with administrator privileges` expression
+/// that invokes `voxid driver uninstall`.
+#[must_use]
+pub fn build_osascript_uninstall_script(voxid_bin: &Path) -> String {
+    let shell_cmd = format!(
+        "{} driver uninstall",
+        shell_single_quote(&voxid_bin.to_string_lossy()),
+    );
+    wrap_osascript_admin_shell(&shell_cmd)
 }
 
 #[cfg(target_os = "macos")]
@@ -502,12 +525,20 @@ pub(super) fn find_dev_build_driver_script(ctx: &BundleSearchContext) -> Option<
 
 #[cfg(target_os = "macos")]
 pub(super) fn resolve_voxid_cli_bin_from(exe_path: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(exe) = exe_path
-        && let Some(dir) = exe.parent()
-    {
-        let sibling = dir.join("voxid");
-        if sibling.is_file() {
-            return Ok(sibling);
+    if let Some(exe) = exe_path {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("voxid");
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
+        }
+        if let Ok(canonical) = fs::canonicalize(exe)
+            && let Some(dir) = canonical.parent()
+        {
+            let sibling = dir.join("voxid");
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
         }
     }
     Err("voxid CLI binary not found next to current executable".to_string())
@@ -604,6 +635,62 @@ impl GuiDriverInstaller for OsascriptDriverInstaller {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let outcome = OsascriptDriverInstaller.install_driver();
+            let _ = tx.send(outcome);
+        });
+        Some(rx)
+    }
+
+    fn uninstall_driver(&mut self) -> GuiDriverUninstallOutcome {
+        #[cfg(target_os = "macos")]
+        {
+            let voxid_bin = match resolve_voxid_cli_bin() {
+                Ok(bin) => bin,
+                Err(err) => return GuiDriverUninstallOutcome::Failed(err),
+            };
+            let script = build_osascript_uninstall_script(&voxid_bin);
+            match Command::new("/usr/bin/osascript")
+                .args(["-e", &script])
+                .output()
+            {
+                Ok(out) if out.status.success() => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if stdout.contains("Voxid.driver is not installed.") {
+                        GuiDriverUninstallOutcome::NotInstalled
+                    } else {
+                        GuiDriverUninstallOutcome::Uninstalled
+                    }
+                }
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    if stderr.contains("User canceled") || stderr.contains("-128") {
+                        GuiDriverUninstallOutcome::Cancelled
+                    } else if stderr.is_empty() {
+                        GuiDriverUninstallOutcome::Failed(format!(
+                            "osascript exited with {}",
+                            out.status
+                        ))
+                    } else {
+                        GuiDriverUninstallOutcome::Failed(stderr)
+                    }
+                }
+                Err(err) => {
+                    GuiDriverUninstallOutcome::Failed(format!("failed to launch osascript: {err}"))
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            GuiDriverUninstallOutcome::Failed(
+                "GUI driver uninstallation is only supported on macOS".to_string(),
+            )
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_uninstall(&mut self) -> Option<std::sync::mpsc::Receiver<GuiDriverUninstallOutcome>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = OsascriptDriverInstaller.uninstall_driver();
             let _ = tx.send(outcome);
         });
         Some(rx)
