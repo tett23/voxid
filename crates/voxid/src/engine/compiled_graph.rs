@@ -25,6 +25,7 @@ use crate::profiler::span::{
 
 use super::EngineError;
 use super::binaural::BinauralPannerProcessor;
+use super::reverb::ReverbProcessor;
 use super::smoothing::{SmoothedParam, crossfade_wet_dry, smoothing_samples_for_rate};
 use super::voice_conversion::VoiceConversionProcessor;
 
@@ -147,6 +148,11 @@ pub enum GraphNodeParamKey {
     DistanceM,
     ReferenceYawDeg,
     BinauralMode,
+    RoomSize,
+    Damping,
+    PreDelayMs,
+    LowCutHz,
+    StereoWidth,
 }
 
 impl GraphNodeParamKey {
@@ -182,6 +188,11 @@ impl GraphNodeParamKey {
             "distance_m" => Some(Self::DistanceM),
             "reference_yaw_deg" => Some(Self::ReferenceYawDeg),
             "binaural_mode" => Some(Self::BinauralMode),
+            "room_size" => Some(Self::RoomSize),
+            "damping" => Some(Self::Damping),
+            "pre_delay_ms" => Some(Self::PreDelayMs),
+            "low_cut_hz" => Some(Self::LowCutHz),
+            "stereo_width" => Some(Self::StereoWidth),
             _ => None,
         }
     }
@@ -237,6 +248,23 @@ impl BiquadState {
     pub(crate) fn reset_state(&mut self) {
         self.z1 = [0.0, 0.0];
         self.z2 = [0.0, 0.0];
+    }
+
+    #[inline]
+    pub(crate) fn flush_denormals(&mut self, threshold: f32) {
+        for slot in self.z1.iter_mut().chain(self.z2.iter_mut()) {
+            if !slot.is_finite() || slot.abs() < threshold {
+                *slot = 0.0;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_clean_state(&self, threshold: f32) -> bool {
+        self.z1
+            .iter()
+            .chain(self.z2.iter())
+            .all(|&x| x.is_finite() && (x == 0.0 || x.abs() >= threshold))
     }
 
     pub(crate) fn set_coefficients(
@@ -1063,6 +1091,7 @@ struct CompiledNode {
     dsp: DspNodeParams,
     voice_conversion: Option<VoiceConversionProcessor>,
     binaural: Option<Box<BinauralPannerProcessor>>,
+    reverb: Option<Box<ReverbProcessor>>,
     group_index: Option<usize>,
     enable_gain: SmoothedParam,
     wet_mix: SmoothedParam,
@@ -1239,6 +1268,13 @@ impl CompiledAudioGraph {
                 None
             };
             let _ = &mut binaural;
+            let reverb = if cfg.kind == GraphNodeKind::Reverb {
+                let mut rev = ReverbProcessor::from_params(&cfg.params, sample_rate_hz);
+                rev.sync_enable_bypass_state(cfg.enabled, cfg.bypass);
+                Some(Box::new(rev))
+            } else {
+                None
+            };
 
             let channel_mode = if cfg.kind == GraphNodeKind::Input {
                 device_index
@@ -1268,6 +1304,7 @@ impl CompiledAudioGraph {
                 dsp,
                 voice_conversion,
                 binaural,
+                reverb,
                 group_index: None,
                 enable_gain: SmoothedParam::new(if cfg.enabled { 1.0 } else { 0.0 }),
                 wet_mix: SmoothedParam::new(if cfg.bypass { 0.0 } else { 1.0 }),
@@ -1294,6 +1331,9 @@ impl CompiledAudioGraph {
                 }
                 if let Some(ref mut bin) = nodes[m_idx].binaural {
                     bin.sync_enable_bypass_state(true, eff_bypass);
+                }
+                if let Some(ref mut rev) = nodes[m_idx].reverb {
+                    rev.sync_enable_bypass_state(true, eff_bypass);
                 }
             }
             group_index_by_id.insert(group_cfg.id.as_str(), g_idx);
@@ -1483,6 +1523,7 @@ impl CompiledAudioGraph {
                 GraphNodeKind::BinauralPanner => {
                     node.binaural.as_ref().map_or(0, |b| b.latency_samples())
                 }
+                GraphNodeKind::Reverb => 0,
                 GraphNodeKind::Delay => node.delay_samples,
                 _ => 0,
             }
@@ -1722,6 +1763,11 @@ impl CompiledAudioGraph {
             (GraphNodeKind::BinauralPanner, _) => {
                 if let Some(ref mut bin) = node.binaural {
                     bin.set_param(key, value);
+                }
+            }
+            (GraphNodeKind::Reverb, _) => {
+                if let Some(ref mut rev) = node.reverb {
+                    rev.set_param(key, value);
                 }
             }
             _ => {}
@@ -2207,13 +2253,32 @@ fn process_compiled_node(
         }
         GraphNodeKind::BinauralPanner => {
             profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
-            let (eff_enabled, eff_bypass) = if node.group_index.is_some() {
-                (true, !node.enabled || node.bypass)
-            } else {
-                (node.enabled, node.bypass)
-            };
+            let (eff_enabled, eff_bypass) = effective_enable_bypass(node);
             if let Some(ref mut bin) = node.binaural {
                 bin.process_block(
+                    &scratch[..n],
+                    &mut node.output_buffer[..n],
+                    eff_enabled,
+                    eff_bypass,
+                );
+            } else if !try_output_settled_node(node, scratch, n) {
+                for i in 0..n {
+                    let dry = [
+                        sanitize_sample(scratch[i][0]),
+                        sanitize_sample(scratch[i][1]),
+                    ];
+                    let g = node.enable_gain.next_sample();
+                    let w = node.wet_mix.next_sample();
+                    let out = crossfade_wet_dry(dry, dry, w, g);
+                    node.output_buffer[i] = [sanitize_sample(out[0]), sanitize_sample(out[1])];
+                }
+            }
+        }
+        GraphNodeKind::Reverb => {
+            profile_scope!(SPAN_COMPILED_NODE_CONVERSION);
+            let (eff_enabled, eff_bypass) = effective_enable_bypass(node);
+            if let Some(ref mut rev) = node.reverb {
+                rev.process_block(
                     &scratch[..n],
                     &mut node.output_buffer[..n],
                     eff_enabled,
@@ -2267,6 +2332,9 @@ fn reset_compiled_node_state(node: &mut CompiledNode) {
     }
     if let Some(ref mut bin) = node.binaural {
         bin.reset_dsp_state();
+    }
+    if let Some(ref mut rev) = node.reverb {
+        rev.reset_dsp_state();
     }
 }
 

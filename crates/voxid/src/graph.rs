@@ -69,6 +69,7 @@ pub enum GraphNodeKind {
     Splitter,
     Mixer,
     BinauralPanner,
+    Reverb,
 }
 
 impl GraphNodeKind {
@@ -90,6 +91,7 @@ impl GraphNodeKind {
             Self::Splitter => "Splitter",
             Self::Mixer => "Mixer",
             Self::BinauralPanner => "Binaural Panner",
+            Self::Reverb => "Reverb",
         }
     }
 
@@ -110,7 +112,8 @@ impl GraphNodeKind {
             | Self::Equalizer
             | Self::Compressor
             | Self::Limiter
-            | Self::BinauralPanner => (&["in"], &["out"]),
+            | Self::BinauralPanner
+            | Self::Reverb => (&["in"], &["out"]),
         }
     }
 
@@ -130,6 +133,7 @@ impl GraphNodeKind {
             Self::Splitter,
             Self::Mixer,
             Self::BinauralPanner,
+            Self::Reverb,
         ]
     }
 }
@@ -986,10 +990,10 @@ fn validate_node_params(node: &GraphNodeConfig) -> Result<(), GraphValidationErr
             }
         }
         GraphNodeKind::BinauralPanner => {
-            validate_binaural_range(node, "azimuth_deg", -180.0, 180.0)?;
-            validate_binaural_range(node, "elevation_deg", -90.0, 90.0)?;
-            validate_binaural_range(node, "distance_m", 0.2, 20.0)?;
-            validate_binaural_range(node, "reference_yaw_deg", -180.0, 180.0)?;
+            validate_numeric_range(node, "azimuth_deg", -180.0, 180.0)?;
+            validate_numeric_range(node, "elevation_deg", -90.0, 90.0)?;
+            validate_numeric_range(node, "distance_m", 0.2, 20.0)?;
+            validate_numeric_range(node, "reference_yaw_deg", -180.0, 180.0)?;
             if let Some(val) = node.params.get("binaural_mode") {
                 match val {
                     toml::Value::String(s) => {
@@ -1015,6 +1019,14 @@ fn validate_node_params(node: &GraphNodeConfig) -> Result<(), GraphValidationErr
                 }
             }
         }
+        GraphNodeKind::Reverb => {
+            validate_numeric_range(node, "room_size", 0.0, 1.0)?;
+            validate_numeric_range(node, "damping", 0.0, 1.0)?;
+            validate_numeric_range(node, "pre_delay_ms", 0.0, 200.0)?;
+            validate_numeric_range(node, "low_cut_hz", 20.0, 500.0)?;
+            validate_numeric_range(node, "stereo_width", 0.0, 1.0)?;
+            validate_numeric_range(node, "mix_pct", 0.0, 100.0)?;
+        }
         GraphNodeKind::VoiceProfile => {
             if let Some(val) = node.params.get("profile_id") {
                 let Some(profile_id) = val.as_str() else {
@@ -1039,7 +1051,7 @@ fn validate_node_params(node: &GraphNodeConfig) -> Result<(), GraphValidationErr
     Ok(())
 }
 
-fn validate_binaural_range(
+fn validate_numeric_range(
     node: &GraphNodeConfig,
     key: &str,
     min: f64,

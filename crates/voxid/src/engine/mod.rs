@@ -15,6 +15,7 @@ pub mod local_bridge;
 pub mod lock;
 pub mod queue;
 pub mod reconciler;
+pub mod reverb;
 pub mod runtime;
 pub mod smoothing;
 pub mod voice_conversion;
@@ -56,6 +57,7 @@ pub use queue::{
     EngineCommandQueue,
 };
 pub use reconciler::{EngineReconciler, ReconcilePlan};
+pub use reverb::ReverbProcessor;
 pub use runtime::{AudioEngineRuntime, commit_config_on_runtime, config_to_snapshot};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
 pub use voice_conversion::{VoiceConversionProcessor, calibrate_speaker_baseline};
