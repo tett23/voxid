@@ -3756,7 +3756,7 @@ impl crate::app::VoxidApp {
                             EDGE_CONTEXT_MENU_WIDTH,
                             EDGE_CONTEXT_MENU_HEIGHT,
                         );
-                        this.edge_context_menu = Some((edge.from, edge.to, cx_pos, cy_pos));
+                        let _ = this.open_edge_context_menu(edge.from, edge.to, cx_pos, cy_pos);
                         cx.notify();
                     }
                 }),
@@ -3961,7 +3961,7 @@ impl crate::app::VoxidApp {
                                 GROUP_CONTEXT_MENU_WIDTH,
                                 GROUP_CONTEXT_MENU_HEIGHT,
                             );
-                            this.group_context_menu = Some((gid_ctx.clone(), cx_pos, cy_pos));
+                            let _ = this.open_group_context_menu(gid_ctx.clone(), cx_pos, cy_pos);
                             cx.notify();
                         }),
                     )
@@ -4151,7 +4151,7 @@ impl crate::app::VoxidApp {
                             NODE_CONTEXT_MENU_WIDTH,
                             NODE_CONTEXT_MENU_HEIGHT,
                         );
-                        this.node_context_menu = Some((node_id_ctx.clone(), cx_pos, cy_pos));
+                        let _ = this.open_node_context_menu(node_id_ctx.clone(), cx_pos, cy_pos);
                         cx.notify();
                     }),
                 )
@@ -4188,7 +4188,7 @@ impl crate::app::VoxidApp {
             canvas_area = canvas_area.child(panel);
         }
 
-        if let Some((ctx_from, ctx_to, mx, my)) = self.edge_context_menu.clone() {
+        if let Some((ctx_from, ctx_to, mx, my)) = self.active_edge_context_menu() {
             let from_del = ctx_from.clone();
             let to_del = ctx_to.clone();
             let mut insert_list = div()
@@ -4243,7 +4243,7 @@ impl crate::app::VoxidApp {
             );
         }
 
-        if let Some((ctx_node_id, mx, my)) = self.node_context_menu.clone() {
+        if let Some((ctx_node_id, mx, my)) = self.active_node_context_menu() {
             let cur_bypass = graph
                 .nodes
                 .iter()
@@ -4348,7 +4348,7 @@ impl crate::app::VoxidApp {
             canvas_area = canvas_area.child(menu);
         }
 
-        if let Some((ctx_group_id, mx, my)) = self.group_context_menu.clone()
+        if let Some((ctx_group_id, mx, my)) = self.active_group_context_menu()
             && let Some(group) = graph.node_groups.iter().find(|g| g.id == ctx_group_id)
         {
             let cur_enabled = group.enabled;

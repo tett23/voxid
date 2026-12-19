@@ -1,6 +1,15 @@
 //! GPUI 3-pane application shell and vertical stacked 2D waveform view
 //! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
 
+pub mod lifecycle;
+pub mod quit_controller;
+pub mod state;
+
+pub use self::quit_controller::execute_quit_action;
+pub use self::state::{
+    ContextMenuState, EscapeOutcome, OverlayKind, OverlayState, TextFocusTarget, WorkspaceUiState,
+};
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -1207,6 +1216,7 @@ pub struct VoxidApp {
     last_hidden_status_poll_ms: Option<u64>,
     pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
     pub quit_confirmation: Option<QuitConfirmationState>,
+    pub ui: WorkspaceUiState,
     pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
     degraded_diagnosis_focus: gpui::FocusHandle,
     last_io_diagnostics_poll_ms: Option<u64>,
@@ -1512,12 +1522,7 @@ impl VoxidApp {
             .unwrap_or_default();
 
         cx.on_app_quit(|this, _cx| {
-            if this.should_restore_os_mute_on_exit() {
-                this.restore_os_output_mute_on_exit();
-            }
-            if let Some(bridge) = &mut this.bridge {
-                let _ = bridge.shutdown();
-            }
+            quit_controller::finalize_app_exit(this);
             async {}
         })
         .detach();
@@ -1711,6 +1716,7 @@ impl VoxidApp {
             last_hidden_status_poll_ms: None,
             restart_confirmation: None,
             quit_confirmation: None,
+            ui: WorkspaceUiState::default(),
             degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
             degraded_diagnosis_focus: cx.focus_handle(),
             last_io_diagnostics_poll_ms: None,
@@ -2185,10 +2191,20 @@ impl VoxidApp {
 
     /// Opens the in-app confirmation modal before uninstalling the native driver (ADR 0189).
     pub fn request_uninstall_driver_consent(&mut self) {
-        if self.is_driver_operation_in_progress() {
+        if self.is_driver_operation_in_progress() || !self.can_open_non_confirmation_overlay() {
             return;
         }
-        self.state.consent_prompt = Some(ConsentPromptState::uninstall_driver_for(self.platform));
+        let prompt = ConsentPromptState::uninstall_driver_for(self.platform);
+        if !self.show_settings_panel {
+            self.clear_other_overlays_for(OverlayKind::Consent);
+        } else {
+            // Preserve Settings -> Driver underneath the uninstall consent prompt (ADR 0189 / 0191).
+            self.close_all_context_menus();
+            self.active_picker = None;
+            let _ = self.ui.set_active_picker(None);
+        }
+        self.state.consent_prompt = Some(prompt.clone());
+        self.ui.open_overlay(OverlayState::Consent(prompt));
     }
 
     pub fn handle_install_or_update_driver(&mut self) {
@@ -2772,10 +2788,15 @@ impl VoxidApp {
         {
             self.catalog_snapshot = snap;
         }
+        if !self.can_open_non_confirmation_overlay() {
+            return;
+        }
+        self.close_all_context_menus();
         self.picker_search_query.clear();
         self.picker_scroll_handle
             .set_offset(point(px(0.0), px(0.0)));
         self.active_picker = Some(kind);
+        self.ui.set_active_picker(Some(kind));
     }
 
     pub(crate) fn handle_picker_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -2786,6 +2807,7 @@ impl VoxidApp {
             "escape" => {
                 self.active_picker = None;
                 self.picker_search_query.clear();
+                let _ = self.ui.set_active_picker(None);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -2815,6 +2837,7 @@ impl VoxidApp {
         if self.active_picker == Some(kind) {
             self.active_picker = None;
             self.picker_search_query.clear();
+            let _ = self.ui.set_active_picker(None);
             return;
         }
         self.open_picker(kind);
@@ -3905,16 +3928,30 @@ impl VoxidApp {
     }
 
     fn request_delete_channel_consent(&mut self, cid: ChannelId) {
+        if !self.can_open_non_confirmation_overlay() {
+            return;
+        }
         if let Some(ch) = self.state.channel(cid) {
             let name = ch.name.clone();
+            self.clear_other_overlays_for(OverlayKind::Consent);
             self.state.request_delete_channel_consent(cid, name);
+            if let Some(prompt) = self.state.consent_prompt.clone() {
+                self.ui.open_overlay(OverlayState::Consent(prompt));
+            }
         }
     }
 
     fn request_delete_group_consent(&mut self, gid: GroupId) {
+        if !self.can_open_non_confirmation_overlay() {
+            return;
+        }
         if let Some(grp) = self.state.group(gid) {
             let name = grp.name.clone();
+            self.clear_other_overlays_for(OverlayKind::Consent);
             self.state.request_delete_group_consent(gid, name);
+            if let Some(prompt) = self.state.consent_prompt.clone() {
+                self.ui.open_overlay(OverlayState::Consent(prompt));
+            }
         }
     }
 
@@ -3922,6 +3959,15 @@ impl VoxidApp {
         let Some(action) = self.state.confirm_consent() else {
             return;
         };
+        if matches!(self.ui.overlay, OverlayState::Consent(_)) {
+            if self.show_settings_panel && matches!(action, ConsentAction::UninstallDriver) {
+                self.ui.open_overlay(OverlayState::Settings {
+                    tab: self.active_settings_tab,
+                });
+            } else {
+                self.ui.close_overlay();
+            }
+        }
         match action {
             ConsentAction::DeleteChannel { channel_id, .. } => self.remove_channel(channel_id),
             ConsentAction::DeleteGroup { group_id, .. } => self.remove_group(group_id),
@@ -3933,7 +3979,20 @@ impl VoxidApp {
     }
 
     fn cancel_consent_prompt(&mut self) {
+        let was_uninstall = matches!(
+            self.state.consent_prompt.as_ref().map(|p| &p.action),
+            Some(ConsentAction::UninstallDriver)
+        );
         self.state.cancel_consent();
+        if matches!(self.ui.overlay, OverlayState::Consent(_)) {
+            if self.show_settings_panel && was_uninstall {
+                self.ui.open_overlay(OverlayState::Settings {
+                    tab: self.active_settings_tab,
+                });
+            } else {
+                self.ui.close_overlay();
+            }
+        }
     }
 
     fn remove_channel(&mut self, cid: ChannelId) {
@@ -4069,12 +4128,17 @@ impl VoxidApp {
     }
 
     pub fn open_channel_context_menu(&mut self, cid: ChannelId, x: f32, y: f32) {
+        if !self.open_context_menu(ContextMenuState::Channel { id: cid, x, y }) {
+            return;
+        }
         self.select_target(SelectionTarget::Channel(cid));
-        self.channel_context_menu = Some((cid, x, y));
     }
 
     pub fn close_channel_context_menu(&mut self) {
         self.channel_context_menu = None;
+        if matches!(self.ui.context_menu, Some(ContextMenuState::Channel { .. })) {
+            self.ui.close_context_menu();
+        }
     }
 
     pub fn assign_channel_group(&mut self, cid: ChannelId, gid: Option<GroupId>) {
@@ -4953,13 +5017,434 @@ impl VoxidApp {
         }
     }
 
+    /// Derives the single active [`OverlayKind`] with strict priority so at most one modal
+    /// overlay renders simultaneously (root ADR 0178, invariant `I1`).
+    #[must_use]
+    pub fn active_overlay_kind(&self) -> OverlayKind {
+        if self.quit_confirmation.is_some() {
+            return OverlayKind::QuitConfirmation;
+        }
+        if self.restart_confirmation.is_some() {
+            return OverlayKind::RestartConfirmation;
+        }
+        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired)
+            && self.state.consent_prompt.is_some()
+        {
+            return OverlayKind::Consent;
+        }
+        if self.degraded_diagnosis_modal.open {
+            return OverlayKind::DegradedDiagnosis;
+        }
+        if self.foley_editor.is_some() {
+            return OverlayKind::FoleyEditor;
+        }
+        if self.chain_import.preview.is_some() {
+            return OverlayKind::ChainPreview;
+        }
+        if self.chain_import.open {
+            return OverlayKind::ChainImport;
+        }
+        if self.chain_export.open {
+            return OverlayKind::ChainExport;
+        }
+        if self.config_profile_manage_open {
+            return OverlayKind::ConfigProfileManage;
+        }
+        if self.show_settings_panel {
+            return OverlayKind::Settings;
+        }
+        OverlayKind::None
+    }
+
+    /// Derives the single active [`OverlayState`] with strict priority (root ADR 0178, `I1`).
+    #[must_use]
+    pub fn active_overlay(&self) -> OverlayState {
+        match self.active_overlay_kind() {
+            OverlayKind::None => OverlayState::None,
+            OverlayKind::Settings => OverlayState::Settings {
+                tab: self.active_settings_tab,
+            },
+            OverlayKind::ConfigProfileManage => OverlayState::ConfigProfileManage,
+            OverlayKind::ChainExport => OverlayState::ChainExport(self.chain_export.clone()),
+            OverlayKind::ChainImport => OverlayState::ChainImport(self.chain_import.clone()),
+            OverlayKind::ChainPreview => self
+                .chain_import
+                .preview
+                .clone()
+                .map_or(OverlayState::None, OverlayState::ChainPreview),
+            OverlayKind::FoleyEditor => OverlayState::FoleyEditor,
+            OverlayKind::DegradedDiagnosis => OverlayState::DegradedDiagnosis,
+            OverlayKind::Consent => self
+                .state
+                .consent_prompt
+                .clone()
+                .map_or(OverlayState::None, OverlayState::Consent),
+            OverlayKind::RestartConfirmation => self
+                .restart_confirmation
+                .map_or(OverlayState::None, OverlayState::RestartConfirmation),
+            OverlayKind::QuitConfirmation => self
+                .quit_confirmation
+                .clone()
+                .map_or(OverlayState::None, OverlayState::QuitConfirmation),
+        }
+    }
+
+    /// Derives the single active [`ContextMenuState`] across all 5 menus (root ADR 0178, `I1`).
+    #[must_use]
+    pub fn active_context_menu(&self) -> Option<ContextMenuState> {
+        if self.config_profile_menu_open {
+            return Some(ContextMenuState::ConfigProfileMenu);
+        }
+        if let Some((id, x, y)) = self.channel_context_menu {
+            return Some(ContextMenuState::Channel { id, x, y });
+        }
+        if let Some((ref node_id, x, y)) = self.node_context_menu {
+            return Some(ContextMenuState::Node {
+                node_id: node_id.clone(),
+                x,
+                y,
+            });
+        }
+        if let Some((ref from, ref to, x, y)) = self.edge_context_menu {
+            return Some(ContextMenuState::Edge {
+                from: from.clone(),
+                to: to.clone(),
+                x,
+                y,
+            });
+        }
+        if let Some((ref group_id, x, y)) = self.group_context_menu {
+            return Some(ContextMenuState::Group {
+                group_id: group_id.clone(),
+                x,
+                y,
+            });
+        }
+        None
+    }
+
+    pub(crate) fn active_node_context_menu(&self) -> Option<(String, f32, f32)> {
+        match self.active_context_menu() {
+            Some(ContextMenuState::Node { node_id, x, y }) => Some((node_id, x, y)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn active_edge_context_menu(
+        &self,
+    ) -> Option<(GraphPortRef, GraphPortRef, f32, f32)> {
+        match self.active_context_menu() {
+            Some(ContextMenuState::Edge { from, to, x, y }) => Some((from, to, x, y)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn active_group_context_menu(&self) -> Option<(String, f32, f32)> {
+        match self.active_context_menu() {
+            Some(ContextMenuState::Group { group_id, x, y }) => Some((group_id, x, y)),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when non-confirmation overlays and menus may open.
+    #[must_use]
+    pub(crate) fn can_open_non_confirmation_overlay(&self) -> bool {
+        !self.active_overlay_kind().is_high_priority_confirmation()
+    }
+
+    /// Closes all 5 context menus (including `config_profile_menu_open`).
+    pub fn close_all_context_menus(&mut self) -> bool {
+        let mut changed = false;
+        if self.config_profile_menu_open {
+            self.config_profile_menu_open = false;
+            changed = true;
+        }
+        if self.channel_context_menu.take().is_some() {
+            changed = true;
+        }
+        if self.node_context_menu.take().is_some() {
+            changed = true;
+        }
+        if self.edge_context_menu.take().is_some() {
+            changed = true;
+        }
+        if self.group_context_menu.take().is_some() {
+            changed = true;
+        }
+        if self.ui.close_context_menu() {
+            changed = true;
+        }
+        changed
+    }
+
+    /// Opens `menu` exclusively, closing any other context menu and active picker.
+    pub fn open_context_menu(&mut self, menu: ContextMenuState) -> bool {
+        if !self.can_open_non_confirmation_overlay() {
+            return false;
+        }
+        self.close_all_context_menus();
+        if self.active_picker.take().is_some() {
+            self.picker_search_query.clear();
+        }
+        let _ = self.ui.set_active_picker(None);
+        match &menu {
+            ContextMenuState::ConfigProfileMenu => self.config_profile_menu_open = true,
+            ContextMenuState::Channel { id, x, y } => {
+                self.channel_context_menu = Some((*id, *x, *y));
+            }
+            ContextMenuState::Node { node_id, x, y } => {
+                self.node_context_menu = Some((node_id.clone(), *x, *y));
+            }
+            ContextMenuState::Edge { from, to, x, y } => {
+                self.edge_context_menu = Some((from.clone(), to.clone(), *x, *y));
+            }
+            ContextMenuState::Group { group_id, x, y } => {
+                self.group_context_menu = Some((group_id.clone(), *x, *y));
+            }
+        }
+        self.ui.open_context_menu(menu)
+    }
+
+    pub(crate) fn open_node_context_menu(&mut self, node_id: String, x: f32, y: f32) -> bool {
+        self.open_context_menu(ContextMenuState::Node { node_id, x, y })
+    }
+
+    pub(crate) fn open_edge_context_menu(
+        &mut self,
+        from: GraphPortRef,
+        to: GraphPortRef,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        self.open_context_menu(ContextMenuState::Edge { from, to, x, y })
+    }
+
+    pub(crate) fn open_group_context_menu(&mut self, group_id: String, x: f32, y: f32) -> bool {
+        self.open_context_menu(ContextMenuState::Group { group_id, x, y })
+    }
+
+    fn clear_settings_asset_text_field(&mut self) {
+        if matches!(
+            self.active_asset_text_field,
+            Some(
+                AssetTextField::RecordingOutputDir
+                    | AssetTextField::AssetLoadDir
+                    | AssetTextField::ObsUrl
+                    | AssetTextField::ObsPasswordEnv
+                    | AssetTextField::ObsPassword
+                    | AssetTextField::ObsCrossfadeMs
+                    | AssetTextField::ObsFallbackSnapshot
+                    | AssetTextField::ObsBindingScene
+                    | AssetTextField::ObsBindingSnapshot
+                    | AssetTextField::ObsBindingProfile
+            )
+        ) {
+            self.active_asset_text_field = None;
+        }
+    }
+
+    pub(crate) fn clear_other_overlays_for(&mut self, keep: OverlayKind) {
+        if keep != OverlayKind::Settings && self.show_settings_panel {
+            self.show_settings_panel = false;
+            self.clear_settings_asset_text_field();
+        }
+        if keep != OverlayKind::ConfigProfileManage {
+            self.config_profile_manage_open = false;
+            self.config_profile_rename_target = None;
+            self.config_profile_error = None;
+        }
+        if keep != OverlayKind::ChainExport {
+            self.chain_export.open = false;
+            self.chain_export.error = None;
+        }
+        if keep != OverlayKind::ChainImport {
+            self.chain_import.open = false;
+            self.chain_import.error = None;
+        }
+        if keep != OverlayKind::ChainPreview {
+            self.chain_import.preview = None;
+        }
+        if keep != OverlayKind::FoleyEditor && self.foley_editor.is_some() {
+            self.close_foley_editor_force();
+        }
+        if keep != OverlayKind::DegradedDiagnosis {
+            self.degraded_diagnosis_modal.open = false;
+        }
+        if keep != OverlayKind::Consent {
+            self.state.consent_prompt = None;
+        }
+        if keep.is_high_priority_confirmation() {
+            if keep != OverlayKind::RestartConfirmation {
+                self.restart_confirmation = None;
+            }
+            if keep != OverlayKind::QuitConfirmation {
+                self.quit_confirmation = None;
+            }
+        }
+        if keep != OverlayKind::None {
+            self.close_all_context_menus();
+            self.active_picker = None;
+            let _ = self.ui.set_active_picker(None);
+        }
+    }
+
+    pub(crate) fn prepare_overlay_transition(&mut self, next: OverlayState) -> bool {
+        let kind = next.kind();
+        if !kind.is_high_priority_confirmation() && !self.can_open_non_confirmation_overlay() {
+            return false;
+        }
+        self.clear_other_overlays_for(kind);
+        self.ui.open_overlay(next)
+    }
+
+    /// Explicitly overwrites any open overlay (such as `Settings` or `DegradedDiagnosis`) with
+    /// a high-priority confirmation modal (root ADR 0178, ADR 0174, ADR 0175).
+    pub(crate) fn open_confirmation_overlay(&mut self, next: OverlayState) {
+        let kind = next.kind();
+        self.clear_other_overlays_for(kind);
+        match &next {
+            OverlayState::RestartConfirmation(state) => {
+                self.restart_confirmation = Some(*state);
+            }
+            OverlayState::QuitConfirmation(state) => {
+                self.quit_confirmation = Some(state.clone());
+            }
+            OverlayState::Consent(prompt) => {
+                self.state.consent_prompt = Some(prompt.clone());
+            }
+            _ => {}
+        }
+        self.ui.open_confirmation_overlay(next);
+    }
+
+    /// Derives the currently focused text input target, including `se_search_focused` and
+    /// `eq_freq_input` (root ADR 0178, invariant `I3`).
+    #[must_use]
+    pub fn active_text_focus(&self) -> Option<TextFocusTarget> {
+        if self.inline_rename.is_some() {
+            return Some(TextFocusTarget::InlineRename);
+        }
+        if self.profile_rename.is_some() {
+            return Some(TextFocusTarget::ProfileRename);
+        }
+        if self.stage_rename.is_some() {
+            return Some(TextFocusTarget::StageRename);
+        }
+        if self.group_rename_input.is_some() {
+            return Some(TextFocusTarget::GroupRename);
+        }
+        if self.se_search_focused {
+            return Some(TextFocusTarget::SeSearch);
+        }
+        if self.eq_freq_input.is_some() {
+            return Some(TextFocusTarget::EqFreqInput);
+        }
+        if let Some(field) = self.active_asset_text_field {
+            return Some(TextFocusTarget::AssetTextField(field));
+        }
+        if self.active_picker.is_some() {
+            return Some(TextFocusTarget::PickerSearch);
+        }
+        if self.config_profile_manage_open && self.config_profile_rename_target.is_some() {
+            return Some(TextFocusTarget::ConfigProfileField);
+        }
+        if matches!(self.ui.text_focus, Some(TextFocusTarget::ChainDialogField)) {
+            return Some(TextFocusTarget::ChainDialogField);
+        }
+        None
+    }
+
     pub fn is_text_input_focused(&self) -> bool {
-        self.inline_rename.is_some()
-            || self.profile_rename.is_some()
-            || self.stage_rename.is_some()
-            || self.group_rename_input.is_some()
-            || self.active_asset_text_field.is_some()
-            || self.active_picker.is_some()
+        self.active_text_focus().is_some()
+    }
+
+    /// Closes the settings panel and clears settings-scoped text focus.
+    pub fn close_settings_panel(&mut self) {
+        self.show_settings_panel = false;
+        self.clear_settings_asset_text_field();
+        if matches!(self.ui.overlay, OverlayState::Settings { .. }) {
+            self.ui.close_overlay();
+        }
+    }
+
+    /// Applies unified `Escape` precedence across confirmations, menus, pickers, text inputs,
+    /// and general modal overlays (root ADR 0178, invariants `I1` and `I3`).
+    pub fn handle_escape_key(&mut self) -> EscapeOutcome {
+        // 1. High-priority confirmation modals always win and return to OverlayState::None.
+        if self.cancel_quit_confirmation() {
+            return EscapeOutcome::ClosedConfirmation;
+        }
+        if self.restart_confirmation.take().is_some() {
+            self.ui.close_overlay();
+            return EscapeOutcome::ClosedConfirmation;
+        }
+        // 2. Context menus (all 5 including ConfigProfileMenu) and device pickers.
+        if self.close_all_context_menus() {
+            return EscapeOutcome::ClosedContextMenu;
+        }
+        if self.active_picker.take().is_some() {
+            self.picker_search_query.clear();
+            let _ = self.ui.set_active_picker(None);
+            return EscapeOutcome::ClosedPicker;
+        }
+        // 3. Inline text editing.
+        if let Some(target) = self.active_text_focus() {
+            match target {
+                TextFocusTarget::InlineRename => self.cancel_inline_rename(),
+                TextFocusTarget::ProfileRename => self.profile_rename = None,
+                TextFocusTarget::StageRename => self.cancel_stage_rename(),
+                TextFocusTarget::GroupRename => self.cancel_group_rename(),
+                TextFocusTarget::SeSearch => self.se_search_focused = false,
+                TextFocusTarget::EqFreqInput => self.cancel_eq_freq_input(),
+                TextFocusTarget::AssetTextField(_) => self.active_asset_text_field = None,
+                TextFocusTarget::PickerSearch => {
+                    self.active_picker = None;
+                    self.picker_search_query.clear();
+                }
+                TextFocusTarget::ConfigProfileField => {
+                    self.config_profile_rename_target = None;
+                }
+                TextFocusTarget::ChainDialogField => {}
+            }
+            if self.ui.text_focus == Some(target) {
+                self.ui.set_text_focus(None);
+            }
+            return EscapeOutcome::CancelledTextFocus(target);
+        }
+        // 4. General modal overlays (including ADR 0192 DegradedDiagnosis).
+        match self.active_overlay_kind() {
+            OverlayKind::DegradedDiagnosis => {
+                self.close_degraded_diagnosis_modal();
+                EscapeOutcome::ClosedOverlay
+            }
+            OverlayKind::Consent => {
+                self.cancel_consent_prompt();
+                EscapeOutcome::ClosedOverlay
+            }
+            OverlayKind::FoleyEditor => {
+                self.request_close_foley_editor();
+                EscapeOutcome::ClosedOverlay
+            }
+            OverlayKind::ChainPreview | OverlayKind::ChainImport => {
+                self.close_chain_import_modal();
+                EscapeOutcome::ClosedOverlay
+            }
+            OverlayKind::ChainExport => {
+                self.close_chain_export_modal();
+                EscapeOutcome::ClosedOverlay
+            }
+            OverlayKind::ConfigProfileManage => {
+                self.close_config_profile_manage_modal();
+                EscapeOutcome::ClosedOverlay
+            }
+            OverlayKind::Settings => {
+                self.close_settings_panel();
+                EscapeOutcome::ClosedOverlay
+            }
+            OverlayKind::None
+            | OverlayKind::RestartConfirmation
+            | OverlayKind::QuitConfirmation => EscapeOutcome::None,
+        }
     }
 
     pub fn is_panning_canvas(&self) -> bool {
@@ -5121,12 +5606,18 @@ impl VoxidApp {
     /// Confirms restarting the resident daemon while recording is active (ADR 0174).
     pub fn confirm_restart_daemon(&mut self) -> bool {
         self.restart_confirmation = None;
+        if matches!(self.ui.overlay, OverlayState::RestartConfirmation(_)) {
+            self.ui.close_overlay();
+        }
         self.start_daemon_restart_now()
     }
 
     /// Dismisses the restart-while-recording confirmation prompt without restarting (ADR 0174).
     pub fn cancel_restart_daemon(&mut self) {
         self.restart_confirmation = None;
+        if matches!(self.ui.overlay, OverlayState::RestartConfirmation(_)) {
+            self.ui.close_overlay();
+        }
     }
 
     /// Returns the [`voxid::engine::RuntimeMode`] of the connected bridge, if any (ADR 0175).
@@ -5165,7 +5656,11 @@ impl VoxidApp {
 
     /// Dismisses any open quit confirmation dialog without stopping active tasks (ADR 0175).
     pub fn cancel_quit_confirmation(&mut self) -> bool {
-        self.quit_confirmation.take().is_some()
+        let had = self.quit_confirmation.take().is_some();
+        if had && matches!(self.ui.overlay, OverlayState::QuitConfirmation(_)) {
+            self.ui.close_overlay();
+        }
+        had
     }
 
     /// Stops all active quit guards before finalizing shutdown (ADR 0175).
@@ -5206,30 +5701,7 @@ impl VoxidApp {
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.flush_pending_save();
         }
-        match resolve_quit_execution_action(mode, self.tray_active) {
-            QuitExecutionAction::EnterTrayResident => {
-                self.window_visible = false;
-                self.tray_resident = true;
-                self.last_hidden_status_poll_ms = None;
-                self.quit_confirmation = None;
-                return Ok(());
-            }
-            QuitExecutionAction::StopEngineAndExitProcess => {
-                self.stop_engine_on_exit = true;
-                self.restore_os_output_mute_on_exit();
-                if let Some(bridge) = &mut self.bridge {
-                    let _ = bridge.stop_engine_and_shutdown();
-                }
-            }
-            QuitExecutionAction::DetachAndExitProcess => {
-                self.stop_engine_on_exit = false;
-                if let Some(bridge) = &mut self.bridge {
-                    let _ = bridge.shutdown();
-                }
-            }
-        }
-        self.quit_confirmation = None;
-        self.quit_committed = true;
+        let _ = quit_controller::apply_quit_execution(self, mode);
         Ok(())
     }
 
@@ -5270,8 +5742,10 @@ impl VoxidApp {
         };
         let reasons = evaluate_quit_guards(predicates, &self.quit_guard_context());
         if let Some(plan) = build_quit_confirmation_plan(target_mode, reasons) {
-            self.close_degraded_diagnosis_modal();
-            self.quit_confirmation = Some(QuitConfirmationState { source, plan });
+            self.open_confirmation_overlay(OverlayState::QuitConfirmation(QuitConfirmationState {
+                source,
+                plan,
+            }));
             self.restore_window_from_hidden();
             return QuitRequestOutcome::ShowConfirmation(target_mode);
         }
@@ -5293,7 +5767,7 @@ impl VoxidApp {
         let target_mode = state.plan.target_mode;
         match choice {
             QuitConfirmationChoice::Cancel => {
-                self.quit_confirmation = None;
+                let _ = self.cancel_quit_confirmation();
                 QuitRequestOutcome::Ignored
             }
             QuitConfirmationChoice::QuitKeepDaemonRunning => {
@@ -5383,17 +5857,7 @@ impl VoxidApp {
                         crate::tray::TrayDispatchOutcome::ShowQuitConfirmation
                     }
                     QuitRequestOutcome::ProceedQuit(mode) => {
-                        match resolve_quit_execution_action(mode, self.tray_active) {
-                            QuitExecutionAction::EnterTrayResident => {
-                                crate::tray::TrayDispatchOutcome::EnterTrayResident
-                            }
-                            QuitExecutionAction::DetachAndExitProcess => {
-                                crate::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
-                            }
-                            QuitExecutionAction::StopEngineAndExitProcess => {
-                                crate::tray::TrayDispatchOutcome::StopEngineAndQuit
-                            }
-                        }
+                        quit_controller::tray_outcome_for_quit_mode(mode, self.tray_active)
                     }
                 }
             }
@@ -6069,39 +6533,30 @@ impl VoxidApp {
     }
 
     pub fn toggle_settings_panel(&mut self) {
-        self.show_settings_panel = !self.show_settings_panel;
         if self.show_settings_panel {
-            if let Some(bridge) = &self.bridge {
-                self.recording_dir_input = bridge
-                    .config()
-                    .recording
-                    .output_dir
-                    .clone()
-                    .unwrap_or_default();
-                self.recording_target_draft = resolve_effective_recording_target(bridge.config()).0;
-                self.sync_obs_drafts_from_bridge();
-            }
-            self.recording_settings_error = None;
-            self.asset_dir_input.clear();
-            self.asset_settings_error = None;
-            self.obs_settings_error = None;
-        } else if matches!(
-            self.active_asset_text_field,
-            Some(
-                AssetTextField::RecordingOutputDir
-                    | AssetTextField::AssetLoadDir
-                    | AssetTextField::ObsUrl
-                    | AssetTextField::ObsPasswordEnv
-                    | AssetTextField::ObsPassword
-                    | AssetTextField::ObsCrossfadeMs
-                    | AssetTextField::ObsFallbackSnapshot
-                    | AssetTextField::ObsBindingScene
-                    | AssetTextField::ObsBindingSnapshot
-                    | AssetTextField::ObsBindingProfile
-            )
-        ) {
-            self.active_asset_text_field = None;
+            self.close_settings_panel();
+            return;
         }
+        if !self.prepare_overlay_transition(OverlayState::Settings {
+            tab: self.active_settings_tab,
+        }) {
+            return;
+        }
+        self.show_settings_panel = true;
+        if let Some(bridge) = &self.bridge {
+            self.recording_dir_input = bridge
+                .config()
+                .recording
+                .output_dir
+                .clone()
+                .unwrap_or_default();
+            self.recording_target_draft = resolve_effective_recording_target(bridge.config()).0;
+            self.sync_obs_drafts_from_bridge();
+        }
+        self.recording_settings_error = None;
+        self.asset_dir_input.clear();
+        self.asset_settings_error = None;
+        self.obs_settings_error = None;
     }
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
@@ -12909,84 +13364,21 @@ impl VoxidApp {
 
 impl Drop for VoxidApp {
     fn drop(&mut self) {
-        if self.should_restore_os_mute_on_exit() {
-            self.restore_os_output_mute_on_exit();
-        }
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.shutdown();
-        }
+        quit_controller::finalize_app_exit(self);
+    }
+}
+
+impl VoxidApp {
+    /// Registers window-level lifecycle callbacks once per attachment (root ADR 0178 Phase 4).
+    pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        lifecycle::attach_window(self, window, cx);
     }
 }
 
 impl Render for VoxidApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_FRAME);
-        if !self.window_activation_observed {
-            self.window_activation_observed = true;
-            let weak_app = cx.entity().downgrade();
-            window.on_window_should_close(cx, move |_window, cx| {
-                let Some(app) = weak_app.upgrade() else {
-                    return true;
-                };
-                app.update(cx, |this, cx| {
-                    let outcome = this.request_quit(QuitRequestSource::WindowClose);
-                    match outcome {
-                        QuitRequestOutcome::ProceedQuit(mode) => {
-                            match resolve_quit_execution_action(mode, this.tray_active) {
-                                QuitExecutionAction::EnterTrayResident => {
-                                    apply_tray_resident_hide(cx);
-                                    cx.notify();
-                                    false
-                                }
-                                QuitExecutionAction::DetachAndExitProcess
-                                | QuitExecutionAction::StopEngineAndExitProcess => {
-                                    cx.quit();
-                                    true
-                                }
-                            }
-                        }
-                        QuitRequestOutcome::ShowConfirmation(_) => {
-                            apply_tray_resident_show(cx);
-                            cx.notify();
-                            false
-                        }
-                        QuitRequestOutcome::Ignored => {
-                            cx.notify();
-                            false
-                        }
-                    }
-                })
-            });
-            cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
-                    this.refresh_preflight();
-                    cx.notify();
-                }
-            })
-            .detach();
-            cx.observe_window_bounds(window, |this, window, cx| {
-                let b = window.bounds();
-                let display_uuid = window
-                    .display(cx)
-                    .and_then(|d| d.uuid().ok())
-                    .map(|u| u.to_string());
-                let wb = voxid::config::WindowBoundsConfig {
-                    x: b.origin.x.into(),
-                    y: b.origin.y.into(),
-                    width: b.size.width.into(),
-                    height: b.size.height.into(),
-                    display_uuid,
-                };
-                if wb.width >= 320.0
-                    && wb.height >= 240.0
-                    && let Some(bridge) = &mut this.bridge
-                {
-                    let _ = bridge.set_window_bounds(wb);
-                    this.sync_desired_from_bridge();
-                }
-            })
-            .detach();
-        }
+        self.attach_window(window, cx);
         let mut root = div()
             .relative()
             .size_full()
@@ -13002,14 +13394,10 @@ impl Render for VoxidApp {
                     if this.active_picker.is_some() {
                         this.active_picker = None;
                         this.picker_search_query.clear();
+                        let _ = this.ui.set_active_picker(None);
                         changed = true;
                     }
-                    if this.channel_context_menu.is_some() {
-                        this.close_channel_context_menu();
-                        changed = true;
-                    }
-                    if this.group_context_menu.is_some() {
-                        this.group_context_menu = None;
+                    if this.close_all_context_menus() {
                         changed = true;
                     }
                     if this.stage_rename.is_some() {
@@ -13027,32 +13415,21 @@ impl Render for VoxidApp {
                     cx.notify();
                 }
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if is_quit_shortcut(&event.keystroke) {
                     let outcome = this.request_quit(QuitRequestSource::CmdQ);
                     cx.notify();
                     cx.stop_propagation();
-                    match outcome {
-                        QuitRequestOutcome::ProceedQuit(mode) => {
-                            match resolve_quit_execution_action(mode, this.tray_active) {
-                                QuitExecutionAction::EnterTrayResident => {
-                                    apply_tray_resident_hide(cx);
-                                }
-                                QuitExecutionAction::DetachAndExitProcess
-                                | QuitExecutionAction::StopEngineAndExitProcess => {
-                                    cx.quit();
-                                }
-                            }
-                        }
-                        QuitRequestOutcome::ShowConfirmation(_) => {
-                            apply_tray_resident_show(cx);
-                        }
-                        QuitRequestOutcome::Ignored => {}
-                    }
+                    let _ =
+                        quit_controller::handle_quit_request_outcome(outcome, this.tray_active, cx);
                     return;
                 }
                 if is_settings_shortcut(&event.keystroke) {
+                    let had_picker = this.active_picker.is_some();
                     this.toggle_settings_panel();
+                    if had_picker && this.active_picker.is_none() {
+                        window.focus(&this.root_focus, cx);
+                    }
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -13076,37 +13453,11 @@ impl Render for VoxidApp {
                     return;
                 }
                 if key == "escape" {
-                    if this.cancel_quit_confirmation() {
+                    let dismissed_tooltip = this.dismiss_tooltip();
+                    let outcome = this.handle_escape_key();
+                    if dismissed_tooltip || outcome != EscapeOutcome::None {
                         cx.notify();
                         cx.stop_propagation();
-                        return;
-                    }
-                    if this.degraded_diagnosis_modal.open {
-                        this.close_degraded_diagnosis_modal();
-                        cx.notify();
-                        cx.stop_propagation();
-                        return;
-                    }
-                    let mut changed = this.dismiss_tooltip();
-                    if this.active_picker.is_some() {
-                        this.active_picker = None;
-                        this.picker_search_query.clear();
-                        changed = true;
-                    }
-                    if this.channel_context_menu.is_some() {
-                        this.close_channel_context_menu();
-                        changed = true;
-                    }
-                    if this.group_context_menu.is_some() {
-                        this.group_context_menu = None;
-                        changed = true;
-                    }
-                    if this.se_search_focused {
-                        this.se_search_focused = false;
-                        changed = true;
-                    }
-                    if changed {
-                        cx.notify();
                     }
                     return;
                 }
@@ -13259,60 +13610,70 @@ impl Render for VoxidApp {
             ))
             .child(self.render_bottom_bgm_se_deck(window, cx));
 
-        if self.show_settings_panel {
-            root = root.child(self.render_settings_panel(cx));
-        }
-
-        if self.config_profile_menu_open {
-            root = root.child(self.render_config_profile_menu(cx));
-        }
-
-        if self.config_profile_manage_open {
-            root = root.child(self.render_config_profile_manage_modal(cx));
-        }
-
-        if self.chain_export.open {
-            root = root.child(self.render_chain_export_modal(cx));
-        }
-
-        if self.chain_import.open {
-            root = root.child(self.render_chain_import_modal(cx));
-        }
-
-        if self.chain_import.preview.is_some() {
-            root = root.child(self.render_chain_preview_modal(cx));
-        }
-
         if let Some(toast) = self.render_chain_toast(cx) {
             root = root.child(toast);
         }
 
-        if self.foley_editor.is_some() {
-            root = root.child(self.render_foley_editor_modal(cx));
+        match self.active_context_menu() {
+            Some(ContextMenuState::ConfigProfileMenu) => {
+                root = root.child(self.render_config_profile_menu(cx));
+            }
+            Some(ContextMenuState::Channel { id, x, y }) => {
+                if let Some(menu) = self.render_channel_context_menu(id, x, y, window, cx) {
+                    root = root.child(menu);
+                }
+            }
+            Some(
+                ContextMenuState::Node { .. }
+                | ContextMenuState::Edge { .. }
+                | ContextMenuState::Group { .. },
+            )
+            | None => {}
         }
 
-        if let Some((cid, mx, my)) = self.channel_context_menu
-            && let Some(menu) = self.render_channel_context_menu(cid, mx, my, window, cx)
-        {
-            root = root.child(menu);
-        }
-
-        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired)
-            && let Some(prompt) = &self.state.consent_prompt
-        {
-            root = root.child(self.render_consent_modal(prompt, cx));
-        }
-
-        if self.degraded_diagnosis_modal.open {
-            root = root.child(self.render_degraded_diagnosis_modal(cx));
-        }
-
-        if let Some(confirm) = self.restart_confirmation {
-            root = root.child(self.render_restart_confirmation_modal(confirm, cx));
-        }
-
-        if let Some(confirm) = self.quit_confirmation.clone() {
-            root = root.child(self.render_quit_confirmation_modal(confirm, cx));
+        match self.active_overlay_kind() {
+            OverlayKind::None => {}
+            OverlayKind::Settings => {
+                root = root.child(self.render_settings_panel(cx));
+            }
+            OverlayKind::ConfigProfileManage => {
+                root = root.child(self.render_config_profile_manage_modal(cx));
+            }
+            OverlayKind::ChainExport => {
+                root = root.child(self.render_chain_export_modal(cx));
+            }
+            OverlayKind::ChainImport => {
+                root = root.child(self.render_chain_import_modal(cx));
+            }
+            OverlayKind::ChainPreview => {
+                root = root.child(self.render_chain_preview_modal(cx));
+            }
+            OverlayKind::FoleyEditor => {
+                root = root.child(self.render_foley_editor_modal(cx));
+            }
+            OverlayKind::DegradedDiagnosis => {
+                root = root.child(self.render_degraded_diagnosis_modal(cx));
+            }
+            OverlayKind::Consent => {
+                if let Some(prompt) = self.state.consent_prompt.clone() {
+                    if self.show_settings_panel
+                        && matches!(prompt.action, ConsentAction::UninstallDriver)
+                    {
+                        root = root.child(self.render_settings_panel(cx));
+                    }
+                    root = root.child(self.render_consent_modal(&prompt, cx));
+                }
+            }
+            OverlayKind::RestartConfirmation => {
+                if let Some(confirm) = self.restart_confirmation {
+                    root = root.child(self.render_restart_confirmation_modal(confirm, cx));
+                }
+            }
+            OverlayKind::QuitConfirmation => {
+                if let Some(confirm) = self.quit_confirmation.clone() {
+                    root = root.child(self.render_quit_confirmation_modal(confirm, cx));
+                }
+            }
         }
 
         if let Some(tooltip_overlay) = self.render_tooltip_overlay(window) {
@@ -15815,28 +16176,14 @@ impl VoxidApp {
                 let outcome = this.request_quit(QuitRequestSource::CmdQ);
                 cx.notify();
                 cx.stop_propagation();
-                match outcome {
-                    QuitRequestOutcome::ProceedQuit(mode) => {
-                        match resolve_quit_execution_action(mode, this.tray_active) {
-                            QuitExecutionAction::EnterTrayResident => {
-                                apply_tray_resident_hide(cx);
-                            }
-                            QuitExecutionAction::DetachAndExitProcess
-                            | QuitExecutionAction::StopEngineAndExitProcess => {
-                                cx.quit();
-                            }
-                        }
-                    }
-                    QuitRequestOutcome::ShowConfirmation(_) => {
-                        apply_tray_resident_show(cx);
-                    }
-                    QuitRequestOutcome::Ignored => {}
-                }
+                let _ = quit_controller::handle_quit_request_outcome(outcome, this.tray_active, cx);
                 return;
             }
-            if event.keystroke.key.as_str() == "escape" && this.cancel_quit_confirmation() {
-                cx.notify();
-                cx.stop_propagation();
+            if event.keystroke.key.as_str() == "escape" {
+                if this.handle_escape_key() != EscapeOutcome::None {
+                    cx.notify();
+                    cx.stop_propagation();
+                }
                 return;
             }
             if this.active_asset_text_field.is_some() && !is_settings_shortcut(&event.keystroke) {
@@ -16044,16 +16391,28 @@ impl VoxidApp {
     }
 
     pub fn toggle_config_profile_menu(&mut self) {
-        self.config_profile_menu_open = !self.config_profile_menu_open;
-        if self.config_profile_menu_open
-            && let Some(bridge) = &mut self.bridge
-        {
+        if self.config_profile_menu_open {
+            self.config_profile_menu_open = false;
+            if matches!(
+                self.ui.context_menu,
+                Some(ContextMenuState::ConfigProfileMenu)
+            ) {
+                self.ui.close_context_menu();
+            }
+            return;
+        }
+        if !self.open_context_menu(ContextMenuState::ConfigProfileMenu) {
+            return;
+        }
+        if let Some(bridge) = &mut self.bridge {
             bridge.refresh_config_profiles();
         }
     }
 
     pub fn open_config_profile_manage_modal(&mut self) {
-        self.config_profile_menu_open = false;
+        if !self.prepare_overlay_transition(OverlayState::ConfigProfileManage) {
+            return;
+        }
         self.config_profile_manage_open = true;
         self.config_profile_error = None;
         if let Some(bridge) = &mut self.bridge {
@@ -16065,6 +16424,9 @@ impl VoxidApp {
         self.config_profile_manage_open = false;
         self.config_profile_rename_target = None;
         self.config_profile_error = None;
+        if matches!(self.ui.overlay, OverlayState::ConfigProfileManage) {
+            self.ui.close_overlay();
+        }
     }
 
     pub fn save_active_config_profile(&mut self) -> Result<(), String> {
@@ -16545,6 +16907,9 @@ impl VoxidApp {
 
     /// Opens the audio status diagnosis and recovery modal, refreshing cached diagnostics first (ADR 0192).
     pub fn open_degraded_diagnosis_modal(&mut self) {
+        if !self.prepare_overlay_transition(OverlayState::DegradedDiagnosis) {
+            return;
+        }
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.refresh_io_diagnostics();
         }
@@ -16554,6 +16919,9 @@ impl VoxidApp {
     /// Closes the audio status diagnosis modal without canceling in-flight background recovery (ADR 0192).
     pub fn close_degraded_diagnosis_modal(&mut self) {
         self.degraded_diagnosis_modal.open = false;
+        if matches!(self.ui.overlay, OverlayState::DegradedDiagnosis) {
+            self.ui.close_overlay();
+        }
     }
 
     /// Evaluates the current audio diagnosis purely from cached UI and bridge state (ADR 0192).
@@ -16657,10 +17025,10 @@ impl VoxidApp {
         let (recording_active, recording_elapsed_ms) =
             bridge.is_recording_active_for_quit(&self.state.audio_status);
         if recording_active {
-            self.close_degraded_diagnosis_modal();
-            self.restart_confirmation = Some(crate::tray::RestartConfirmationState {
+            let confirm = crate::tray::RestartConfirmationState {
                 recording_elapsed_ms,
-            });
+            };
+            self.open_confirmation_overlay(OverlayState::RestartConfirmation(confirm));
             self.restore_window_from_hidden();
             return crate::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording;
         }
@@ -17208,15 +17576,11 @@ impl VoxidApp {
                                 QuitConfirmationChoice::QuitKeepDaemonRunning,
                             )
                         {
-                            match resolve_quit_execution_action(mode, this.tray_active) {
-                                QuitExecutionAction::EnterTrayResident => {
-                                    apply_tray_resident_hide(cx);
-                                }
-                                QuitExecutionAction::DetachAndExitProcess
-                                | QuitExecutionAction::StopEngineAndExitProcess => {
-                                    cx.quit();
-                                }
-                            }
+                            let _ = quit_controller::execute_quit_target_mode(
+                                mode,
+                                this.tray_active,
+                                cx,
+                            );
                         }
                         cx.notify();
                     },
@@ -17229,15 +17593,8 @@ impl VoxidApp {
                     if let QuitRequestOutcome::ProceedQuit(mode) =
                         this.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit)
                     {
-                        match resolve_quit_execution_action(mode, this.tray_active) {
-                            QuitExecutionAction::EnterTrayResident => {
-                                apply_tray_resident_hide(cx);
-                            }
-                            QuitExecutionAction::DetachAndExitProcess
-                            | QuitExecutionAction::StopEngineAndExitProcess => {
-                                cx.quit();
-                            }
-                        }
+                        let _ =
+                            quit_controller::execute_quit_target_mode(mode, this.tray_active, cx);
                     }
                     cx.notify();
                 }),

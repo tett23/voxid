@@ -101,7 +101,10 @@ pub struct ChainToastState {
 
 impl crate::app::VoxidApp {
     pub fn open_chain_export_modal(&mut self) {
-        self.config_profile_menu_open = false;
+        let next = crate::app::state::OverlayState::ChainExport(self.chain_export.clone());
+        if !self.prepare_overlay_transition(next) {
+            return;
+        }
         self.chain_export.open = true;
         self.chain_export.error = None;
     }
@@ -109,10 +112,19 @@ impl crate::app::VoxidApp {
     pub fn close_chain_export_modal(&mut self) {
         self.chain_export.open = false;
         self.chain_export.error = None;
+        if matches!(
+            self.ui.overlay,
+            crate::app::state::OverlayState::ChainExport(_)
+        ) {
+            self.ui.close_overlay();
+        }
     }
 
     pub fn open_chain_import_modal(&mut self) {
-        self.config_profile_menu_open = false;
+        let next = crate::app::state::OverlayState::ChainImport(self.chain_import.clone());
+        if !self.prepare_overlay_transition(next) {
+            return;
+        }
         self.chain_import.open = true;
         self.chain_import.error = None;
     }
@@ -121,6 +133,13 @@ impl crate::app::VoxidApp {
         self.chain_import.open = false;
         self.chain_import.error = None;
         self.chain_import.preview = None;
+        if matches!(
+            self.ui.overlay,
+            crate::app::state::OverlayState::ChainImport(_)
+                | crate::app::state::OverlayState::ChainPreview(_)
+        ) {
+            self.ui.close_overlay();
+        }
     }
 
     /// Builds and self-validates a shareable [`PortableChainPreset`] from current config.
@@ -223,9 +242,13 @@ impl crate::app::VoxidApp {
         let profile_conflicts = check_embedded_voice_profile_conflicts(&preset, &existing_profiles);
         let default_profile_id = sanitize_suggested_profile_id(&preset.metadata.name);
 
+        if !self.can_open_non_confirmation_overlay() {
+            return Err("cannot open chain preview while confirmation modal is active".to_string());
+        }
+        self.clear_other_overlays_for(crate::app::state::OverlayKind::ChainPreview);
         self.chain_import.error = None;
         self.chain_import.open = false;
-        self.chain_import.preview = Some(ChainImportPreviewState {
+        let preview = ChainImportPreviewState {
             new_profile_name: preset.metadata.name.clone(),
             new_profile_id: default_profile_id,
             preset,
@@ -235,7 +258,11 @@ impl crate::app::VoxidApp {
             save_as_config_profile: false,
             profile_conflicts,
             apply_error: None,
-        });
+        };
+        self.chain_import.preview = Some(preview.clone());
+        let _ = self
+            .ui
+            .open_overlay(crate::app::state::OverlayState::ChainPreview(preview));
         Ok(())
     }
 
@@ -377,6 +404,12 @@ impl crate::app::VoxidApp {
             self.save_non_conflicting_embedded_profiles(&preview.preset);
             self.sync_desired_from_bridge();
             self.chain_import.preview = None;
+            if matches!(
+                self.ui.overlay,
+                crate::app::state::OverlayState::ChainPreview(_)
+            ) {
+                self.ui.close_overlay();
+            }
             self.last_error = None;
             self.chain_toast = Some(ChainToastState {
                 message: format!(
@@ -410,6 +443,12 @@ impl crate::app::VoxidApp {
         self.project_desired_config_into_state();
         self.drain_bridge_warnings();
         self.chain_import.preview = None;
+        if matches!(
+            self.ui.overlay,
+            crate::app::state::OverlayState::ChainPreview(_)
+        ) {
+            self.ui.close_overlay();
+        }
         self.last_error = None;
         self.chain_toast = Some(ChainToastState {
             message: format!("Imported chain `{}`", preview.preset.metadata.name),
@@ -860,6 +899,12 @@ impl crate::app::VoxidApp {
                                 pill_button("chain-preview-cancel", "Cancel", false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.chain_import.preview = None;
+                                        if matches!(
+                                            this.ui.overlay,
+                                            crate::app::state::OverlayState::ChainPreview(_)
+                                        ) {
+                                            this.ui.close_overlay();
+                                        }
                                         cx.notify();
                                     }),
                                 ),
