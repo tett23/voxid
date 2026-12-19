@@ -588,10 +588,11 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
             AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
         let status = runtime.status();
 
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = std::sync::Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
-            let mut served = 0usize;
-            while served < 3 {
-                served += server
+            while !stop_srv.load(std::sync::atomic::Ordering::Acquire) {
+                let n = server
                     .poll(|req| match req {
                         IpcRequest::Hello { protocol_version } => IpcResponse::Hello {
                             protocol_version: protocol_version
@@ -603,9 +604,15 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
                         },
                         IpcRequest::Status => IpcResponse::Status(status.clone()),
                         IpcRequest::GetConfig => IpcResponse::Config(cfg.clone()),
+                        IpcRequest::IoDiagnostics => IpcResponse::IoDiagnostics(
+                            voxid::engine::IoDiagnosticsSnapshot::default(),
+                        ),
                         _ => IpcResponse::Ok,
                     })
                     .unwrap();
+                if n == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
             }
         });
 
@@ -614,6 +621,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
         bridge.set_input_gain_db(ChannelId(0), -7.5).unwrap();
         assert!(bridge.pending_save());
         bridge.shutdown().unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Release);
         handle.join().unwrap();
 
         let saved = vfs::load_config(&cfg_path).unwrap().unwrap();

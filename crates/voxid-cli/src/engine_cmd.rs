@@ -2,6 +2,8 @@
 //! for `voxid` CLI (docs/adr/0005-audio-engine-runtime-and-control-plane.md).
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+use std::collections::VecDeque;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::fs;
 #[cfg(any(unix, target_os = "windows"))]
 use std::io::{IsTerminal, Write};
@@ -25,8 +27,8 @@ use voxid::engine::IpcRequest;
 use voxid::engine::{AudioEngineRuntime, RuntimeMode};
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use voxid::engine::{
-    EngineCommand, EngineError, IpcResponse, RuntimeLock, default_runtime_dir, send_ipc_request,
-    socket_file_path,
+    EngineCommand, EngineError, IoDiagnosticsSnapshot, IpcResponse, RuntimeLock,
+    default_runtime_dir, send_ipc_request, socket_file_path,
 };
 use voxid::file_source::SymphoniaAudioDecoder;
 use voxid::fs as vfs;
@@ -383,6 +385,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         voxid::diagnostics::IoDiagnosticSnapshot::from_driver_stats(initial_stats),
     );
     let mut last_metrics_eval_at = Instant::now();
+    let mut recent_io_warnings: VecDeque<String> = VecDeque::new();
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let signal_flag = Arc::clone(&stop_flag);
@@ -429,11 +432,20 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                     let recovery_info = pending_recovery.take();
                     for warning in &outcome.warnings {
                         logger.warn("io_recovery", warning);
+                        push_recent_io_warning(&mut recent_io_warnings, warning.clone());
                     }
                     if let Some(graph) = outcome.restored_graph {
                         runtime.restore_graph(graph);
                     }
-                    let recovered_stats = outcome.driver.stats();
+                    let mut recovered_driver = outcome.driver;
+                    let recovered_stats = recovered_driver.stats();
+                    maybe_clear_recent_io_warnings_after_restart(
+                        &mut recovered_driver,
+                        runtime.config(),
+                        &outcome.warnings,
+                        &mut recent_io_warnings,
+                        &mut logger,
+                    );
                     let new_gen = cli_coreaudio_restart_generation();
                     let (trigger_desc, elapsed_ms) = match recovery_info {
                         Some((trigger, started_at)) => (
@@ -469,7 +481,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                         recovered_stats.callbacks_processed,
                         Instant::now(),
                     );
-                    io_driver_opt = Some(outcome.driver);
+                    io_driver_opt = Some(recovered_driver);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -500,13 +512,13 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             }
         }
 
+        drain_io_driver_warnings(io_driver_opt.as_mut(), &mut recent_io_warnings, &mut logger);
+
         let metrics_interval = Duration::from_millis(runtime.config().logging.metrics_interval_ms);
         if last_metrics_eval_at.elapsed() >= metrics_interval {
             last_metrics_eval_at = Instant::now();
             if let Some(driver) = io_driver_opt.as_mut() {
-                for warning in driver.take_warnings() {
-                    logger.warn("io", &warning);
-                }
+                drain_io_driver_warnings(Some(driver), &mut recent_io_warnings, &mut logger);
                 let snap =
                     voxid::diagnostics::IoDiagnosticSnapshot::from_driver_stats(driver.stats());
                 if let Some((level, msg)) = metrics_tracker.evaluate(snap) {
@@ -536,6 +548,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                 &stop_flag,
                 &telemetry_ctx,
                 &mut logger,
+                &mut recent_io_warnings,
             )
         });
         if let Some(ref bridge) = local_bridge {
@@ -548,6 +561,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
                     &stop_flag,
                     &telemetry_ctx,
                     &mut logger,
+                    &mut recent_io_warnings,
                 )
             });
         }
@@ -614,9 +628,7 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     }
     let final_stats = io_driver_opt.as_ref().map(|d| d.stats());
     if let Some(mut io_driver) = io_driver_opt.take() {
-        for warning in io_driver.take_warnings() {
-            logger.warn("io", &warning);
-        }
+        drain_io_driver_warnings(Some(&mut io_driver), &mut recent_io_warnings, &mut logger);
         if let Ok(Some(graph)) = io_driver.stop() {
             runtime.restore_graph(graph);
         }
@@ -740,6 +752,120 @@ fn merge_io_driver_stats(
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+const MAX_RECENT_IO_WARNINGS: usize = 32;
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn push_recent_io_warning(buf: &mut VecDeque<String>, warning: String) {
+    if buf.len() >= MAX_RECENT_IO_WARNINGS {
+        buf.pop_front();
+    }
+    buf.push_back(warning);
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn is_unexpected_timer_fallback(stats: voxid::io::IoDriverStats, config: &VoxidConfig) -> bool {
+    if stats.clock_mode != voxid::ui_state::IoClockMode::TimerFallback {
+        return false;
+    }
+    voxid::io::select_clock_plan_with_resolver(config, |_| None).mode
+        != voxid::ui_state::IoClockMode::TimerFallback
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn drain_io_driver_warnings(
+    io_driver: Option<&mut PlatformAudioIoDriver>,
+    recent_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) -> usize {
+    let Some(driver) = io_driver else {
+        return 0;
+    };
+    let warnings = driver.take_warnings();
+    let count = warnings.len();
+    for warning in warnings {
+        logger.warn("io", &warning);
+        push_recent_io_warning(recent_warnings, warning);
+    }
+    count
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn should_clear_recent_io_warnings(
+    had_new_warnings: bool,
+    stats: Option<voxid::io::IoDriverStats>,
+    config: &VoxidConfig,
+) -> bool {
+    if had_new_warnings {
+        return false;
+    }
+    let Some(stats) = stats else {
+        return false;
+    };
+    stats.faulted_slots == 0 && !is_unexpected_timer_fallback(stats, config)
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn maybe_clear_recent_io_warnings_after_restart(
+    driver: &mut PlatformAudioIoDriver,
+    config: &VoxidConfig,
+    outcome_warnings: &[String],
+    recent_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) {
+    let post_count = drain_io_driver_warnings(Some(driver), recent_warnings, logger);
+    let had_new_warnings = !outcome_warnings.is_empty() || post_count > 0;
+    let stats = driver.stats();
+    if should_clear_recent_io_warnings(had_new_warnings, Some(stats), config) {
+        recent_warnings.clear();
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn maybe_clear_recent_io_warnings_after_commit(
+    runtime: &mut AudioEngineRuntime,
+    mut io_driver: Option<&mut PlatformAudioIoDriver>,
+    recent_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) {
+    let backend_warnings = runtime.take_backend_warnings();
+    let backend_count = backend_warnings.len();
+    for warning in backend_warnings {
+        logger.warn("backend", &warning);
+        push_recent_io_warning(recent_warnings, warning);
+    }
+    let io_count = drain_io_driver_warnings(io_driver.as_deref_mut(), recent_warnings, logger);
+    let stats = io_driver.as_deref().map(AudioIoDriver::stats);
+    if should_clear_recent_io_warnings(backend_count > 0 || io_count > 0, stats, runtime.config()) {
+        recent_warnings.clear();
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn build_io_diagnostics_snapshot(
+    io_driver: Option<&PlatformAudioIoDriver>,
+    recent_warnings: &VecDeque<String>,
+) -> IoDiagnosticsSnapshot {
+    let (clock_mode, faulted_slots, capture_stream_metrics) = io_driver.map_or_else(
+        || (voxid::ui_state::IoClockMode::default(), 0, Vec::new()),
+        |driver| {
+            let stats = driver.stats();
+            (
+                stats.clock_mode,
+                stats.faulted_slots,
+                driver.capture_stream_metrics().to_vec(),
+            )
+        },
+    );
+    IoDiagnosticsSnapshot {
+        clock_mode,
+        faulted_slots,
+        recent_warnings: recent_warnings.iter().cloned().collect(),
+        capture_stream_metrics,
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[allow(clippy::too_many_arguments)]
 fn handle_ipc_request(
     config_path: &Path,
     runtime: &mut AudioEngineRuntime,
@@ -748,6 +874,7 @@ fn handle_ipc_request(
     stop_flag: &AtomicBool,
     telemetry: &DaemonTelemetryContext<'_>,
     logger: &mut DaemonLogger,
+    recent_io_warnings: &mut VecDeque<String>,
 ) -> IpcResponse {
     if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
         return resp;
@@ -1069,9 +1196,12 @@ fn handle_ipc_request(
             ) {
                 Ok(_plan) => {
                     logger.sync_from_config(runtime.config());
-                    for warning in runtime.take_backend_warnings() {
-                        logger.warn("backend", &warning);
-                    }
+                    maybe_clear_recent_io_warnings_after_commit(
+                        runtime,
+                        io_driver,
+                        recent_io_warnings,
+                        logger,
+                    );
                     IpcResponse::Config(runtime.config().clone())
                 }
                 Err(err) => engine_err_response(err),
@@ -1214,6 +1344,13 @@ fn handle_ipc_request(
                 Ok(()) => IpcResponse::Ok,
                 Err(err) => engine_err_response(err),
             }
+        }
+        IpcRequest::IoDiagnostics => {
+            drain_io_driver_warnings(io_driver.as_deref_mut(), recent_io_warnings, logger);
+            IpcResponse::IoDiagnostics(build_io_diagnostics_snapshot(
+                io_driver.as_deref(),
+                recent_io_warnings,
+            ))
         }
         IpcRequest::BgmPlay { .. }
         | IpcRequest::BgmStop { .. }
@@ -1433,7 +1570,8 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
         | Ok(IpcResponse::Catalog(_))
         | Ok(IpcResponse::SeQueueStatus(_))
         | Ok(IpcResponse::ProfilerReport(_))
-        | Ok(IpcResponse::ProfilerTraceJson(_)) => Ok(()),
+        | Ok(IpcResponse::ProfilerTraceJson(_))
+        | Ok(IpcResponse::IoDiagnostics(_)) => Ok(()),
         Ok(IpcResponse::RevisionMismatch(mm)) => {
             Err(format!("config revision mismatch (current={})", mm.current_revision).into())
         }
@@ -1463,7 +1601,8 @@ pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
         | Ok(IpcResponse::Catalog(_))
         | Ok(IpcResponse::SeQueueStatus(_))
         | Ok(IpcResponse::ProfilerReport(_))
-        | Ok(IpcResponse::ProfilerTraceJson(_)) => Ok(()),
+        | Ok(IpcResponse::ProfilerTraceJson(_))
+        | Ok(IpcResponse::IoDiagnostics(_)) => Ok(()),
         Ok(IpcResponse::RevisionMismatch(mm)) => {
             Err(format!("config revision mismatch (current={})", mm.current_revision).into())
         }
@@ -1754,5 +1893,67 @@ mod tests {
         // `None` leaves status untouched.
         let none_merged = merge_io_driver_stats(base.clone(), None);
         assert_eq!(none_merged, base);
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn adr0192_i6_a2_recent_io_warnings_ring_cap_and_clear_rules() {
+        use voxid::config::{OutputDevice, VoxidConfig};
+        use voxid::io::IoDriverStats;
+        use voxid::ui_state::IoClockMode;
+
+        let mut buf = VecDeque::new();
+        for i in 0..40 {
+            push_recent_io_warning(&mut buf, format!("warn-{i}"));
+        }
+        assert_eq!(buf.len(), MAX_RECENT_IO_WARNINGS);
+        assert_eq!(buf.front().map(String::as_str), Some("warn-8"));
+        assert_eq!(buf.back().map(String::as_str), Some("warn-39"));
+
+        let mut cfg = VoxidConfig {
+            monitor_device: Some("System Default".to_string()),
+            ..Default::default()
+        };
+        let mut out = OutputDevice::new("out-1", "Main");
+        out.target_kind = voxid::config::OutputTargetKind::PhysicalDevice;
+        out.monitor = true;
+        cfg.outputs.push(out);
+
+        let healthy_stats = IoDriverStats {
+            clock_mode: IoClockMode::OutputCallbackDirect,
+            faulted_slots: 0,
+            ..IoDriverStats::default()
+        };
+        assert!(should_clear_recent_io_warnings(
+            false,
+            Some(healthy_stats),
+            &cfg
+        ));
+        assert!(!should_clear_recent_io_warnings(
+            true,
+            Some(healthy_stats),
+            &cfg
+        ));
+        assert!(!should_clear_recent_io_warnings(false, None, &cfg));
+
+        let faulted_stats = IoDriverStats {
+            faulted_slots: 1,
+            ..healthy_stats
+        };
+        assert!(!should_clear_recent_io_warnings(
+            false,
+            Some(faulted_stats),
+            &cfg
+        ));
+
+        let fallback_stats = IoDriverStats {
+            clock_mode: IoClockMode::TimerFallback,
+            ..healthy_stats
+        };
+        assert!(!should_clear_recent_io_warnings(
+            false,
+            Some(fallback_stats),
+            &cfg
+        ));
     }
 }

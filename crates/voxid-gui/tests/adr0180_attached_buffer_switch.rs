@@ -94,7 +94,10 @@ impl MockDaemon {
                             if let Some(status) = status_srv.lock().unwrap().clone() {
                                 IpcResponse::Status(status)
                             } else {
-                                IpcResponse::Status(rt.status())
+                                let mut status = rt.status();
+                                // Model a healthy physical-output daemon merged with an active driver (ADR 0192 I6).
+                                status.clock_mode = IoClockMode::OutputCallbackDirect;
+                                IpcResponse::Status(status)
                             }
                         }
                         IpcRequest::GetConfig => IpcResponse::Config(rt.config().clone()),
