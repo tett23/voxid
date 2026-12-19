@@ -1,6 +1,6 @@
 # ADR 0045: ノードエディタの Undo/Redo・自動整列・インラインパラメータ編集と UI 拡張
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"graph_undo_stack を VoxidConfig ベースの統一 undo_stack/redo_stack へ統合","by":["docs/adr/0158-declarative-state-reconciler-architecture.md"],"kind":"replace"}]
 
 ## 文脈
 

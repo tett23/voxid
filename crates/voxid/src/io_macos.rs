@@ -1330,6 +1330,34 @@ struct OutputCallbackState {
     stop: Arc<AtomicBool>,
 }
 
+fn validate_stereo_f32_output_buffer(buf: &AudioBuffer, requested_frames: u32) -> Option<usize> {
+    if buf.data.is_null()
+        || buf.number_channels != 2
+        || !(buf.data as usize).is_multiple_of(align_of::<f32>())
+        || requested_frames == 0
+    {
+        return None;
+    }
+    let frames = requested_frames as usize;
+    let required_bytes = frames.checked_mul(size_of::<StereoFrame>())?;
+    if (buf.data_byte_size as usize) < required_bytes {
+        return None;
+    }
+    let total_samples = frames.checked_mul(2)?;
+    if total_samples.checked_mul(size_of::<f32>())? > isize::MAX as usize {
+        return None;
+    }
+    Some(total_samples)
+}
+
+unsafe fn stereo_f32_output_slice_mut(
+    buf: &mut AudioBuffer,
+    requested_frames: u32,
+) -> Option<&mut [f32]> {
+    let total_samples = validate_stereo_f32_output_buffer(buf, requested_frames)?;
+    Some(unsafe { std::slice::from_raw_parts_mut(buf.data.cast::<f32>(), total_samples) })
+}
+
 unsafe extern "C" fn output_render_callback(
     in_ref_con: *mut c_void,
     _io_action_flags: *mut u32,
@@ -1347,12 +1375,9 @@ unsafe extern "C" fn output_render_callback(
         return 0;
     }
     let buf = &mut abl.buffers[0];
-    if buf.data.is_null() {
+    let Some(dst) = (unsafe { stereo_f32_output_slice_mut(buf, in_number_frames) }) else {
         return 0;
-    }
-    let frames = in_number_frames as usize;
-    let total_samples = frames * 2;
-    let dst = unsafe { std::slice::from_raw_parts_mut(buf.data.cast::<f32>(), total_samples) };
+    };
     if state.stop.load(Ordering::Acquire) {
         dst.fill(0.0);
         return 0;
@@ -1505,12 +1530,9 @@ unsafe extern "C" fn direct_output_render_callback(
         return 0;
     }
     let buf = &mut abl.buffers[0];
-    if buf.data.is_null() {
+    let Some(dst) = (unsafe { stereo_f32_output_slice_mut(buf, in_number_frames) }) else {
         return 0;
-    }
-    let frames = in_number_frames as usize;
-    let total_samples = frames * 2;
-    let dst = unsafe { std::slice::from_raw_parts_mut(buf.data.cast::<f32>(), total_samples) };
+    };
     if state.stop.load(Ordering::Acquire) {
         dst.fill(0.0);
         return 0;
@@ -1736,13 +1758,11 @@ unsafe extern "C" fn full_duplex_render_callback(
         return 0;
     }
     let buf = &mut abl.buffers[0];
-    if buf.data.is_null() {
-        return 0;
-    }
     let frames = (in_number_frames as usize).min(MAX_CAPTURE_FRAMES);
-    let total_samples = (in_number_frames as usize) * 2;
-    let dst = unsafe { std::slice::from_raw_parts_mut(buf.data.cast::<f32>(), total_samples) };
-    if state.stop.load(Ordering::Acquire) || frames == 0 {
+    let Some(dst) = (unsafe { stereo_f32_output_slice_mut(buf, frames as u32) }) else {
+        return 0;
+    };
+    if state.stop.load(Ordering::Acquire) {
         dst.fill(0.0);
         return 0;
     }
@@ -1778,9 +1798,6 @@ unsafe extern "C" fn full_duplex_render_callback(
         .process_callback_interleaved(Some(&state.input_scratch[..frames]), &mut dst[..frames * 2]);
     if state.processor.is_fade_out_settled() {
         state.fade_out_done.store(true, Ordering::Release);
-    }
-    if frames * 2 < total_samples {
-        dst[frames * 2..].fill(0.0);
     }
     0
 }
@@ -2367,7 +2384,11 @@ unsafe extern "C" fn tap_ioproc_callback(
         return 0;
     }
     let buf = &abl.buffers[0];
-    if buf.data.is_null() || buf.data_byte_size == 0 || buf.number_channels == 0 {
+    if buf.data.is_null()
+        || !(buf.data as usize).is_multiple_of(align_of::<f32>())
+        || buf.data_byte_size == 0
+        || buf.number_channels == 0
+    {
         return 0;
     }
     let ch = u16::try_from(buf.number_channels).unwrap_or(2);
@@ -2739,5 +2760,170 @@ mod tests {
         assert_eq!(res.as_deref(), Some("BuiltInSpeakerDevice"));
         assert_eq!(probes, 3);
         assert_eq!(sleeps, 2);
+    }
+
+    #[test]
+    fn adr0157_i5_a3_audio_buffer_validation_rejects_invalid_bounds_and_alignment() {
+        let mut backing = [0.0f32; 8];
+        let valid_ptr = backing.as_mut_ptr().cast::<c_void>();
+        // Misalign by 1 byte from an aligned f32 pointer.
+        let unaligned_ptr = unsafe { valid_ptr.cast::<u8>().add(1).cast::<c_void>() };
+
+        // 1. Null pointer -> None
+        let null_buf = AudioBuffer {
+            number_channels: 2,
+            data_byte_size: 16,
+            data: ptr::null_mut(),
+        };
+        assert_eq!(validate_stereo_f32_output_buffer(&null_buf, 1), None);
+
+        // 2. Unaligned pointer -> None
+        let unaligned_buf = AudioBuffer {
+            number_channels: 2,
+            data_byte_size: 16,
+            data: unaligned_ptr,
+        };
+        assert_eq!(validate_stereo_f32_output_buffer(&unaligned_buf, 1), None);
+
+        // 3. Wrong channel count -> None
+        let mono_buf = AudioBuffer {
+            number_channels: 1,
+            data_byte_size: 16,
+            data: valid_ptr,
+        };
+        assert_eq!(validate_stereo_f32_output_buffer(&mono_buf, 1), None);
+
+        // 4. Zero requested frames -> None
+        let valid_buf = AudioBuffer {
+            number_channels: 2,
+            data_byte_size: 8,
+            data: valid_ptr,
+        };
+        assert_eq!(validate_stereo_f32_output_buffer(&valid_buf, 0), None);
+
+        // 5. Insufficient byte size (4 bytes for 1 stereo frame, needs 8) -> None
+        let short_buf = AudioBuffer {
+            number_channels: 2,
+            data_byte_size: 4,
+            data: valid_ptr,
+        };
+        assert_eq!(validate_stereo_f32_output_buffer(&short_buf, 1), None);
+
+        // 6. Exact boundary (8 bytes for 1 stereo frame = 2 f32 samples) -> Some(2)
+        assert_eq!(validate_stereo_f32_output_buffer(&valid_buf, 1), Some(2));
+    }
+
+    #[test]
+    fn adr0157_i5_a3_output_render_callback_returns_safely_on_invalid_buffer_list() {
+        let ring = Arc::new(OwnedSharedRing::new(256));
+        let mut state = Box::new(OutputCallbackState {
+            reader: PrimedOutputRingReader::new(ring),
+            stop: Arc::new(AtomicBool::new(false)),
+        });
+        let ref_con = (&mut *state as *mut OutputCallbackState).cast::<c_void>();
+
+        let mut backing = [0.75_f32; 8];
+        let valid_ptr = backing.as_mut_ptr().cast::<c_void>();
+        let unaligned_ptr = unsafe { valid_ptr.cast::<u8>().add(1).cast::<c_void>() };
+
+        unsafe {
+            // Null AudioBufferList -> early return 0
+            assert_eq!(
+                output_render_callback(
+                    ref_con,
+                    ptr::null_mut(),
+                    ptr::null(),
+                    0,
+                    2,
+                    ptr::null_mut(),
+                ),
+                0
+            );
+
+            // Zero buffers -> early return 0
+            let mut empty_abl = AudioBufferList {
+                number_buffers: 0,
+                buffers: [AudioBuffer {
+                    number_channels: 2,
+                    data_byte_size: 16,
+                    data: valid_ptr,
+                }],
+            };
+            assert_eq!(
+                output_render_callback(
+                    ref_con,
+                    ptr::null_mut(),
+                    ptr::null(),
+                    0,
+                    2,
+                    &raw mut empty_abl,
+                ),
+                0
+            );
+
+            // Invalid/out-of-bounds buffer cases (null, unaligned, mono, zero frames, short byte size)
+            let invalid_cases = [
+                (
+                    AudioBuffer {
+                        number_channels: 2,
+                        data_byte_size: 16,
+                        data: ptr::null_mut(),
+                    },
+                    2u32,
+                ),
+                (
+                    AudioBuffer {
+                        number_channels: 2,
+                        data_byte_size: 16,
+                        data: unaligned_ptr,
+                    },
+                    2u32,
+                ),
+                (
+                    AudioBuffer {
+                        number_channels: 1,
+                        data_byte_size: 16,
+                        data: valid_ptr,
+                    },
+                    2u32,
+                ),
+                (
+                    AudioBuffer {
+                        number_channels: 2,
+                        data_byte_size: 16,
+                        data: valid_ptr,
+                    },
+                    0u32,
+                ),
+                (
+                    AudioBuffer {
+                        number_channels: 2,
+                        data_byte_size: 8,
+                        data: valid_ptr,
+                    },
+                    2u32,
+                ),
+            ];
+            for (buf, frames) in invalid_cases {
+                let mut abl = AudioBufferList {
+                    number_buffers: 1,
+                    buffers: [buf],
+                };
+                assert_eq!(
+                    output_render_callback(
+                        ref_con,
+                        ptr::null_mut(),
+                        ptr::null(),
+                        0,
+                        frames,
+                        &raw mut abl,
+                    ),
+                    0
+                );
+            }
+        }
+
+        // None of the invalid callbacks may touch the backing buffer.
+        assert!(backing.iter().all(|&s| (s - 0.75).abs() < f32::EPSILON));
     }
 }

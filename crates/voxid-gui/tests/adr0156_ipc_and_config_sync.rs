@@ -1,0 +1,254 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use voxid::config::{
+    AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputDevice,
+    NodePosition, OutputDevice, RecordingTarget, VoxidConfig,
+};
+use voxid::engine::{
+    AudioEngineRuntime, EngineCommand, IpcRequest, IpcResponse, IpcServer, RuntimeLock,
+    RuntimeMode, socket_file_path,
+};
+use voxid::fs as vfs;
+use voxid::ui_state::ChannelId;
+use voxid_gui::bridge::{GuiEngineBridge, OUTPUT_CHANNEL_ID_OFFSET};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir(label: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "voxid-adr0156-{label}-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn make_test_config() -> VoxidConfig {
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(InputDevice::new("mic", "Mic"));
+    cfg.outputs.push(OutputDevice::new("stream", "Stream"));
+    cfg.graph = Some(AudioGraphConfig {
+        nodes: vec![
+            GraphNodeConfig {
+                id: "n-in".to_string(),
+                kind: GraphNodeKind::Input,
+                label: None,
+                device_id: Some("mic".to_string()),
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 0.0, y: 0.0 },
+                params: BTreeMap::new(),
+            },
+            GraphNodeConfig {
+                id: "n-gain".to_string(),
+                kind: GraphNodeKind::GainPan,
+                label: None,
+                device_id: None,
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 100.0, y: 0.0 },
+                params: BTreeMap::new(),
+            },
+            GraphNodeConfig {
+                id: "n-out".to_string(),
+                kind: GraphNodeKind::Output,
+                label: None,
+                device_id: Some("stream".to_string()),
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 200.0, y: 0.0 },
+                params: BTreeMap::new(),
+            },
+        ],
+        edges: vec![
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-out".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+        ],
+        node_groups: Vec::new(),
+    });
+    cfg.recording.target = RecordingTarget::Input {
+        id: "mic".to_string(),
+    };
+    cfg.normalized()
+}
+
+#[test]
+fn adr0156_a4_i4_attached_client_forwards_node_enabled_and_bypass_via_ipc() {
+    let dir = temp_dir("a4");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("rt");
+    fs::create_dir_all(&rt_dir).unwrap();
+
+    let cfg = make_test_config();
+    vfs::save_config(&cfg_path, &cfg).unwrap();
+
+    let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
+    let sock_path = socket_file_path(&rt_dir);
+    let server = IpcServer::bind(&sock_path).unwrap();
+    let runtime =
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+    let expected_gain_idx = runtime.graph_node_index("n-gain").unwrap();
+    let expected_in_idx = runtime.graph_node_index("n-in").unwrap();
+    let expected_out_idx = runtime.graph_node_index("n-out").unwrap();
+    let status = runtime.status();
+
+    let recorded = Arc::new(Mutex::new(Vec::<IpcRequest>::new()));
+    let recorded_srv = Arc::clone(&recorded);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop_flag);
+    let cfg_srv = cfg.clone();
+
+    let handle = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            let _ = server.poll(|req| {
+                recorded_srv.lock().unwrap().push(req.clone());
+                match req {
+                    IpcRequest::Status => IpcResponse::Status(status.clone()),
+                    IpcRequest::GetConfig => IpcResponse::Config(cfg_srv.clone()),
+                    _ => IpcResponse::Ok,
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+
+    let mut attached = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
+    assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
+    recorded.lock().unwrap().clear();
+
+    attached.set_graph_node_enabled("n-gain", false).unwrap();
+    attached.set_graph_node_bypass("n-gain", true).unwrap();
+    attached.set_graph_node_enabled("n-in", false).unwrap();
+    attached.set_graph_node_enabled("n-out", false).unwrap();
+
+    let reqs = std::mem::take(&mut *recorded.lock().unwrap());
+    assert!(
+        reqs.iter().any(|r| matches!(
+            r,
+            IpcRequest::SendCommand(EngineCommand::SetGraphNodeEnabled {
+                node_index,
+                enabled: false,
+            }) if *node_index == expected_gain_idx
+        )),
+        "expected SetGraphNodeEnabled via IPC, got {reqs:?}"
+    );
+    assert!(
+        reqs.iter().any(|r| matches!(
+            r,
+            IpcRequest::SendCommand(EngineCommand::SetGraphNodeBypass {
+                node_index,
+                bypass: true,
+            }) if *node_index == expected_gain_idx
+        )),
+        "expected SetGraphNodeBypass via IPC, got {reqs:?}"
+    );
+    assert!(
+        reqs.iter().any(|r| matches!(
+            r,
+            IpcRequest::SendCommand(EngineCommand::SetGraphNodeEnabled {
+                node_index,
+                enabled: false,
+            }) if *node_index == expected_in_idx
+        )),
+        "expected Input endpoint SetGraphNodeEnabled via IPC, got {reqs:?}"
+    );
+    assert!(
+        reqs.iter().any(|r| matches!(
+            r,
+            IpcRequest::SendCommand(EngineCommand::SetGraphNodeEnabled {
+                node_index,
+                enabled: false,
+            }) if *node_index == expected_out_idx
+        )),
+        "expected Output endpoint SetGraphNodeEnabled via IPC, got {reqs:?}"
+    );
+
+    stop_flag.store(true, Ordering::Relaxed);
+    let _ = handle.join();
+    let _ = attached.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0156_a5_i5_bridge_and_runtime_config_stay_synchronized() {
+    let dir = temp_dir("a5");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("rt");
+    fs::create_dir_all(&rt_dir).unwrap();
+
+    let cfg = make_test_config();
+    vfs::save_config(&cfg_path, &cfg).unwrap();
+
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
+    assert_eq!(bridge.mode(), RuntimeMode::EmbeddedInGui);
+    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+
+    // Disable mic input -> runtime.config() must reflect disabled state immediately.
+    bridge.set_input_enabled(ChannelId(0), false).unwrap();
+    assert!(!bridge.config().inputs[0].enabled);
+    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+
+    // Re-enable mic input -> runtime.config() must reflect enabled state immediately.
+    bridge.set_input_enabled(ChannelId(0), true).unwrap();
+    assert!(bridge.config().inputs[0].enabled);
+    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+
+    // Disable output bus and toggle graph node -> bridge.config() and runtime.config() stay synced.
+    bridge
+        .save_recording_settings(
+            None,
+            RecordingTarget::OutputBus {
+                id: "stream".to_string(),
+            },
+        )
+        .unwrap();
+    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+
+    bridge
+        .set_bus_enabled(ChannelId(OUTPUT_CHANNEL_ID_OFFSET), false)
+        .unwrap();
+    assert!(!bridge.config().outputs[0].enabled);
+    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+
+    bridge.set_graph_node_enabled("n-out", true).unwrap();
+    assert!(bridge.config().outputs[0].enabled);
+    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+
+    bridge.set_graph_node_bypass("n-gain", true).unwrap();
+    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+
+    // Recording on the re-enabled OutputBus target succeeds with the synced runtime config.
+    assert!(
+        bridge.start_recording().is_ok(),
+        "start_recording must succeed when recording target output bus is enabled"
+    );
+    let _ = bridge.stop_recording();
+    let _ = bridge.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}

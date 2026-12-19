@@ -1930,27 +1930,26 @@ unsafe extern "C" fn get_property_data(
                 K_AUDIO_PLUGIN_PROPERTY_TRANSLATE_UID_TO_DEVICE => {
                     let mut matched = K_AUDIO_OBJECT_UNKNOWN;
                     if !this.is_null()
-                        && !qualifier_data.is_null()
-                        && (qualifier_data_size as usize) >= size_of::<*const c_void>()
+                        && let Some(cf_uid) = unsafe {
+                            read_qualifier_cfstring_ptr(qualifier_data_size, qualifier_data)
+                        }
+                        && !cf_uid.is_null()
                     {
-                        let cf_uid = unsafe { *(qualifier_data.cast::<*const c_void>()) };
-                        if !cf_uid.is_null() {
-                            let mut buf = [0_i8; 128];
-                            if unsafe {
-                                CFStringGetCString(
-                                    cf_uid,
-                                    buf.as_mut_ptr(),
-                                    128,
-                                    K_CF_STRING_ENCODING_UTF8,
-                                )
-                            } != 0
-                                && let Ok(uid_str) =
-                                    unsafe { core::ffi::CStr::from_ptr(buf.as_ptr()) }.to_str()
-                            {
-                                let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
-                                if let Ok(guard) = inst.non_rt.lock() {
-                                    matched = guard.find_device_by_uid(uid_str);
-                                }
+                        let mut buf = [0_i8; 128];
+                        if unsafe {
+                            CFStringGetCString(
+                                cf_uid,
+                                buf.as_mut_ptr(),
+                                128,
+                                K_CF_STRING_ENCODING_UTF8,
+                            )
+                        } != 0
+                            && let Ok(uid_str) =
+                                unsafe { core::ffi::CStr::from_ptr(buf.as_ptr()) }.to_str()
+                        {
+                            let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+                            if let Ok(guard) = inst.non_rt.lock() {
+                                matched = guard.find_device_by_uid(uid_str);
                             }
                         }
                     }
@@ -2468,6 +2467,39 @@ unsafe extern "C" fn begin_io_operation(
     K_AUDIO_HARDWARE_NO_ERROR
 }
 
+const MAX_HAL_IO_BUFFER_FRAMES: UInt32 = 16384;
+
+unsafe fn read_qualifier_cfstring_ptr(
+    qualifier_data_size: UInt32,
+    qualifier_data: *const c_void,
+) -> Option<*const c_void> {
+    if qualifier_data.is_null()
+        || (qualifier_data_size as usize) < core::mem::size_of::<*const c_void>()
+        || !(qualifier_data as usize).is_multiple_of(core::mem::align_of::<*const c_void>())
+    {
+        return None;
+    }
+    Some(unsafe { *(qualifier_data.cast::<*const c_void>()) })
+}
+
+fn validated_hal_io_sample_count(
+    io_main_buffer: *mut c_void,
+    io_buffer_frame_size: UInt32,
+) -> Option<usize> {
+    if io_main_buffer.is_null()
+        || !(io_main_buffer as usize).is_multiple_of(core::mem::align_of::<f32>())
+        || io_buffer_frame_size == 0
+        || io_buffer_frame_size > MAX_HAL_IO_BUFFER_FRAMES
+    {
+        return None;
+    }
+    let sample_count = (io_buffer_frame_size as usize).checked_mul(CHANNELS as usize)?;
+    if sample_count > (isize::MAX as usize) / core::mem::size_of::<f32>() {
+        return None;
+    }
+    Some(sample_count)
+}
+
 /// Real-time audio callback invoked by `coreaudiod`. Performs zero heap allocations or locks.
 unsafe extern "C" fn do_io_operation(
     this: *mut c_void,
@@ -2480,11 +2512,14 @@ unsafe extern "C" fn do_io_operation(
     io_main_buffer: *mut c_void,
     _io_secondary_buffer: *mut c_void,
 ) -> OSStatus {
-    if this.is_null() || io_main_buffer.is_null() || io_buffer_frame_size == 0 {
+    if this.is_null() {
         return K_AUDIO_HARDWARE_NO_ERROR;
     }
+    let Some(sample_count) = validated_hal_io_sample_count(io_main_buffer, io_buffer_frame_size)
+    else {
+        return K_AUDIO_HARDWARE_NO_ERROR;
+    };
     let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
-    let sample_count = (io_buffer_frame_size as usize) * (CHANNELS as usize);
     let samples =
         unsafe { core::slice::from_raw_parts_mut(io_main_buffer.cast::<f32>(), sample_count) };
 
@@ -3193,5 +3228,149 @@ mod tests {
         );
         drop(arena);
         drop(backend);
+    }
+
+    #[test]
+    fn adr0157_i6_a3_hal_qualifier_and_io_buffer_bounds() {
+        let mut ptr_storage: [*const c_void; 2] = [core::ptr::null(), core::ptr::null()];
+        let sentinel = 0x1234_usize as *const c_void;
+        ptr_storage[0] = sentinel;
+        let aligned_qual = ptr_storage.as_ptr().cast::<c_void>();
+        let unaligned_qual = unsafe { aligned_qual.cast::<u8>().add(1).cast::<c_void>() };
+        let ptr_size = core::mem::size_of::<*const c_void>() as UInt32;
+
+        // read_qualifier_cfstring_ptr rejections & acceptance
+        unsafe {
+            assert_eq!(
+                read_qualifier_cfstring_ptr(ptr_size, core::ptr::null()),
+                None
+            );
+            assert_eq!(read_qualifier_cfstring_ptr(ptr_size, unaligned_qual), None);
+            assert_eq!(
+                read_qualifier_cfstring_ptr(ptr_size.saturating_sub(1), aligned_qual),
+                None
+            );
+            assert_eq!(
+                read_qualifier_cfstring_ptr(ptr_size, aligned_qual),
+                Some(sentinel)
+            );
+        }
+
+        // validated_hal_io_sample_count rejections & acceptance
+        let mut f32_backing = [0.0f32; 4];
+        let aligned_buf = f32_backing.as_mut_ptr().cast::<c_void>();
+        let unaligned_buf = unsafe { aligned_buf.cast::<u8>().add(1).cast::<c_void>() };
+
+        assert_eq!(
+            validated_hal_io_sample_count(core::ptr::null_mut(), 512),
+            None
+        );
+        assert_eq!(validated_hal_io_sample_count(unaligned_buf, 512), None);
+        assert_eq!(validated_hal_io_sample_count(aligned_buf, 0), None);
+        assert_eq!(
+            validated_hal_io_sample_count(aligned_buf, MAX_HAL_IO_BUFFER_FRAMES + 1),
+            None
+        );
+        assert_eq!(
+            validated_hal_io_sample_count(aligned_buf, MAX_HAL_IO_BUFFER_FRAMES),
+            Some((MAX_HAL_IO_BUFFER_FRAMES as usize) * (CHANNELS as usize))
+        );
+    }
+
+    #[test]
+    fn adr0157_i6_a3_do_io_operation_returns_safely_on_out_of_bounds_inputs() {
+        let shm_name = format!("/voxid-t157-do-io-bounds-{}", std::process::id());
+        let drv = create_test_driver(&shm_name);
+
+        let mut f32_backing = [0.75_f32; 8];
+        let aligned_buf = f32_backing.as_mut_ptr().cast::<c_void>();
+        let unaligned_buf = unsafe { aligned_buf.cast::<u8>().add(1).cast::<c_void>() };
+
+        unsafe {
+            // Null `this`
+            assert_eq!(
+                do_io_operation(
+                    core::ptr::null_mut(),
+                    K_VOXID_OUTPUT_DEVICE_ID_BASE,
+                    0,
+                    0,
+                    K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT,
+                    4,
+                    core::ptr::null(),
+                    aligned_buf,
+                    core::ptr::null_mut(),
+                ),
+                K_AUDIO_HARDWARE_NO_ERROR
+            );
+
+            // Null `io_main_buffer`
+            assert_eq!(
+                do_io_operation(
+                    drv.inst,
+                    K_VOXID_OUTPUT_DEVICE_ID_BASE,
+                    0,
+                    0,
+                    K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT,
+                    4,
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                ),
+                K_AUDIO_HARDWARE_NO_ERROR
+            );
+
+            // Unaligned `io_main_buffer`
+            assert_eq!(
+                do_io_operation(
+                    drv.inst,
+                    K_VOXID_OUTPUT_DEVICE_ID_BASE,
+                    0,
+                    0,
+                    K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT,
+                    4,
+                    core::ptr::null(),
+                    unaligned_buf,
+                    core::ptr::null_mut(),
+                ),
+                K_AUDIO_HARDWARE_NO_ERROR
+            );
+
+            // Zero `io_buffer_frame_size`
+            assert_eq!(
+                do_io_operation(
+                    drv.inst,
+                    K_VOXID_OUTPUT_DEVICE_ID_BASE,
+                    0,
+                    0,
+                    K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT,
+                    0,
+                    core::ptr::null(),
+                    aligned_buf,
+                    core::ptr::null_mut(),
+                ),
+                K_AUDIO_HARDWARE_NO_ERROR
+            );
+
+            // Oversized `io_buffer_frame_size` (> MAX_HAL_IO_BUFFER_FRAMES)
+            assert_eq!(
+                do_io_operation(
+                    drv.inst,
+                    K_VOXID_OUTPUT_DEVICE_ID_BASE,
+                    0,
+                    0,
+                    K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT,
+                    MAX_HAL_IO_BUFFER_FRAMES + 1,
+                    core::ptr::null(),
+                    aligned_buf,
+                    core::ptr::null_mut(),
+                ),
+                K_AUDIO_HARDWARE_NO_ERROR
+            );
+        }
+
+        // None of the rejected invocations may mutate the backing buffer.
+        assert!(f32_backing.iter().all(|&s| (s - 0.75).abs() < f32::EPSILON));
+        drop(drv);
+        teardown_shm(&shm_name);
     }
 }

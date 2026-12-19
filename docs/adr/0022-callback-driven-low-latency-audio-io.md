@@ -1,6 +1,6 @@
 # ADR 0022: ハードウェアコールバック直接駆動と同一デバイス全二重 AUHAL による低遅延オーディオ I/O
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"マスター出力と同一デバイスへの追加出力ストリーム抑止","by":["docs/adr/0160-prevent-duplicate-master-output-stream.md"],"kind":"supplement"}]
 
 ## 文脈
 

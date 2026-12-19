@@ -108,6 +108,7 @@ fn make_bgm_se_config() -> VoxidConfig {
     cfg.local_bridge = LocalBridgeConfig {
         enabled: false,
         port: 19_840,
+        auth_token: None,
     };
     cfg
 }
@@ -333,8 +334,10 @@ fn adr0041_i4_a4_cli_ipc_and_loopback_bridge() {
     let bridge = LocalBridgeServer::start(0).unwrap();
     let addr = bridge.local_addr();
     assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let token = bridge.auth_token().to_string();
 
     // 1. HTTP POST /api/v1/command -> BgmSwitch
+    let http_token = token.clone();
     let handle = std::thread::spawn(move || {
         let mut stream = TcpStream::connect(addr).unwrap();
         let body = serde_json::to_string(&IpcRequest::BgmSwitch {
@@ -344,7 +347,7 @@ fn adr0041_i4_a4_cli_ipc_and_loopback_bridge() {
         })
         .unwrap();
         let req = format!(
-            "POST /api/v1/command HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST /api/v1/command HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {http_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(req.as_bytes()).unwrap();
@@ -377,10 +380,11 @@ fn adr0041_i4_a4_cli_ipc_and_loopback_bridge() {
     assert!(http_raw.contains("\"Ok\""));
 
     // 2. WebSocket handshake + invalid queue_id error check
+    let ws_token = token;
     let ws_handle = std::thread::spawn(move || {
         let mut stream = TcpStream::connect(addr).unwrap();
         let handshake = format!(
-            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {ws_token}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
         stream.write_all(handshake.as_bytes()).unwrap();
         stream.flush().unwrap();
@@ -444,4 +448,189 @@ fn adr0041_i4_a4_cli_ipc_and_loopback_bridge() {
         matches!(ws_resp, IpcResponse::Error { .. }),
         "expected error response for unknown queue_id, got {ws_resp:?}"
     );
+}
+
+#[cfg(feature = "ipc")]
+fn send_raw_http_request(addr: std::net::SocketAddr, raw_req: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    stream.write_all(raw_req.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let mut raw = String::new();
+    let _ = stream.read_to_string(&mut raw);
+    raw
+}
+
+#[cfg(feature = "ipc")]
+#[test]
+fn adr0157_i3_local_bridge_requires_bearer_token() {
+    let bridge = LocalBridgeServer::start(0).unwrap();
+    let addr = bridge.local_addr();
+    let token = bridge.auth_token().to_string();
+    assert_eq!(
+        token.len(),
+        64,
+        "auto-generated token should be 64 hex chars"
+    );
+
+    // 1. Missing Authorization on GET /api/v1/status -> 401 Unauthorized
+    let resp_no_auth = send_raw_http_request(
+        addr,
+        &format!("GET /api/v1/status HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(
+        resp_no_auth.starts_with("HTTP/1.1 401 Unauthorized"),
+        "expected 401, got: {resp_no_auth}"
+    );
+    assert_eq!(bridge.poll(|_| IpcResponse::Ok), 0);
+
+    // 2. Wrong Bearer token on POST -> 401 Unauthorized
+    let body = serde_json::to_string(&IpcRequest::Status).unwrap();
+    let resp_bad_auth = send_raw_http_request(
+        addr,
+        &format!(
+            "POST /api/v1/command HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer wrong-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(
+        resp_bad_auth.starts_with("HTTP/1.1 401 Unauthorized"),
+        "expected 401, got: {resp_bad_auth}"
+    );
+    assert_eq!(bridge.poll(|_| IpcResponse::Ok), 0);
+
+    // 3. Missing Authorization on WebSocket Upgrade -> 401 Unauthorized
+    let resp_ws_no_auth = send_raw_http_request(
+        addr,
+        &format!(
+            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        ),
+    );
+    assert!(
+        resp_ws_no_auth.starts_with("HTTP/1.1 401 Unauthorized"),
+        "expected 401 on WS without auth, got: {resp_ws_no_auth}"
+    );
+
+    // 4. Valid Bearer token passes through to poll()
+    let handle = std::thread::spawn(move || {
+        send_raw_http_request(
+            addr,
+            &format!(
+                "GET /api/v1/status HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+    });
+    let mut polled = 0;
+    for _ in 0..50 {
+        polled += bridge.poll(|_| IpcResponse::Ok);
+        if polled > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(polled, 1);
+    let resp_ok = handle.join().unwrap();
+    assert!(
+        resp_ok.starts_with("HTTP/1.1 200 OK"),
+        "expected 200 OK with valid token, got: {resp_ok}"
+    );
+}
+
+#[cfg(feature = "ipc")]
+#[test]
+fn adr0157_i4_a2_local_bridge_enforces_origin_host_and_header_bounds() {
+    use std::io::Read;
+    use std::net::TcpStream;
+    use voxid::engine::local_bridge::{
+        MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_COUNT, MAX_HEADER_LINE_BYTES,
+    };
+
+    let bridge = LocalBridgeServer::start_with_token(0, Some("test-secret-token")).unwrap();
+    assert_eq!(bridge.auth_token(), "test-secret-token");
+    let addr = bridge.local_addr();
+
+    // 1. Non-loopback Origin -> 403 Forbidden
+    let bad_origin = send_raw_http_request(
+        addr,
+        &format!(
+            "GET /api/v1/status HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.example\r\nAuthorization: Bearer test-secret-token\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(
+        bad_origin.starts_with("HTTP/1.1 403 Forbidden"),
+        "expected 403 for bad Origin, got: {bad_origin}"
+    );
+    assert!(bad_origin.contains("forbidden_origin"));
+
+    // 2. Mismatched Host -> 403 Forbidden
+    let bad_host = send_raw_http_request(
+        addr,
+        "GET /api/v1/status HTTP/1.1\r\nHost: evil.example:8080\r\nAuthorization: Bearer test-secret-token\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        bad_host.starts_with("HTTP/1.1 403 Forbidden"),
+        "expected 403 for bad Host, got: {bad_host}"
+    );
+    assert!(bad_host.contains("forbidden_host"));
+
+    // 3. Oversized header line (MAX_HEADER_LINE_BYTES + 1) -> 431
+    let big_val = "a".repeat(MAX_HEADER_LINE_BYTES + 1);
+    let oversized_line = send_raw_http_request(
+        addr,
+        &format!(
+            "GET /api/v1/status HTTP/1.1\r\nHost: {addr}\r\nX-Big: {big_val}\r\nAuthorization: Bearer test-secret-token\r\n\r\n"
+        ),
+    );
+    assert!(
+        oversized_line.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+        "expected 431 for oversized header line, got: {oversized_line}"
+    );
+
+    // 4. Too many header lines (MAX_HEADER_COUNT + 1) -> 431
+    let mut many_headers = format!("GET /api/v1/status HTTP/1.1\r\nHost: {addr}\r\n");
+    for i in 0..MAX_HEADER_COUNT {
+        many_headers.push_str(&format!("X-H-{i}: v\r\n"));
+    }
+    many_headers.push_str("Authorization: Bearer test-secret-token\r\n\r\n");
+    let too_many = send_raw_http_request(addr, &many_headers);
+    assert!(
+        too_many.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+        "expected 431 for too many headers, got: {too_many}"
+    );
+
+    // 5. Invalid Content-Length -> 400 Bad Request (invalid_content_length)
+    let bad_cl = send_raw_http_request(
+        addr,
+        &format!(
+            "POST /api/v1/command HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer test-secret-token\r\nContent-Length: abc\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(
+        bad_cl.starts_with("HTTP/1.1 400 Bad Request"),
+        "expected 400 for invalid Content-Length, got: {bad_cl}"
+    );
+    assert!(bad_cl.contains("invalid_content_length"));
+
+    // 6. Concurrent connection limit (MAX_CONCURRENT_CONNECTIONS): 33rd connection is closed immediately
+    let mut held = Vec::with_capacity(MAX_CONCURRENT_CONNECTIONS);
+    for _ in 0..MAX_CONCURRENT_CONNECTIONS {
+        let s = TcpStream::connect(addr).unwrap();
+        held.push(s);
+    }
+    // Give accept_loop a moment to accept all 32 sockets into handler threads.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut overflow = TcpStream::connect(addr).unwrap();
+    overflow
+        .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+        .unwrap();
+    let mut overflow_resp = String::new();
+    assert!(
+        matches!(overflow.read_to_string(&mut overflow_resp), Ok(0)),
+        "33rd concurrent connection should be closed immediately without response, got: {overflow_resp}"
+    );
+    drop(held);
+    assert_eq!(bridge.poll(|_| IpcResponse::Ok), 0);
 }

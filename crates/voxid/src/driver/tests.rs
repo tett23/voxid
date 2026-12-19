@@ -708,3 +708,127 @@ fn adr0115_i4_a4_restore_os_audio_defaults_skips_disappeared_uid_without_error()
         vec![(K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE, 202)]
     );
 }
+
+#[cfg(target_os = "macos")]
+struct TestTempDir(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl TestTempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("voxid_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0157_i1_dev_build_script_ignores_untrusted_cwd_ancestors() {
+    use super::inspect::{BundleSearchContext, find_dev_build_driver_script};
+
+    let tmp = TestTempDir::new("adr0157_i1");
+    let untrusted_cwd = tmp.path().join("untrusted_repo/sub");
+    std::fs::create_dir_all(&untrusted_cwd).expect("create untrusted cwd");
+    let fake_script_dir = tmp.path().join("untrusted_repo/scripts/macos");
+    std::fs::create_dir_all(&fake_script_dir).expect("create fake script dir");
+    std::fs::write(
+        fake_script_dir.join("build-driver-bundle.sh"),
+        "#!/bin/sh\n",
+    )
+    .expect("write fake script");
+
+    // 1. exe_path is None: must NOT fall back to cwd ancestors.
+    let ctx_no_exe = BundleSearchContext {
+        exe_path: None,
+        cwd: Some(untrusted_cwd.clone()),
+        env_override: None,
+    };
+    assert_eq!(find_dev_build_driver_script(&ctx_no_exe), None);
+
+    // 2. exe_path is in a separate directory without script: must NOT return cwd script.
+    let other_exe = tmp.path().join("bin/voxid-gui");
+    std::fs::create_dir_all(other_exe.parent().unwrap()).expect("create bin dir");
+    let ctx_other_exe = BundleSearchContext {
+        exe_path: Some(other_exe),
+        cwd: Some(untrusted_cwd),
+        env_override: None,
+    };
+    assert_eq!(find_dev_build_driver_script(&ctx_other_exe), None);
+
+    // 3. exe_path has script in ancestor: returns the exe_path ancestor script.
+    let trusted_repo = tmp.path().join("trusted_repo");
+    let trusted_script_dir = trusted_repo.join("scripts/macos");
+    std::fs::create_dir_all(&trusted_script_dir).expect("create trusted script dir");
+    let trusted_script = trusted_script_dir.join("build-driver-bundle.sh");
+    std::fs::write(&trusted_script, "#!/bin/sh\n").expect("write trusted script");
+    let trusted_exe = trusted_repo.join("target/debug/voxid-gui");
+    let ctx_trusted = BundleSearchContext {
+        exe_path: Some(trusted_exe),
+        cwd: None,
+        env_override: None,
+    };
+    assert_eq!(
+        find_dev_build_driver_script(&ctx_trusted),
+        Some(trusted_script)
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0157_i2_applescript_escape_sanitizes_control_characters() {
+    use super::inspect::applescript_escape;
+
+    let escaped = applescript_escape("a\nb\rc\td\0\x1b\x7f\"\\");
+    assert_eq!(escaped, "a\\nb\\rc\\td\\\"\\\\");
+    assert!(
+        !escaped.chars().any(char::is_control),
+        "escaped output must not contain control characters: {escaped:?}"
+    );
+}
+
+#[test]
+fn adr0157_a1_driver_inspect_uses_absolute_command_paths() {
+    let src = include_str!("inspect.rs");
+    for forbidden in [
+        "Command::new(\"id\")",
+        "Command::new(\"sh\")",
+        "Command::new(\"osascript\")",
+        "Command::new(\"open\")",
+        "Command::new(\"killall\")",
+        "Command::new(\"chown\")",
+        "PathBuf::from(\"voxid\")",
+    ] {
+        assert!(
+            !src.contains(forbidden),
+            "driver/inspect.rs must not contain {forbidden}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use super::inspect::resolve_voxid_cli_bin_from;
+        let tmp = TestTempDir::new("adr0157_a1");
+        let exe_without_sibling = tmp.path().join("voxid-gui");
+        assert!(resolve_voxid_cli_bin_from(Some(&exe_without_sibling)).is_err());
+        assert!(resolve_voxid_cli_bin_from(None).is_err());
+
+        let sibling_voxid = tmp.path().join("voxid");
+        std::fs::write(&sibling_voxid, b"").expect("create sibling voxid");
+        assert_eq!(
+            resolve_voxid_cli_bin_from(Some(&exe_without_sibling)).unwrap(),
+            sibling_voxid
+        );
+    }
+}

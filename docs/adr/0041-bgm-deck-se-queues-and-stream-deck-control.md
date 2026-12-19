@@ -1,6 +1,6 @@
 # ADR 0041: 下部 BGM デッキ・SE キュー再生および Stream Deck 等の外部制御連携
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"LocalBridgeServer の Bearer トークン認証・Host/Origin 検証・ヘッダ/接続上限","by":["docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md"],"kind":"supplement"}]
 
 ## 文脈
 

@@ -385,6 +385,167 @@ pub struct GuiEngineBridge {
     profiles: Vec<VoiceProfileConfig>,
     backend_warnings: Vec<String>,
     ipc_recording_dirty: bool,
+    structural_graph_swap_count: u64,
+}
+
+/// Populates `VoxidShellState` from a [`VoxidConfig`] snapshot (ADR 0158).
+pub fn sync_config_into_shell_state(
+    config: &VoxidConfig,
+    state: &mut VoxidShellState,
+    output_monitor_enabled: &mut HashMap<ChannelId, bool>,
+) {
+    let prev_selected = state.selected_target;
+    state.channels.clear();
+    state.groups.clear();
+    output_monitor_enabled.clear();
+
+    let group_id_map: HashMap<&str, GroupId> = config
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(idx, g)| (g.id.as_str(), GroupId(idx as u32)))
+        .collect();
+
+    for (idx, g) in config.groups.iter().enumerate() {
+        state.add_group(IoGroup {
+            id: GroupId(idx as u32),
+            name: g.name.clone(),
+            direction: if g.kind.is_output() {
+                IoDirection::Output
+            } else {
+                IoDirection::Input
+            },
+            collapsed: g.collapsed,
+            enabled: g.enabled,
+            mute: g.mute,
+            solo: g.solo,
+            monitor: g.monitor,
+            gain_db: g.gain_db,
+            member_ids: Vec::new(),
+        });
+    }
+
+    let bus_id_map: HashMap<&str, BusId> = config
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(idx, o)| (o.id.as_str(), BusId(idx as u32)))
+        .collect();
+
+    let input_by_id: HashMap<&str, (usize, &voxid::config::InputDevice)> = config
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(idx, inp)| (inp.id.as_str(), (idx, inp)))
+        .collect();
+
+    for id in config.effective_input_order() {
+        let Some(&(idx, inp)) = input_by_id.get(id.as_str()) else {
+            continue;
+        };
+        let cid = ChannelId(idx as u32);
+        let gid = config
+            .groups
+            .iter()
+            .find(|g| g.kind != GroupKind::Output && g.member_ids.contains(&inp.id))
+            .and_then(|g| group_id_map.get(g.id.as_str()).copied());
+        let bus_sends = config
+            .sends
+            .iter()
+            .filter(|s| s.input_id == inp.id)
+            .filter_map(|s| {
+                bus_id_map.get(s.output_id.as_str()).map(|&bus_id| BusSend {
+                    bus_id,
+                    level_db: s.level_db,
+                    mode: match s.tap {
+                        ConfigSendTap::PreFader => PrePostMode::PreFader,
+                        ConfigSendTap::PostFader => PrePostMode::PostFader,
+                    },
+                    enabled: s.enabled,
+                })
+            })
+            .collect();
+
+        state.add_channel(ChannelMixerState {
+            id: cid,
+            name: inp.name.clone(),
+            direction: IoDirection::Input,
+            group_id: gid,
+            enabled: inp.enabled,
+            solo: inp.solo != InputSoloMode::Off,
+            gain_db: inp.gain_db,
+            pan: if inp.pan.is_finite() {
+                clamp_pan(inp.pan)
+            } else {
+                0.0
+            },
+            delay_ms: inp.delay_ms,
+            phase_inverted: inp.phase_invert,
+            conversion_bypass: inp.bypass,
+            channel_mode: inp.channel_mode,
+            bus_sends,
+        });
+    }
+
+    let output_by_id: HashMap<&str, (usize, &voxid::config::OutputDevice)> = config
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(idx, out)| (out.id.as_str(), (idx, out)))
+        .collect();
+
+    for id in config.effective_output_order() {
+        let Some(&(idx, out)) = output_by_id.get(id.as_str()) else {
+            continue;
+        };
+        let cid = ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32);
+        output_monitor_enabled.insert(cid, out.monitor);
+        let gid = config
+            .groups
+            .iter()
+            .find(|g| g.kind == GroupKind::Output && g.member_ids.contains(&out.id))
+            .and_then(|g| group_id_map.get(g.id.as_str()).copied());
+        state.add_channel(ChannelMixerState {
+            id: cid,
+            name: out.name.clone(),
+            direction: IoDirection::Output,
+            group_id: gid,
+            enabled: out.enabled,
+            solo: false,
+            gain_db: out.gain_db,
+            pan: 0.0,
+            delay_ms: 0.0,
+            phase_inverted: false,
+            conversion_bypass: false,
+            channel_mode: InputChannelMode::Stereo,
+            bus_sends: Vec::new(),
+        });
+    }
+
+    state
+        .histories
+        .retain(|cid, _| state.channels.iter().any(|ch| ch.id == *cid));
+
+    state.selected_target = match prev_selected {
+        Some(voxid::ui_state::SelectionTarget::Channel(cid)) if state.channel(cid).is_some() => {
+            Some(voxid::ui_state::SelectionTarget::Channel(cid))
+        }
+        Some(voxid::ui_state::SelectionTarget::Group(gid)) if state.group(gid).is_some() => {
+            Some(voxid::ui_state::SelectionTarget::Group(gid))
+        }
+        _ => state
+            .channels
+            .first()
+            .map(|first| voxid::ui_state::SelectionTarget::Channel(first.id)),
+    };
+    if let Some(active) = &config.active_snapshot {
+        state.active_snapshot = SnapshotId(active.clone());
+    }
+    state.audio_status.howling_mode = config.howling_guard.mode;
+    if config.howling_guard.mode == HowlingProtectionMode::Off {
+        state.audio_status.howling_tripped = false;
+        state.audio_status.current_attenuation_db = 0.0;
+    }
 }
 
 impl GuiEngineBridge {
@@ -470,6 +631,7 @@ impl GuiEngineBridge {
                 profiles,
                 backend_warnings: Vec::new(),
                 ipc_recording_dirty: false,
+                structural_graph_swap_count: 0,
             });
         }
 
@@ -525,7 +687,11 @@ impl GuiEngineBridge {
         }
 
         let local_bridge = if config.local_bridge.enabled {
-            LocalBridgeServer::start(config.local_bridge.port).ok()
+            LocalBridgeServer::start_with_token(
+                config.local_bridge.port,
+                config.local_bridge.auth_token.as_deref(),
+            )
+            .ok()
         } else {
             None
         };
@@ -577,6 +743,7 @@ impl GuiEngineBridge {
             profiles,
             backend_warnings,
             ipc_recording_dirty: false,
+            structural_graph_swap_count: 0,
         };
         bridge.attach_default_virtual_backend();
         Ok(bridge)
@@ -622,6 +789,7 @@ impl GuiEngineBridge {
             profiles,
             backend_warnings: Vec::new(),
             ipc_recording_dirty: false,
+            structural_graph_swap_count: 0,
         };
         bridge.attach_default_virtual_backend();
         Ok(bridge)
@@ -699,6 +867,7 @@ impl GuiEngineBridge {
             profiles: Vec::new(),
             backend_warnings: Vec::new(),
             ipc_recording_dirty: false,
+            structural_graph_swap_count: 0,
         })
     }
 
@@ -735,6 +904,12 @@ impl GuiEngineBridge {
     #[must_use]
     pub fn config_path(&self) -> &Path {
         &self.config_path
+    }
+
+    /// Returns the in-process runtime's current config snapshot, if running in-process.
+    #[must_use]
+    pub fn runtime_config(&self) -> Option<&VoxidConfig> {
+        self.runtime.as_ref().map(AudioEngineRuntime::config)
     }
 
     /// Replaces the preflight and driver-action providers (primarily for automated tests).
@@ -1585,9 +1760,17 @@ impl GuiEngineBridge {
                     };
                 }
                 self.config = next;
+                self.sync_runtime_config();
                 self.ipc_recording_dirty = true;
                 IpcResponse::Ok
             }
+            IpcRequest::CommitConfig { config } => match self.commit(*config) {
+                Ok(()) => IpcResponse::Config(self.config.clone()),
+                Err(err) => IpcResponse::Error {
+                    code: "commit_failed".to_string(),
+                    message: err.to_string(),
+                },
+            },
             IpcRequest::BgmPlay { .. }
             | IpcRequest::BgmStop { .. }
             | IpcRequest::BgmSwitch { .. }
@@ -1605,6 +1788,21 @@ impl GuiEngineBridge {
     #[cfg(all(unix, not(target_family = "wasm")))]
     pub fn handle_ipc_request_for_test(&mut self, req: IpcRequest) -> IpcResponse {
         self.handle_embedded_ipc(req)
+    }
+
+    /// Exposes the most recent `IoDriver::set_output_enabled` call for integration tests.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[must_use]
+    pub fn last_output_enabled_call_for_test(&self) -> Option<(usize, bool)> {
+        self.io_driver
+            .as_ref()
+            .and_then(|d| d.last_output_enabled_call())
+    }
+
+    /// Returns the in-process runtime's current [`VoxidConfig`] for integration tests (ADR 0158).
+    #[must_use]
+    pub fn runtime_config_for_test(&self) -> Option<&VoxidConfig> {
+        self.runtime.as_ref().map(AudioEngineRuntime::config)
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -1698,6 +1896,7 @@ impl GuiEngineBridge {
             }
         } else {
             self.config = norm;
+            self.sync_runtime_config();
             self.pending_save = false;
             #[cfg(all(unix, not(target_family = "wasm")))]
             {
@@ -1830,158 +2029,7 @@ impl GuiEngineBridge {
         state: &mut VoxidShellState,
         output_monitor_enabled: &mut HashMap<ChannelId, bool>,
     ) {
-        let prev_selected = state.selected_target;
-        state.channels.clear();
-        state.groups.clear();
-        output_monitor_enabled.clear();
-
-        let group_id_map: HashMap<&str, GroupId> = self
-            .config
-            .groups
-            .iter()
-            .enumerate()
-            .map(|(idx, g)| (g.id.as_str(), GroupId(idx as u32)))
-            .collect();
-
-        for (idx, g) in self.config.groups.iter().enumerate() {
-            state.add_group(IoGroup {
-                id: GroupId(idx as u32),
-                name: g.name.clone(),
-                direction: if g.kind.is_output() {
-                    IoDirection::Output
-                } else {
-                    IoDirection::Input
-                },
-                collapsed: g.collapsed,
-                enabled: g.enabled,
-                mute: g.mute,
-                solo: g.solo,
-                monitor: g.monitor,
-                gain_db: g.gain_db,
-                member_ids: Vec::new(),
-            });
-        }
-
-        let bus_id_map: HashMap<&str, BusId> = self
-            .config
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(idx, o)| (o.id.as_str(), BusId(idx as u32)))
-            .collect();
-
-        let input_by_id: HashMap<&str, (usize, &voxid::config::InputDevice)> = self
-            .config
-            .inputs
-            .iter()
-            .enumerate()
-            .map(|(idx, inp)| (inp.id.as_str(), (idx, inp)))
-            .collect();
-
-        for id in self.config.effective_input_order() {
-            let Some(&(idx, inp)) = input_by_id.get(id.as_str()) else {
-                continue;
-            };
-            let cid = ChannelId(idx as u32);
-            let gid = self
-                .config
-                .groups
-                .iter()
-                .find(|g| g.kind != GroupKind::Output && g.member_ids.contains(&inp.id))
-                .and_then(|g| group_id_map.get(g.id.as_str()).copied());
-            let bus_sends = self
-                .config
-                .sends
-                .iter()
-                .filter(|s| s.input_id == inp.id)
-                .filter_map(|s| {
-                    bus_id_map.get(s.output_id.as_str()).map(|&bus_id| BusSend {
-                        bus_id,
-                        level_db: s.level_db,
-                        mode: match s.tap {
-                            ConfigSendTap::PreFader => PrePostMode::PreFader,
-                            ConfigSendTap::PostFader => PrePostMode::PostFader,
-                        },
-                        enabled: s.enabled,
-                    })
-                })
-                .collect();
-
-            state.add_channel(ChannelMixerState {
-                id: cid,
-                name: inp.name.clone(),
-                direction: IoDirection::Input,
-                group_id: gid,
-                enabled: inp.enabled,
-                solo: inp.solo != InputSoloMode::Off,
-                gain_db: inp.gain_db,
-                pan: config_pan_to_ui_pan(inp.pan),
-                delay_ms: inp.delay_ms,
-                phase_inverted: inp.phase_invert,
-                conversion_bypass: inp.bypass,
-                channel_mode: inp.channel_mode,
-                bus_sends,
-            });
-        }
-
-        let output_by_id: HashMap<&str, (usize, &voxid::config::OutputDevice)> = self
-            .config
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(idx, out)| (out.id.as_str(), (idx, out)))
-            .collect();
-
-        for id in self.config.effective_output_order() {
-            let Some(&(idx, out)) = output_by_id.get(id.as_str()) else {
-                continue;
-            };
-            let cid = ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32);
-            output_monitor_enabled.insert(cid, out.monitor);
-            let gid = self
-                .config
-                .groups
-                .iter()
-                .find(|g| g.kind == GroupKind::Output && g.member_ids.contains(&out.id))
-                .and_then(|g| group_id_map.get(g.id.as_str()).copied());
-            state.add_channel(ChannelMixerState {
-                id: cid,
-                name: out.name.clone(),
-                direction: IoDirection::Output,
-                group_id: gid,
-                enabled: out.enabled,
-                solo: false,
-                gain_db: out.gain_db,
-                pan: 0.0,
-                delay_ms: 0.0,
-                phase_inverted: false,
-                conversion_bypass: false,
-                channel_mode: InputChannelMode::Stereo,
-                bus_sends: Vec::new(),
-            });
-        }
-
-        state
-            .histories
-            .retain(|cid, _| state.channels.iter().any(|ch| ch.id == *cid));
-
-        state.selected_target = match prev_selected {
-            Some(voxid::ui_state::SelectionTarget::Channel(cid))
-                if state.channel(cid).is_some() =>
-            {
-                Some(voxid::ui_state::SelectionTarget::Channel(cid))
-            }
-            Some(voxid::ui_state::SelectionTarget::Group(gid)) if state.group(gid).is_some() => {
-                Some(voxid::ui_state::SelectionTarget::Group(gid))
-            }
-            _ => state
-                .channels
-                .first()
-                .map(|first| voxid::ui_state::SelectionTarget::Channel(first.id)),
-        };
-        if let Some(active) = &self.config.active_snapshot {
-            state.active_snapshot = SnapshotId(active.clone());
-        }
+        sync_config_into_shell_state(&self.config, state, output_monitor_enabled);
         state.audio_status = self.status();
     }
 
@@ -2153,22 +2201,108 @@ impl GuiEngineBridge {
         node_ids: &[String],
         enabled: bool,
     ) -> Result<(), EngineError> {
-        let indices: Vec<usize> = self
-            .runtime
-            .as_ref()
-            .map(|rt| {
-                node_ids
-                    .iter()
-                    .filter_map(|id| rt.graph_node_index(id))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let indices: Vec<usize> = node_ids
+            .iter()
+            .filter_map(|id| self.resolve_graph_node_index(id))
+            .collect();
         for node_index in indices {
             self.dispatch_command(EngineCommand::SetGraphNodeEnabled {
                 node_index,
                 enabled,
             })?;
         }
+        Ok(())
+    }
+
+    /// Returns the configuration currently committed to the audio engine (ADR 0158).
+    #[must_use]
+    pub const fn committed_config(&self) -> &VoxidConfig {
+        &self.config
+    }
+
+    /// Reconciles `desired` against `self.config` (`committed_config`) using
+    /// [`voxid::engine::EngineReconciler::diff`] and applies the minimal plan to
+    /// either the in-process runtime or the attached IPC daemon (ADR 0158).
+    pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+        let plan = voxid::engine::EngineReconciler::diff(&self.config, &desired)?;
+        let norm = desired.normalized();
+        if matches!(plan, voxid::engine::ReconcilePlan::NoOp) {
+            if self.config != norm {
+                self.config = norm;
+                self.sync_runtime_config();
+                self.mark_dirty();
+            }
+            return Ok(());
+        }
+
+        let requires_stream_rebuild = matches!(
+            plan,
+            voxid::engine::ReconcilePlan::Structural {
+                requires_stream_rebuild: true,
+                ..
+            }
+        );
+        if matches!(plan, voxid::engine::ReconcilePlan::Structural { .. }) {
+            self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
+        }
+        #[cfg(test)]
+        if requires_stream_rebuild {
+            self.structural_rebuilds = self.structural_rebuilds.saturating_add(1);
+        }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if requires_stream_rebuild && self.runtime.is_some() {
+            self.wait_for_monitor_device_switch();
+            if let Some(driver) = &mut self.io_driver
+                && let Some(ref arena) = self.virtual_shm_arena
+            {
+                driver.set_virtual_shm_arena(Arc::clone(arena));
+            }
+        }
+
+        if let Some(rt) = &mut self.runtime {
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            voxid::engine::commit_config_on_runtime(rt, norm.clone(), self.io_driver.as_mut())?;
+            #[cfg(all(not(unix), not(target_family = "wasm")))]
+            voxid::engine::commit_config_on_runtime(rt, norm.clone(), None)?;
+            #[cfg(target_family = "wasm")]
+            voxid::engine::commit_config_on_runtime(rt, norm.clone())?;
+            self.backend_warnings.extend(rt.take_backend_warnings());
+            self.config = rt.config().clone();
+            self.mark_dirty();
+            return Ok(());
+        }
+
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            match send_ipc_request(
+                &self.socket_path,
+                &IpcRequest::CommitConfig {
+                    config: Box::new(norm.clone()),
+                },
+            )? {
+                IpcResponse::Config(committed) => {
+                    self.config = committed;
+                    self.mark_dirty();
+                    return Ok(());
+                }
+                IpcResponse::Ok => {
+                    self.config = norm;
+                    self.mark_dirty();
+                    return Ok(());
+                }
+                IpcResponse::Error { message, .. } => {
+                    return Err(EngineError::Ipc(message));
+                }
+                _ => {
+                    self.config = norm;
+                    return Ok(());
+                }
+            }
+        }
+
+        self.config = norm;
+        self.mark_dirty();
         Ok(())
     }
 
@@ -2259,7 +2393,11 @@ impl GuiEngineBridge {
     }
 
     pub fn set_input_pan(&mut self, id: ChannelId, ui_pan: f32) -> Result<(), EngineError> {
-        let cfg_pan = ui_pan_to_config_pan(ui_pan);
+        let cfg_pan = if ui_pan.is_finite() {
+            clamp_pan(ui_pan)
+        } else {
+            0.0
+        };
         let idx = id.0 as usize;
         let Some(dev) = self.config.inputs.get_mut(idx) else {
             return Err(EngineError::InvalidConfig(format!(
@@ -2271,7 +2409,7 @@ impl GuiEngineBridge {
         self.mark_dirty();
         self.dispatch_command(EngineCommand::SetInputPan {
             id: InputId(id.0),
-            pan: cfg_pan,
+            pan: cfg_pan * 100.0,
         })
     }
 
@@ -2467,6 +2605,10 @@ impl GuiEngineBridge {
             dev.enabled = enabled;
             (dev.id.clone(), !enabled || dev.mute)
         };
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if let Some(driver) = &mut self.io_driver {
+            let _ = driver.set_output_enabled(bus_idx as usize, enabled);
+        }
         let updated_node_ids = self.sync_endpoint_nodes_enabled(
             voxid::config::GraphNodeKind::Output,
             &device_id,
@@ -4030,7 +4172,14 @@ impl GuiEngineBridge {
             }
         }
         next.graph = Some(graph);
+        self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
         self.apply_structural_config(next)
+    }
+
+    /// Returns the number of structural graph swaps (`set_graph`) executed by this bridge.
+    #[must_use]
+    pub const fn structural_graph_swap_count(&self) -> u64 {
+        self.structural_graph_swap_count
     }
 
     /// Returns cached voice conversion profiles.
@@ -4345,9 +4494,75 @@ impl GuiEngineBridge {
         }
         let graph = self.config.graph.as_ref()?;
         let sorted = graph
-            .validate_and_sort(&self.config.inputs, &self.config.outputs)
+            .sorted_node_ids(&self.config.inputs, &self.config.outputs)
             .ok()?;
         sorted.iter().position(|id| id == node_id)
+    }
+
+    fn resolve_graph_node_group_index(&self, group_id: &str) -> Option<usize> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.graph_node_group_index(group_id))
+            .or_else(|| {
+                self.config
+                    .graph
+                    .as_ref()
+                    .and_then(|g| g.node_groups.iter().position(|gr| gr.id == group_id))
+            })
+    }
+
+    fn set_node_group_flag(
+        &mut self,
+        group_id: &str,
+        update: impl FnOnce(&mut voxid::config::NodeGroupConfig),
+        make_cmd: impl FnOnce(usize) -> EngineCommand,
+    ) -> Result<(), EngineError> {
+        let group = self
+            .config
+            .graph
+            .as_mut()
+            .and_then(|g| g.node_groups.iter_mut().find(|gr| gr.id == group_id))
+            .ok_or_else(|| {
+                EngineError::InvalidConfig(format!("node group `{group_id}` not found"))
+            })?;
+        update(group);
+        self.mark_dirty();
+        if let Some(group_index) = self.resolve_graph_node_group_index(group_id) {
+            self.dispatch_command(make_cmd(group_index))?;
+        }
+        Ok(())
+    }
+
+    /// Updates a node group's `enabled` state with a lightweight audio command (ADR 0155).
+    pub fn set_node_group_enabled(
+        &mut self,
+        group_id: &str,
+        enabled: bool,
+    ) -> Result<(), EngineError> {
+        self.set_node_group_flag(
+            group_id,
+            |group| group.enabled = enabled,
+            |group_index| EngineCommand::SetNodeGroupEnabled {
+                group_index,
+                enabled,
+            },
+        )
+    }
+
+    /// Updates a node group's `bypass` state with a lightweight audio command (ADR 0155).
+    pub fn set_node_group_bypass(
+        &mut self,
+        group_id: &str,
+        bypass: bool,
+    ) -> Result<(), EngineError> {
+        self.set_node_group_flag(
+            group_id,
+            |group| group.bypass = bypass,
+            |group_index| EngineCommand::SetNodeGroupBypass {
+                group_index,
+                bypass,
+            },
+        )
     }
 
     /// Runs speaker baseline calibration on `samples` and updates the node (and active profile if any).
@@ -4647,11 +4862,7 @@ impl GuiEngineBridge {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         self.config = next;
         self.mark_dirty();
-        if let Some(node_index) = self
-            .runtime
-            .as_ref()
-            .and_then(|rt| rt.graph_node_index(node_id))
-        {
+        if let Some(node_index) = self.resolve_graph_node_index(node_id) {
             self.dispatch_command(EngineCommand::SetGraphNodeBypass { node_index, bypass })?;
         }
         Ok(())
@@ -4851,6 +5062,7 @@ impl GuiEngineBridge {
         }
 
         self.config = norm;
+        self.sync_runtime_config();
         self.pending_save = false;
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
@@ -4868,6 +5080,7 @@ impl GuiEngineBridge {
             self.save_config_and_record(&norm)?;
         }
         self.config = norm;
+        self.sync_runtime_config();
         self.pending_save = false;
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
@@ -4891,7 +5104,14 @@ impl GuiEngineBridge {
         Ok(())
     }
 
+    fn sync_runtime_config(&mut self) {
+        if let Some(rt) = &mut self.runtime {
+            rt.sync_config(self.config.clone());
+        }
+    }
+
     fn mark_dirty(&mut self) {
+        self.sync_runtime_config();
         self.pending_save = true;
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
@@ -5739,6 +5959,53 @@ mod tests {
             .and_then(|d| d.virtual_shm_arena())
             .expect("monitor restart io_driver must retain virtual_shm_arena");
         assert!(Arc::ptr_eq(&bridge_arena, monitor_driver_arena));
+
+        bridge.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0155_i3_a3_set_bus_enabled_notifies_io_driver() {
+        let dir = temp_dir("adr0155_i3");
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("runtime");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic", "Mic"));
+        let mut out = OutputDevice::new("stream", "Stream");
+        out.enabled = false;
+        cfg.outputs.push(out);
+        vfs::save_config(&cfg_path, &cfg).unwrap();
+
+        let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
+        let bus_id = ChannelId(OUTPUT_CHANNEL_ID_OFFSET);
+        assert_eq!(
+            bridge
+                .io_driver
+                .as_ref()
+                .and_then(|d| d.last_output_enabled_call()),
+            None
+        );
+
+        bridge.set_bus_enabled(bus_id, true).unwrap();
+        assert_eq!(
+            bridge
+                .io_driver
+                .as_ref()
+                .and_then(|d| d.last_output_enabled_call()),
+            Some((0, true)),
+            "set_bus_enabled(true) must notify io_driver.set_output_enabled(0, true)"
+        );
+
+        bridge.set_bus_enabled(bus_id, false).unwrap();
+        assert_eq!(
+            bridge
+                .io_driver
+                .as_ref()
+                .and_then(|d| d.last_output_enabled_call()),
+            Some((0, false)),
+            "set_bus_enabled(false) must notify io_driver.set_output_enabled(0, false)"
+        );
 
         bridge.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

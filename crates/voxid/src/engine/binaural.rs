@@ -233,7 +233,8 @@ impl BinauralPannerProcessor {
         self.needs_state_reset = false;
     }
 
-    fn reset_dsp_state(&mut self) {
+    /// Resets delay lines, HRIR history, and filter states to zero.
+    pub fn reset_dsp_state(&mut self) {
         self.delay_ring_l.fill(0.0);
         self.delay_ring_r.fill(0.0);
         self.delay_write_pos = 0;

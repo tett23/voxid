@@ -1,6 +1,6 @@
 # ADR 0061: ノードエディタのノードグループ化と arity 検証および一括制御
 
-Status: superseded [{"part":"空グループ禁止・Input所属・境界エッジ推論モデル","by":["docs/adr/0091-node-editor-empty-group-button.md"]},{"part":"グループおよびグループ内ノードのOFF無音化とグループ枠上BYP表示","by":["docs/adr/0104-node-group-off-bypasses-remove-byp-button.md"]}]
+Status: superseded [{"part":"空グループ禁止・Input所属・境界エッジ推論モデル","by":["docs/adr/0091-node-editor-empty-group-button.md"]},{"part":"グループおよびグループ内ノードのOFF無音化とグループ枠上BYP表示","by":["docs/adr/0104-node-group-off-bypasses-remove-byp-button.md"]},{"part":"グループ ON/OFF/BYP の軽量ライブコマンド化と node_groups 除外の添字解決","by":["docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md"],"kind":"supplement"}]
 
 ## 文脈
 

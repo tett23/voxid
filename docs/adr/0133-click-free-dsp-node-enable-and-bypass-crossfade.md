@@ -1,6 +1,6 @@
 # ADR 0133: DSP ノード、ダッキング、およびハウリング保護のクリックレスクロスフェードとライブ更新
 
-Status: accepted
+Status: superseded [{"part":"Input・Output・Splitter・Mixer ノードのランプとバイパス適用除外","by":["docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md"],"kind":"replace"},{"part":"グループ操作の軽量コマンド化・ApplySnapshot/ClearDuckingRules 同期","by":["docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md"],"kind":"supplement"}]
 
 ## 文脈
 

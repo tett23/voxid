@@ -524,7 +524,10 @@ impl AudioGraphConfig {
     }
 
     /// Validates all graph invariants against `inputs` and `outputs` and returns
-    /// the deterministic topological ordering of node IDs.
+    /// the deterministic topological ordering of all endpoint IDs (including both
+    /// concrete nodes and `node_groups`).
+    ///
+    /// For concrete `CompiledNode` indexing, use [`Self::sorted_node_ids`] instead.
     pub fn validate_and_sort(
         &self,
         inputs: &[InputDevice],
@@ -656,6 +659,24 @@ impl AudioGraphConfig {
         validate_node_groups(&self.node_groups, &node_map, &self.edges)?;
 
         Ok(sorted)
+    }
+
+    /// Validates and topologically sorts the graph, returning only concrete node IDs
+    /// (excluding `node_groups`) in the exact order used by `CompiledAudioGraph::nodes`.
+    pub fn sorted_node_ids(
+        &self,
+        inputs: &[InputDevice],
+        outputs: &[OutputDevice],
+    ) -> Result<Vec<String>, GraphValidationError> {
+        let sorted = self.validate_and_sort(inputs, outputs)?;
+        if self.node_groups.is_empty() {
+            return Ok(sorted);
+        }
+        let group_ids: BTreeSet<&str> = self.node_groups.iter().map(|g| g.id.as_str()).collect();
+        Ok(sorted
+            .into_iter()
+            .filter(|id| !group_ids.contains(id.as_str()))
+            .collect())
     }
 }
 
