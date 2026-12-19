@@ -202,13 +202,11 @@ fn process_input_stream(stream: &pw::stream::Stream, data: &mut PwStreamData) {
     while frames_left > 0 {
         let take_frames = frames_left.min(max_chunk_frames);
         let take_samples = take_frames * (CHANNELS as usize);
-        for (dst, bytes) in stack[..take_samples]
+        for (dst, &bytes) in stack[..take_samples]
             .iter_mut()
-            .zip(raw[cursor..].chunks_exact(core::mem::size_of::<f32>()))
+            .zip(raw[cursor..].as_chunks::<4>().0)
         {
-            if let Ok(arr) = <[u8; 4]>::try_from(bytes) {
-                *dst = f32::from_le_bytes(arr);
-            }
+            *dst = f32::from_le_bytes(bytes);
         }
         let _ = view.write_frames(&stack[..take_samples]);
         cursor += take_frames * STEREO_F32_STRIDE;
@@ -249,9 +247,9 @@ fn process_output_stream(stream: &pw::stream::Stream, data: &mut PwStreamData) {
                 let _ = view.read_frames(&mut stack[..take_samples]);
                 for (&sample, dst) in stack[..take_samples]
                     .iter()
-                    .zip(raw[cursor..].chunks_exact_mut(core::mem::size_of::<f32>()))
+                    .zip(raw[cursor..].as_chunks_mut::<4>().0)
                 {
-                    dst.copy_from_slice(&sample.to_le_bytes());
+                    *dst = sample.to_le_bytes();
                 }
                 cursor += take_frames * STEREO_F32_STRIDE;
                 frames_left -= take_frames;
