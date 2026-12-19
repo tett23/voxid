@@ -1,6 +1,6 @@
 # ADR 0164: クロスプラットフォームのメニューバーとシステムトレイによる状態表示とバイパス切替
 
-Status: accepted-pending {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
+Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
 
 ## 文脈
 
