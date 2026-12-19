@@ -47,7 +47,7 @@ fn adr0170_i1_i2_i4_a4_chain_cli_export_import_stdin_and_dry_run() {
         .output()
         .unwrap();
     assert!(help.status.success());
-    let help_txt = String::from_utf8_lossy(&help.stdout);
+    let help_txt = String::from_utf8_lossy(&help.stdout).replace("voxid.exe", "voxid");
     assert_eq!(
         help_txt,
         "\
