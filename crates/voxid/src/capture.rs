@@ -32,6 +32,28 @@ pub const DEFAULT_MAX_CAPTURE_BURST: usize = 512;
 /// Maximum frames to wait for initial capture ring priming before timing out (100 ms at 48 kHz).
 const MAX_PRIME_WAIT_FRAMES: usize = 4800;
 
+/// Default short crossfade and underrun fade duration in milliseconds (3.0 ms, ADR 0183).
+pub const RING_CROSSFADE_MS: f32 = 3.0;
+
+/// Soft-reset attenuation factor applied to ASRC PI state when `xrun_count` changes (ADR 0183).
+pub const ASRC_XRUN_SOFT_RESET_FACTOR: f64 = 0.5;
+
+/// Maximum allowed absolute change in `rate_adjust` per `update_rate_adjust` call (±20 ppm, ADR 0183).
+pub const ASRC_MAX_RATE_ADJUST_SLEW_PER_UPDATE: f64 = 2.0e-5;
+
+/// Computes the ring boundary crossfade and fade-out/in length in frames for `sample_rate_hz`.
+#[must_use]
+pub fn ring_crossfade_samples_for_rate(sample_rate_hz: u32) -> usize {
+    ((sample_rate_hz as f32) * RING_CROSSFADE_MS / 1000.0)
+        .round()
+        .max(1.0) as usize
+}
+
+#[cfg(test)]
+thread_local! {
+    static UPDATE_RATE_ADJUST_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
 /// Adaptive sample rate conversion (ASRC) control parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AsrcConfig {
@@ -252,11 +274,16 @@ impl CaptureProducer {
     }
 
     fn update_rate_adjust(&self, view: &crate::backend::ring::SharedRing<'_>) -> f64 {
+        #[cfg(test)]
+        UPDATE_RATE_ADJUST_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+
         let current_xrun = view.header().xrun_count.load(Ordering::Relaxed);
         if current_xrun != self.last_xrun_count.get() {
             self.last_xrun_count.set(current_xrun);
-            self.smoothed_error.set(0.0);
-            self.integral.set(0.0);
+            self.smoothed_error
+                .set(self.smoothed_error.get() * ASRC_XRUN_SOFT_RESET_FACTOR);
+            self.integral
+                .set(self.integral.get() * ASRC_XRUN_SOFT_RESET_FACTOR);
         }
 
         let fill_frames = view.available_frames();
@@ -275,9 +302,25 @@ impl CaptureProducer {
 
         let raw_adjust = self.asrc.kp * smoothed + self.asrc.ki * integral;
         let max_adj = self.asrc.max_rate_adjust.abs();
-        let rate_adjust = raw_adjust.clamp(-max_adj, max_adj);
+        let target_adjust = raw_adjust.clamp(-max_adj, max_adj);
+        let prev_adjust = self.rate_adjust.get();
+        let delta = (target_adjust - prev_adjust).clamp(
+            -ASRC_MAX_RATE_ADJUST_SLEW_PER_UPDATE,
+            ASRC_MAX_RATE_ADJUST_SLEW_PER_UPDATE,
+        );
+        let rate_adjust = (prev_adjust + delta).clamp(-max_adj, max_adj);
         self.rate_adjust.set(rate_adjust);
         rate_adjust
+    }
+
+    fn compute_step(&self, view: &crate::backend::ring::SharedRing<'_>) -> Option<f64> {
+        if self.asrc.enabled {
+            let nominal_step = f64::from(self.source_sample_rate_hz) / f64::from(SAMPLE_RATE_HZ);
+            let rate_adjust = self.update_rate_adjust(view);
+            Some(nominal_step * (1.0 + rate_adjust))
+        } else {
+            None
+        }
     }
 
     /// Pushes interleaved stereo frames into the SPSC ring buffer.
@@ -293,14 +336,19 @@ impl CaptureProducer {
             return 0;
         }
         view.header().active.store(true, Ordering::Release);
+        let step = self.compute_step(&view);
+        self.push_stereo_frames_with_step(frames, step)
+    }
 
-        let nominal_step = f64::from(self.source_sample_rate_hz) / f64::from(SAMPLE_RATE_HZ);
+    fn push_stereo_frames_with_step(&self, frames: &[StereoFrame], step: Option<f64>) -> usize {
+        if frames.is_empty() {
+            return 0;
+        }
+        let view = self.ring.as_view();
         let mut fade = self.startup_fade.get();
-        let step = if self.asrc.enabled {
-            let rate_adjust = self.update_rate_adjust(&view);
-            nominal_step * (1.0 + rate_adjust)
-        } else {
-            if self.source_sample_rate_hz == SAMPLE_RATE_HZ {
+        let step = match step {
+            Some(s) => s,
+            None if self.source_sample_rate_hz == SAMPLE_RATE_HZ => {
                 let mut total = 0;
                 let mut chunk_buf = [0.0_f32; 512];
                 for chunk in frames.chunks(256) {
@@ -320,7 +368,7 @@ impl CaptureProducer {
                 self.startup_fade.set(fade);
                 return total;
             }
-            nominal_step
+            None => f64::from(self.source_sample_rate_hz) / f64::from(SAMPLE_RATE_HZ),
         };
 
         // Resample on the producer side into 48 kHz using stack storage.
@@ -380,6 +428,13 @@ impl CaptureProducer {
         if ch == 0 || samples.len() < ch {
             return 0;
         }
+        let view = self.ring.as_view();
+        if !view.header().peer_alive.load(Ordering::Acquire) {
+            return 0;
+        }
+        view.header().active.store(true, Ordering::Release);
+        let step = self.compute_step(&view);
+
         let total_frames = samples.len() / ch;
         let mut stereo_buf: [StereoFrame; 256] = [[0.0, 0.0]; 256];
         let mut written = 0usize;
@@ -396,7 +451,7 @@ impl CaptureProducer {
                     if r.is_finite() { r } else { 0.0 },
                 ];
             }
-            written += self.push_stereo_frames(&stereo_buf[..chunk]);
+            written += self.push_stereo_frames_with_step(&stereo_buf[..chunk], step);
             offset += chunk;
         }
         written
@@ -424,6 +479,17 @@ struct CaptureSlot {
     initialized: bool,
     primed_frames_waited: usize,
     prime_fade: SmoothedParam,
+    crossfade_frames: usize,
+    discard_tail_interleaved: Vec<f32>,
+    discard_xfade_len: usize,
+    discard_xfade_pos: usize,
+    last_output_frame: StereoFrame,
+    in_underrun: bool,
+    underrun_fade_out_pos: usize,
+    underrun_anchor: StereoFrame,
+    in_recovery: bool,
+    recovery_fade_in_pos: usize,
+    recovery_anchor: StereoFrame,
 }
 
 /// Preallocated pool of SPSC capture bridges consumed on the audio thread.
@@ -437,6 +503,7 @@ impl CaptureBridgePool {
     #[must_use]
     pub fn new(configs: &[CaptureSlotConfig], max_block_frames: usize) -> Self {
         let cap_frames = max_block_frames.max(1);
+        let crossfade_frames = ring_crossfade_samples_for_rate(SAMPLE_RATE_HZ);
         let slots = configs
             .iter()
             .take(MAX_CAPTURE_SLOTS)
@@ -461,6 +528,17 @@ impl CaptureBridgePool {
                     } else {
                         1.0
                     }),
+                    crossfade_frames,
+                    discard_tail_interleaved: vec![0.0_f32; crossfade_frames * 2],
+                    discard_xfade_len: 0,
+                    discard_xfade_pos: 0,
+                    last_output_frame: [0.0, 0.0],
+                    in_underrun: false,
+                    underrun_fade_out_pos: 0,
+                    underrun_anchor: [0.0, 0.0],
+                    in_recovery: false,
+                    recovery_fade_in_pos: 0,
+                    recovery_anchor: [0.0, 0.0],
                 }
             })
             .collect();
@@ -571,6 +649,7 @@ impl CaptureBridgePool {
                 slot.stereo_scratch[..n].fill([0.0, 0.0]);
                 continue;
             }
+            let was_initialized = slot.initialized;
             if !slot.initialized {
                 if slot.asrc.enabled {
                     let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
@@ -581,6 +660,7 @@ impl CaptureBridgePool {
                     {
                         slot.primed_frames_waited = slot.primed_frames_waited.saturating_add(n);
                         slot.stereo_scratch[..n].fill([0.0, 0.0]);
+                        slot.last_output_frame = [0.0, 0.0];
                         slot.state = DeviceLifecycleState::Enabled;
                         continue;
                     }
@@ -603,22 +683,140 @@ impl CaptureBridgePool {
                 let avail = view.available_frames();
                 let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
                 if avail > slot.asrc.high_watermark_frames && avail > target_before_read {
-                    view.discard_frames(avail - target_before_read);
+                    let excess = avail - target_before_read;
+                    if slot.discard_xfade_pos >= slot.discard_xfade_len {
+                        let xfade_frames = slot.crossfade_frames.min(excess).min(avail);
+                        let old_read = view
+                            .read_frames(&mut slot.discard_tail_interleaved[..xfade_frames * 2]);
+                        let skip = excess.saturating_sub(old_read);
+                        if skip > 0 {
+                            view.discard_frames(skip);
+                        }
+                        if old_read > 0 {
+                            slot.discard_xfade_len = old_read;
+                            slot.discard_xfade_pos = 0;
+                        }
+                    } else {
+                        slot.discard_xfade_len = 0;
+                        slot.discard_xfade_pos = 0;
+                        view.discard_frames(excess);
+                        slot.recovery_anchor = slot.last_output_frame;
+                        slot.in_recovery = true;
+                        slot.recovery_fade_in_pos = 0;
+                    }
                 }
             }
-            let _read = view.read_frames(&mut slot.read_scratch[..sample_len]);
-            for f in 0..n {
-                let gain = if slot.prime_fade.is_settled() {
-                    1.0
-                } else {
-                    let g = slot.prime_fade.current;
-                    let _ = slot.prime_fade.next_sample();
-                    g
-                };
-                slot.stereo_scratch[f] = [
-                    slot.read_scratch[f * 2] * gain,
-                    slot.read_scratch[f * 2 + 1] * gain,
-                ];
+            let read = view.read_frames(&mut slot.read_scratch[..sample_len]);
+            let apply_ring_fades = was_initialized && slot.asrc.enabled;
+            if apply_ring_fades {
+                if read > 0 && slot.in_underrun {
+                    slot.in_underrun = false;
+                    slot.underrun_fade_out_pos = 0;
+                    slot.in_recovery = true;
+                    slot.recovery_fade_in_pos = 0;
+                    slot.recovery_anchor = slot.last_output_frame;
+                }
+                for f in 0..read {
+                    let mut frame = [slot.read_scratch[f * 2], slot.read_scratch[f * 2 + 1]];
+                    if slot.discard_xfade_pos < slot.discard_xfade_len {
+                        let pos = slot.discard_xfade_pos;
+                        let len = slot.discard_xfade_len;
+                        let t = (pos as f32) / (len as f32);
+                        let w_new = 0.5 * (1.0 - (std::f32::consts::PI * t).cos());
+                        let w_old = 1.0 - w_new;
+                        let old_l = slot.discard_tail_interleaved[pos * 2];
+                        let old_r = slot.discard_tail_interleaved[pos * 2 + 1];
+                        frame = [
+                            old_l * w_old + frame[0] * w_new,
+                            old_r * w_old + frame[1] * w_new,
+                        ];
+                        let next_pos = pos + 1;
+                        if next_pos >= len {
+                            slot.discard_xfade_len = 0;
+                            slot.discard_xfade_pos = 0;
+                        } else {
+                            slot.discard_xfade_pos = next_pos;
+                        }
+                    }
+                    let gain = if slot.prime_fade.is_settled() {
+                        1.0
+                    } else {
+                        let g = slot.prime_fade.current;
+                        let _ = slot.prime_fade.next_sample();
+                        g
+                    };
+                    frame = [frame[0] * gain, frame[1] * gain];
+                    if slot.in_recovery {
+                        let pos = slot.recovery_fade_in_pos;
+                        let fade_len = slot.crossfade_frames;
+                        let t_in = (pos as f32) / (fade_len as f32);
+                        let w_in = 0.5 * (1.0 - (std::f32::consts::PI * t_in).cos());
+                        let w_anchor = 1.0 - w_in;
+                        frame = [
+                            slot.recovery_anchor[0] * w_anchor + frame[0] * w_in,
+                            slot.recovery_anchor[1] * w_anchor + frame[1] * w_in,
+                        ];
+                        let next_pos = pos + 1;
+                        if next_pos >= fade_len {
+                            slot.in_recovery = false;
+                            slot.recovery_fade_in_pos = 0;
+                        } else {
+                            slot.recovery_fade_in_pos = next_pos;
+                        }
+                    }
+                    slot.stereo_scratch[f] = frame;
+                    slot.last_output_frame = frame;
+                }
+                if read < n {
+                    slot.discard_xfade_len = 0;
+                    slot.discard_xfade_pos = 0;
+                    slot.in_recovery = false;
+                    slot.recovery_fade_in_pos = 0;
+                    if !slot.in_underrun {
+                        slot.in_underrun = true;
+                        slot.underrun_fade_out_pos = 0;
+                        slot.underrun_anchor = slot.last_output_frame;
+                    }
+                    let fade_len = slot.crossfade_frames;
+                    for f in read..n {
+                        let out_frame = if slot.underrun_fade_out_pos < fade_len {
+                            let pos = slot.underrun_fade_out_pos;
+                            slot.underrun_fade_out_pos = pos + 1;
+                            if slot.underrun_fade_out_pos >= fade_len {
+                                [0.0, 0.0]
+                            } else {
+                                let env = 0.5
+                                    * (1.0
+                                        + (std::f32::consts::PI * ((pos + 1) as f32)
+                                            / (fade_len as f32))
+                                            .cos());
+                                [slot.underrun_anchor[0] * env, slot.underrun_anchor[1] * env]
+                            }
+                        } else {
+                            [0.0, 0.0]
+                        };
+                        slot.stereo_scratch[f] = out_frame;
+                        slot.last_output_frame = out_frame;
+                    }
+                }
+            } else {
+                for f in 0..n {
+                    let gain = if slot.prime_fade.is_settled() {
+                        1.0
+                    } else {
+                        let g = slot.prime_fade.current;
+                        let _ = slot.prime_fade.next_sample();
+                        g
+                    };
+                    let out_frame = [
+                        slot.read_scratch[f * 2] * gain,
+                        slot.read_scratch[f * 2 + 1] * gain,
+                    ];
+                    slot.stereo_scratch[f] = out_frame;
+                    if slot.asrc.enabled {
+                        slot.last_output_frame = out_frame;
+                    }
+                }
             }
             slot.state = DeviceLifecycleState::Enabled;
         }
@@ -689,5 +887,125 @@ impl CaptureBridgePool {
         }
 
         runtime.process_block(&slice_refs[..count], outputs, monitor, n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reset_update_calls() {
+        UPDATE_RATE_ADJUST_CALLS.with(|c| c.set(0));
+    }
+
+    fn update_calls() -> usize {
+        UPDATE_RATE_ADJUST_CALLS.with(Cell::get)
+    }
+
+    #[test]
+    fn adr0183_i4_a3_push_interleaved_updates_asrc_once_per_burst() {
+        let asrc = AsrcConfig::for_block_frames(128, 4096);
+        let slot_cfg = CaptureSlotConfig::with_asrc("mic", SAMPLE_RATE_HZ, 4096, asrc);
+        let pool = CaptureBridgePool::new(&[slot_cfg], 128);
+        let producer = pool.producer(0).expect("producer");
+
+        // Empty input -> 0 updates.
+        reset_update_calls();
+        assert_eq!(producer.push_interleaved_frames(&[], 2), 0);
+        assert_eq!(update_calls(), 0);
+        assert_eq!(producer.push_interleaved_frames(&[0.5], 2), 0);
+        assert_eq!(update_calls(), 0);
+
+        // 512-frame burst (2 chunks of 256) -> exactly 1 update.
+        let burst_512 = vec![0.25_f32; 512 * 2];
+        reset_update_calls();
+        let written_512 = producer.push_interleaved_frames(&burst_512, 2);
+        assert!(written_512 > 0);
+        assert_eq!(update_calls(), 1);
+
+        // 1024-frame burst (4 chunks of 256) -> exactly 1 update.
+        let burst_1024 = vec![0.25_f32; 1024 * 2];
+        reset_update_calls();
+        let written_1024 = producer.push_interleaved_frames(&burst_1024, 2);
+        assert!(written_1024 > 0);
+        assert_eq!(update_calls(), 1);
+
+        // peer_alive == false -> 0 updates.
+        producer.mark_faulted();
+        reset_update_calls();
+        assert_eq!(producer.push_interleaved_frames(&burst_512, 2), 0);
+        assert_eq!(update_calls(), 0);
+    }
+
+    #[test]
+    fn adr0183_i5_a3_xrun_soft_reset_and_slew_limit() {
+        let mut asrc = AsrcConfig::for_block_frames(128, 4096);
+        asrc.target_fill_frames = 128;
+        asrc.sawtooth_offset_frames = 0;
+        let slot_cfg = CaptureSlotConfig::with_asrc("mic", SAMPLE_RATE_HZ, 4096, asrc);
+        let pool = CaptureBridgePool::new(&[slot_cfg], 128);
+        let producer = pool.producer(0).expect("producer");
+        let view = producer.ring.as_view();
+
+        // Pre-seed steady-state PI state (~+100 ppm drift equivalent).
+        let init_smoothed = 100.0_f64;
+        let init_integral = 5_000.0_f64;
+        producer.smoothed_error.set(init_smoothed);
+        producer.integral.set(init_integral);
+        producer.rate_adjust.set(0.0);
+
+        // Non-xrun update must respect slew limit even when raw_adjust jumps sharply.
+        let prev = producer.rate_adjust.get();
+        let next = producer.update_rate_adjust(&view);
+        assert!(
+            (next - prev).abs() <= ASRC_MAX_RATE_ADJUST_SLEW_PER_UPDATE + 1e-12,
+            "non-xrun slew exceeded: prev={prev}, next={next}"
+        );
+        assert!(next >= -asrc.max_rate_adjust && next <= asrc.max_rate_adjust);
+
+        // Re-seed high positive state and trigger an xrun_count increment.
+        producer.smoothed_error.set(init_smoothed);
+        producer.integral.set(init_integral);
+        producer.rate_adjust.set(1.0e-4);
+        // Set ring fill to exact target so error == 0 and soft-reset math is exact.
+        let target = asrc.target_fill_frames;
+        let fill_buf = vec![0.0_f32; target * 2];
+        assert_eq!(view.write_frames(&fill_buf), target);
+        view.header().xrun_count.fetch_add(1, Ordering::Relaxed);
+
+        let expected_smoothed =
+            init_smoothed * ASRC_XRUN_SOFT_RESET_FACTOR * (1.0 - asrc.ema_alpha);
+        let expected_integral = init_integral * ASRC_XRUN_SOFT_RESET_FACTOR + expected_smoothed;
+
+        let prev_xrun = producer.rate_adjust.get();
+        let next_xrun = producer.update_rate_adjust(&view);
+        assert!(
+            (producer.smoothed_error.get() - expected_smoothed).abs() < 1e-12,
+            "expected smoothed_error {expected_smoothed}, got {}",
+            producer.smoothed_error.get()
+        );
+        assert!(
+            (producer.integral.get() - expected_integral).abs() < 1e-12,
+            "expected integral {expected_integral}, got {}",
+            producer.integral.get()
+        );
+        assert!(
+            (next_xrun - prev_xrun).abs() <= ASRC_MAX_RATE_ADJUST_SLEW_PER_UPDATE + 1e-12,
+            "xrun slew exceeded: prev={prev_xrun}, next={next_xrun}"
+        );
+        assert!(next_xrun >= -asrc.max_rate_adjust && next_xrun <= asrc.max_rate_adjust);
+
+        // Verify upper/lower clamp when slew drives against max_rate_adjust.
+        producer.smoothed_error.set(1_000_000.0);
+        producer.integral.set(asrc.max_integral);
+        producer.rate_adjust.set(asrc.max_rate_adjust - 5.0e-6);
+        let clamped_hi = producer.update_rate_adjust(&view);
+        assert!((clamped_hi - asrc.max_rate_adjust).abs() < 1e-15);
+
+        producer.smoothed_error.set(-1_000_000.0);
+        producer.integral.set(-asrc.max_integral);
+        producer.rate_adjust.set(-asrc.max_rate_adjust + 5.0e-6);
+        let clamped_lo = producer.update_rate_adjust(&view);
+        assert!((clamped_lo + asrc.max_rate_adjust).abs() < 1e-15);
     }
 }
