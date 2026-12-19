@@ -443,10 +443,16 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
         !node_render_rs.contains("crate::app::render_zoom_controls"),
         "node_editor/render.rs must call crate::ui::controls::render_zoom_controls directly"
     );
-    assert!(
-        !node_render_rs.contains(".px(px(6.0))"),
-        "chain-export-open / chain-import-open must not override pill padding with .px(px(6.0))"
-    );
+    for chain_btn_id in ["chain-export-open", "chain-import-open"] {
+        let start = node_render_rs
+            .find(&format!("pill_button(\"{chain_btn_id}\""))
+            .unwrap_or_else(|| panic!("missing {chain_btn_id} in node_editor/render.rs"));
+        let snippet = &node_render_rs[start..(start + 260).min(node_render_rs.len())];
+        assert!(
+            !snippet.contains(".px(px(6.0))"),
+            "{chain_btn_id} must not override pill padding with .px(px(6.0))"
+        );
+    }
 
     let add_node_ids = [
         "add-node-gain",

@@ -269,7 +269,13 @@ impl crate::app::VoxidApp {
         let pending_from = self.pending_wire_from.clone();
 
         // Build two-row labeled toolbar for adding nodes/groups, selection, history, layout, chain I/O, and zoom (ADR 0195).
-        let mut add_node_buttons = div().max_w_full().flex().items_center().gap_1().flex_wrap();
+        let mut add_node_buttons = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap();
         for kind in [
             GraphNodeKind::GainPan,
             GraphNodeKind::Delay,
@@ -295,6 +301,7 @@ impl crate::app::VoxidApp {
                     kind.display_name(),
                     false,
                 )
+                .px(px(6.0))
                 .flex_shrink_0()
                 .debug_selector(move || dbg_id.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -310,6 +317,7 @@ impl crate::app::VoxidApp {
             "Group",
             false,
         )
+        .px(px(6.0))
         .flex_shrink_0()
         .debug_selector(|| "add-empty-group".to_string())
         .on_click(cx.listener(|this, _, _, cx| {
@@ -1223,7 +1231,20 @@ impl crate::app::VoxidApp {
             );
         }
 
-        if let Some((ctx_node_id, mx, my)) = self.active_node_context_menu() {
+        if let Some((ctx_node_id, raw_mx, raw_my)) = self.active_node_context_menu() {
+            let (cw, ch) = self.canvas_bounds.get();
+            let (mx, my) = if cw > 0.0 && ch > 0.0 {
+                clamp_context_menu_position(
+                    raw_mx,
+                    raw_my,
+                    cw,
+                    ch,
+                    NODE_CONTEXT_MENU_WIDTH,
+                    NODE_CONTEXT_MENU_HEIGHT,
+                )
+            } else {
+                (raw_mx, raw_my)
+            };
             let cur_bypass = graph
                 .nodes
                 .iter()

@@ -774,7 +774,6 @@ pub fn toolbar_group(label: &'static str, content: impl IntoElement) -> gpui::Di
     div()
         .max_w_full()
         .flex()
-        .flex_wrap()
         .items_center()
         .gap_1()
         .child(
