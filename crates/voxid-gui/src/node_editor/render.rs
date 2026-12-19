@@ -332,10 +332,18 @@ impl crate::app::VoxidApp {
         let selected_count = self.selected_graph_nodes.len();
         let show_selection_group = pending_from.is_some() || selected_count > 0 || has_graph_sel;
 
-        let top_row = labeled_toolbar_row()
-            .child(toolbar_group("Add Node:", add_node_buttons))
+        let top_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_x_2()
+            .child(
+                toolbar_group("Add Node:", add_node_buttons)
+                    .flex_1()
+                    .min_w_0(),
+            )
             .child(toolbar_divider())
-            .child(toolbar_group("Group:", add_group_btn));
+            .child(toolbar_group("Group:", add_group_btn).flex_shrink_0());
 
         let bottom_row = labeled_toolbar_row()
             .when(show_selection_group, |row| {
