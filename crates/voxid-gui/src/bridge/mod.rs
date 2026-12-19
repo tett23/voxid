@@ -945,11 +945,7 @@ impl GuiEngineBridge {
                 #[cfg(not(target_family = "wasm"))]
                 for (id, err) in rt.load_file_sources(&SymphoniaAudioDecoder) {
                     let msg = format!("failed to load audio file for `{id}`: {err}");
-                    crate::degraded::push_recent_io_warning(
-                        &mut self.recent_io_warnings,
-                        msg.clone(),
-                    );
-                    self.backend_warnings.push(msg);
+                    crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, msg);
                 }
             } else {
                 #[cfg(all(unix, not(target_family = "wasm")))]
@@ -984,11 +980,7 @@ impl GuiEngineBridge {
             {
                 for (id, err) in rt.load_file_sources(&SymphoniaAudioDecoder) {
                     let msg = format!("failed to load audio file for `{id}`: {err}");
-                    crate::degraded::push_recent_io_warning(
-                        &mut self.recent_io_warnings,
-                        msg.clone(),
-                    );
-                    self.backend_warnings.push(msg);
+                    crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, msg);
                 }
                 if let Some(driver) = &mut self.io_driver
                     && let Some(graph) = rt.take_graph()

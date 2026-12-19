@@ -99,41 +99,54 @@ impl AudioFilePicker for SystemAudioFilePicker {
     }
 
     fn pick_audio_file(&mut self, prompt: &str) -> Option<String> {
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_family = "wasm"))]
         {
-            let script = format!(
-                "POSIX path of (choose file with prompt \"{}\")",
-                voxid::driver::inspect::applescript_escape(prompt)
-            );
-            let output = std::process::Command::new("/usr/bin/osascript")
-                .args(["-e", &script])
-                .output()
-                .ok()?;
-            if output.status.success() {
-                let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                return (!trimmed.is_empty()).then_some(trimmed);
-            }
-            None
+            pick_audio_file_via_system_dialog(prompt)
         }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = prompt;
-            let zenity_bin = resolve_trusted_binary_path(TRUSTED_ZENITY_PATHS)?;
-            let output = std::process::Command::new(zenity_bin)
-                .args(["--file-selection"])
-                .output()
-                .ok()?;
-            if output.status.success() {
-                let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                return (!trimmed.is_empty()).then_some(trimmed);
-            }
-            None
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_family = "wasm")]
         {
             let _ = prompt;
             None
         }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn pick_audio_file_via_system_dialog(prompt: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "POSIX path of (choose file with prompt \"{}\")",
+            voxid::driver::inspect::applescript_escape(prompt)
+        );
+        let output = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return (!trimmed.is_empty()).then_some(trimmed);
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = prompt;
+        let zenity_bin = resolve_trusted_binary_path(TRUSTED_ZENITY_PATHS)?;
+        let output = std::process::Command::new(zenity_bin)
+            .args(["--file-selection"])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return (!trimmed.is_empty()).then_some(trimmed);
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = prompt;
+        None
     }
 }
 

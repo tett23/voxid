@@ -914,11 +914,7 @@ impl GuiEngineBridge {
                 if references_source && let Some(rt) = &mut self.runtime {
                     for (id, err) in rt.load_file_sources(&SymphoniaAudioDecoder) {
                         let msg = format!("failed to load audio file for `{id}`: {err}");
-                        crate::degraded::push_recent_io_warning(
-                            &mut self.recent_io_warnings,
-                            msg.clone(),
-                        );
-                        self.backend_warnings.push(msg);
+                        crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, msg);
                     }
                 }
             }
