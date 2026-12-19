@@ -593,6 +593,14 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
             while served < 3 {
                 served += server
                     .poll(|req| match req {
+                        IpcRequest::Hello { protocol_version } => IpcResponse::Hello {
+                            protocol_version: protocol_version
+                                .min(voxid::engine::IPC_PROTOCOL_VERSION),
+                            engine_version: voxid::VERSION.to_string(),
+                            shm_protocol_version: voxid::driver::SHM_PROTOCOL_VERSION,
+                            telemetry_shm_name: None,
+                            config_revision: 0,
+                        },
                         IpcRequest::Status => IpcResponse::Status(status.clone()),
                         IpcRequest::GetConfig => IpcResponse::Config(cfg.clone()),
                         _ => IpcResponse::Ok,
