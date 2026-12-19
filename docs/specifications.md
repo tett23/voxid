@@ -410,6 +410,15 @@ CI の `test-gui` はヘッドレス PNG スナップショット（`target/tray
 録音中の再起動要求（`bridge.is_recording_active_for_quit(&self.state.audio_status)` で `AttachedClient` のライブ `IpcRequest::Status` を優先参照）は即座に停止せず `TrayDispatchOutcome::ConfirmRestartWhileRecording` と専用の `RestartConfirmationState` 確認モーダルへ遷移し、明示確認時（`confirm_restart_daemon()`）にのみ再起動を実行する。
 CI の `windows-test` ジョブでは `cargo check -p voxid-gui --features system-tray` も検査する。
 
+macOS ビルド（`#[cfg(all(target_os = "macos", feature = "native-window"))]`）では、`QuitVoxid` アクションを `cx.bind_keys` で `cmd-q` に割り当て、`cx.set_menus` でネイティブアプリケーションメニュー `voxid > Quit voxid` を登録するとともに、`crates/voxid-gui/src/quit_guard.rs` の純粋関数 `is_quit_shortcut` で `on_key_down`（ルートおよび Settings モーダル、テキスト入力フォーカス中を含む）からも終了要求を受け付ける（[ADR 0175](adr/0175-macos-cmd-q-and-quit-confirmation.md)）。
+すべての終了入口（`CmdQ`、`MenuQuit`、`WindowClose`、`TrayQuitGui`、`TrayStopEngineAndQuit`）は `VoxidApp::request_quit` へ集約され、`resolve_quit_target_mode` が `GuiEngineBridge::is_connected()` に基づいて終了方針（`QuitTargetMode::DetachKeepDaemon` または `QuitTargetMode::StopEngine`）を決定する。
+`TrayQuitGui` は `AttachedClient` かつ接続時のみ有効とし、非該当時は無視（`QuitRequestOutcome::Ignored`）する。
+終了前ガードは拡張可能な `#[non_exhaustive]` 列挙型 `QuitGuardReason` と述語関数 `QuitGuardPredicate`（`evaluate_quit_guards`、既定では `RecordingActive { elapsed_ms }`）で表し、`bridge.is_recording_active_for_quit(&self.state.audio_status)` で `AttachedClient` のライブ `IpcRequest::Status` を優先参照する。
+録音中などのガードが有効なときは無確認終了を阻止して専用の `quit_confirmation` モーダル（`render_quit_confirmation_modal`、`.occlude()` 付き）を表示し、`DetachKeepDaemon` では 3 択（`Cancel`、`Quit GUI (Keep Recording)`、`Stop Recording & Quit`）、`StopEngine` では 2 択（`Cancel`、`Stop Recording & Quit`）を提示する（複数ガード時は各理由を列挙し、`Quit GUI (Keep Running)` / `Stop All & Quit` へ切り替える）。
+確認ダイアログ表示中の再 `request_quit` は既存ダイアログを維持し、`Escape` は他のピッカーやメニューより優先して確認ダイアログを閉じる。
+終了確定時は `execute_quit` が必要に応じて `stop_active_guards`（録音中なら `bridge.stop_recording()`。失敗時は終了を中止し、ダイアログを閉じて `last_error` に記録する）と `bridge.flush_pending_save()` を実行し、OS 出力ミュート復元（`restore_os_output_mute_on_exit`）は `execute_quit`、`on_app_quit`、`Drop` のいずれでも `stop_engine_on_exit || bridge_mode() == Some(RuntimeMode::EmbeddedInGui)` のときだけに制限する。
+macOS 実機でのメニューバー操作および `Cmd+Q` 動作確認（`A5`）は未完了のため、[ADR 0175](adr/0175-macos-cmd-q-and-quit-confirmation.md) のステータスは `accepted-pending` のまま維持している。
+
 複数の構成プロファイル管理は、再利用可能なオーディオ設定一式を `config-profiles/<id>.toml`（`ConfigProfile`）へ分離し、マシンローカル設定（`window_bounds`、`ui_layout`、`local_bridge`、`obs_websocket`、`recording`、`assets`、`monitor_device`、`active_config_profile`、および基底 `audio`）をルート `config.toml` に保持する（[ADR 0167](adr/0167-multiple-configuration-profiles.md)）。
 `VoxidConfig::active_config_profile`（既定 `None`）が `None` のときは従来のインライン構成として動作し、`Some(id)` のときは切替時に `merge_config_profile` でマシンローカル設定を維持した候補構成を構築する（`profile.audio` が `None` のときは基底 `audio` を継承する）。
 ID 検証は `is_valid_config_profile_id` と `entity_path` で空文字列、先頭 `.`、`..`、`/`、`\`、空白、および記号を拒否し、ファイル書き込みは `write_atomic` で原子的に行う。

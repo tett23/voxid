@@ -54,6 +54,12 @@ use voxid::web_trial::{
 
 use crate::bridge::{ConfigReloadOutcome, GuiEngineBridge};
 pub use crate::foley_editor::{FOLEY_EDIT_UNDO_LIMIT, WaveformEditSnapshot, WaveformEditorSession};
+pub use crate::quit_guard::{
+    DEFAULT_QUIT_GUARD_PREDICATES, QuitConfirmationChoice, QuitConfirmationPlan,
+    QuitConfirmationState, QuitGuardContext, QuitGuardPredicate, QuitGuardReason,
+    QuitRequestOutcome, QuitRequestSource, QuitTargetMode, build_quit_confirmation_plan,
+    evaluate_quit_guards, is_quit_shortcut, resolve_quit_target_mode,
+};
 pub use voxid::ui_state::SidebarTab;
 
 /// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
@@ -1310,6 +1316,9 @@ pub struct VoxidApp {
     os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
     pub window_visible: bool,
     pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
+    pub quit_confirmation: Option<QuitConfirmationState>,
+    pub stop_engine_on_exit: bool,
+    quit_committed: bool,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
 }
 
@@ -1575,7 +1584,9 @@ impl VoxidApp {
             .unwrap_or_default();
 
         cx.on_app_quit(|this, _cx| {
-            this.restore_os_output_mute_on_exit();
+            if this.should_restore_os_mute_on_exit() {
+                this.restore_os_output_mute_on_exit();
+            }
             if let Some(bridge) = &mut this.bridge {
                 let _ = bridge.shutdown();
             }
@@ -1762,6 +1773,9 @@ impl VoxidApp {
             os_output_mute_backend,
             window_visible: true,
             restart_confirmation: None,
+            quit_confirmation: None,
+            stop_engine_on_exit: false,
+            quit_committed: false,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
@@ -4897,7 +4911,183 @@ impl VoxidApp {
         self.restart_confirmation = None;
     }
 
-    /// Dispatches a [`crate::tray::TrayAction`] through the same state update paths as the GUI top bar (ADR 0164, ADR 0174).
+    /// Returns the [`voxid::engine::RuntimeMode`] of the connected bridge, if any (ADR 0175).
+    #[must_use]
+    pub fn bridge_mode(&self) -> Option<voxid::engine::RuntimeMode> {
+        self.bridge.as_ref().map(GuiEngineBridge::mode)
+    }
+
+    /// Returns whether OS output mute should be restored on exit (ADR 0175).
+    ///
+    /// In `AttachedClient` mode without an explicit `StopEngine` quit, the resident daemon
+    /// remains active, so the GUI must not alter the OS mute state.
+    #[must_use]
+    pub fn should_restore_os_mute_on_exit(&self) -> bool {
+        self.stop_engine_on_exit
+            || self.bridge_mode() == Some(voxid::engine::RuntimeMode::EmbeddedInGui)
+    }
+
+    /// Captures the live guard context evaluated before quitting (ADR 0175).
+    #[must_use]
+    pub fn quit_guard_context(&self) -> QuitGuardContext {
+        let (recording_active, recording_elapsed_ms) = self.bridge.as_ref().map_or_else(
+            || {
+                (
+                    self.state.audio_status.recording_active,
+                    self.state.audio_status.recording_elapsed_ms,
+                )
+            },
+            |bridge| bridge.is_recording_active_for_quit(&self.state.audio_status),
+        );
+        QuitGuardContext {
+            recording_active,
+            recording_elapsed_ms,
+        }
+    }
+
+    /// Dismisses any open quit confirmation dialog without stopping active tasks (ADR 0175).
+    pub fn cancel_quit_confirmation(&mut self) -> bool {
+        self.quit_confirmation.take().is_some()
+    }
+
+    /// Stops all active quit guards before finalizing shutdown (ADR 0175).
+    ///
+    /// rc3 network transmission stops (ADRs 0169 / 0172) plug in here.
+    fn stop_active_guards(&mut self, reasons: &[QuitGuardReason]) -> Result<(), String> {
+        for reason in reasons {
+            if let QuitGuardReason::RecordingActive { .. } = reason
+                && let Some(bridge) = &mut self.bridge
+            {
+                bridge.stop_recording().map_err(|err| err.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Executes an approved quit sequence: optionally stops active guards, flushes pending
+    /// `config.toml` changes, conditionally restores OS mute, and shuts down the bridge (ADR 0175).
+    pub fn execute_quit(
+        &mut self,
+        mode: QuitTargetMode,
+        stop_guards_first: bool,
+    ) -> Result<(), String> {
+        if stop_guards_first {
+            let reasons = self
+                .quit_confirmation
+                .as_ref()
+                .map(|state| state.plan.reasons.clone())
+                .unwrap_or_else(|| {
+                    evaluate_quit_guards(DEFAULT_QUIT_GUARD_PREDICATES, &self.quit_guard_context())
+                });
+            if let Err(err) = self.stop_active_guards(&reasons) {
+                self.quit_confirmation = None;
+                self.last_error = Some(err.clone());
+                return Err(err);
+            }
+        }
+        if let Some(bridge) = &mut self.bridge {
+            let _ = bridge.flush_pending_save();
+        }
+        self.stop_engine_on_exit = mode == QuitTargetMode::StopEngine;
+        match mode {
+            QuitTargetMode::StopEngine => {
+                self.restore_os_output_mute_on_exit();
+                if let Some(bridge) = &mut self.bridge {
+                    let _ = bridge.stop_engine_and_shutdown();
+                }
+            }
+            QuitTargetMode::DetachKeepDaemon => {
+                if let Some(bridge) = &mut self.bridge {
+                    let _ = bridge.shutdown();
+                }
+            }
+        }
+        self.quit_confirmation = None;
+        self.quit_committed = true;
+        Ok(())
+    }
+
+    /// Evaluates a quit request from any entry point against [`DEFAULT_QUIT_GUARD_PREDICATES`] (ADR 0175).
+    pub fn request_quit(&mut self, source: QuitRequestSource) -> QuitRequestOutcome {
+        self.request_quit_with_predicates(source, DEFAULT_QUIT_GUARD_PREDICATES)
+    }
+
+    /// Evaluates a quit request against the supplied guard predicates (ADR 0175).
+    pub fn request_quit_with_predicates(
+        &mut self,
+        source: QuitRequestSource,
+        predicates: &[QuitGuardPredicate],
+    ) -> QuitRequestOutcome {
+        if self.quit_committed {
+            let mode = if self.stop_engine_on_exit {
+                QuitTargetMode::StopEngine
+            } else {
+                QuitTargetMode::DetachKeepDaemon
+            };
+            return QuitRequestOutcome::ProceedQuit(mode);
+        }
+        if let Some(existing) = &self.quit_confirmation {
+            return QuitRequestOutcome::ShowConfirmation(existing.plan.target_mode);
+        }
+        let runtime_mode = self
+            .bridge_mode()
+            .unwrap_or(voxid::engine::RuntimeMode::EmbeddedInGui);
+        let daemon_connected = self
+            .bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_connected);
+        let Some(target_mode) = resolve_quit_target_mode(source, runtime_mode, daemon_connected)
+        else {
+            return QuitRequestOutcome::Ignored;
+        };
+        let reasons = evaluate_quit_guards(predicates, &self.quit_guard_context());
+        if let Some(plan) = build_quit_confirmation_plan(target_mode, reasons) {
+            self.quit_confirmation = Some(QuitConfirmationState { source, plan });
+            self.window_visible = true;
+            return QuitRequestOutcome::ShowConfirmation(target_mode);
+        }
+        if self.execute_quit(target_mode, false).is_ok() {
+            QuitRequestOutcome::ProceedQuit(target_mode)
+        } else {
+            QuitRequestOutcome::Ignored
+        }
+    }
+
+    /// Applies the user's choice from the open quit confirmation dialog (ADR 0175).
+    pub fn resolve_quit_confirmation(
+        &mut self,
+        choice: QuitConfirmationChoice,
+    ) -> QuitRequestOutcome {
+        let Some(state) = self.quit_confirmation.clone() else {
+            return QuitRequestOutcome::Ignored;
+        };
+        let target_mode = state.plan.target_mode;
+        match choice {
+            QuitConfirmationChoice::Cancel => {
+                self.quit_confirmation = None;
+                QuitRequestOutcome::Ignored
+            }
+            QuitConfirmationChoice::QuitKeepDaemonRunning => {
+                if target_mode != QuitTargetMode::DetachKeepDaemon {
+                    return QuitRequestOutcome::Ignored;
+                }
+                if self.execute_quit(target_mode, false).is_ok() {
+                    QuitRequestOutcome::ProceedQuit(target_mode)
+                } else {
+                    QuitRequestOutcome::Ignored
+                }
+            }
+            QuitConfirmationChoice::StopActiveAndQuit => {
+                if self.execute_quit(target_mode, true).is_ok() {
+                    QuitRequestOutcome::ProceedQuit(target_mode)
+                } else {
+                    QuitRequestOutcome::Ignored
+                }
+            }
+        }
+    }
+
+    /// Dispatches a [`crate::tray::TrayAction`] through the same state update paths as the GUI top bar (ADR 0164, ADR 0174, ADR 0175).
     pub fn dispatch_tray_action(
         &mut self,
         action: crate::tray::TrayAction,
@@ -4938,23 +5128,26 @@ impl VoxidApp {
                 }
             }
             crate::tray::TrayAction::QuitGuiKeepDaemon => {
-                let can_detach = self.bridge.as_ref().is_some_and(|b| {
-                    b.is_connected() && b.mode() == voxid::engine::RuntimeMode::AttachedClient
-                });
-                if !can_detach {
-                    return crate::tray::TrayDispatchOutcome::None;
+                match self.request_quit(QuitRequestSource::TrayQuitGui) {
+                    QuitRequestOutcome::Ignored => crate::tray::TrayDispatchOutcome::None,
+                    QuitRequestOutcome::ShowConfirmation(_) => {
+                        crate::tray::TrayDispatchOutcome::ShowQuitConfirmation
+                    }
+                    QuitRequestOutcome::ProceedQuit(_) => {
+                        crate::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
+                    }
                 }
-                if let Some(bridge) = &mut self.bridge {
-                    let _ = bridge.shutdown();
-                }
-                crate::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
             }
             crate::tray::TrayAction::StopEngineAndQuit => {
-                self.restore_os_output_mute_on_exit();
-                if let Some(bridge) = &mut self.bridge {
-                    let _ = bridge.stop_engine_and_shutdown();
+                match self.request_quit(QuitRequestSource::TrayStopEngineAndQuit) {
+                    QuitRequestOutcome::Ignored => crate::tray::TrayDispatchOutcome::None,
+                    QuitRequestOutcome::ShowConfirmation(_) => {
+                        crate::tray::TrayDispatchOutcome::ShowQuitConfirmation
+                    }
+                    QuitRequestOutcome::ProceedQuit(_) => {
+                        crate::tray::TrayDispatchOutcome::StopEngineAndQuit
+                    }
                 }
-                crate::tray::TrayDispatchOutcome::StopEngineAndQuit
             }
         }
     }
@@ -12335,7 +12528,9 @@ impl VoxidApp {
 
 impl Drop for VoxidApp {
     fn drop(&mut self) {
-        self.restore_os_output_mute_on_exit();
+        if self.should_restore_os_mute_on_exit() {
+            self.restore_os_output_mute_on_exit();
+        }
         if let Some(bridge) = &mut self.bridge {
             let _ = bridge.shutdown();
         }
@@ -12349,12 +12544,14 @@ impl Render for VoxidApp {
             self.window_activation_observed = true;
             let weak_app = cx.entity().downgrade();
             window.on_window_should_close(cx, move |_window, cx| {
-                if let Some(app) = weak_app.upgrade() {
-                    app.update(cx, |this, _cx| {
-                        let _ = this.flush_pending_save();
-                    });
-                }
-                true
+                let Some(app) = weak_app.upgrade() else {
+                    return true;
+                };
+                app.update(cx, |this, cx| {
+                    let outcome = this.request_quit(QuitRequestSource::WindowClose);
+                    cx.notify();
+                    matches!(outcome, QuitRequestOutcome::ProceedQuit(_))
+                })
             });
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -12427,6 +12624,15 @@ impl Render for VoxidApp {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if is_quit_shortcut(&event.keystroke) {
+                    let outcome = this.request_quit(QuitRequestSource::CmdQ);
+                    cx.notify();
+                    cx.stop_propagation();
+                    if matches!(outcome, QuitRequestOutcome::ProceedQuit(_)) {
+                        cx.quit();
+                    }
+                    return;
+                }
                 if is_settings_shortcut(&event.keystroke) {
                     this.toggle_settings_panel();
                     cx.notify();
@@ -12452,6 +12658,11 @@ impl Render for VoxidApp {
                     return;
                 }
                 if key == "escape" {
+                    if this.cancel_quit_confirmation() {
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     let mut changed = this.dismiss_tooltip();
                     if this.active_picker.is_some() {
                         this.active_picker = None;
@@ -12664,6 +12875,10 @@ impl Render for VoxidApp {
 
         if let Some(confirm) = self.restart_confirmation {
             root = root.child(self.render_restart_confirmation_modal(confirm, cx));
+        }
+
+        if let Some(confirm) = self.quit_confirmation.clone() {
+            root = root.child(self.render_quit_confirmation_modal(confirm, cx));
         }
 
         if let Some(tooltip_overlay) = self.render_tooltip_overlay(window) {
@@ -14904,6 +15119,20 @@ impl VoxidApp {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .track_focus(&self.asset_text_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if is_quit_shortcut(&event.keystroke) {
+                    let outcome = this.request_quit(QuitRequestSource::CmdQ);
+                    cx.notify();
+                    cx.stop_propagation();
+                    if matches!(outcome, QuitRequestOutcome::ProceedQuit(_)) {
+                        cx.quit();
+                    }
+                    return;
+                }
+                if event.keystroke.key.as_str() == "escape" && this.cancel_quit_confirmation() {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.active_asset_text_field.is_some() && !is_settings_shortcut(&event.keystroke)
                 {
                     this.handle_asset_text_key_down(event, cx);
@@ -15741,6 +15970,100 @@ impl VoxidApp {
                                     })),
                             ),
                     ),
+            )
+    }
+
+    fn render_quit_confirmation_modal(
+        &self,
+        confirm: QuitConfirmationState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let plan = confirm.plan;
+        let message_lines: Vec<String> = plan
+            .message
+            .lines()
+            .map(std::string::ToString::to_string)
+            .collect();
+        let mut actions = div().flex().items_center().justify_end().gap_2().child(
+            pill_button("quit-confirm-cancel-btn", plan.cancel_label, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.resolve_quit_confirmation(QuitConfirmationChoice::Cancel);
+                    cx.notify();
+                },
+            )),
+        );
+        if let Some(keep_label) = plan.keep_running_label {
+            actions = actions.child(
+                pill_button("quit-confirm-keep-btn", keep_label, false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if matches!(
+                            this.resolve_quit_confirmation(
+                                QuitConfirmationChoice::QuitKeepDaemonRunning
+                            ),
+                            QuitRequestOutcome::ProceedQuit(_)
+                        ) {
+                            cx.quit();
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        actions = actions.child(
+            pill_button_container("quit-confirm-stop-btn", ACCENT_RED, 0x991b1b, TEXT_PRIMARY)
+                .child(plan.stop_and_quit_label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if matches!(
+                        this.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit),
+                        QuitRequestOutcome::ProceedQuit(_)
+                    ) {
+                        cx.quit();
+                    }
+                    cx.notify();
+                })),
+        );
+        div()
+            .id("quit-confirm-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x090d16cc))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("quit-confirm-card")
+                    .w(px(540.0))
+                    .p_4()
+                    .rounded_md()
+                    .bg(rgb(BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(ACCENT_AMBER))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(plan.title),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .children(message_lines.into_iter().map(|line| div().child(line))),
+                    )
+                    .child(actions),
             )
     }
 
