@@ -7,7 +7,32 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_svg_icon};
+use crate::icons::{IconKind, render_svg_icon};
+pub use crate::ui::accessibility::{
+    ButtonTargetSpec, InteractiveButtonKind, ScaledButtonMetrics, button_target_spec,
+    normalize_layout_scale, scaled_button_metrics, wcag_contrast_ratio, wcag_relative_luminance,
+};
+pub use crate::ui::controls::{
+    ButtonVariant, ControlVisualKind, ControlVisualPalette, ControlVisualStyle,
+    OnOffTogglePresentation, ZoomControlIds, audio_status_pill_palette, control_visual_palette,
+    on_off_toggle_label, on_off_toggle_presentation, pill_button_colors,
+};
+pub use crate::ui::icons::{
+    ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
+};
+pub use crate::ui::primitives::{BadgeTone, empty_state_card};
+pub use crate::ui::tokens::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BACKDROP_MODAL, BG_CARD,
+    BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER,
+    BG_DROP_BLUE, BG_DROP_GREEN, BG_GHOST_ACTIVE, BG_GHOST_HOVER, BG_PANEL, BG_REC_ACTIVE_HOVER,
+    BG_REC_IDLE_ACTIVE, BG_REC_IDLE_HOVER, BG_ROW_SELECTED, BG_SELECTED, BG_SELECTED_ACTIVE,
+    BG_SELECTED_HOVER, BG_TOGGLE_OFF, BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK,
+    BG_WARN_SURFACE, BG_WINDOW, BORDER_DANGER_HOVER, BORDER_HOVER, BORDER_REC_DEMO,
+    BORDER_SELECTED_HOVER, BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_ACTIVE_FILL, EQ_CURVE_BYPASS,
+    EQ_CURVE_BYPASS_FILL, EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX, SE_SEARCH_BOX_MIN_WIDTH_PX,
+    TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_REC_DEMO, TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L,
+    WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent,
@@ -646,349 +671,6 @@ pub const SE_COMPACT_LIST_THRESHOLD: usize = 32;
 /// Maximum number of SE buttons rendered per page in compact/paged mode (ADR 0041).
 pub const SE_PAGE_SIZE: usize = 24;
 
-pub const BG_WINDOW: u32 = 0x111318;
-pub const BG_PANEL: u32 = 0x181b22;
-pub const BG_CARD: u32 = 0x20242e;
-pub(crate) const BG_TRACK: u32 = 0x14171d;
-pub(crate) const BORDER_SUBTLE: u32 = 0x2c3240;
-pub(crate) const TEXT_PRIMARY: u32 = 0xe6eaf2;
-pub const TEXT_MUTED: u32 = 0xa0a8bc;
-pub const TEXT_ON_ACCENT: u32 = 0xffffff;
-
-pub const BG_CONTROL_HOVER: u32 = 0x2a303d;
-pub const BG_CONTROL_ACTIVE: u32 = 0x1a1e27;
-pub const BG_SELECTED: u32 = 0x1d4ed8;
-pub const BG_SELECTED_HOVER: u32 = 0x2563eb;
-pub const BG_SELECTED_ACTIVE: u32 = 0x1e40af;
-pub const BG_DANGER: u32 = 0x991b1b;
-pub const BG_DANGER_HOVER: u32 = 0xb91c1c;
-pub const BG_DANGER_ACTIVE: u32 = 0x7f1d1d;
-pub const BG_GHOST_HOVER: u32 = 0x262c38;
-pub const BG_GHOST_ACTIVE: u32 = 0x1e232d;
-pub const BG_TOGGLE_OFF: u32 = 0x262c38;
-pub const BG_TOGGLE_OFF_HOVER: u32 = 0x2d3544;
-pub const BG_TOGGLE_OFF_ACTIVE: u32 = 0x1f2530;
-pub const BG_REC_IDLE_ACTIVE: u32 = 0x2a1016;
-pub const BORDER_HOVER: u32 = 0x4b5563;
-pub const BORDER_SELECTED_HOVER: u32 = 0x60a5fa;
-pub const BORDER_DANGER_HOVER: u32 = 0xf87171;
-
-/// Visual category for interactive UI controls (ADR 0179).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ControlVisualKind {
-    Secondary,
-    Selected,
-    Danger,
-    SmallIconToggle { active: bool },
-    SmallToggle { active: bool },
-    MenuItem,
-    Disabled,
-}
-
-/// Colors for a single interactive state (`default`, `hover`, or `active`) (ADR 0179).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ControlVisualStyle {
-    pub bg_color: u32,
-    pub border_color: Option<u32>,
-    pub text_color: u32,
-}
-
-/// Full state palette applied by [`apply_interactive_feedback`] (ADR 0179).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ControlVisualPalette {
-    pub default: ControlVisualStyle,
-    pub hover: ControlVisualStyle,
-    pub active: ControlVisualStyle,
-    pub is_disabled: bool,
-}
-
-/// Returns the standardized state palette for `kind` (ADR 0179).
-#[must_use]
-pub const fn control_visual_palette(kind: ControlVisualKind) -> ControlVisualPalette {
-    match kind {
-        ControlVisualKind::Secondary => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_CARD,
-                border_color: Some(BORDER_SUBTLE),
-                text_color: TEXT_PRIMARY,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_CONTROL_HOVER,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_PRIMARY,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_CONTROL_ACTIVE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_PRIMARY,
-            },
-            is_disabled: false,
-        },
-        ControlVisualKind::Selected => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_SELECTED,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_ON_ACCENT,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_SELECTED_HOVER,
-                border_color: Some(BORDER_SELECTED_HOVER),
-                text_color: TEXT_ON_ACCENT,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_SELECTED_ACTIVE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_ON_ACCENT,
-            },
-            is_disabled: false,
-        },
-        ControlVisualKind::Danger => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_DANGER,
-                border_color: Some(ACCENT_RED),
-                text_color: TEXT_ON_ACCENT,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_DANGER_HOVER,
-                border_color: Some(BORDER_DANGER_HOVER),
-                text_color: TEXT_ON_ACCENT,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_DANGER_ACTIVE,
-                border_color: Some(ACCENT_RED),
-                text_color: TEXT_ON_ACCENT,
-            },
-            is_disabled: false,
-        },
-        ControlVisualKind::SmallIconToggle { active: false } => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_CARD,
-                border_color: Some(BORDER_SUBTLE),
-                text_color: TEXT_PRIMARY,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_CONTROL_HOVER,
-                border_color: Some(BORDER_HOVER),
-                text_color: TEXT_PRIMARY,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_CONTROL_ACTIVE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_PRIMARY,
-            },
-            is_disabled: false,
-        },
-        ControlVisualKind::SmallIconToggle { active: true } => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_SELECTED,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_ON_ACCENT,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_SELECTED_HOVER,
-                border_color: Some(BORDER_SELECTED_HOVER),
-                text_color: TEXT_ON_ACCENT,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_SELECTED_ACTIVE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_ON_ACCENT,
-            },
-            is_disabled: false,
-        },
-        ControlVisualKind::SmallToggle { active: false } => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_TOGGLE_OFF,
-                border_color: Some(BORDER_SUBTLE),
-                text_color: TEXT_PRIMARY,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_TOGGLE_OFF_HOVER,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_PRIMARY,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_TOGGLE_OFF_ACTIVE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_PRIMARY,
-            },
-            is_disabled: false,
-        },
-        ControlVisualKind::SmallToggle { active: true } => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: ACCENT_BLUE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_ON_ACCENT,
-            },
-            hover: ControlVisualStyle {
-                bg_color: ACCENT_BLUE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_ON_ACCENT,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_SELECTED_HOVER,
-                border_color: Some(BORDER_SELECTED_HOVER),
-                text_color: TEXT_ON_ACCENT,
-            },
-            is_disabled: false,
-        },
-        ControlVisualKind::MenuItem => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_TRACK,
-                border_color: Some(BORDER_SUBTLE),
-                text_color: TEXT_PRIMARY,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_GHOST_HOVER,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_PRIMARY,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_GHOST_ACTIVE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: TEXT_PRIMARY,
-            },
-            is_disabled: false,
-        },
-        ControlVisualKind::Disabled => ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_CARD,
-                border_color: Some(BORDER_SUBTLE),
-                text_color: TEXT_MUTED,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_CARD,
-                border_color: Some(BORDER_SUBTLE),
-                text_color: TEXT_MUTED,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_CARD,
-                border_color: Some(BORDER_SUBTLE),
-                text_color: TEXT_MUTED,
-            },
-            is_disabled: true,
-        },
-    }
-}
-
-/// WCAG 2.2 SC 2.5.8 minimum pointer target dimension in CSS px (ADR 0056).
-pub const WCAG_TARGET_MIN_PX: f32 = 24.0;
-/// Minimum height for primary action buttons (`pill_button`) in CSS px (ADR 0056).
-pub const PRIMARY_ACTION_MIN_HEIGHT_PX: f32 = 28.0;
-/// Minimum contrast ratio for normal text under WCAG 2.2 Level AA (ADR 0056).
-pub const WCAG_AA_MIN_CONTRAST_RATIO: f64 = 4.5;
-/// Minimum width for `se-search-box` in CSS px (ADR 0056).
-pub const SE_SEARCH_BOX_MIN_WIDTH_PX: f32 = 160.0;
-
-/// Categories of interactive button primitives audited under ADR 0056.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InteractiveButtonKind {
-    SmallToggle,
-    SmallIconToggle,
-    PillButton,
-    SePadButton,
-    NodeCardToggle,
-}
-
-/// Minimum target geometry and layout flags for an interactive button (ADR 0056).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ButtonTargetSpec {
-    pub min_width_px: f32,
-    pub min_height_px: f32,
-    pub flex_shrink_zero: bool,
-}
-
-/// Returns the enforced minimum target specification for each button kind (ADR 0056).
-pub const fn button_target_spec(kind: InteractiveButtonKind) -> ButtonTargetSpec {
-    match kind {
-        InteractiveButtonKind::SmallToggle
-        | InteractiveButtonKind::SePadButton
-        | InteractiveButtonKind::NodeCardToggle => ButtonTargetSpec {
-            min_width_px: WCAG_TARGET_MIN_PX,
-            min_height_px: WCAG_TARGET_MIN_PX,
-            flex_shrink_zero: false,
-        },
-        InteractiveButtonKind::SmallIconToggle => ButtonTargetSpec {
-            min_width_px: WCAG_TARGET_MIN_PX,
-            min_height_px: WCAG_TARGET_MIN_PX,
-            flex_shrink_zero: true,
-        },
-        InteractiveButtonKind::PillButton => ButtonTargetSpec {
-            min_width_px: WCAG_TARGET_MIN_PX,
-            min_height_px: PRIMARY_ACTION_MIN_HEIGHT_PX,
-            flex_shrink_zero: false,
-        },
-    }
-}
-
-/// Zoom-scaled dimensions for an interactive button (ADR 0116).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ScaledButtonMetrics {
-    pub scale: f32,
-    pub min_width_px: f32,
-    pub min_height_px: f32,
-    pub pad_x_px: f32,
-    pub pad_y_px: f32,
-    pub gap_px: f32,
-    pub font_size_px: f32,
-}
-
-pub(crate) fn normalize_layout_scale(scale: f32) -> f32 {
-    if scale.is_finite() {
-        scale.clamp(0.1, 1.0)
-    } else {
-        1.0
-    }
-}
-
-pub(crate) fn scaled_button_metrics(
-    kind: InteractiveButtonKind,
-    scale: f32,
-) -> ScaledButtonMetrics {
-    let s = normalize_layout_scale(scale);
-    let spec = button_target_spec(kind);
-    let (base_px, base_py) = match kind {
-        InteractiveButtonKind::PillButton => (12.0, 4.0),
-        InteractiveButtonKind::SmallToggle
-        | InteractiveButtonKind::SmallIconToggle
-        | InteractiveButtonKind::SePadButton
-        | InteractiveButtonKind::NodeCardToggle => (8.0, 3.0),
-    };
-    ScaledButtonMetrics {
-        scale: s,
-        min_width_px: spec.min_width_px * s,
-        min_height_px: spec.min_height_px * s,
-        pad_x_px: base_px * s,
-        pad_y_px: base_py * s,
-        gap_px: 4.0 * s,
-        font_size_px: 14.0 * s,
-    }
-}
-
-/// Computes WCAG 2.2 relative luminance for a 24-bit `0xRRGGBB` color (ADR 0056).
-pub fn wcag_relative_luminance(rgb: u32) -> f64 {
-    fn channel(c: u8) -> f64 {
-        let s = f64::from(c) / 255.0;
-        if s <= 0.04045 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    let r = channel(((rgb >> 16) & 0xff) as u8);
-    let g = channel(((rgb >> 8) & 0xff) as u8);
-    let b = channel((rgb & 0xff) as u8);
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-/// Computes WCAG 2.2 contrast ratio between two `0xRRGGBB` colors (ADR 0056).
-pub fn wcag_contrast_ratio(fg_rgb: u32, bg_rgb: u32) -> f64 {
-    let l1 = wcag_relative_luminance(fg_rgb);
-    let l2 = wcag_relative_luminance(bg_rgb);
-    let (lighter, darker) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
-    (lighter + 0.05) / (darker + 0.05)
-}
-
 /// Pure layout plan for the bottom SE deck header (ADR 0056).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SeHeaderLayoutPlan {
@@ -1195,10 +877,6 @@ pub fn plan_top_bar_layout(_available_width_px: f32) -> TopBarLayoutPlan {
         clipped_button_count: 0,
     }
 }
-pub(crate) const ACCENT_BLUE: u32 = 0x3b82f6;
-pub(crate) const ACCENT_GREEN: u32 = 0x22c55e;
-pub(crate) const ACCENT_AMBER: u32 = 0xf59e0b;
-pub const ACCENT_RED: u32 = 0xef4444;
 
 /// Visual state classification for the top-bar recording button (ADR 0047).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1236,12 +914,12 @@ pub fn recording_toggle_presentation(
             label: "REC (Desktop Only)".to_string(),
             style: RecordingToggleStyle::BrowserDemoDisabled,
             bg_color: BG_CARD,
-            border_color: 0x9f1239,
-            text_color: 0xfda4af,
+            border_color: BORDER_REC_DEMO,
+            text_color: TEXT_REC_DEMO,
             hover_bg_color: BG_CARD,
-            hover_border_color: 0x9f1239,
+            hover_border_color: BORDER_REC_DEMO,
             active_bg_color: BG_CARD,
-            active_border_color: 0x9f1239,
+            active_border_color: BORDER_REC_DEMO,
         };
     }
     if recording_active {
@@ -1250,10 +928,10 @@ pub fn recording_toggle_presentation(
             label: format!("Stop ({})", VoxidApp::format_recording_elapsed(elapsed_ms)),
             style: RecordingToggleStyle::RecordingFilled,
             bg_color: ACCENT_RED,
-            border_color: 0xf87171,
+            border_color: BORDER_DANGER_HOVER,
             text_color: TEXT_ON_ACCENT,
-            hover_bg_color: 0xdc2626,
-            hover_border_color: 0xfca5a5,
+            hover_bg_color: BG_REC_ACTIVE_HOVER,
+            hover_border_color: TEXT_REC_IDLE,
             active_bg_color: BG_DANGER_HOVER,
             active_border_color: ACCENT_RED,
         };
@@ -1264,9 +942,9 @@ pub fn recording_toggle_presentation(
         style: RecordingToggleStyle::IdleOutlined,
         bg_color: BG_CARD,
         border_color: ACCENT_RED,
-        text_color: 0xfca5a5,
-        hover_bg_color: 0x3b1820,
-        hover_border_color: 0xf87171,
+        text_color: TEXT_REC_IDLE,
+        hover_bg_color: BG_REC_IDLE_HOVER,
+        hover_border_color: BORDER_DANGER_HOVER,
         active_bg_color: BG_REC_IDLE_ACTIVE,
         active_border_color: ACCENT_RED,
     }
@@ -1291,10 +969,6 @@ pub fn recording_target_summary(target: &RecordingTarget) -> String {
         RecordingTarget::OutputBus { id } => format!("Target: Bus {id}"),
     }
 }
-pub(crate) const WAVE_PEAK_L: u32 = 0x38bdf8;
-pub(crate) const WAVE_PEAK_R: u32 = 0x34d399;
-pub(crate) const WAVE_RMS_L: u32 = 0x0284c7;
-pub(crate) const WAVE_RMS_R: u32 = 0x059669;
 
 /// アセット一覧からドラッグ＆ドロップで受け渡すアセット情報 (ADR 0019)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1342,7 +1016,7 @@ impl Render for DragAssetGhost {
             .px_2()
             .py_1()
             .rounded_sm()
-            .bg(rgb(0x1e3a2f))
+            .bg(rgb(BG_DROP_GREEN))
             .border_1()
             .border_color(rgb(ACCENT_GREEN))
             .flex()
@@ -1414,7 +1088,7 @@ impl Render for DragChannelGhost {
             .px_2()
             .py_1()
             .rounded_sm()
-            .bg(rgb(0x263248))
+            .bg(rgb(BG_ROW_SELECTED))
             .border_1()
             .border_color(rgb(ACCENT_BLUE))
             .text_xs()
@@ -1471,50 +1145,6 @@ pub struct DegradedDiagnosisModalState {
     pub open: bool,
     pub active_action: Option<DegradedAction>,
     pub feedback: Option<DegradedRecoveryFeedback>,
-}
-
-/// Returns the ADR 0179 / ADR 0192 interactive palette for the top-bar `audio-status-label` pill.
-#[must_use]
-pub const fn audio_status_pill_palette(running: bool, is_degraded: bool) -> ControlVisualPalette {
-    if running && !is_degraded {
-        ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_TRACK,
-                border_color: Some(BORDER_SUBTLE),
-                text_color: ACCENT_GREEN,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_GHOST_HOVER,
-                border_color: Some(ACCENT_BLUE),
-                text_color: ACCENT_GREEN,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_GHOST_ACTIVE,
-                border_color: Some(ACCENT_BLUE),
-                text_color: ACCENT_GREEN,
-            },
-            is_disabled: false,
-        }
-    } else {
-        ControlVisualPalette {
-            default: ControlVisualStyle {
-                bg_color: BG_TRACK,
-                border_color: Some(ACCENT_AMBER),
-                text_color: ACCENT_AMBER,
-            },
-            hover: ControlVisualStyle {
-                bg_color: BG_CONTROL_HOVER,
-                border_color: Some(ACCENT_AMBER),
-                text_color: ACCENT_AMBER,
-            },
-            active: ControlVisualStyle {
-                bg_color: BG_CONTROL_ACTIVE,
-                border_color: Some(ACCENT_AMBER),
-                text_color: ACCENT_AMBER,
-            },
-            is_disabled: false,
-        }
-    }
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -7610,7 +7240,7 @@ impl VoxidApp {
             .border_1()
             .border_color(rgb(BG_PANEL))
             .drag_over::<DraggedChannel>(|style, _, _, _| {
-                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(BG_DROP_BLUE))
             })
             .on_drop(cx.listener(move |this, dragged: &DraggedChannel, _, cx| {
                 if this
@@ -7628,7 +7258,7 @@ impl VoxidApp {
         if group_dir == IoDirection::Input {
             group_box = group_box
                 .drag_over::<DraggedAsset>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
                 })
                 .on_drop(cx.listener(move |this, dragged: &DraggedAsset, _, cx| {
                     let entry = AudioAssetEntry {
@@ -7651,7 +7281,11 @@ impl VoxidApp {
                 .px_2()
                 .py_1()
                 .rounded_sm()
-                .bg(rgb(if is_selected { 0x263248 } else { BG_CARD }))
+                .bg(rgb(if is_selected {
+                    BG_ROW_SELECTED
+                } else {
+                    BG_CARD
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_target(SelectionTarget::Group(gid));
                     cx.notify();
@@ -7846,7 +7480,7 @@ impl VoxidApp {
                 .flex()
                 .items_center()
                 .drag_over::<DraggedChannel>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+                    style.border_color(rgb(ACCENT_BLUE)).bg(rgb(BG_DROP_BLUE))
                 })
                 .on_drop(cx.listener(move |this, dragged: &DraggedChannel, _, cx| {
                     if this
@@ -7918,7 +7552,7 @@ impl VoxidApp {
             .border_1()
             .border_color(rgb(BG_PANEL))
             .drag_over::<DraggedChannel>(|style, _, _, _| {
-                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(BG_DROP_BLUE))
             })
             .on_drop(cx.listener(move |this, dragged: &DraggedChannel, _, cx| {
                 if this
@@ -7935,7 +7569,7 @@ impl VoxidApp {
         if direction == IoDirection::Input {
             unassigned_zone = unassigned_zone
                 .drag_over::<DraggedAsset>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
                 })
                 .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
                     let entry = AudioAssetEntry {
@@ -8328,7 +7962,7 @@ impl VoxidApp {
                 this.handle_asset_text_key_down(event, cx);
             }))
             .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
-                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
             })
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 this.start_external_asset_import(None, paths.paths().to_vec());
@@ -8360,7 +7994,7 @@ impl VoxidApp {
                     cx.notify();
                 }))
                 .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
                 })
                 .on_drop(cx.listener(
                     |this, paths: &gpui::ExternalPaths, _, cx| {
@@ -8383,7 +8017,7 @@ impl VoxidApp {
                     cx.notify();
                 }))
                 .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
                 })
                 .on_drop(cx.listener(
                     |this, paths: &gpui::ExternalPaths, _, cx| {
@@ -8407,7 +8041,7 @@ impl VoxidApp {
                     cx.notify();
                 }))
                 .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
                 })
                 .on_drop(cx.listener(
                     |this, paths: &gpui::ExternalPaths, _, cx| {
@@ -8515,7 +8149,7 @@ impl VoxidApp {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .bg(rgb(0x1e293b))
+                    .bg(rgb(BG_DROP_BLUE))
                     .border_1()
                     .border_color(rgb(ACCENT_BLUE))
                     .text_xs()
@@ -8925,7 +8559,7 @@ impl VoxidApp {
                 .border_color(rgb(BORDER_SUBTLE))
                 .bg(rgb(BG_TRACK))
                 .drag_over::<DraggedAsset>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(0x1e3a2f))
+                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
                 })
                 .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
                     let entry = AudioAssetEntry {
@@ -9494,7 +9128,11 @@ impl VoxidApp {
         };
         let drag_label = ch.name.clone();
 
-        let row_border = if is_selected { 0x263248 } else { BG_TRACK };
+        let row_border = if is_selected {
+            BG_ROW_SELECTED
+        } else {
+            BG_TRACK
+        };
         let mut row = div()
             .id(SharedString::from(format!("ch-row-{}", cid.0)))
             .debug_selector(move || format!("ch-row-{}", cid.0))
@@ -9505,7 +9143,11 @@ impl VoxidApp {
             .rounded_sm()
             .border_1()
             .border_color(rgb(row_border))
-            .bg(rgb(if is_selected { 0x263248 } else { BG_TRACK }))
+            .bg(rgb(if is_selected {
+                BG_ROW_SELECTED
+            } else {
+                BG_TRACK
+            }))
             .flex()
             .flex_col()
             .gap_1()
@@ -9545,7 +9187,7 @@ impl VoxidApp {
                 ),
             )
             .drag_over::<DraggedChannel>(|style, _, _, _| {
-                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(0x1e293b))
+                style.border_color(rgb(ACCENT_BLUE)).bg(rgb(BG_DROP_BLUE))
             })
             .on_drop(
                 cx.listener(move |this, dragged: &DraggedChannel, window, cx| {
@@ -9777,11 +9419,11 @@ impl VoxidApp {
                                     .debug_selector(move || badge_dbg.clone())
                                     .px_1()
                                     .rounded_sm()
-                                    .bg(rgb(0x451a03))
+                                    .bg(rgb(BG_WARN_SURFACE))
                                     .border_1()
-                                    .border_color(rgb(0xf59e0b))
+                                    .border_color(rgb(ACCENT_AMBER))
                                     .text_xs()
-                                    .text_color(rgb(0xfbbf24))
+                                    .text_color(rgb(TEXT_WARN))
                                     .child("EQ"),
                             )
                         })
@@ -9814,7 +9456,7 @@ impl VoxidApp {
                     cid,
                     ch.gain_db,
                     10.0,
-                    0x34d399,
+                    WAVE_PEAK_R,
                     cx,
                 ))
                 .child(
@@ -10367,13 +10009,13 @@ impl VoxidApp {
                                     .px_2()
                                     .py_1()
                                     .rounded_sm()
-                                    .bg(rgb(0x451a03))
+                                    .bg(rgb(BG_WARN_SURFACE))
                                     .border_1()
-                                    .border_color(rgb(0xf59e0b))
+                                    .border_color(rgb(ACCENT_AMBER))
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(0xfbbf24))
+                                            .text_color(rgb(TEXT_WARN))
                                             .child("Legacy Device EQ Active"),
                                     )
                                     .child(
@@ -12565,11 +12207,11 @@ impl VoxidApp {
                                 .debug_selector(|| "eq-legacy-device-badge".to_string())
                                 .px_1()
                                 .rounded_sm()
-                                .bg(rgb(0x451a03))
+                                .bg(rgb(BG_WARN_SURFACE))
                                 .border_1()
-                                .border_color(rgb(0xf59e0b))
+                                .border_color(rgb(ACCENT_AMBER))
                                 .text_xs()
-                                .text_color(rgb(0xfbbf24))
+                                .text_color(rgb(TEXT_WARN))
                                 .child(format!("Device EQ Active ({legacy_eq_count})")),
                         )
                         .child(
@@ -17003,7 +16645,7 @@ impl VoxidApp {
             .id("config-profile-manage-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x090d16cc))
+            .bg(rgba(BACKDROP_MODAL))
             .flex()
             .items_center()
             .justify_center()
@@ -17564,7 +17206,7 @@ impl VoxidApp {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x090d16cc))
+            .bg(rgba(BACKDROP_MODAL))
             .flex()
             .items_center()
             .justify_center()
@@ -17768,7 +17410,7 @@ impl VoxidApp {
             .id("restart-confirm-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x090d16cc))
+            .bg(rgba(BACKDROP_MODAL))
             .flex()
             .items_center()
             .justify_center()
@@ -17896,7 +17538,7 @@ impl VoxidApp {
             .occlude()
             .absolute()
             .inset_0()
-            .bg(rgba(0x090d16cc))
+            .bg(rgba(BACKDROP_MODAL))
             .flex()
             .items_center()
             .justify_center()
@@ -17945,7 +17587,7 @@ impl VoxidApp {
             .id("consent-modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x090d16cc))
+            .bg(rgba(BACKDROP_MODAL))
             .flex()
             .items_center()
             .justify_center()
@@ -18054,30 +17696,6 @@ fn render_loading_spinner(frame: u64, size_px: f32) -> impl IntoElement {
         )
         .size_full(),
     )
-}
-
-pub(crate) fn empty_state_card(title: &str, description: &str) -> gpui::Div {
-    div()
-        .p_3()
-        .rounded_sm()
-        .bg(rgb(BG_CARD))
-        .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(TEXT_PRIMARY))
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(TEXT_MUTED))
-                .child(description.to_string()),
-        )
 }
 
 /// Interpolates the VOX Monogram linear gradient (`#F472B6` -> `#818CF8` -> `#38BDF8`)
@@ -18191,23 +17809,7 @@ fn pill_button_shell_scaled(
     text_color: u32,
     scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
-    let m = scaled_button_metrics(InteractiveButtonKind::PillButton, scale);
-    div()
-        .id(id.into())
-        .min_w(px(m.min_width_px))
-        .min_h(px(m.min_height_px))
-        .px(px(m.pad_x_px))
-        .py(px(m.pad_y_px))
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(border_color))
-        .bg(rgb(bg_color))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(m.gap_px))
-        .text_size(px(m.font_size_px))
-        .text_color(rgb(text_color))
+    crate::ui::controls::button_shell(id, border_color, bg_color, text_color, scale)
 }
 
 fn pill_button_container_scaled(
@@ -18230,13 +17832,6 @@ fn pill_button_container(
     palette: ControlVisualPalette,
 ) -> gpui::Stateful<gpui::Div> {
     pill_button_container_scaled(id, palette, 1.0)
-}
-
-pub fn pill_button_colors(active: bool) -> (u32, u32) {
-    (
-        if active { ACCENT_BLUE } else { BORDER_SUBTLE },
-        if active { BG_SELECTED } else { BG_CARD },
-    )
 }
 
 pub(crate) fn pill_button(
@@ -18290,13 +17885,6 @@ pub(crate) fn pill_icon_button(
         .px_2()
         .flex_shrink_0()
         .child(icon)
-}
-
-pub(crate) struct ZoomControlIds {
-    pub zoom_out: &'static str,
-    pub label: &'static str,
-    pub zoom_in: &'static str,
-    pub reset: &'static str,
 }
 
 pub(crate) fn render_zoom_controls(
@@ -18421,45 +18009,6 @@ pub(crate) fn small_icon_toggle(
         palette,
     )
     .child(icon)
-}
-
-pub(crate) fn render_close_icon(color: u32) -> impl IntoElement {
-    render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, color)
-}
-
-pub(crate) fn render_chevron_icon(collapsed: bool, color: u32) -> impl IntoElement {
-    let kind = if collapsed {
-        IconKind::ChevronRight
-    } else {
-        IconKind::ChevronDown
-    };
-    render_svg_icon(kind, ICON_SIZE_XS_PX, color)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OnOffTogglePresentation {
-    pub label: &'static str,
-    pub active: bool,
-    pub bg_color: u32,
-    pub hover_bg_color: u32,
-    pub border_color: u32,
-    pub text_color: u32,
-}
-
-pub(crate) fn on_off_toggle_label(enabled: bool) -> &'static str {
-    if enabled { "ON" } else { "OFF" }
-}
-
-pub(crate) fn on_off_toggle_presentation(enabled: bool) -> OnOffTogglePresentation {
-    let palette = control_visual_palette(ControlVisualKind::SmallToggle { active: enabled });
-    OnOffTogglePresentation {
-        label: on_off_toggle_label(enabled),
-        active: enabled,
-        bg_color: palette.default.bg_color,
-        hover_bg_color: palette.hover.bg_color,
-        border_color: palette.default.border_color.unwrap_or(BORDER_SUBTLE),
-        text_color: palette.default.text_color,
-    }
 }
 
 pub(crate) fn on_off_toggle(
@@ -19059,7 +18608,11 @@ fn paint_eq_curve_canvas(
     // Horizontal dB grid lines (+12, 0, -12 dB)
     for db in [12.0_f32, 0.0, -12.0] {
         let gy = db_to_y(db);
-        let color = if db == 0.0 { BORDER_SUBTLE } else { 0x202530 };
+        let color = if db == 0.0 {
+            BORDER_SUBTLE
+        } else {
+            EQ_GRID_MINOR
+        };
         window.paint_quad(quad(
             Bounds {
                 origin: point(px(x0), px(gy)),
@@ -19082,7 +18635,7 @@ fn paint_eq_curve_canvas(
         let color = if tick.is_major {
             BORDER_SUBTLE
         } else {
-            0x202530
+            EQ_GRID_MINOR
         };
         window.paint_quad(quad(
             Bounds {
@@ -19101,8 +18654,16 @@ fn paint_eq_curve_canvas(
     let samples = cache.get_or_compute(eq, sample_rate_hz, w);
     let count = samples.len();
     let col_w = (w / count as f32).max(1.0);
-    let curve_color = if eq.bypass { 0x64748b } else { 0x38bdf8 };
-    let fill_color = if eq.bypass { 0x64748b18 } else { 0x38bdf828 };
+    let curve_color = if eq.bypass {
+        EQ_CURVE_BYPASS
+    } else {
+        EQ_CURVE_ACTIVE
+    };
+    let fill_color = if eq.bypass {
+        EQ_CURVE_BYPASS_FILL
+    } else {
+        EQ_CURVE_ACTIVE_FILL
+    };
 
     for (i, sample) in samples.iter().enumerate() {
         let cx = x0 + i as f32 * col_w;
