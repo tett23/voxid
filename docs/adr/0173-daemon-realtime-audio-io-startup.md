@@ -1,6 +1,6 @@
 # ADR 0173: 常駐デーモン起動時のリアルタイム音声 I/O 初期化と共有メモリ接続
 
-Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
+Status: accepted {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
 
 ## 文脈
 

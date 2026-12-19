@@ -384,6 +384,12 @@ OS 別サービス定義は macOS の `~/Library/LaunchAgents/com.voxid.engine.p
 `IpcServer` は接続ごとにピア UID（macOS/BSD は `getpeereid`、Linux は `SO_PEERCRED`）を検証し、不一致接続をハンドラ呼び出し前に切断するとともに、`IpcRequest::Hello { protocol_version }`（`IPC_PROTOCOL_VERSION = 1`）で不一致時に `protocol_mismatch` エラーを返す。
 波形とメーターの配信は `Voxid.driver` の `/voxid-shm-v1` から分離したユーザー限定共有メモリリング `TelemetryShmRing`（`/voxid-telemetry-<uid>-v1`、`0o600`、seqlock + `epoch` + `write_seq`、1 ライター / N リーダー）およびフォールバック `IpcRequest::PollTelemetry` を用い、`voxid-gui` は既定の `DaemonAttachPolicy::AttachOrAutoStart`（`--embedded` / `VOXID_EMBEDDED=1`、`--allow-embedded-fallback` で上書き可）で接続・自動起動し、`AttachedClient` 終了時は `IpcRequest::Shutdown` を送信せず常駐デーモンと音声処理を維持する（明示的停止は `stop_engine_and_shutdown` で行う）。
 
+Unix の常駐デーモン（`run_daemon`）と `voxid-gui` の `GuiEngineBridge` は、音声 I/O の起動、失敗時の `TimerFallback` 退避、警告収集、および未回復時の `AudioGraph` 返却を `PlatformAudioIoDriver::start_with_config_and_fallback`（戻り値 `IoStartupOutcome`）で共通化している（[ADR 0173](adr/0173-daemon-realtime-audio-io-startup.md)）。
+`run_daemon` は `prepare_daemon_io_driver` で、macOS では `MacOsShmAudioBackend::shared_arena()` を `PlatformAudioIoDriver::set_virtual_shm_arena` に配線する。
+その上で `run_daemon` は `io_driver.start(graph)` を使わず `runtime.config()` に基づく設定駆動起動を実行し、起動ログに `clock_mode` を出力する。
+`spawn_cli_io_restart` と `reload_from_disk` は同一の `PlatformAudioIoDriver` インスタンスと `virtual_shm_arena` を引き継ぎ、`spawn_cli_io_restart` の通常復旧経路も `start_with_config_and_fallback` を再利用する。
+また、`TelemetryShmReader::drain_into` はループ終了後の `self.last_seq` を処理またはオーバーフロー回避で進めたカーソル `seq` に更新し、ドレイン中の並行プッシュによる未読バケットの読み飛ばしを防ぐ。
+
 OBS WebSocket v5 連携によるシーン連動プリセット切替は、`[obs_websocket]`（`ObsWebSocketConfig`、既定無効、`url = "ws://127.0.0.1:4455"`、`crossfade_ms = 30.0`、`on_disconnect = keep_current`）と専用ワーカー `ObsWebSocketClient`（`voxid-obs-ws`、容量 64 の非ブロッキング有界チャネル）で提供する（[ADR 0161](adr/0161-obs-websocket-scene-preset-switching.md)）。
 `ws_common.rs` で WebSocket フレーム処理と Base64 エンコードを `LocalBridgeServer` と共有し、外部依存を追加せずに純 Rust の RFC 6234 SHA-256 チャレンジ応答認証、RFC 6455 マスク送信、`MAX_OBS_FRAME_BYTES`（64 KiB）の上限検査、およびジッター付き指数バックオフ再接続を行う。
 非ループバックの平文 `ws://` URL は `allow_insecure_remote = true` が無い限り設定検証で拒否し、リモート `wss://` は TLS 未同梱エラー `EngineError::UnsupportedTarget` として安全に失敗させる。

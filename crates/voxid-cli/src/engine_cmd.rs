@@ -92,6 +92,18 @@ impl ToggleState {
     }
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn prepare_daemon_io_driver(
+    block_frames: usize,
+    virtual_shm_arena: Option<&Arc<voxid::backend::ShmArena>>,
+) -> PlatformAudioIoDriver {
+    let mut driver = PlatformAudioIoDriver::new(block_frames);
+    if let Some(arena) = virtual_shm_arena {
+        driver.set_virtual_shm_arena(Arc::clone(arena));
+    }
+    driver
+}
+
 /// Runs the headless audio engine daemon (`voxid run [--foreground]`),
 /// holding `engine.lock`, serving `engine.sock`, and hot-reloading `config.toml`.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -168,10 +180,13 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     let mut last_obs_config = config.obs_websocket.clone();
 
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut virtual_shm_arena: Option<Arc<voxid::backend::ShmArena>> = None;
     #[cfg(target_os = "macos")]
     {
         match voxid::backend::MacOsShmAudioBackend::open_default() {
             Ok(backend) => {
+                virtual_shm_arena = Some(backend.shared_arena());
                 runtime.attach_virtual_backend(Box::new(backend));
                 for warning in runtime.take_backend_warnings() {
                     eprintln!("voxid: warning: {warning}");
@@ -198,9 +213,19 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         eprintln!("voxid: warning: failed to load audio file for `{id}`: {err}");
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
-    let mut io_driver = PlatformAudioIoDriver::new(block_frames);
+    let mut io_driver = prepare_daemon_io_driver(block_frames, virtual_shm_arena.as_ref());
     if let Some(graph) = runtime.take_graph() {
-        io_driver.start(graph)?;
+        let outcome = io_driver.start_with_config_and_fallback(
+            graph,
+            runtime.config(),
+            "audio driver startup",
+        );
+        for warning in outcome.warnings {
+            eprintln!("voxid: warning: {warning}");
+        }
+        if let Some(unrecovered) = outcome.unrecovered_graph {
+            runtime.restore_graph(unrecovered);
+        }
     }
     #[cfg(target_os = "macos")]
     voxid::io_macos::ensure_service_restarted_listener_registered();
@@ -222,9 +247,14 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
 
     {
         let mut out = std::io::stdout().lock();
+        let clock_mode = io_driver_opt
+            .as_ref()
+            .map_or(voxid::io::IoClockMode::TimerFallback, |d| {
+                d.stats().clock_mode
+            });
         writeln!(
             out,
-            "voxid: running headless with {} inputs and {} outputs at {} Hz (press Ctrl-C to stop)",
+            "voxid: running headless with {} inputs and {} outputs at {} Hz, clock_mode={clock_mode:?} (press Ctrl-C to stop)",
             runtime.config().inputs.len(),
             runtime.config().outputs.len(),
             runtime.config().audio.sample_rate
@@ -403,16 +433,10 @@ fn spawn_cli_io_restart(
             let device_ready = true;
 
             if device_ready {
-                if let Err((graph, err)) = driver.start_with_config_recoverable(graph, &config) {
-                    warnings.push(format!(
-                        "audio driver recovery failed ({err}); falling back to timer mode"
-                    ));
-                    if let Err((unrecovered, fb_err)) = driver.start_timer_fallback(graph, &config)
-                    {
-                        warnings.push(format!("audio timer fallback failed ({fb_err})"));
-                        restored_graph = Some(unrecovered);
-                    }
-                }
+                let outcome =
+                    driver.start_with_config_and_fallback(graph, &config, "audio driver recovery");
+                warnings.extend(outcome.warnings);
+                restored_graph = outcome.unrecovered_graph;
             } else {
                 warnings.push(
                     "coreaudiod restart wait timed out; falling back to timer mode".to_string(),
@@ -421,8 +445,8 @@ fn spawn_cli_io_restart(
                     warnings.push(format!("audio timer fallback failed ({fb_err})"));
                     restored_graph = Some(unrecovered);
                 }
+                warnings.extend(driver.take_warnings());
             }
-            warnings.extend(driver.take_warnings());
         }
         let _ = tx.send(CliIoRestartOutcome {
             driver,
@@ -1277,5 +1301,46 @@ pub fn run_bus(path: &Path, command: BusCommand) -> CliResult<()> {
                 },
             )
         }
+    }
+}
+
+#[cfg(all(test, unix, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use voxid::backend::MacOsShmAudioBackend;
+
+    #[test]
+    fn adr0173_i2_a1_prepare_daemon_io_driver_attaches_shared_arena() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos();
+        let dir = PathBuf::from("/tmp").join(format!("vx173-cli-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let shm_path = dir.join("voxid-shm-cli-0173");
+        let _ = fs::remove_file(&shm_path);
+
+        let backend = MacOsShmAudioBackend::open_file(&shm_path).expect("open_file");
+        let arena = backend.shared_arena();
+
+        let driver_with_arena = prepare_daemon_io_driver(128, Some(&arena));
+        assert!(
+            driver_with_arena
+                .virtual_shm_arena()
+                .is_some_and(|a| Arc::ptr_eq(a, &arena)),
+            "prepare_daemon_io_driver must retain the provided shared ShmArena"
+        );
+
+        let driver_without_arena = prepare_daemon_io_driver(128, None);
+        assert!(
+            driver_without_arena.virtual_shm_arena().is_none(),
+            "prepare_daemon_io_driver(None) must leave virtual_shm_arena empty"
+        );
+
+        drop(arena);
+        drop(backend);
+        let _ = fs::remove_file(&shm_path);
+        let _ = fs::remove_dir(&dir);
     }
 }
