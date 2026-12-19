@@ -6590,36 +6590,7 @@ impl VoxidApp {
             let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
             self.asset_folder_picker_rx = Some(rx);
             std::thread::spawn(move || {
-                let mut chosen: Option<String> = None;
-                #[cfg(target_os = "macos")]
-                {
-                    if let Ok(output) = std::process::Command::new("osascript")
-                        .args([
-                            "-e",
-                            "POSIX path of (choose folder with prompt \"Select Asset Directory\")",
-                        ])
-                        .output()
-                        && output.status.success()
-                    {
-                        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !trimmed.is_empty() {
-                            chosen = Some(trimmed);
-                        }
-                    }
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    if let Ok(output) = std::process::Command::new("zenity")
-                        .args(["--file-selection", "--directory"])
-                        .output()
-                        && output.status.success()
-                    {
-                        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !trimmed.is_empty() {
-                            chosen = Some(trimmed);
-                        }
-                    }
-                }
+                let chosen = pick_directory_via_system_dialog("Select Asset Directory");
                 let _ = tx.send(chosen);
             });
         }
@@ -6693,36 +6664,7 @@ impl VoxidApp {
             let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
             self.recording_folder_picker_rx = Some(rx);
             std::thread::spawn(move || {
-                let mut chosen: Option<String> = None;
-                #[cfg(target_os = "macos")]
-                {
-                    if let Ok(output) = std::process::Command::new("osascript")
-                        .args([
-                            "-e",
-                            "POSIX path of (choose folder with prompt \"Select Recording Output Directory\")",
-                        ])
-                        .output()
-                        && output.status.success()
-                    {
-                        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !trimmed.is_empty() {
-                            chosen = Some(trimmed);
-                        }
-                    }
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    if let Ok(output) = std::process::Command::new("zenity")
-                        .args(["--file-selection", "--directory"])
-                        .output()
-                        && output.status.success()
-                    {
-                        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !trimmed.is_empty() {
-                            chosen = Some(trimmed);
-                        }
-                    }
-                }
+                let chosen = pick_directory_via_system_dialog("Select Recording Output Directory");
                 let _ = tx.send(chosen);
             });
         }
@@ -18577,13 +18519,64 @@ pub fn is_settings_shortcut(keystroke: &gpui::Keystroke) -> bool {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const TRUSTED_ZENITY_PATHS: &[&str] = &["/usr/bin/zenity", "/bin/zenity", "/usr/local/bin/zenity"];
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn resolve_trusted_binary_path<'a>(candidates: &[&'a str]) -> Option<&'a str> {
+    candidates
+        .iter()
+        .copied()
+        .find(|candidate| std::path::Path::new(candidate).is_file())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn pick_directory_via_system_dialog(macos_prompt: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "POSIX path of (choose folder with prompt \"{}\")",
+            voxid::driver::inspect::applescript_escape(macos_prompt)
+        );
+        let output = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return (!trimmed.is_empty()).then_some(trimmed);
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = macos_prompt;
+        let zenity_bin = resolve_trusted_binary_path(TRUSTED_ZENITY_PATHS)?;
+        let output = std::process::Command::new(zenity_bin)
+            .args(["--file-selection", "--directory"])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return (!trimmed.is_empty()).then_some(trimmed);
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = macos_prompt;
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         BG_CARD, BG_PANEL, BG_WINDOW, InteractiveButtonKind, PRIMARY_ACTION_MIN_HEIGHT_PX,
-        SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
-        button_target_spec, gain_bar_ratio, gain_db_from_bar_x, is_settings_shortcut,
-        plan_se_header_layout, vox_monogram_color_at, wcag_contrast_ratio,
+        SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, TRUSTED_ZENITY_PATHS, WCAG_AA_MIN_CONTRAST_RATIO,
+        WCAG_TARGET_MIN_PX, button_target_spec, gain_bar_ratio, gain_db_from_bar_x,
+        is_settings_shortcut, plan_se_header_layout, resolve_trusted_binary_path,
+        vox_monogram_color_at, wcag_contrast_ratio,
     };
     use voxid::ui_state::{MAX_GAIN_DB, MIN_GAIN_DB};
 
@@ -20165,5 +20158,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn adr0186_i5_a4_folder_picker_uses_trusted_absolute_paths() {
+        let dir = std::env::temp_dir().join(format!("voxid-adr0186-a4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("fake-zenity");
+        std::fs::write(&file, b"").expect("create temp file");
+        let missing = dir.join("missing-zenity");
+        let dir_str = dir.to_string_lossy().into_owned();
+        let file_str = file.to_string_lossy().into_owned();
+        let missing_str = missing.to_string_lossy().into_owned();
+
+        assert_eq!(
+            resolve_trusted_binary_path(&[missing_str.as_str(), dir_str.as_str()]),
+            None
+        );
+        assert_eq!(
+            resolve_trusted_binary_path(&[
+                missing_str.as_str(),
+                dir_str.as_str(),
+                file_str.as_str(),
+            ]),
+            Some(file_str.as_str())
+        );
+        for candidate in TRUSTED_ZENITY_PATHS {
+            assert!(
+                candidate.starts_with('/'),
+                "trusted zenity candidate must be absolute: {candidate}"
+            );
+        }
+
+        let src = include_str!("app.rs");
+        let bare_osascript = ["Command::new(\"", "osascript\")"].concat();
+        let bare_zenity = ["Command::new(\"", "zenity\")"].concat();
+        assert!(
+            !src.contains(&bare_osascript),
+            "app.rs must not invoke bare osascript"
+        );
+        assert!(
+            !src.contains(&bare_zenity),
+            "app.rs must not invoke bare zenity"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

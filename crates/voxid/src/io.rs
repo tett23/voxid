@@ -472,8 +472,8 @@ fn open_default_virtual_shm(config: &VoxidConfig) -> Option<Arc<crate::backend::
     if !needs_virtual {
         return None;
     }
-    let opened =
-        crate::backend::ShmArena::open_existing(crate::backend::SHM_ARENA_NAME).or_else(|_| {
+    let opened = crate::backend::ShmArena::open_existing_owned(crate::backend::SHM_ARENA_NAME)
+        .or_else(|_| {
             crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
         });
 

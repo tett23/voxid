@@ -533,6 +533,63 @@ fn main() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[cfg_attr(not(feature = "native-window"), allow(dead_code))]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGDataProviderCreateWithData(
+        info: *mut core::ffi::c_void,
+        data: *const core::ffi::c_void,
+        size: usize,
+        release_data: Option<
+            unsafe extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_void, usize),
+        >,
+    ) -> *mut core::ffi::c_void;
+    fn CGDataProviderRelease(provider: *mut core::ffi::c_void);
+}
+
+#[cfg(target_os = "macos")]
+#[cfg_attr(not(feature = "native-window"), allow(dead_code))]
+unsafe extern "C" fn release_cg_data_box<T>(
+    info: *mut core::ffi::c_void,
+    _data: *const core::ffi::c_void,
+    _size: usize,
+) {
+    if !info.is_null() {
+        // SAFETY: `info` came from `Box::into_raw(Box::new(data))` in
+        // `create_owned_cg_data_provider::<T>` and CoreGraphics calls this once on release.
+        unsafe {
+            drop(Box::from_raw(info.cast::<T>()));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[cfg_attr(not(feature = "native-window"), allow(dead_code))]
+fn create_owned_cg_data_provider<T: AsRef<[u8]>>(data: T) -> *mut core::ffi::c_void {
+    let boxed = Box::new(data);
+    let slice = (*boxed).as_ref();
+    let data_ptr = slice.as_ptr().cast::<core::ffi::c_void>();
+    let len = slice.len();
+    let info = Box::into_raw(boxed);
+    // SAFETY: `data_ptr` lives in the heap allocation owned by `boxed` until
+    // `release_cg_data_box::<T>` runs (or immediately below if creation returns null).
+    let provider = unsafe {
+        CGDataProviderCreateWithData(
+            info.cast::<core::ffi::c_void>(),
+            data_ptr,
+            len,
+            Some(release_cg_data_box::<T>),
+        )
+    };
+    if provider.is_null() {
+        unsafe {
+            drop(Box::from_raw(info));
+        }
+    }
+    provider
+}
+
 #[cfg(all(target_os = "macos", feature = "native-window"))]
 fn set_macos_dock_icon() {
     use std::{
@@ -544,13 +601,6 @@ fn set_macos_dock_icon() {
     unsafe extern "C" {
         fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
         fn CGColorSpaceRelease(space: *mut c_void);
-        fn CGDataProviderCreateWithData(
-            info: *mut c_void,
-            data: *const c_void,
-            size: usize,
-            release_data: *const c_void,
-        ) -> *mut c_void;
-        fn CGDataProviderRelease(provider: *mut c_void);
         fn CGImageCreate(
             width: usize,
             height: usize,
@@ -685,12 +735,11 @@ fn set_macos_dock_icon() {
 
     unsafe {
         let space = CGColorSpaceCreateDeviceRGB();
-        let provider = CGDataProviderCreateWithData(
-            ptr::null_mut(),
-            rgba.as_ptr().cast::<c_void>(),
-            rgba.len(),
-            ptr::null(),
-        );
+        let provider = create_owned_cg_data_provider(rgba);
+        if provider.is_null() {
+            CGColorSpaceRelease(space);
+            return;
+        }
         // kCGBitmapByteOrderDefault (0) | kCGImageAlphaLast (3)
         let cg_image = CGImageCreate(
             SIZE,
@@ -744,5 +793,53 @@ fn set_macos_dock_icon() {
         }
         CGDataProviderRelease(provider);
         CGColorSpaceRelease(space);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct TrackedBuf {
+        bytes: Vec<u8>,
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl AsRef<[u8]> for TrackedBuf {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes
+        }
+    }
+
+    impl Drop for TrackedBuf {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn adr0186_i5_a3_dock_icon_data_provider_releases_buffer_on_release() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let buf = TrackedBuf {
+            bytes: vec![0x42_u8; 64],
+            drops: Arc::clone(&drops),
+        };
+        let provider = create_owned_cg_data_provider(buf);
+        assert!(!provider.is_null(), "CGDataProvider must be created");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "buffer must stay alive until CGDataProviderRelease"
+        );
+        unsafe { CGDataProviderRelease(provider) };
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "buffer must be dropped exactly once on CGDataProviderRelease"
+        );
     }
 }

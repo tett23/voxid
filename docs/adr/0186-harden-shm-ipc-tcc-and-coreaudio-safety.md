@@ -1,6 +1,6 @@
 # ADR 0186: 共有メモリ権限、macOS TCC ブロック、GUI アイコン、および外部コマンド呼び出しの安全性強化
 
-Status: accepted-pending {"depends":["docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0115-fix-hal-sandbox-shm-vtable-and-preserve-os-audio-defaults.md","docs/adr/0117-macos-shm-umask-permissions-and-recreate.md","docs/adr/0147-unify-macos-shm-default-path-to-posix.md","docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md"]}
+Status: accepted {"depends":["docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0115-fix-hal-sandbox-shm-vtable-and-preserve-os-audio-defaults.md","docs/adr/0117-macos-shm-umask-permissions-and-recreate.md","docs/adr/0147-unify-macos-shm-default-path-to-posix.md","docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md"]}
 
 ## 文脈
 
