@@ -78,8 +78,10 @@ pub fn apply_quit_execution(app: &mut VoxidApp, mode: QuitTargetMode) -> bool {
         QuitExecutionAction::StopEngineAndExitProcess => {
             app.stop_engine_on_exit = true;
             app.restore_os_output_mute_on_exit();
-            if let Some(bridge) = &mut app.bridge {
-                let _ = bridge.stop_engine_and_shutdown();
+            if let Some(bridge) = &mut app.bridge
+                && let Err(err) = bridge.stop_engine_and_shutdown()
+            {
+                app.last_error = Some(err.to_string());
             }
             app.quit_confirmation = None;
             app.ui.close_overlay();
@@ -88,8 +90,10 @@ pub fn apply_quit_execution(app: &mut VoxidApp, mode: QuitTargetMode) -> bool {
         }
         QuitExecutionAction::DetachAndExitProcess => {
             app.stop_engine_on_exit = false;
-            if let Some(bridge) = &mut app.bridge {
-                let _ = bridge.shutdown();
+            if let Some(bridge) = &mut app.bridge
+                && let Err(err) = bridge.shutdown()
+            {
+                app.last_error = Some(err.to_string());
             }
             app.quit_confirmation = None;
             app.ui.close_overlay();
@@ -106,7 +110,9 @@ pub fn finalize_app_exit(app: &mut VoxidApp) {
     if app.should_restore_os_mute_on_exit() {
         app.restore_os_output_mute_on_exit();
     }
-    if let Some(bridge) = &mut app.bridge {
-        let _ = bridge.shutdown();
+    if let Some(bridge) = &mut app.bridge
+        && let Err(err) = bridge.shutdown()
+    {
+        app.last_error = Some(err.to_string());
     }
 }

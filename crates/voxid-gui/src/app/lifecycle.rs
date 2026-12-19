@@ -46,12 +46,8 @@ pub fn attach_window(app: &mut VoxidApp, window: &mut Window, cx: &mut Context<V
             height: b.size.height.into(),
             display_uuid,
         };
-        if wb.width >= 320.0
-            && wb.height >= 240.0
-            && let Some(bridge) = &mut this.bridge
-        {
-            let _ = bridge.set_window_bounds(wb);
-            this.sync_desired_from_bridge();
+        if wb.width >= 320.0 && wb.height >= 240.0 {
+            let _ = this.dispatch_effect(super::actions::BridgeEffect::SetWindowBounds(wb));
         }
     })
     .detach();
