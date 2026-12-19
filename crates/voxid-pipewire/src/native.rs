@@ -163,7 +163,7 @@ fn build_stream_properties(spec: &VirtualDeviceSpec) -> pw::properties::Properti
     props.insert(*pw::keys::NODE_VIRTUAL, "true");
     props.insert(*pw::keys::MEDIA_TYPE, "Audio");
     props.insert(*pw::keys::MEDIA_CLASS, media_class(spec.direction));
-    props.insert(*pw::keys::AUDIO_RATE, SAMPLE_RATE_HZ.to_string());
+    props.insert("audio.rate", SAMPLE_RATE_HZ.to_string());
     props.insert(*pw::keys::AUDIO_CHANNELS, CHANNELS.to_string());
     props.insert("audio.position", "FL,FR");
     props.insert(*pw::keys::NODE_LATENCY, latency);
@@ -569,7 +569,7 @@ fn handle_command(cmd: PwControlCommand) {
                     return;
                 };
                 let _ = old_entry.stream.disconnect();
-                let mut next_spec = old_entry.spec;
+                let mut next_spec = old_entry.spec.clone();
                 next_spec.name = new_name;
                 let slot_index = old_entry.slot_index;
                 drop(old_entry);
