@@ -535,6 +535,8 @@ pub struct GuiEngineBridge {
     config_save_count: u64,
     #[cfg(test)]
     structural_rebuilds: u64,
+    #[cfg(all(test, unix, not(target_family = "wasm")))]
+    attached_request_count: std::sync::atomic::AtomicUsize,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     last_written_toml: Option<String>,
     #[cfg(not(target_family = "wasm"))]
@@ -1062,6 +1064,8 @@ impl GuiEngineBridge {
             config_save_count: 0,
             #[cfg(test)]
             structural_rebuilds: 0,
+            #[cfg(all(test, unix, not(target_family = "wasm")))]
+            attached_request_count: std::sync::atomic::AtomicUsize::new(0),
             last_written_toml: None,
             config_watcher,
             config_watch_rx,
@@ -1234,6 +1238,8 @@ impl GuiEngineBridge {
             config_save_count: 0,
             #[cfg(test)]
             structural_rebuilds: 0,
+            #[cfg(all(test, unix, not(target_family = "wasm")))]
+            attached_request_count: std::sync::atomic::AtomicUsize::new(0),
             last_written_toml: None,
             config_watcher,
             config_watch_rx,
@@ -1368,6 +1374,8 @@ impl GuiEngineBridge {
             config_save_count: 0,
             #[cfg(test)]
             structural_rebuilds: 0,
+            #[cfg(all(test, unix, not(target_family = "wasm")))]
+            attached_request_count: std::sync::atomic::AtomicUsize::new(0),
             last_written_toml: None,
             #[cfg(not(target_family = "wasm"))]
             config_watcher: None,
@@ -3017,6 +3025,9 @@ impl GuiEngineBridge {
 
     #[cfg(all(unix, not(target_family = "wasm")))]
     fn send_attached_request(&self, req: &IpcRequest) -> Result<IpcResponse, EngineError> {
+        #[cfg(test)]
+        self.attached_request_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(ref client) = self.attached_ipc_client {
             return client
                 .lock()
@@ -3024,6 +3035,18 @@ impl GuiEngineBridge {
                 .send(req);
         }
         send_ipc_request(&self.socket_path, req)
+    }
+
+    #[cfg(all(test, unix, not(target_family = "wasm")))]
+    pub(crate) fn attached_request_count(&self) -> usize {
+        self.attached_request_count
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(all(test, unix, not(target_family = "wasm")))]
+    pub(crate) fn reset_attached_request_count(&self) {
+        self.attached_request_count
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]

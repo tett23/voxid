@@ -1,7 +1,9 @@
 //! Non-destructive foley waveform editor session, undo/redo, and modal UI (ADR 0063).
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -24,9 +26,8 @@ use voxid::mixer::StereoFrame;
 
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK,
-    BORDER_SUBTLE, EQ_CURVE_STEP_PX, EqCurveSample, MAX_EQ_CURVE_COLUMNS, TEXT_MUTED, TEXT_PRIMARY,
-    VoxidApp, WAVE_PEAK_L, WAVE_PEAK_R, sample_eq_curve_columns, shape_waveform_sample,
-    small_toggle,
+    BORDER_SUBTLE, EQ_CURVE_STEP_PX, EqCurveCache, TEXT_MUTED, TEXT_PRIMARY, VoxidApp, WAVE_PEAK_L,
+    WAVE_PEAK_R, shape_waveform_sample, small_toggle,
 };
 
 /// Maximum number of undo/redo snapshots retained by [`WaveformEditorSession`] (ADR 0063).
@@ -68,6 +69,7 @@ pub struct WaveformEditorSession {
     pub preview_range_offset: usize,
     pub export_format: AudioExportFormat,
     pub status_message: Option<String>,
+    pub(crate) eq_curve_cache: Rc<RefCell<EqCurveCache>>,
     eq_drag_snapshot_pending: bool,
     drag_anchor_frame: Option<usize>,
 }
@@ -101,6 +103,7 @@ impl WaveformEditorSession {
             preview_range_offset: 0,
             export_format,
             status_message: None,
+            eq_curve_cache: Rc::new(RefCell::new(EqCurveCache::new())),
             eq_drag_snapshot_pending: false,
             drag_anchor_frame: None,
         }
@@ -704,6 +707,7 @@ impl VoxidApp {
                 bands: session.eq_config.bands.clone(),
             }
         };
+        let eq_curve_cache = Rc::clone(&session.eq_curve_cache);
 
         let mut band_rows = div().flex().flex_col().gap_1();
         for (idx, band) in session.eq_config.bands.iter().enumerate() {
@@ -1419,6 +1423,7 @@ impl VoxidApp {
                                                     bounds,
                                                     &eq_for_curve,
                                                     sr as f32,
+                                                    &mut eq_curve_cache.borrow_mut(),
                                                     window,
                                                 );
                                             },
@@ -1595,6 +1600,7 @@ fn paint_foley_eq_curve(
     bounds: Bounds<Pixels>,
     eq: &ParametricEqConfig,
     sample_rate_hz: f32,
+    cache: &mut EqCurveCache,
     window: &mut Window,
 ) {
     let w: f32 = bounds.size.width.into();
@@ -1619,10 +1625,10 @@ fn paint_foley_eq_curve(
         gpui::BorderStyle::Solid,
     ));
 
-    let mut samples = [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS];
-    let count = sample_eq_curve_columns(eq, sample_rate_hz, w, &mut samples);
+    let samples = cache.get_or_compute(eq, sample_rate_hz, w);
+    let count = samples.len();
     let step_w = EQ_CURVE_STEP_PX.max(w / count.max(1) as f32);
-    for (i, sample) in samples.iter().take(count).enumerate() {
+    for (i, sample) in samples.iter().enumerate() {
         let sx = x0 + (i as f32 / count.max(1) as f32) * w;
         let sy = y0 + eq_gain_to_norm_y(sample.gain_db) * h;
         window.paint_quad(quad(

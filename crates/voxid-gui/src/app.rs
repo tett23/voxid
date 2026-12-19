@@ -527,6 +527,79 @@ pub fn plan_eq_freq_axis_labels(axis_width_px: f32) -> Vec<EqAxisTickPlacement> 
     placed
 }
 
+/// Polling interval for cached SE queue status snapshots in `tick_ui` (ADR 0181).
+pub const SE_QUEUE_POLL_INTERVAL_MS: u64 = 250;
+
+/// Converts optional CPU percentage into tenths of a percent (`0..=1000`) without heap allocation (ADR 0181).
+pub(crate) fn cpu_pct_tenths(pct: Option<f32>) -> Option<u32> {
+    pct.filter(|v| v.is_finite())
+        .map(|v| (v.clamp(0.0, 100.0) * 10.0).round() as u32)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EqCurveCacheKey {
+    pub bands: Vec<EqBandConfig>,
+    pub bypass: bool,
+    pub sample_rate_bits: u32,
+    pub cols: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EqCurveCache {
+    key: Option<EqCurveCacheKey>,
+    samples: [EqCurveSample; MAX_EQ_CURVE_COLUMNS],
+    count: usize,
+    compute_count: usize,
+}
+
+impl EqCurveCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            key: None,
+            samples: [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS],
+            count: 0,
+            compute_count: 0,
+        }
+    }
+
+    pub(crate) fn get_or_compute(
+        &mut self,
+        eq: &ParametricEqConfig,
+        sample_rate_hz: f32,
+        width_px: f32,
+    ) -> &[EqCurveSample] {
+        let cols = eq_curve_column_count(width_px);
+        let sample_rate_bits = sample_rate_hz.to_bits();
+        let matches = self.key.as_ref().is_some_and(|k| {
+            k.bypass == eq.bypass
+                && k.sample_rate_bits == sample_rate_bits
+                && k.cols == cols
+                && k.bands == eq.bands
+        });
+        if !matches {
+            self.count = sample_eq_curve_columns(eq, sample_rate_hz, width_px, &mut self.samples);
+            self.key = Some(EqCurveCacheKey {
+                bands: eq.bands.clone(),
+                bypass: eq.bypass,
+                sample_rate_bits,
+                cols,
+            });
+            self.compute_count = self.compute_count.saturating_add(1);
+        }
+        &self.samples[..self.count]
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn compute_count(&self) -> usize {
+        self.compute_count
+    }
+}
+
+fn eq_curve_column_count(width_px: f32) -> usize {
+    ((width_px.max(EQ_CURVE_STEP_PX) / EQ_CURVE_STEP_PX).floor() as usize)
+        .clamp(1, MAX_EQ_CURVE_COLUMNS)
+}
+
 /// Samples the combined EQ magnitude response into a fixed-size stack buffer (ADR 0040).
 pub fn sample_eq_curve_columns(
     eq: &ParametricEqConfig,
@@ -534,8 +607,7 @@ pub fn sample_eq_curve_columns(
     width_px: f32,
     out: &mut [EqCurveSample; MAX_EQ_CURVE_COLUMNS],
 ) -> usize {
-    let cols = ((width_px.max(EQ_CURVE_STEP_PX) / EQ_CURVE_STEP_PX).floor() as usize)
-        .clamp(1, MAX_EQ_CURVE_COLUMNS);
+    let cols = eq_curve_column_count(width_px);
     let denom = (cols.saturating_sub(1)).max(1) as f32;
     for (i, slot) in out.iter_mut().take(cols).enumerate() {
         let t = if cols == 1 { 0.5 } else { i as f32 / denom };
@@ -1320,6 +1392,26 @@ pub struct VoxidApp {
     pub stop_engine_on_exit: bool,
     quit_committed: bool,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
+    cached_se_queue_statuses: Vec<voxid::engine::SeQueueStatusEntry>,
+    last_se_queue_poll_ms: Option<u64>,
+    eq_curve_cache: Rc<RefCell<EqCurveCache>>,
+    graph_revision: u64,
+    graph_render_cache: RefCell<
+        Option<(
+            crate::node_editor::NodeGraphCacheKey,
+            Rc<crate::node_editor::GraphRenderCache>,
+        )>,
+    >,
+    waveform_scratch_buckets: Rc<RefCell<Vec<WaveformBucket>>>,
+    waveform_scratch_cols: Rc<RefCell<Vec<DecimatedWaveformColumn>>>,
+    #[allow(dead_code)]
+    se_queue_poll_count_for_test: usize,
+    #[allow(dead_code)]
+    waveform_track_build_count_for_test: Cell<usize>,
+    #[allow(dead_code)]
+    channel_row_build_count_for_test: Cell<usize>,
+    #[allow(dead_code)]
+    graph_cache_rebuild_count_for_test: Cell<usize>,
 }
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
@@ -1777,9 +1869,21 @@ impl VoxidApp {
             stop_engine_on_exit: false,
             quit_committed: false,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
+            cached_se_queue_statuses: Vec::new(),
+            last_se_queue_poll_ms: None,
+            eq_curve_cache: Rc::new(RefCell::new(EqCurveCache::new())),
+            graph_revision: 0,
+            graph_render_cache: RefCell::new(None),
+            waveform_scratch_buckets: Rc::new(RefCell::new(Vec::new())),
+            waveform_scratch_cols: Rc::new(RefCell::new(Vec::new())),
+            se_queue_poll_count_for_test: 0,
+            waveform_track_build_count_for_test: Cell::new(0),
+            channel_row_build_count_for_test: Cell::new(0),
+            graph_cache_rebuild_count_for_test: Cell::new(0),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         app.project_selected_monitor_device_idx();
+        let _ = app.refresh_se_queue_statuses();
         app
     }
 
@@ -1829,6 +1933,7 @@ impl VoxidApp {
             ConfigReloadOutcome::Ignored => false,
             ConfigReloadOutcome::Applied { ui_layout_changed } => {
                 self.sync_desired_from_bridge();
+                let _ = self.refresh_se_queue_statuses();
                 if let Some(bridge) = &self.bridge
                     && ui_layout_changed
                 {
@@ -1937,15 +2042,12 @@ impl VoxidApp {
             dirty = true;
         }
         let now_ms = self.now_ms();
+        dirty |= self.poll_se_queue_statuses(now_ms);
         if let Some(pct) = self.cpu_sampler.sample(now_ms) {
-            let prev_text = self
-                .state
-                .cpu_usage_pct
-                .filter(|p| p.is_finite())
-                .map(|p| format!("{p:.1}"));
-            let next_text = pct.is_finite().then(|| format!("{pct:.1}"));
+            let prev_tenths = cpu_pct_tenths(self.state.cpu_usage_pct);
+            let next_tenths = cpu_pct_tenths(Some(pct));
             self.state.cpu_usage_pct = Some(pct);
-            if prev_text != next_text {
+            if prev_tenths != next_tenths {
                 dirty = true;
             }
         }
@@ -2872,6 +2974,7 @@ impl VoxidApp {
                     self.se_panel_collapsed = false;
                     self.persist_ui_layout();
                 }
+                let _ = self.refresh_se_queue_statuses();
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
@@ -4428,10 +4531,49 @@ impl VoxidApp {
         self.project_selected_monitor_device_idx();
     }
 
+    /// Increments the cached node graph revision so [`GraphRenderCache`] invalidates on the next render (ADR 0181).
+    pub(crate) fn bump_graph_revision(&mut self) {
+        self.graph_revision = self.graph_revision.wrapping_add(1);
+    }
+
+    /// Returns a shared [`GraphRenderCache`] for `(graph_revision, zoom, pan)`, rebuilding only on key change (ADR 0181).
+    pub(crate) fn get_or_build_graph_render_cache(
+        &self,
+        graph: &AudioGraphConfig,
+        pan: (f32, f32),
+        zoom: f32,
+    ) -> Rc<crate::node_editor::GraphRenderCache> {
+        let key = crate::node_editor::NodeGraphCacheKey::new(self.graph_revision, zoom, pan);
+        let mut slot = self.graph_render_cache.borrow_mut();
+        if let Some((cached_key, cached)) = slot.as_ref()
+            && *cached_key == key
+        {
+            return Rc::clone(cached);
+        }
+        let built = Rc::new(crate::node_editor::GraphRenderCache::build(
+            graph, pan, zoom,
+        ));
+        *slot = Some((key, Rc::clone(&built)));
+        self.graph_cache_rebuild_count_for_test.set(
+            self.graph_cache_rebuild_count_for_test
+                .get()
+                .saturating_add(1),
+        );
+        built
+    }
+
     /// Synchronizes `self.desired_config` from `bridge.committed_config()` and re-projects `self.state`.
     pub fn sync_desired_from_bridge(&mut self) {
+        let prev_graph = self.desired_config.graph.clone();
+        let prev_se_queues = self.desired_config.se_queues.clone();
         if let Some(bridge) = &self.bridge {
             self.desired_config = bridge.committed_config().clone();
+        }
+        if self.desired_config.graph != prev_graph {
+            self.bump_graph_revision();
+        }
+        if self.desired_config.se_queues != prev_se_queues {
+            let _ = self.refresh_se_queue_statuses();
         }
         self.project_desired_config_into_state();
     }
@@ -4487,7 +4629,13 @@ impl VoxidApp {
             self.desired_config = next;
         }
         if record_undo && prev != self.desired_config {
-            self.push_config_undo(prev);
+            self.push_config_undo(prev.clone());
+        }
+        if self.desired_config.graph != prev.graph {
+            self.bump_graph_revision();
+        }
+        if self.desired_config.se_queues != prev.se_queues {
+            let _ = self.refresh_se_queue_statuses();
         }
         self.project_desired_config_into_state();
         self.last_error = None;
@@ -4535,6 +4683,12 @@ impl VoxidApp {
         while self.redo_stack.len() >= GRAPH_UNDO_LIMIT {
             self.redo_stack.pop_front();
         }
+        if self.desired_config.graph != current.graph {
+            self.bump_graph_revision();
+        }
+        if self.desired_config.se_queues != current.se_queues {
+            let _ = self.refresh_se_queue_statuses();
+        }
         self.redo_stack.push_back(current);
         self.project_desired_config_into_state();
         self.last_error = None;
@@ -4560,6 +4714,12 @@ impl VoxidApp {
         }
         while self.undo_stack.len() >= GRAPH_UNDO_LIMIT {
             self.undo_stack.pop_front();
+        }
+        if self.desired_config.graph != current.graph {
+            self.bump_graph_revision();
+        }
+        if self.desired_config.se_queues != current.se_queues {
+            let _ = self.refresh_se_queue_statuses();
         }
         self.undo_stack.push_back(current);
         self.project_desired_config_into_state();
@@ -7116,158 +7276,13 @@ impl VoxidApp {
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_devices_tab = self.sidebar_tab == SidebarTab::Devices;
         let enabled_only = self.state.sidebar_filter.enabled_only;
-        let query = self.state.sidebar_filter.query.clone();
-        let filtered_ids: Vec<ChannelId> = self
-            .state
-            .filtered_channels()
-            .iter()
-            .map(|c| c.id)
-            .collect();
-        let groups = self.state.groups.clone();
-        let channels = self.state.channels.clone();
-        let monitor_name = self
-            .monitor_devices
-            .get(self.selected_monitor_device_idx)
-            .cloned()
-            .unwrap_or_else(|| "None".to_string());
-
-        self.channel_row_bounds.borrow_mut().clear();
-        let mut list = div().flex().flex_col().gap_1().p_2();
-        if !self.preflight_report.warnings.is_empty() || self.preflight_status_message.is_some() {
-            list = list.child(self.render_preflight_banner(cx));
-        }
-        if let Some(picker) = self.active_picker {
-            list = list.child(self.render_picker_panel(picker, cx));
-        }
-        let sidebar_empty = self.state.sidebar_empty_state();
-        match sidebar_empty {
-            SidebarEmptyState::NoDevicesConfigured => {
-                list = list.child(
-                    empty_state_card(
-                        "No devices configured",
-                        "Add an input source or output target to start routing audio.",
-                    )
-                    .child(self.render_io_picker_buttons("sidebar-empty", cx)),
-                );
-            }
-            SidebarEmptyState::NoFilterMatches {
-                has_query,
-                enabled_only,
-            } => {
-                let desc = match (has_query, enabled_only) {
-                    (true, true) => "No enabled devices match the current search query.",
-                    (true, false) => "No devices match the current search query.",
-                    (false, true) => {
-                        "No enabled devices found. Disable 'Enabled Only' or enable a device."
-                    }
-                    (false, false) => "No devices match the current filter.",
-                };
-                list = list.child(empty_state_card("No matching devices", desc).child(
-                    pill_button("sidebar-clear-filter", "Clear Filter", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.state.clear_sidebar_filter();
-                            cx.notify();
-                        }),
-                    ),
-                ));
-            }
-            SidebarEmptyState::None => {
-                list = list.children(self.render_sidebar_channel_section(
-                    IoDirection::Input,
-                    &groups,
-                    &channels,
-                    &filtered_ids,
-                    cx,
-                ));
-            }
-        }
-
-        // Output monitor device selector & output channels
-        let native_only_disabled = self.trial_banner.is_native_only_disabled();
-        let monitor_control = if native_only_disabled {
-            div()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(rgb(BG_CARD))
-                .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .text_xs()
-                .text_color(rgb(TEXT_MUTED))
-                .child(self.trial_banner.native_only_label())
-                .into_any_element()
+        let query = if is_devices_tab {
+            self.state.sidebar_filter.query.clone()
         } else {
-            pill_button(
-                "monitor-dev",
-                monitor_name,
-                self.active_picker == Some(PickerKind::MonitorDevice),
-            )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.toggle_picker(PickerKind::MonitorDevice);
-                if this.active_picker.is_some() {
-                    window.focus(&this.picker_focus, cx);
-                }
-                cx.notify();
-            }))
-            .into_any_element()
+            String::new()
         };
-
-        list = list.child(
-            div()
-                .id("virtual-outputs-header")
-                .debug_selector(|| "virtual-outputs-header".to_string())
-                .mt_2()
-                .pt_2()
-                .border_t_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Virtual Outputs"),
-                )
-                .child(
-                    pill_button_with_icon(
-                        "add-out-grp",
-                        render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-                        "Out Group",
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.add_new_output_group();
-                        cx.notify();
-                    })),
-                ),
-        );
-
-        list = list.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Monitor Out:"),
-                )
-                .child(monitor_control),
-        );
-
-        list = list.children(self.render_sidebar_channel_section(
-            IoDirection::Output,
-            &groups,
-            &channels,
-            &filtered_ids,
-            cx,
-        ));
 
         let tab_bar = div()
             .flex()
@@ -7299,7 +7314,159 @@ impl VoxidApp {
                 })),
             );
 
-        let header = if self.sidebar_tab == SidebarTab::Devices {
+        let (header, scroll_content) = if is_devices_tab {
+            let filtered_ids: Vec<ChannelId> = self
+                .state
+                .filtered_channels()
+                .iter()
+                .map(|c| c.id)
+                .collect();
+            let groups = self.state.groups.clone();
+            let channels = self.state.channels.clone();
+            let monitor_name = self
+                .monitor_devices
+                .get(self.selected_monitor_device_idx)
+                .cloned()
+                .unwrap_or_else(|| "None".to_string());
+
+            self.channel_row_bounds.borrow_mut().clear();
+            let mut list = div().flex().flex_col().gap_1().p_2();
+            if !self.preflight_report.warnings.is_empty() || self.preflight_status_message.is_some()
+            {
+                list = list.child(self.render_preflight_banner(cx));
+            }
+            if let Some(picker) = self.active_picker {
+                list = list.child(self.render_picker_panel(picker, cx));
+            }
+            let sidebar_empty = self.state.sidebar_empty_state();
+            match sidebar_empty {
+                SidebarEmptyState::NoDevicesConfigured => {
+                    list = list.child(
+                        empty_state_card(
+                            "No devices configured",
+                            "Add an input source or output target to start routing audio.",
+                        )
+                        .child(self.render_io_picker_buttons("sidebar-empty", cx)),
+                    );
+                }
+                SidebarEmptyState::NoFilterMatches {
+                    has_query,
+                    enabled_only,
+                } => {
+                    let desc = match (has_query, enabled_only) {
+                        (true, true) => "No enabled devices match the current search query.",
+                        (true, false) => "No devices match the current search query.",
+                        (false, true) => {
+                            "No enabled devices found. Disable 'Enabled Only' or enable a device."
+                        }
+                        (false, false) => "No devices match the current filter.",
+                    };
+                    list = list.child(empty_state_card("No matching devices", desc).child(
+                        pill_button("sidebar-clear-filter", "Clear Filter", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.clear_sidebar_filter();
+                                cx.notify();
+                            }),
+                        ),
+                    ));
+                }
+                SidebarEmptyState::None => {
+                    list = list.children(self.render_sidebar_channel_section(
+                        IoDirection::Input,
+                        &groups,
+                        &channels,
+                        &filtered_ids,
+                        cx,
+                    ));
+                }
+            }
+
+            // Output monitor device selector & output channels
+            let native_only_disabled = self.trial_banner.is_native_only_disabled();
+            let monitor_control = if native_only_disabled {
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(self.trial_banner.native_only_label())
+                    .into_any_element()
+            } else {
+                pill_button(
+                    "monitor-dev",
+                    monitor_name,
+                    self.active_picker == Some(PickerKind::MonitorDevice),
+                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_picker(PickerKind::MonitorDevice);
+                    if this.active_picker.is_some() {
+                        window.focus(&this.picker_focus, cx);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+            };
+
+            list = list.child(
+                div()
+                    .id("virtual-outputs-header")
+                    .debug_selector(|| "virtual-outputs-header".to_string())
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Virtual Outputs"),
+                    )
+                    .child(
+                        pill_button_with_icon(
+                            "add-out-grp",
+                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "Out Group",
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.add_new_output_group();
+                            cx.notify();
+                        })),
+                    ),
+            );
+
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Monitor Out:"),
+                    )
+                    .child(monitor_control),
+            );
+
+            list = list.children(self.render_sidebar_channel_section(
+                IoDirection::Output,
+                &groups,
+                &channels,
+                &filtered_ids,
+                cx,
+            ));
+
             let mut header_col = div()
                 .p_2()
                 .border_b_1()
@@ -7324,7 +7491,7 @@ impl VoxidApp {
                     ),
                 );
             }
-            header_col.child(
+            let header = header_col.child(
                 div()
                     .flex()
                     .items_center()
@@ -7377,22 +7544,21 @@ impl VoxidApp {
                             cx.notify();
                         })),
                     ),
-            )
+            );
+            (header, list.into_any_element())
         } else {
-            div()
+            let header = div()
                 .p_2()
                 .border_b_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(tab_bar)
-        };
-
-        let scroll_content = if self.sidebar_tab == SidebarTab::Devices {
-            list.into_any_element()
-        } else {
-            self.render_assets_sidebar_tab(cx).into_any_element()
+                .child(tab_bar);
+            (
+                header,
+                self.render_assets_sidebar_tab(cx).into_any_element(),
+            )
         };
 
         div()
@@ -8593,6 +8759,11 @@ impl VoxidApp {
         indented: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.channel_row_build_count_for_test.set(
+            self.channel_row_build_count_for_test
+                .get()
+                .saturating_add(1),
+        );
         let cid = ch.id;
         let is_selected = self.state.selected_target == Some(SelectionTarget::Channel(cid));
         let is_mon = self
@@ -8813,8 +8984,8 @@ impl VoxidApp {
                             ),
                             InputSourceKind::SeQueue => {
                                 let status = self
-                                    .se_queue_statuses()
-                                    .into_iter()
+                                    .cached_se_queue_statuses
+                                    .iter()
                                     .find(|q| q.queue_id == str_id);
                                 let badge = status.as_ref().map_or_else(
                                     || "[0+0]".to_string(),
@@ -9339,8 +9510,8 @@ impl VoxidApp {
                                 }
                                 InputSourceKind::SeQueue => {
                                     let status = self
-                                        .se_queue_statuses()
-                                        .into_iter()
+                                        .cached_se_queue_statuses
+                                        .iter()
                                         .find(|q| q.queue_id == str_id);
                                     let summary = status.as_ref().map_or_else(
                                         || format!("SE Queue: {str_id} (0 active, 0 queued)"),
@@ -10721,100 +10892,6 @@ impl VoxidApp {
     fn render_center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.state.center_pane_mode;
         let (wf_active, ne_active, eq_active, split_active) = self.center_toolbar_active_states();
-        let scope = self.state.waveform_scope;
-        let timebase = self.state.timebase;
-        let waveform_zoom = UiLayoutConfig::clamp_waveform_zoom(self.waveform_zoom);
-        let waveform_time_zoom = UiLayoutConfig::clamp_waveform_time_zoom(self.waveform_time_zoom);
-        let frozen = self.state.frozen;
-        let visible_channels = self.state.visible_waveform_channels();
-
-        let mut tracks = div()
-            .id("waveform-tracks")
-            .min_h_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-                if ev.modifiers.platform || ev.modifiers.control {
-                    let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
-                    if ev.modifiers.shift {
-                        if let Some(new_zoom) =
-                            scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
-                        {
-                            this.waveform_zoom = new_zoom;
-                            this.persist_ui_layout();
-                            cx.notify();
-                        }
-                    } else if let Some(new_time_zoom) =
-                        scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
-                    {
-                        this.waveform_time_zoom = new_time_zoom;
-                        this.persist_ui_layout();
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                }
-            }));
-        match self.state.waveform_empty_state() {
-            WaveformEmptyState::None => {
-                let visible_track_count = visible_channels.len();
-                for ch in visible_channels {
-                    let cid = ch.id;
-                    let history = self.state.histories.get(&cid).cloned();
-                    tracks = tracks.child(self.render_waveform_track(
-                        ch,
-                        history,
-                        timebase,
-                        visible_track_count,
-                        cx,
-                    ));
-                }
-            }
-            WaveformEmptyState::NoDevicesConfigured => {
-                tracks = tracks.child(
-                    empty_state_card(
-                        "No audio devices configured",
-                        "Add an input source or output target to monitor live 2D waveforms.",
-                    )
-                    .child(self.render_io_picker_buttons("wf-empty", cx)),
-                );
-            }
-            WaveformEmptyState::NoEnabledChannels => {
-                tracks = tracks.child(
-                    empty_state_card(
-                        "No enabled channels",
-                        "Enable a channel in the sidebar or switch the waveform scope to All.",
-                    )
-                    .child(
-                        pill_button("wf-scope-show-all", "Show All Channels", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.state.waveform_scope = WaveformScope::All;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-                );
-            }
-            WaveformEmptyState::NoSelectedChannel => {
-                tracks = tracks.child(
-                    empty_state_card(
-                        "No channel selected",
-                        "Select a channel in the sidebar or switch the waveform scope to All.",
-                    )
-                    .child(
-                        pill_button("wf-selected-show-all", "Show All Channels", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.state.waveform_scope = WaveformScope::All;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-                );
-            }
-        }
 
         let center_toolbar = div()
             .id("center-toolbar")
@@ -10900,282 +10977,383 @@ impl VoxidApp {
                     ),
             );
 
-        let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
-        let current_frames = self.active_buffer_preset_frames();
-        let waveform_toolbar = div()
-            .id("waveform-toolbar")
-            .debug_selector(|| "waveform-toolbar".to_string())
-            .w_full()
-            .min_h(px(40.0))
-            .flex_shrink_0()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_PANEL))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_x_2()
-            .gap_y_1()
-            .child(
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        pill_button(
-                            "waveform-enabled-only",
-                            "Enabled Only",
-                            scope == WaveformScope::EnabledOnly,
-                        )
-                        .flex_shrink_0()
-                        .debug_selector(|| "waveform-enabled-only".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.toggle_waveform_enabled_only();
-                            this.persist_ui_layout();
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        pill_button("scope-all", "All", scope == WaveformScope::All)
-                            .flex_shrink_0()
-                            .debug_selector(|| "scope-all".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.waveform_scope = WaveformScope::All;
+        let (tracks, waveform_toolbar) = if mode.is_waveform_visible() {
+            let scope = self.state.waveform_scope;
+            let timebase = self.state.timebase;
+            let waveform_zoom = UiLayoutConfig::clamp_waveform_zoom(self.waveform_zoom);
+            let waveform_time_zoom =
+                UiLayoutConfig::clamp_waveform_time_zoom(self.waveform_time_zoom);
+            let frozen = self.state.frozen;
+            let visible_channels = self.state.visible_waveform_channels();
+            self.waveform_scratch_buckets.borrow_mut().clear();
+
+            let mut tracks = div()
+                .id("waveform-tracks")
+                .min_h_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                    if ev.modifiers.platform || ev.modifiers.control {
+                        let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+                        if ev.modifiers.shift {
+                            if let Some(new_zoom) =
+                                scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
+                            {
+                                this.waveform_zoom = new_zoom;
                                 this.persist_ui_layout();
                                 cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button(
-                            "scope-selected",
-                            "Selected",
-                            scope == WaveformScope::SelectedOnly,
-                        )
-                        .flex_shrink_0()
-                        .debug_selector(|| "scope-selected".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.waveform_scope = WaveformScope::SelectedOnly;
+                            }
+                        } else if let Some(new_time_zoom) =
+                            scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
+                        {
+                            this.waveform_time_zoom = new_time_zoom;
                             this.persist_ui_layout();
                             cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        pill_button("tb-100ms", "100 ms", timebase == Timebase::Ms100)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-100ms".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Ms100;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-250ms", "250 ms", timebase == Timebase::Ms250)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-250ms".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Ms250;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-500ms".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Ms500;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-2s".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Sec2;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-10s".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Sec10;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button(
-                            "freeze-toggle",
-                            if frozen { "FROZEN" } else { "Freeze" },
-                            frozen,
-                        )
-                        .flex_shrink_0()
-                        .debug_selector(|| "freeze-toggle".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.toggle_freeze();
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("T:"),
-                    )
-                    .child(render_zoom_controls(
-                        ZoomControlIds {
-                            zoom_out: "waveform-time-zoom-out",
-                            label: "waveform-time-zoom-label",
-                            zoom_in: "waveform-time-zoom-in",
-                            reset: "waveform-time-zoom-reset",
-                        },
-                        waveform_time_zoom,
-                        cx,
-                        |this, _, cx| {
-                            this.waveform_time_zoom =
-                                step_waveform_time_zoom(this.waveform_time_zoom, -1.0);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                        |this, _, cx| {
-                            this.waveform_time_zoom =
-                                step_waveform_time_zoom(this.waveform_time_zoom, 1.0);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                        |this, _, cx| {
-                            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                    ))
-                    .child(
-                        div()
-                            .id("waveform-time-window-readout")
-                            .debug_selector(|| "waveform-time-window-readout".to_string())
-                            .flex_shrink_0()
-                            .font_family("Menlo")
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format_waveform_time_window(timebase, waveform_time_zoom)),
-                    ),
-            )
-            .child(
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("V:"),
-                    )
-                    .child(render_zoom_controls(
-                        ZoomControlIds {
-                            zoom_out: "waveform-zoom-out",
-                            label: "waveform-zoom-label",
-                            zoom_in: "waveform-zoom-in",
-                            reset: "waveform-zoom-reset",
-                        },
-                        waveform_zoom,
-                        cx,
-                        |this, _, cx| {
-                            this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, -0.25);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                        |this, _, cx| {
-                            this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, 0.25);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                        |this, _, cx| {
-                            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                    )),
-            )
-            .when(!is_browser_demo, |group| {
-                let mut selector = div()
-                    .id("waveform-buffer-presets")
-                    .debug_selector(|| "waveform-buffer-presets".to_string())
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("Buf:"),
-                    );
-                let switching = self.is_buffer_switch_in_progress();
-                for preset in voxid::config::BUFFER_FRAME_PRESETS {
-                    let active = current_frames == preset;
-                    if switching {
-                        selector = selector.child(
-                            pill_button_disabled(
-                                format!("buffer-preset-{preset}"),
-                                format!("{preset}"),
-                            )
-                            .flex_shrink_0()
-                            .debug_selector(move || format!("buffer-preset-{preset}")),
-                        );
-                    } else {
-                        selector = selector.child(
-                            pill_button(
-                                format!("buffer-preset-{preset}"),
-                                format!("{preset}"),
-                                active,
-                            )
-                            .flex_shrink_0()
-                            .debug_selector(move || format!("buffer-preset-{preset}"))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.apply_buffer_frames(preset);
-                                    cx.notify();
-                                },
-                            )),
-                        );
+                        }
+                        cx.stop_propagation();
+                    }
+                }));
+            match self.state.waveform_empty_state() {
+                WaveformEmptyState::None => {
+                    let visible_track_count = visible_channels.len();
+                    for ch in visible_channels {
+                        let cid = ch.id;
+                        let history = self.state.histories.get(&cid);
+                        tracks = tracks.child(self.render_waveform_track(
+                            ch,
+                            history,
+                            timebase,
+                            visible_track_count,
+                            cx,
+                        ));
                     }
                 }
-                group.child(selector)
-            });
+                WaveformEmptyState::NoDevicesConfigured => {
+                    tracks = tracks.child(
+                        empty_state_card(
+                            "No audio devices configured",
+                            "Add an input source or output target to monitor live 2D waveforms.",
+                        )
+                        .child(self.render_io_picker_buttons("wf-empty", cx)),
+                    );
+                }
+                WaveformEmptyState::NoEnabledChannels => {
+                    tracks = tracks.child(
+                        empty_state_card(
+                            "No enabled channels",
+                            "Enable a channel in the sidebar or switch the waveform scope to All.",
+                        )
+                        .child(
+                            pill_button("wf-scope-show-all", "Show All Channels", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.waveform_scope = WaveformScope::All;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                    );
+                }
+                WaveformEmptyState::NoSelectedChannel => {
+                    tracks = tracks.child(
+                        empty_state_card(
+                            "No channel selected",
+                            "Select a channel in the sidebar or switch the waveform scope to All.",
+                        )
+                        .child(
+                            pill_button("wf-selected-show-all", "Show All Channels", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.waveform_scope = WaveformScope::All;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                }
+            }
+
+            let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
+            let current_frames = self.active_buffer_preset_frames();
+            let waveform_toolbar = div()
+                .id("waveform-toolbar")
+                .debug_selector(|| "waveform-toolbar".to_string())
+                .w_full()
+                .min_h(px(40.0))
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_PANEL))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_x_2()
+                .gap_y_1()
+                .child(
+                    div()
+                        .max_w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            pill_button(
+                                "waveform-enabled-only",
+                                "Enabled Only",
+                                scope == WaveformScope::EnabledOnly,
+                            )
+                            .flex_shrink_0()
+                            .debug_selector(|| "waveform-enabled-only".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.toggle_waveform_enabled_only();
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            pill_button("scope-all", "All", scope == WaveformScope::All)
+                                .flex_shrink_0()
+                                .debug_selector(|| "scope-all".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.waveform_scope = WaveformScope::All;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button(
+                                "scope-selected",
+                                "Selected",
+                                scope == WaveformScope::SelectedOnly,
+                            )
+                            .flex_shrink_0()
+                            .debug_selector(|| "scope-selected".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.waveform_scope = WaveformScope::SelectedOnly;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            pill_button("tb-100ms", "100 ms", timebase == Timebase::Ms100)
+                                .flex_shrink_0()
+                                .debug_selector(|| "tb-100ms".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.timebase = Timebase::Ms100;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button("tb-250ms", "250 ms", timebase == Timebase::Ms250)
+                                .flex_shrink_0()
+                                .debug_selector(|| "tb-250ms".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.timebase = Timebase::Ms250;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
+                                .flex_shrink_0()
+                                .debug_selector(|| "tb-500ms".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.timebase = Timebase::Ms500;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
+                                .flex_shrink_0()
+                                .debug_selector(|| "tb-2s".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.timebase = Timebase::Sec2;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
+                                .flex_shrink_0()
+                                .debug_selector(|| "tb-10s".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.timebase = Timebase::Sec10;
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button(
+                                "freeze-toggle",
+                                if frozen { "FROZEN" } else { "Freeze" },
+                                frozen,
+                            )
+                            .flex_shrink_0()
+                            .debug_selector(|| "freeze-toggle".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.toggle_freeze();
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("T:"),
+                        )
+                        .child(render_zoom_controls(
+                            ZoomControlIds {
+                                zoom_out: "waveform-time-zoom-out",
+                                label: "waveform-time-zoom-label",
+                                zoom_in: "waveform-time-zoom-in",
+                                reset: "waveform-time-zoom-reset",
+                            },
+                            waveform_time_zoom,
+                            cx,
+                            |this, _, cx| {
+                                this.waveform_time_zoom =
+                                    step_waveform_time_zoom(this.waveform_time_zoom, -1.0);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                            |this, _, cx| {
+                                this.waveform_time_zoom =
+                                    step_waveform_time_zoom(this.waveform_time_zoom, 1.0);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                            |this, _, cx| {
+                                this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                        ))
+                        .child(
+                            div()
+                                .id("waveform-time-window-readout")
+                                .debug_selector(|| "waveform-time-window-readout".to_string())
+                                .flex_shrink_0()
+                                .font_family("Menlo")
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format_waveform_time_window(timebase, waveform_time_zoom)),
+                        ),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("V:"),
+                        )
+                        .child(render_zoom_controls(
+                            ZoomControlIds {
+                                zoom_out: "waveform-zoom-out",
+                                label: "waveform-zoom-label",
+                                zoom_in: "waveform-zoom-in",
+                                reset: "waveform-zoom-reset",
+                            },
+                            waveform_zoom,
+                            cx,
+                            |this, _, cx| {
+                                this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, -0.25);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                            |this, _, cx| {
+                                this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, 0.25);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                            |this, _, cx| {
+                                this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                        )),
+                )
+                .when(!is_browser_demo, |group| {
+                    let mut selector = div()
+                        .id("waveform-buffer-presets")
+                        .debug_selector(|| "waveform-buffer-presets".to_string())
+                        .max_w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Buf:"),
+                        );
+                    let switching = self.is_buffer_switch_in_progress();
+                    for preset in voxid::config::BUFFER_FRAME_PRESETS {
+                        let active = current_frames == preset;
+                        if switching {
+                            selector = selector.child(
+                                pill_button_disabled(
+                                    format!("buffer-preset-{preset}"),
+                                    format!("{preset}"),
+                                )
+                                .flex_shrink_0()
+                                .debug_selector(move || format!("buffer-preset-{preset}")),
+                            );
+                        } else {
+                            selector = selector.child(
+                                pill_button(
+                                    format!("buffer-preset-{preset}"),
+                                    format!("{preset}"),
+                                    active,
+                                )
+                                .flex_shrink_0()
+                                .debug_selector(move || format!("buffer-preset-{preset}"))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.apply_buffer_frames(preset);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                    }
+                    group.child(selector)
+                });
+            (Some(tracks), Some(waveform_toolbar))
+        } else {
+            (None, None)
+        };
 
         let body = match mode {
             CenterPaneMode::Waveform2D => div()
@@ -11184,7 +11362,7 @@ impl VoxidApp {
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .child(waveform_toolbar)
+                .children(waveform_toolbar)
                 .child(
                     div()
                         .id("waveform-scroll")
@@ -11193,7 +11371,7 @@ impl VoxidApp {
                         .min_h(px(0.0))
                         .overflow_y_scroll()
                         .track_scroll(&self.waveform_scroll_handle)
-                        .child(tracks),
+                        .children(tracks),
                 )
                 .into_any_element(),
             CenterPaneMode::NodeEditor => div()
@@ -11244,7 +11422,7 @@ impl VoxidApp {
                             .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .child(waveform_toolbar)
+                            .children(waveform_toolbar)
                             .child(
                                 div()
                                     .id("waveform-scroll-split")
@@ -11253,7 +11431,7 @@ impl VoxidApp {
                                     .min_h(px(0.0))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.waveform_scroll_handle)
-                                    .child(tracks),
+                                    .children(tracks),
                             ),
                     )
                     .into_any_element()
@@ -11288,30 +11466,32 @@ impl VoxidApp {
     fn render_waveform_track(
         &self,
         ch: &ChannelMixerState,
-        history: Option<TrackWaveformHistory>,
+        history: Option<&TrackWaveformHistory>,
         timebase: Timebase,
         visible_tracks: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.waveform_track_build_count_for_test.set(
+            self.waveform_track_build_count_for_test
+                .get()
+                .saturating_add(1),
+        );
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_WAVEFORM);
         let cid = ch.id;
         let waveform_zoom = self.waveform_zoom;
         let waveform_time_zoom = self.waveform_time_zoom;
-        let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history.as_ref());
-        let (true_peak, lufs, clip_latched, buckets) = match history {
+        let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history);
+        let (true_peak, lufs, clip_latched, bucket_range) = match history {
             Some(h) => {
                 let count = effective_waveform_bucket_count(timebase, waveform_time_zoom);
-                let skip = h.buckets.len().saturating_sub(count);
-                let visible: Vec<WaveformBucket> = h.buckets.iter().skip(skip).copied().collect();
-                (
-                    h.true_peak_hold_dbtp,
-                    h.lufs_display,
-                    h.clip_latched,
-                    visible,
-                )
+                let mut scratch = self.waveform_scratch_buckets.borrow_mut();
+                let range = append_trailing_waveform_buckets(&h.buckets, count, &mut scratch);
+                (h.true_peak_hold_dbtp, h.lufs_display, h.clip_latched, range)
             }
-            None => (-60.0, -60.0, false, Vec::new()),
+            None => (-60.0, -60.0, false, 0..0),
         };
+        let scratch_buckets = Rc::clone(&self.waveform_scratch_buckets);
+        let scratch_cols = Rc::clone(&self.waveform_scratch_cols);
 
         div()
             .rounded_md()
@@ -11401,18 +11581,23 @@ impl VoxidApp {
                             }))
                             .child(
                                 canvas(
-                                    move |_bounds, _window, _cx| buckets,
+                                    |_bounds, _window, _cx| (),
                                     move |bounds: Bounds<Pixels>,
-                                          buckets: Vec<WaveformBucket>,
+                                          (),
                                           window: &mut Window,
                                           _cx: &mut App| {
+                                        let all_buckets = scratch_buckets.borrow();
+                                        let slice =
+                                            all_buckets.get(bucket_range.clone()).unwrap_or(&[]);
+                                        let mut cols_buf = scratch_cols.borrow_mut();
                                         paint_waveform_canvas(
                                             bounds,
-                                            &buckets,
+                                            slice,
                                             timebase,
                                             waveform_zoom,
                                             waveform_time_zoom,
                                             visible_tracks,
+                                            &mut cols_buf,
                                             window,
                                         );
                                     },
@@ -11724,6 +11909,7 @@ impl VoxidApp {
             );
 
         let eq_for_canvas = eq.clone();
+        let eq_curve_cache = Rc::clone(&self.eq_curve_cache);
         let bounds_cell_paint = Rc::clone(&self.eq_curve_bounds);
         let curve_box = div()
             .id("eq-curve-box")
@@ -11839,7 +12025,14 @@ impl VoxidApp {
                     |_, _, _| (),
                     move |bounds, (), window, _| {
                         *bounds_cell_paint.borrow_mut() = Some(bounds);
-                        paint_eq_curve_canvas(bounds, &eq_for_canvas, sr, selected_band, window);
+                        paint_eq_curve_canvas(
+                            bounds,
+                            &eq_for_canvas,
+                            sr,
+                            selected_band,
+                            &mut eq_curve_cache.borrow_mut(),
+                            window,
+                        );
                     },
                 )
                 .size_full(),
@@ -13078,6 +13271,7 @@ impl VoxidApp {
             match bridge.se_enqueue(&btn.queue_id, &btn.id) {
                 Ok(()) => {
                     self.last_error = None;
+                    let _ = self.refresh_se_queue_statuses();
                     return true;
                 }
                 Err(err) => {
@@ -13096,10 +13290,35 @@ impl VoxidApp {
         }
         if let Some(ref mut bridge) = self.bridge {
             match bridge.se_clear_queue(queue_id) {
-                Ok(()) => self.last_error = None,
+                Ok(()) => {
+                    self.last_error = None;
+                    let _ = self.refresh_se_queue_statuses();
+                }
                 Err(err) => self.last_error = Some(err.to_string()),
             }
         }
+    }
+
+    /// Refreshes `cached_se_queue_statuses` from live `se_queue_statuses()`, returning `true` when changed (ADR 0181).
+    pub(crate) fn refresh_se_queue_statuses(&mut self) -> bool {
+        let next = self.se_queue_statuses();
+        if next == self.cached_se_queue_statuses {
+            return false;
+        }
+        self.cached_se_queue_statuses = next;
+        true
+    }
+
+    /// Throttled SE queue status polling for `tick_ui` (ADR 0181).
+    pub(crate) fn poll_se_queue_statuses(&mut self, now_ms: u64) -> bool {
+        if let Some(last_ms) = self.last_se_queue_poll_ms
+            && now_ms.saturating_sub(last_ms) < SE_QUEUE_POLL_INTERVAL_MS
+        {
+            return false;
+        }
+        self.last_se_queue_poll_ms = Some(now_ms);
+        self.se_queue_poll_count_for_test = self.se_queue_poll_count_for_test.saturating_add(1);
+        self.refresh_se_queue_statuses()
     }
 
     /// Returns live SE queue status entries (ADR 0041).
@@ -13486,7 +13705,7 @@ impl VoxidApp {
     ) -> impl IntoElement + use<> {
         let se_any_enabled = self.is_se_deck_enabled();
         let se_disabled_reason = self.se_deck_disabled_reason();
-        let queues = self.se_queue_statuses();
+        let queues = &self.cached_se_queue_statuses;
         let total_se_count = self
             .bridge
             .as_ref()
@@ -13600,7 +13819,7 @@ impl VoxidApp {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.0));
-                for q in &queues {
+                for q in queues {
                     let qid_clr = q.queue_id.clone();
                     let qid_dbg = q.queue_id.clone();
                     let qid_pill_dbg = q.queue_id.clone();
@@ -13702,7 +13921,7 @@ impl VoxidApp {
                         cx.notify();
                     })),
                 );
-            for q in &queues {
+            for q in queues {
                 let qid_sel = q.queue_id.clone();
                 let qid_dbg = q.queue_id.clone();
                 let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
@@ -16948,19 +17167,50 @@ pub fn waveform_max_columns(w: f32, step_px: f32) -> usize {
     ((w / step_px).ceil() as usize).max(1)
 }
 
-/// Aggregates `buckets` into at most `max_cols` column bins by taking per-column maxima.
-///
-/// Returns an empty `Vec` when `buckets` is empty or `max_cols == 0`.
-pub fn decimate_waveform_buckets(
+/// Appends at most the last `count` buckets from `deque` into `out` via `as_slices()`
+/// and returns the appended range within `out` (ADR 0181).
+pub(crate) fn append_trailing_waveform_buckets(
+    deque: &VecDeque<WaveformBucket>,
+    count: usize,
+    out: &mut Vec<WaveformBucket>,
+) -> std::ops::Range<usize> {
+    let start = out.len();
+    let len = deque.len();
+    let take = count.min(len);
+    if take == 0 {
+        return start..start;
+    }
+    let needed = start.saturating_add(take);
+    if out.capacity() < needed {
+        out.reserve(needed - out.capacity());
+    }
+    let skip = len - take;
+    let (head, tail) = deque.as_slices();
+    if skip < head.len() {
+        out.extend_from_slice(&head[skip..]);
+        out.extend_from_slice(tail);
+    } else {
+        let tail_skip = skip - head.len();
+        out.extend_from_slice(&tail[tail_skip..]);
+    }
+    start..out.len()
+}
+
+/// Aggregates `buckets` into at most `max_cols` column bins, writing into `out` to reuse capacity (ADR 0181).
+pub fn decimate_waveform_buckets_into(
     buckets: &[WaveformBucket],
     max_cols: usize,
-) -> Vec<DecimatedWaveformColumn> {
+    out: &mut Vec<DecimatedWaveformColumn>,
+) {
+    out.clear();
     if buckets.is_empty() || max_cols == 0 {
-        return Vec::new();
+        return;
     }
     let n = buckets.len();
     let cols = n.min(max_cols);
-    let mut out = Vec::with_capacity(cols);
+    if out.capacity() < cols {
+        out.reserve(cols - out.capacity());
+    }
     for col in 0..cols {
         let lo = col * n / cols;
         let hi = ((col + 1) * n / cols).max(lo + 1);
@@ -16983,6 +17233,17 @@ pub fn decimate_waveform_buckets(
             rms_r_linear: rms_r,
         });
     }
+}
+
+/// Aggregates `buckets` into at most `max_cols` column bins by taking per-column maxima.
+///
+/// Returns an empty `Vec` when `buckets` is empty or `max_cols == 0`.
+pub fn decimate_waveform_buckets(
+    buckets: &[WaveformBucket],
+    max_cols: usize,
+) -> Vec<DecimatedWaveformColumn> {
+    let mut out = Vec::new();
+    decimate_waveform_buckets_into(buckets, max_cols, &mut out);
     out
 }
 
@@ -17052,6 +17313,7 @@ fn paint_eq_curve_canvas(
     eq: &ParametricEqConfig,
     sample_rate_hz: f32,
     selected_band: usize,
+    cache: &mut EqCurveCache,
     window: &mut Window,
 ) {
     let w: f32 = bounds.size.width.into();
@@ -17109,14 +17371,14 @@ fn paint_eq_curve_canvas(
         ));
     }
 
-    // Sample combined EQ magnitude response into fixed stack buffer and paint columns via paint_quad.
-    let mut samples = [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS];
-    let count = sample_eq_curve_columns(eq, sample_rate_hz, w, &mut samples);
+    // Sample combined EQ magnitude response via cache and paint columns via paint_quad (ADR 0181).
+    let samples = cache.get_or_compute(eq, sample_rate_hz, w);
+    let count = samples.len();
     let col_w = (w / count as f32).max(1.0);
     let curve_color = if eq.bypass { 0x64748b } else { 0x38bdf8 };
     let fill_color = if eq.bypass { 0x64748b18 } else { 0x38bdf828 };
 
-    for (i, sample) in samples.iter().take(count).enumerate() {
+    for (i, sample) in samples.iter().enumerate() {
         let cx = x0 + i as f32 * col_w;
         let cy = db_to_y(sample.gain_db);
         let (fill_top, fill_h) = if cy <= mid_y {
@@ -17222,6 +17484,7 @@ pub(crate) fn scroll_waveform_zoom(
     ((new_zoom - old_zoom).abs() >= 1e-4).then_some(new_zoom)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_waveform_canvas(
     bounds: Bounds<Pixels>,
     buckets: &[WaveformBucket],
@@ -17229,6 +17492,7 @@ fn paint_waveform_canvas(
     waveform_zoom: f32,
     waveform_time_zoom: f32,
     visible_tracks: usize,
+    scratch_cols: &mut Vec<DecimatedWaveformColumn>,
     window: &mut Window,
 ) {
     let w: f32 = bounds.size.width.into();
@@ -17433,8 +17697,8 @@ fn paint_waveform_canvas(
         return;
     }
 
-    let cols = decimate_waveform_buckets(buckets, plan.max_cols);
-    for col in &cols {
+    decimate_waveform_buckets_into(buckets, plan.max_cols, scratch_cols);
+    for col in scratch_cols.iter() {
         let bx = x0 + (start_idx + col.start_bucket) as f32 * step_w;
         let bar_w = ((col.end_bucket - col.start_bucket) as f32 * step_w).max(1.0);
         paint_col(
@@ -18745,5 +19009,634 @@ mod tests {
         assert!((zoomed_out - (1.0 / 1.1)).abs() < 1e-4);
         assert_eq!(scroll_waveform_zoom(1.0, 0.005, true), None);
         assert_eq!(scroll_waveform_zoom(1.0, f32::NAN, true), None);
+    }
+
+    fn adr0181_temp_dir(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("voxid-adr0181-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn adr0181_extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
+        let start = src
+            .find(fn_sig)
+            .unwrap_or_else(|| panic!("missing function signature `{fn_sig}`"));
+        let rest = &src[start..];
+        let brace_open = rest.find('{').expect("missing opening brace");
+        let mut depth = 0_usize;
+        for (idx, ch) in rest[brace_open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &rest[..=brace_open + idx];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unclosed function body for `{fn_sig}`");
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[gpui::test]
+    fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContext) {
+        use gpui::{VisualTestContext, px, size};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        use voxid::config::{
+            InputDevice, InputSourceKind, OutputDevice, SeQueueConfig, VoxidConfig,
+        };
+        use voxid::engine::{
+            AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
+            SeQueueStatusEntry, socket_file_path,
+        };
+        use voxid::fs::save_config;
+        use voxid::ui_state::{ChannelId, SelectionTarget};
+
+        let app_rs = include_str!("app.rs");
+        for sig in [
+            "fn render_se_queues_card(",
+            "fn render_channel_row(",
+            "fn render_inspector(",
+        ] {
+            let body = adr0181_extract_fn_body(app_rs, sig);
+            assert!(
+                !body.contains("se_queue_statuses("),
+                "{sig} must not call se_queue_statuses() during render"
+            );
+            assert!(
+                body.contains("cached_se_queue_statuses"),
+                "{sig} must read cached_se_queue_statuses"
+            );
+        }
+
+        let dir = adr0181_temp_dir("i1-a1");
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("run");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+
+        let mut cfg = VoxidConfig::default();
+        for i in 0..3 {
+            let qid = format!("se-q-{i}");
+            let name = format!("Queue {i}");
+            cfg.se_queues.push(SeQueueConfig {
+                id: qid.clone(),
+                name: name.clone(),
+                max_queue_len: 8,
+            });
+            let mut input = InputDevice::new(qid, name);
+            input.source_kind = InputSourceKind::SeQueue;
+            cfg.inputs.push(input);
+        }
+        cfg.outputs.push(OutputDevice::new("out-main", "Main"));
+        save_config(&cfg_path, &cfg).unwrap();
+
+        let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
+        let sock_path = socket_file_path(&rt_dir);
+        let server = IpcServer::bind(&sock_path).unwrap();
+        let runtime =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+        let status = runtime.status();
+        let entries: Vec<SeQueueStatusEntry> = (0..3)
+            .map(|i| SeQueueStatusEntry {
+                queue_id: format!("se-q-{i}"),
+                name: format!("Queue {i}"),
+                active: i,
+                queued: i + 1,
+                capacity: 8,
+                rejected: 0,
+            })
+            .collect();
+        let entries_srv = entries.clone();
+        let cfg_srv = cfg;
+        let recorded = Arc::new(Mutex::new(Vec::<IpcRequest>::new()));
+        let recorded_srv = Arc::clone(&recorded);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop_flag);
+
+        let srv_handle = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::Relaxed) {
+                let _ = server.poll(|req| {
+                    recorded_srv.lock().unwrap().push(req.clone());
+                    match req {
+                        IpcRequest::Status => IpcResponse::Status(status.clone()),
+                        IpcRequest::GetConfig => IpcResponse::Config(cfg_srv.clone()),
+                        IpcRequest::SeQueueStatus { .. } => {
+                            IpcResponse::SeQueueStatus(entries_srv.clone())
+                        }
+                        _ => IpcResponse::Ok,
+                    }
+                });
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+
+        let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |app, _window, cx| {
+                assert_eq!(
+                    app.bridge_for_test().unwrap().mode(),
+                    RuntimeMode::AttachedClient
+                );
+                assert_eq!(app.cached_se_queue_statuses, entries);
+                app.se_panel_collapsed = false;
+                app.sidebar_tab = super::SidebarTab::Devices;
+                app.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
+                app.bridge_for_test()
+                    .unwrap()
+                    .reset_attached_request_count();
+                recorded.lock().unwrap().clear();
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |app, _window, _cx| {
+                let count = app.bridge_for_test().unwrap().attached_request_count();
+                assert_eq!(
+                    count, 0,
+                    "render must issue zero synchronous AttachedClient IPC requests"
+                );
+                {
+                    let reqs = recorded.lock().unwrap();
+                    assert!(
+                        reqs.iter()
+                            .all(|r| !matches!(r, IpcRequest::SeQueueStatus { .. })),
+                        "render must not send SeQueueStatus IPC requests: {reqs:?}"
+                    );
+                }
+                // Public method outside render preserves live contract.
+                assert_eq!(app.se_queue_statuses(), entries);
+            })
+            .unwrap();
+
+        stop_flag.store(true, Ordering::Relaxed);
+        let _ = srv_handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0181_i2_a2_se_queue_poll_interval_and_dirty_flag(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use voxid::config::{
+            InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
+        };
+        use voxid::fs::save_config;
+
+        assert_eq!(super::SE_QUEUE_POLL_INTERVAL_MS, 250);
+
+        let dir = adr0181_temp_dir("i2-a2");
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("run");
+        let mut cfg = VoxidConfig::default();
+        cfg.se_queues.push(SeQueueConfig {
+            id: "q-1".to_string(),
+            name: "Main SE".to_string(),
+            max_queue_len: 8,
+        });
+        let mut se_in = InputDevice::new("q-1", "Main SE");
+        se_in.source_kind = InputSourceKind::SeQueue;
+        cfg.inputs.push(se_in);
+        cfg.se_buttons.push(SeButtonConfig {
+            id: "btn-1".to_string(),
+            label: "Chime".to_string(),
+            queue_id: "q-1".to_string(),
+            asset_path: "missing.wav".to_string(),
+            shortcut: None,
+        });
+        cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+        save_config(&cfg_path, &cfg).unwrap();
+
+        let app = cx.new(|cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
+        app.update(cx, |this, _cx| {
+            this.detach_bridge_for_test();
+            // Align cache with detached state so baseline t=0 is unchanged.
+            let _ = this.refresh_se_queue_statuses();
+            this.last_se_queue_poll_ms = None;
+            this.se_queue_poll_count_for_test = 0;
+
+            this.set_now_ms_override_for_test(Some(0));
+            assert!(!this.tick_ui());
+            assert_eq!(this.se_queue_poll_count_for_test, 1);
+
+            this.set_now_ms_override_for_test(Some(100));
+            assert!(!this.tick_ui());
+            assert_eq!(this.se_queue_poll_count_for_test, 1);
+
+            this.set_now_ms_override_for_test(Some(249));
+            assert!(!this.tick_ui());
+            assert_eq!(this.se_queue_poll_count_for_test, 1);
+
+            this.set_now_ms_override_for_test(Some(250));
+            assert!(!this.tick_ui());
+            assert_eq!(this.se_queue_poll_count_for_test, 2);
+
+            // Simulate an external change reflected in cached diff at the next poll interval.
+            this.cached_se_queue_statuses
+                .push(voxid::engine::SeQueueStatusEntry {
+                    queue_id: "q-1".to_string(),
+                    name: "Main SE".to_string(),
+                    active: 1,
+                    queued: 2,
+                    capacity: 8,
+                    rejected: 0,
+                });
+            this.set_now_ms_override_for_test(Some(499));
+            assert!(!this.poll_se_queue_statuses(499));
+            assert_eq!(this.se_queue_poll_count_for_test, 2);
+
+            this.set_now_ms_override_for_test(Some(500));
+            assert!(this.poll_se_queue_statuses(500));
+            assert_eq!(this.se_queue_poll_count_for_test, 3);
+            assert!(this.cached_se_queue_statuses.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0181_i3_a3_inactive_views_skip_hidden_builders(cx: &mut gpui::TestAppContext) {
+        use gpui::{VisualTestContext, px, size};
+        use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
+        use voxid::fs::save_config;
+        use voxid::ui_state::CenterPaneMode;
+
+        let dir = adr0181_temp_dir("i3-a3");
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("run");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+        cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+        save_config(&cfg_path, &cfg).unwrap();
+
+        let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |app, _window, cx| {
+                app.state.center_pane_mode = CenterPaneMode::NodeEditor;
+                app.sidebar_tab = super::SidebarTab::Assets;
+                app.waveform_track_build_count_for_test.set(0);
+                app.channel_row_build_count_for_test.set(0);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |app, _window, cx| {
+                assert_eq!(app.waveform_track_build_count_for_test.get(), 0);
+                assert_eq!(app.channel_row_build_count_for_test.get(), 0);
+
+                app.state.center_pane_mode = CenterPaneMode::Waveform2D;
+                app.sidebar_tab = super::SidebarTab::Devices;
+                app.waveform_track_build_count_for_test.set(0);
+                app.channel_row_build_count_for_test.set(0);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |app, _window, _cx| {
+                assert!(app.waveform_track_build_count_for_test.get() > 0);
+                assert!(app.channel_row_build_count_for_test.get() > 0);
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0181_i4_a4_eq_curve_cache_hit_and_invalidation() {
+        use super::{EqCurveCache, EqCurveSample, MAX_EQ_CURVE_COLUMNS, sample_eq_curve_columns};
+        use std::sync::Arc;
+        use voxid::config::{EqBandConfig, EqFilterType, ParametricEqConfig};
+        use voxid::file_source::DecodedAudioClip;
+        use voxid::mixer::StereoFrame;
+
+        let mut app_cache = EqCurveCache::new();
+        let mut ref_buf = [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS];
+
+        // 1. Empty bands
+        let empty = ParametricEqConfig {
+            bypass: false,
+            bands: Vec::new(),
+        };
+        let got = app_cache.get_or_compute(&empty, 48_000.0, 640.0);
+        let ref_count = sample_eq_curve_columns(&empty, 48_000.0, 640.0, &mut ref_buf);
+        assert_eq!(got, &ref_buf[..ref_count]);
+        assert_eq!(app_cache.compute_count(), 1);
+
+        // Repeat with identical inputs: zero recompute.
+        let got2 = app_cache.get_or_compute(&empty, 48_000.0, 640.0);
+        assert_eq!(got2, &ref_buf[..ref_count]);
+        assert_eq!(app_cache.compute_count(), 1);
+
+        // 2. Single band
+        let one_band = ParametricEqConfig {
+            bypass: false,
+            bands: vec![EqBandConfig {
+                enabled: true,
+                filter_type: EqFilterType::Peaking,
+                freq_hz: 1_000.0,
+                gain_db: 6.0,
+                q: 1.4,
+                slope_db_oct: 12,
+            }],
+        };
+        let got = app_cache.get_or_compute(&one_band, 48_000.0, 640.0);
+        let ref_count = sample_eq_curve_columns(&one_band, 48_000.0, 640.0, &mut ref_buf);
+        assert_eq!(got, &ref_buf[..ref_count]);
+        assert_eq!(app_cache.compute_count(), 2);
+
+        // 3. Multi-band, 60 repeated frames -> still 1 compute for this key.
+        let mut multi = one_band.clone();
+        multi.bands.push(EqBandConfig {
+            enabled: true,
+            filter_type: EqFilterType::HighShelf,
+            freq_hz: 6_000.0,
+            gain_db: -3.5,
+            q: 0.7,
+            slope_db_oct: 12,
+        });
+        for _ in 0..60 {
+            let got = app_cache.get_or_compute(&multi, 48_000.0, 640.0);
+            let ref_count = sample_eq_curve_columns(&multi, 48_000.0, 640.0, &mut ref_buf);
+            assert_eq!(got, &ref_buf[..ref_count]);
+        }
+        assert_eq!(app_cache.compute_count(), 3);
+
+        // 4. Bypass toggle invalidates cache.
+        let mut bypassed = multi.clone();
+        bypassed.bypass = true;
+        let got = app_cache.get_or_compute(&bypassed, 48_000.0, 640.0);
+        let ref_count = sample_eq_curve_columns(&bypassed, 48_000.0, 640.0, &mut ref_buf);
+        assert_eq!(got, &ref_buf[..ref_count]);
+        assert_eq!(app_cache.compute_count(), 4);
+
+        // 5. Sample rate change invalidates cache.
+        let got = app_cache.get_or_compute(&bypassed, 44_100.0, 640.0);
+        let ref_count = sample_eq_curve_columns(&bypassed, 44_100.0, 640.0, &mut ref_buf);
+        assert_eq!(got, &ref_buf[..ref_count]);
+        assert_eq!(app_cache.compute_count(), 5);
+
+        // 6. Column count (width) change invalidates cache.
+        let got = app_cache.get_or_compute(&bypassed, 44_100.0, 320.0);
+        let ref_count = sample_eq_curve_columns(&bypassed, 44_100.0, 320.0, &mut ref_buf);
+        assert_eq!(got, &ref_buf[..ref_count]);
+        assert_eq!(app_cache.compute_count(), 6);
+
+        // 7. WaveformEditorSession holds an independent EqCurveCache.
+        let clip = DecodedAudioClip {
+            sample_rate_hz: 48_000,
+            frames: Arc::from(vec![[0.0_f32, 0.0_f32] as StereoFrame; 16]),
+        };
+        let session = super::WaveformEditorSession::from_clip(
+            std::path::PathBuf::from("test.wav"),
+            "test.wav".to_string(),
+            clip,
+        );
+        let mut s_cache = session.eq_curve_cache.borrow_mut();
+        assert_eq!(s_cache.compute_count(), 0);
+        let s_got = s_cache.get_or_compute(&multi, 48_000.0, 640.0);
+        let ref_count = sample_eq_curve_columns(&multi, 48_000.0, 640.0, &mut ref_buf);
+        assert_eq!(s_got, &ref_buf[..ref_count]);
+        assert_eq!(s_cache.compute_count(), 1);
+        let _ = s_cache.get_or_compute(&multi, 48_000.0, 640.0);
+        assert_eq!(s_cache.compute_count(), 1);
+        assert_eq!(app_cache.compute_count(), 6);
+    }
+
+    #[gpui::test]
+    fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use std::rc::Rc;
+        use voxid::config::{
+            AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
+            NodePosition, VoxidConfig,
+        };
+        use voxid::fs::save_config;
+        use voxid::ui_state::GraphSelectionTarget;
+
+        let dir = adr0181_temp_dir("i5-a4");
+        let cfg_path = dir.join("config.toml");
+        let rt_dir = dir.join("run");
+        save_config(&cfg_path, &VoxidConfig::default()).unwrap();
+
+        let app = cx.new(|cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
+        app.update(cx, |this, _cx| {
+            // Empty graph must not panic and reuses cache.
+            let empty_graph = AudioGraphConfig::default();
+            let c1 = this.get_or_build_graph_render_cache(&empty_graph, (0.0, 0.0), 1.0);
+            let c2 = this.get_or_build_graph_render_cache(&empty_graph, (0.0, 0.0), 1.0);
+            assert!(Rc::ptr_eq(&c1, &c2));
+            assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 1);
+
+            // Single node + revision bump.
+            let mut graph = AudioGraphConfig {
+                nodes: vec![GraphNodeConfig {
+                    id: "in-1".to_string(),
+                    kind: GraphNodeKind::Input,
+                    label: Some("In 1".to_string()),
+                    device_id: Some("mic-1".to_string()),
+                    enabled: true,
+                    bypass: false,
+                    position: NodePosition { x: 0.0, y: 0.0 },
+                    params: Default::default(),
+                }],
+                edges: Vec::new(),
+                node_groups: Vec::new(),
+            };
+            this.bump_graph_revision();
+            let single = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+            assert_eq!(single.endpoint_rects.len(), 1);
+            assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 2);
+
+            // Multiple nodes + obstacle + edge.
+            graph.nodes.push(GraphNodeConfig {
+                id: "mid-1".to_string(),
+                kind: GraphNodeKind::GainPan,
+                label: Some("Mid".to_string()),
+                device_id: None,
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 240.0, y: 0.0 },
+                params: Default::default(),
+            });
+            graph.nodes.push(GraphNodeConfig {
+                id: "out-1".to_string(),
+                kind: GraphNodeKind::Output,
+                label: Some("Out 1".to_string()),
+                device_id: Some("out-1".to_string()),
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 480.0, y: 0.0 },
+                params: Default::default(),
+            });
+            graph.edges.push(GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "in-1".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "out-1".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            });
+            this.bump_graph_revision();
+            let g1 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+            assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 3);
+            assert_eq!(g1.routed_edges.len(), 1);
+
+            // Selection-only change reuses cache.
+            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                from: graph.edges[0].from.clone(),
+                to: graph.edges[0].to.clone(),
+            });
+            let g2 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+            assert!(Rc::ptr_eq(&g1, &g2));
+            assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 3);
+
+            // Zoom change invalidates.
+            let g3 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.5);
+            assert!(!Rc::ptr_eq(&g1, &g3));
+            assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 4);
+
+            // Pan change invalidates.
+            let g4 = this.get_or_build_graph_render_cache(&graph, (10.0, -5.0), 1.5);
+            assert!(!Rc::ptr_eq(&g3, &g4));
+            assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 5);
+
+            // Revision change invalidates.
+            this.bump_graph_revision();
+            let g5 = this.get_or_build_graph_render_cache(&graph, (10.0, -5.0), 1.5);
+            assert!(!Rc::ptr_eq(&g4, &g5));
+            assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 6);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0181_i6_a5_cpu_tenths_change_detection() {
+        use super::cpu_pct_tenths;
+
+        assert_eq!(cpu_pct_tenths(None), cpu_pct_tenths(Some(f32::NAN)));
+        assert_ne!(
+            cpu_pct_tenths(Some(1.2)),
+            cpu_pct_tenths(Some(f32::INFINITY))
+        );
+        assert_eq!(cpu_pct_tenths(Some(1.21)), cpu_pct_tenths(Some(1.24)));
+        assert_ne!(cpu_pct_tenths(Some(1.24)), cpu_pct_tenths(Some(1.26)));
+        assert_eq!(cpu_pct_tenths(Some(-3.0)), Some(0));
+        assert_eq!(cpu_pct_tenths(Some(250.0)), Some(1000));
+
+        let app_rs = include_str!("app.rs");
+        let tick_ui_body = adr0181_extract_fn_body(app_rs, "pub fn tick_ui(");
+        assert!(
+            !tick_ui_body.contains("format!"),
+            "tick_ui must not allocate via format! for CPU dirty checking"
+        );
+        assert!(tick_ui_body.contains("cpu_pct_tenths("));
+    }
+
+    #[test]
+    fn adr0181_i7_a7_waveform_slice_and_decimate_into_reuse() {
+        use super::{
+            append_trailing_waveform_buckets, decimate_waveform_buckets,
+            decimate_waveform_buckets_into,
+        };
+        use std::collections::VecDeque;
+        use voxid::ui_state::{ChannelId, WaveformBucket};
+
+        let make = |seq: u64| WaveformBucket {
+            channel_id: ChannelId(0),
+            seq,
+            peak_l_linear: ((seq % 100) as f32) / 100.0,
+            peak_r_linear: ((seq % 80) as f32) / 80.0,
+            rms_l_linear: ((seq % 50) as f32) / 100.0,
+            rms_r_linear: ((seq % 40) as f32) / 100.0,
+            true_peak_dbtp: -6.0,
+            lufs_momentary: -14.0,
+            clipped: false,
+        };
+
+        // Force wrap-around so VecDeque::as_slices() returns two non-empty slices.
+        let mut dq = VecDeque::with_capacity(5_000);
+        for i in 0..3_000 {
+            dq.push_back(make(i));
+        }
+        for _ in 0..2_000 {
+            dq.pop_front();
+        }
+        for i in 3_000..7_000 {
+            dq.push_back(make(i));
+        }
+        assert_eq!(dq.len(), 5_000);
+        let (head, tail) = dq.as_slices();
+        assert!(
+            !head.is_empty() && !tail.is_empty(),
+            "deque must be wrapped"
+        );
+
+        let mut scratch = Vec::new();
+        let range = append_trailing_waveform_buckets(&dq, 400, &mut scratch);
+        let expected: Vec<WaveformBucket> = dq.iter().skip(4_600).copied().collect();
+        assert_eq!(&scratch[range.clone()], expected.as_slice());
+
+        let mut out = Vec::new();
+        decimate_waveform_buckets_into(&scratch[range.clone()], 128, &mut out);
+        let ref_cols = decimate_waveform_buckets(&scratch[range.clone()], 128);
+        assert_eq!(out, ref_cols);
+        let cap_after_first = out.capacity();
+        let ptr_after_first = out.as_ptr();
+
+        decimate_waveform_buckets_into(&scratch[range], 128, &mut out);
+        assert_eq!(out, ref_cols);
+        assert_eq!(out.capacity(), cap_after_first);
+        assert_eq!(out.as_ptr(), ptr_after_first);
+    }
+
+    #[test]
+    fn adr0181_i8_a8_grid_step_caps_lines_per_axis() {
+        use crate::node_editor::{CANVAS_GRID_MAX_LINES_PER_AXIS, compute_canvas_grid_step};
+
+        assert_eq!(CANVAS_GRID_MAX_LINES_PER_AXIS, 40);
+        for (bw, bh) in [(1280.0, 720.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            for zoom in [1.0, 0.5, 0.25, 0.01, f32::NAN] {
+                let step = compute_canvas_grid_step(bw, bh, zoom);
+                let v_lines = (bw / step).ceil() as usize;
+                let h_lines = (bh / step).ceil() as usize;
+                assert!(
+                    v_lines <= CANVAS_GRID_MAX_LINES_PER_AXIS,
+                    "v_lines={v_lines} exceeded cap for ({bw}x{bh}, zoom={zoom}, step={step})"
+                );
+                assert!(
+                    h_lines <= CANVAS_GRID_MAX_LINES_PER_AXIS,
+                    "h_lines={h_lines} exceeded cap for ({bw}x{bh}, zoom={zoom}, step={step})"
+                );
+            }
+        }
     }
 }
