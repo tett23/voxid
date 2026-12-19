@@ -267,10 +267,6 @@ pub struct ShmArenaLayout {
     pub device_names: [ShmDeviceNameSlot; SHM_ARENA_TOTAL_SLOTS],
 }
 
-/// Process-wide lock serializing `umask(0)` around `shm_open(O_CREAT | O_EXCL, 0o666)` (ADR 0117).
-#[cfg(unix)]
-static SHM_UMASK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Owned `mmap` mapping over a POSIX `shm_open` region.
 #[cfg(unix)]
 pub struct ShmArena {
@@ -321,7 +317,64 @@ impl ShmArena {
         }
     }
 
-    /// Applies `0o666` permissions and `len` size to a newly created/opened `fd`.
+    /// Validates that `actual_uid` matches `expected_uid`, returning `PermissionDenied` otherwise.
+    fn verify_uid_owner(
+        actual_uid: libc::uid_t,
+        expected_uid: libc::uid_t,
+        label: &str,
+    ) -> Result<(), AudioBackendError> {
+        if actual_uid != expected_uid {
+            return Err(AudioBackendError::PermissionDenied(format!(
+                "{label} is owned by uid {actual_uid}, expected {expected_uid}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Calls `fstat` on an open file descriptor without closing it.
+    ///
+    /// # Safety
+    ///
+    /// `fd` must be a valid open file descriptor.
+    unsafe fn fstat_fd(fd: libc::c_int, label: &str) -> Result<libc::stat, AudioBackendError> {
+        // SAFETY: caller guarantees `fd` is valid; zeroed `stat` is populated by `fstat`.
+        unsafe {
+            let mut st: libc::stat = core::mem::zeroed();
+            if libc::fstat(fd, &mut st) != 0 {
+                let err = std::io::Error::last_os_error();
+                return Err(AudioBackendError::IpcError(format!(
+                    "fstat({label}) failed: {err}"
+                )));
+            }
+            Ok(st)
+        }
+    }
+
+    /// Validates that a file-backed SHM descriptor refers to a regular file owned by `expected_uid`.
+    fn validate_regular_file_stat(
+        st: &libc::stat,
+        expected_uid: libc::uid_t,
+        label: &str,
+    ) -> Result<(), AudioBackendError> {
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(AudioBackendError::IpcError(format!(
+                "shm file {label} is not a regular file"
+            )));
+        }
+        Self::verify_uid_owner(st.st_uid, expected_uid, label)
+    }
+
+    /// Maps an `shm_open` error to `PermissionDenied` for `EACCES`/`EPERM`, or `IpcError` otherwise.
+    fn map_open_error(op_name: &str, label: &str, err: std::io::Error) -> AudioBackendError {
+        match err.raw_os_error() {
+            Some(libc::EACCES | libc::EPERM) => {
+                AudioBackendError::PermissionDenied(format!("{op_name}({label}) failed: {err}"))
+            }
+            _ => AudioBackendError::IpcError(format!("{op_name}({label}) failed: {err}")),
+        }
+    }
+
+    /// Applies `mode` permissions and `len` size to a newly created/opened `fd`.
     ///
     /// # Safety
     ///
@@ -330,37 +383,37 @@ impl ShmArena {
         fd: libc::c_int,
         len: usize,
         label: &str,
+        mode: libc::mode_t,
     ) -> Result<(), AudioBackendError> {
         // SAFETY: caller guarantees `fd` is valid.
         unsafe {
-            if libc::fchmod(fd, 0o666) != 0 {
+            if libc::fchmod(fd, mode) != 0 {
                 let err = std::io::Error::last_os_error();
                 match err.raw_os_error() {
                     Some(libc::EPERM) => {
                         libc::close(fd);
                         return Err(AudioBackendError::PermissionDenied(format!(
-                            "fchmod({label}, 0o666) failed: {err}"
+                            "fchmod({label}, {mode:#o}) failed: {err}"
                         )));
                     }
                     // macOS XNU returns EINVAL for fchmod on POSIX shm descriptors, while
-                    // shm_open(..., 0o666) already creates the segment with 0o666 mode.
+                    // shm_open(..., mode) already creates the segment with the requested mode.
                     Some(libc::EINVAL) => {}
                     _ => {
                         libc::close(fd);
                         return Err(AudioBackendError::IpcError(format!(
-                            "fchmod({label}, 0o666) failed: {err}"
+                            "fchmod({label}, {mode:#o}) failed: {err}"
                         )));
                     }
                 }
             }
-            let mut st: libc::stat = core::mem::zeroed();
-            if libc::fstat(fd, &mut st) != 0 {
-                let err = std::io::Error::last_os_error();
-                libc::close(fd);
-                return Err(AudioBackendError::IpcError(format!(
-                    "fstat({label}) failed: {err}"
-                )));
-            }
+            let st = match Self::fstat_fd(fd, label) {
+                Ok(st) => st,
+                Err(e) => {
+                    libc::close(fd);
+                    return Err(e);
+                }
+            };
             let current_len = usize::try_from(st.st_size).unwrap_or(0);
             if current_len < len && libc::ftruncate(fd, len as libc::off_t) != 0 {
                 let err = std::io::Error::last_os_error();
@@ -373,37 +426,12 @@ impl ShmArena {
         }
     }
 
-    /// Executes `op` under `SHM_UMASK_LOCK` with `umask(0)`, restoring the previous `umask`.
-    ///
-    /// # Safety
-    ///
-    /// Caller must ensure `op` is safe to invoke with `umask(0)`.
-    unsafe fn with_zero_umask<F>(op: F) -> Result<libc::c_int, std::io::Error>
-    where
-        F: FnOnce() -> libc::c_int,
-    {
-        let _guard = SHM_UMASK_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // SAFETY: Serialized by `SHM_UMASK_LOCK` so `umask` is modified and restored
-        // without racing other `with_zero_umask` callers in this process.
-        unsafe {
-            let prev_umask = libc::umask(0);
-            let fd = op();
-            let err = (fd < 0).then(std::io::Error::last_os_error);
-            libc::umask(prev_umask);
-            match err {
-                Some(e) => Err(e),
-                None => Ok(fd),
-            }
-        }
-    }
-
-    /// Configures `fd`, maps `ShmArenaLayout`, and sets `SHM_HEADER_FLAG_WORLD_RW` in `reserved[0]`.
+    /// Configures `fd` as `0o666`, maps `ShmArenaLayout`, and sets `SHM_HEADER_FLAG_WORLD_RW` in `reserved[0]`.
     ///
     /// # Safety
     ///
     /// `fd` must be a valid open descriptor for a newly created `0o666` shared memory object.
+    #[cfg(target_os = "macos")]
     unsafe fn map_world_rw_fd(
         fd: libc::c_int,
         len: usize,
@@ -411,99 +439,199 @@ impl ShmArena {
     ) -> Result<Self, AudioBackendError> {
         // SAFETY: caller guarantees `fd` is a valid open descriptor.
         unsafe {
-            Self::configure_rw_fd(fd, len, label)?;
+            Self::configure_rw_fd(fd, len, label, 0o666)?;
             let mut arena = Self::map_and_close_fd(fd, len, label)?;
             arena.header_mut().reserved[0] |= SHM_HEADER_FLAG_WORLD_RW;
             Ok(arena)
         }
     }
 
-    /// Shared `O_CREAT | O_EXCL` + stale-unlinking recreate flow for POSIX SHM and file-backed SHM.
+    /// Creates a `0o666` POSIX shared memory object in a short-lived `fork()` child so the
+    /// parent process `umask` is never mutated (ADR 0186).
+    ///
+    /// Returns `Ok(true)` when created, `Ok(false)` when `EEXIST`, and `Err` on failure.
     ///
     /// # Safety
     ///
-    /// `open_excl`, `open_existing`, and `unlink_stale` must perform valid POSIX fd/unlink operations.
-    unsafe fn create_or_open_world_rw<FE, FX, FU>(
-        op_name: &str,
+    /// `c_name` must be a valid NUL-terminated POSIX shared memory name.
+    #[cfg(target_os = "macos")]
+    unsafe fn create_world_rw_shm_in_child(
+        c_name: &std::ffi::CStr,
         label: &str,
-        mut open_excl: FE,
-        open_existing: FX,
-        unlink_stale: FU,
-    ) -> Result<Self, AudioBackendError>
-    where
-        FE: FnMut() -> libc::c_int,
-        FX: FnOnce() -> libc::c_int,
-        FU: FnOnce() -> libc::c_int,
-    {
-        let len = core::mem::size_of::<ShmArenaLayout>();
-
-        match unsafe { Self::with_zero_umask(&mut open_excl) } {
-            Ok(fd) => return unsafe { Self::map_world_rw_fd(fd, len, label) },
-            Err(err) if err.raw_os_error() == Some(libc::EEXIST) => {}
-            Err(err) => {
-                return Err(AudioBackendError::IpcError(format!(
-                    "{op_name}({label}) failed: {err}"
-                )));
-            }
-        }
-
-        // Existing segment/file: open and inspect `SHM_HEADER_FLAG_WORLD_RW`.
-        let fd = open_existing();
-        if fd < 0 {
+    ) -> Result<bool, AudioBackendError> {
+        // SAFETY: Child executes only async-signal-safe syscalls (`umask`, `shm_open`, `close`, `_exit`).
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
             return Err(AudioBackendError::IpcError(format!(
-                "{op_name}({label}) failed: {}",
+                "fork({label}) failed: {}",
                 std::io::Error::last_os_error()
             )));
         }
-        let arena = unsafe {
-            Self::configure_rw_fd(fd, len, label)?;
-            Self::map_and_close_fd(fd, len, label)?
-        };
-        if (arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW) != 0 {
-            return Ok(arena);
-        }
-
-        // Stale segment/file without `SHM_HEADER_FLAG_WORLD_RW`: unmap, unlink, and recreate as `0o666`.
-        drop(arena);
-        if unlink_stale() != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::ENOENT) {
-                return Err(AudioBackendError::IpcError(format!(
-                    "unlink({label}) failed: {err}"
-                )));
+        if pid == 0 {
+            unsafe {
+                libc::umask(0);
+                let fd = libc::shm_open(
+                    c_name.as_ptr(),
+                    libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                    0o666,
+                );
+                if fd >= 0 {
+                    let _ = libc::close(fd);
+                    libc::_exit(0);
+                }
+                let errno = *libc::__error();
+                if errno == libc::EEXIST {
+                    libc::_exit(1);
+                }
+                libc::_exit(2);
             }
         }
-        let fd = unsafe { Self::with_zero_umask(open_excl) }.map_err(|err| {
-            AudioBackendError::IpcError(format!("{op_name}({label}) failed: {err}"))
-        })?;
-        unsafe { Self::map_world_rw_fd(fd, len, label) }
+        let mut status: libc::c_int = 0;
+        loop {
+            let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if waited < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return Err(AudioBackendError::IpcError(format!(
+                    "waitpid({label}) failed: {err}"
+                )));
+            }
+            break;
+        }
+        if !libc::WIFEXITED(status) {
+            return Err(AudioBackendError::IpcError(format!(
+                "shm_open child({label}) terminated abnormally (status={status})"
+            )));
+        }
+        match libc::WEXITSTATUS(status) {
+            0 => Ok(true),
+            1 => Ok(false),
+            code => Err(AudioBackendError::IpcError(format!(
+                "shm_open child({label}) failed with exit code {code}"
+            ))),
+        }
     }
 
-    /// Creates or opens `name`, sizes it to `ShmArenaLayout`, and `mmap`s it read-write.
-    pub fn create_or_open(name: &str) -> Result<Self, AudioBackendError> {
+    /// Opens an existing POSIX shared memory descriptor, verifies `st_uid == geteuid()`, and returns `(fd, len)`.
+    ///
+    /// # Safety
+    ///
+    /// `c_name` must be a valid NUL-terminated POSIX shared memory name.
+    unsafe fn open_owned_shm_fd(
+        c_name: &std::ffi::CStr,
+        label: &str,
+    ) -> Result<libc::c_int, AudioBackendError> {
+        unsafe {
+            let fd = libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0);
+            if fd < 0 {
+                return Err(Self::map_open_error(
+                    "shm_open",
+                    label,
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            let st = match Self::fstat_fd(fd, label) {
+                Ok(st) => st,
+                Err(e) => {
+                    libc::close(fd);
+                    return Err(e);
+                }
+            };
+            if let Err(e) = Self::verify_uid_owner(st.st_uid, libc::geteuid(), label) {
+                libc::close(fd);
+                return Err(e);
+            }
+            Ok(fd)
+        }
+    }
+
+    /// Creates or opens a private `0o600` POSIX shared memory region without changing process `umask`.
+    pub fn create_or_open_private(name: &str) -> Result<Self, AudioBackendError> {
         use std::ffi::CString;
 
         let c_name = CString::new(name)
             .map_err(|e| AudioBackendError::IpcError(format!("invalid shm name: {e}")))?;
+        let len = core::mem::size_of::<ShmArenaLayout>();
+
         // SAFETY: `c_name` is a valid NUL-terminated POSIX shm name.
         unsafe {
-            Self::create_or_open_world_rw(
-                "shm_open",
-                name,
-                || {
-                    libc::shm_open(
-                        c_name.as_ptr(),
-                        libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-                        0o666,
-                    )
-                },
-                || libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0),
-                || libc::shm_unlink(c_name.as_ptr()),
-            )
+            let fd = libc::shm_open(
+                c_name.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o600,
+            );
+            if fd >= 0 {
+                Self::configure_rw_fd(fd, len, name, 0o600)?;
+                return Self::map_and_close_fd(fd, len, name);
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EEXIST) {
+                return Err(Self::map_open_error("shm_open", name, err));
+            }
+            let fd = Self::open_owned_shm_fd(&c_name, name)?;
+            Self::configure_rw_fd(fd, len, name, 0o600)?;
+            Self::map_and_close_fd(fd, len, name)
         }
     }
 
-    /// Creates or opens a file-backed shared memory arena at `path` with `0o666` permissions.
+    /// Creates or opens `name`, sizes it to `ShmArenaLayout`, and `mmap`s it read-write.
+    ///
+    /// On macOS, isolates `umask(0)` in a short-lived `fork()` child so `_coreaudiod` can attach
+    /// to `/voxid-shm-v1` without mutating the parent process `umask` (ADR 0186). On other Unix
+    /// platforms, delegates to [`Self::create_or_open_private`] (`0o600`).
+    pub fn create_or_open(name: &str) -> Result<Self, AudioBackendError> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::create_or_open_private(name)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::CString;
+
+            let c_name = CString::new(name)
+                .map_err(|e| AudioBackendError::IpcError(format!("invalid shm name: {e}")))?;
+            let len = core::mem::size_of::<ShmArenaLayout>();
+
+            // SAFETY: `c_name` is a valid NUL-terminated POSIX shm name.
+            unsafe {
+                if Self::create_world_rw_shm_in_child(&c_name, name)? {
+                    let fd = Self::open_owned_shm_fd(&c_name, name)?;
+                    return Self::map_world_rw_fd(fd, len, name);
+                }
+
+                // Existing segment: verify UID ownership before any unlink or mmap.
+                let fd = Self::open_owned_shm_fd(&c_name, name)?;
+                Self::configure_rw_fd(fd, len, name, 0o666)?;
+                let arena = Self::map_and_close_fd(fd, len, name)?;
+                if (arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW) != 0 {
+                    return Ok(arena);
+                }
+
+                // Stale segment owned by current UID without `SHM_HEADER_FLAG_WORLD_RW`.
+                drop(arena);
+                if libc::shm_unlink(c_name.as_ptr()) != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::ENOENT) {
+                        return Err(AudioBackendError::IpcError(format!(
+                            "shm_unlink({name}) failed: {err}"
+                        )));
+                    }
+                }
+                if !Self::create_world_rw_shm_in_child(&c_name, name)? {
+                    return Err(AudioBackendError::IpcError(format!(
+                        "shm_open({name}) failed: segment still exists after unlink"
+                    )));
+                }
+                let fd = Self::open_owned_shm_fd(&c_name, name)?;
+                Self::map_world_rw_fd(fd, len, name)
+            }
+        }
+    }
+
+    /// Creates or opens a file-backed shared memory arena at `path` with `0o600` permissions,
+    /// `O_NOFOLLOW`, regular-file check, and effective-UID verification (ADR 0186).
     pub fn create_or_open_file(
         path: impl AsRef<std::path::Path>,
     ) -> Result<Self, AudioBackendError> {
@@ -514,26 +642,78 @@ impl ShmArena {
         let label = path.display().to_string();
         let c_path = CString::new(path.as_os_str().as_bytes())
             .map_err(|e| AudioBackendError::IpcError(format!("invalid shm file path: {e}")))?;
+        let len = core::mem::size_of::<ShmArenaLayout>();
 
         // SAFETY: `c_path` is a valid NUL-terminated file path.
         unsafe {
-            Self::create_or_open_world_rw(
-                "open",
-                &label,
-                || {
-                    libc::open(
-                        c_path.as_ptr(),
-                        libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-                        0o666,
-                    )
-                },
-                || libc::open(c_path.as_ptr(), libc::O_RDWR, 0),
-                || libc::unlink(c_path.as_ptr()),
-            )
+            let fd = libc::open(
+                c_path.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR | libc::O_NOFOLLOW,
+                0o600,
+            );
+            if fd >= 0 {
+                Self::configure_rw_fd(fd, len, &label, 0o600)?;
+                return Self::map_and_close_fd(fd, len, &label);
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EEXIST) {
+                return Err(AudioBackendError::IpcError(format!(
+                    "open({label}) failed: {err}"
+                )));
+            }
+
+            // Existing entry: open with O_NOFOLLOW and verify regular file + owner before unlink/mmap.
+            let fd = libc::open(c_path.as_ptr(), libc::O_RDWR | libc::O_NOFOLLOW, 0);
+            if fd < 0 {
+                return Err(AudioBackendError::IpcError(format!(
+                    "open({label}) failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            let st = match Self::fstat_fd(fd, &label) {
+                Ok(st) => st,
+                Err(e) => {
+                    libc::close(fd);
+                    return Err(e);
+                }
+            };
+            if let Err(e) = Self::validate_regular_file_stat(&st, libc::geteuid(), &label) {
+                libc::close(fd);
+                return Err(e);
+            }
+            if (st.st_mode & 0o077) == 0 {
+                Self::configure_rw_fd(fd, len, &label, 0o600)?;
+                return Self::map_and_close_fd(fd, len, &label);
+            }
+
+            // Same-UID regular file with group/other bits set: unlink and recreate as `0o600`.
+            libc::close(fd);
+            if libc::unlink(c_path.as_ptr()) != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() != Some(libc::ENOENT) {
+                    return Err(AudioBackendError::IpcError(format!(
+                        "unlink({label}) failed: {err}"
+                    )));
+                }
+            }
+            let fd = libc::open(
+                c_path.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR | libc::O_NOFOLLOW,
+                0o600,
+            );
+            if fd < 0 {
+                return Err(AudioBackendError::IpcError(format!(
+                    "open({label}) failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            Self::configure_rw_fd(fd, len, &label, 0o600)?;
+            Self::map_and_close_fd(fd, len, &label)
         }
     }
 
-    /// Opens an existing `shm_open` region read-write and `mmap`s it.
+    /// Opens an existing `shm_open` region read-write and `mmap`s it without checking UID
+    /// ownership (used by the `_coreaudiod` HAL driver to attach to user-owned `/voxid-shm-v1`).
     pub fn open_existing(name: &str) -> Result<Self, AudioBackendError> {
         use std::ffi::CString;
 
@@ -554,7 +734,23 @@ impl ShmArena {
         }
     }
 
-    /// Opens an existing file-backed shared memory arena at `path` read-write and `mmap`s it.
+    /// Opens an existing POSIX shared memory region owned by the current effective UID.
+    pub fn open_existing_owned(name: &str) -> Result<Self, AudioBackendError> {
+        use std::ffi::CString;
+
+        let c_name = CString::new(name)
+            .map_err(|e| AudioBackendError::IpcError(format!("invalid shm name: {e}")))?;
+        let len = core::mem::size_of::<ShmArenaLayout>();
+
+        // SAFETY: `c_name` is a valid NUL-terminated POSIX shm name; ownership is verified via `fstat`.
+        unsafe {
+            let fd = Self::open_owned_shm_fd(&c_name, name)?;
+            Self::map_and_close_fd(fd, len, name)
+        }
+    }
+
+    /// Opens an existing file-backed shared memory arena at `path` read-write and `mmap`s it,
+    /// enforcing `O_NOFOLLOW`, `S_ISREG`, current effective UID ownership, and mode `0o600`.
     pub fn open_existing_file(
         path: impl AsRef<std::path::Path>,
     ) -> Result<Self, AudioBackendError> {
@@ -569,22 +765,33 @@ impl ShmArena {
 
         // SAFETY: POSIX `open`, `fstat`, `mmap`, and `close` with validated `c_path` and `len`.
         unsafe {
-            let fd = libc::open(c_path.as_ptr(), libc::O_RDWR, 0);
+            let fd = libc::open(c_path.as_ptr(), libc::O_RDWR | libc::O_NOFOLLOW, 0);
             if fd < 0 {
                 return Err(AudioBackendError::IpcError(format!(
                     "open({label}) failed: {}",
                     std::io::Error::last_os_error()
                 )));
             }
-            let mut st: libc::stat = core::mem::zeroed();
-            if libc::fstat(fd, &mut st) != 0 {
-                let err = std::io::Error::last_os_error();
+            let st = match Self::fstat_fd(fd, &label) {
+                Ok(st) => st,
+                Err(e) => {
+                    libc::close(fd);
+                    return Err(e);
+                }
+            };
+            if let Err(e) = Self::validate_regular_file_stat(&st, libc::geteuid(), &label) {
                 libc::close(fd);
-                return Err(AudioBackendError::IpcError(format!(
-                    "fstat({label}) failed: {err}"
+                return Err(e);
+            }
+            if (st.st_mode & 0o077) != 0 {
+                libc::close(fd);
+                return Err(AudioBackendError::PermissionDenied(format!(
+                    "shm file {label} has overly permissive mode {:#o}",
+                    st.st_mode & 0o777
                 )));
             }
-            if (st.st_size as usize) < len {
+            let file_len = usize::try_from(st.st_size).unwrap_or(0);
+            if file_len < len {
                 libc::close(fd);
                 return Err(AudioBackendError::IpcError(format!(
                     "shm file {label} too small: {} < {len}",
@@ -808,9 +1015,10 @@ impl MacOsShmAudioBackend {
         }
     }
 
-    /// Opens an existing named POSIX shared memory arena and returns a read-only snapshot.
+    /// Opens an existing named POSIX shared memory arena owned by the current effective UID
+    /// and returns a read-only snapshot.
     pub fn inspect_named(name: &str) -> Result<ShmDiscoverySnapshot, AudioBackendError> {
-        let arena = ShmArena::open_existing(name)?;
+        let arena = ShmArena::open_existing_owned(name)?;
         Ok(Self::inspect_arena(&arena))
     }
 
@@ -836,8 +1044,10 @@ impl MacOsShmAudioBackend {
             Err(_) => Self::inspect_named(SHM_ARENA_NAME),
         }
     }
-    /// Opens or creates the default cross-user POSIX shared memory arena (`SHM_ARENA_NAME`)
-    /// with `0o666` permissions under `umask(0)` (ADR 0117, ADR 0147).
+    /// Opens or creates the default POSIX shared memory arena (`SHM_ARENA_NAME`).
+    ///
+    /// On macOS, creates with `0o666` permissions in a short-lived `fork()` child without changing
+    /// the parent process `umask` (ADR 0117, ADR 0147, ADR 0186). On other Unix platforms, uses `0o600`.
     pub fn open_default() -> Result<Self, AudioBackendError> {
         Self::open_named(SHM_ARENA_NAME)
     }
@@ -1049,7 +1259,7 @@ mod tests {
         first.initialize_arena(3, 54321);
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o666, "file-backed shm must have 0o666 permissions");
+        assert_eq!(mode, 0o600, "file-backed shm must have 0o600 permissions");
 
         // Second create_or_open_file on existing file must also succeed and preserve header.
         let second = ShmArena::create_or_open_file(&path).expect("second create_or_open_file");
@@ -1109,23 +1319,35 @@ mod tests {
         let _ = ShmArena::unlink(&shm_name);
 
         let mut arena = ShmArena::create_or_open(&shm_name).expect("create_or_open");
+        #[cfg(target_os = "macos")]
         assert_ne!(
             arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
             0,
             "newly created segment must have SHM_HEADER_FLAG_WORLD_RW set"
         );
+        #[cfg(not(target_os = "macos"))]
+        {
+            use std::ffi::CString;
+            let c_name = CString::new(shm_name.as_str()).unwrap();
+            let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDONLY, 0) };
+            assert!(fd >= 0);
+            let st = unsafe { ShmArena::fstat_fd(fd, &shm_name) }.expect("fstat");
+            unsafe { libc::close(fd) };
+            assert_eq!(st.st_mode & 0o777, 0o600);
+        }
 
-        // Verify process umask was restored to 0o022.
+        // Verify process umask remained 0o022.
         let current_umask = unsafe { libc::umask(0o022) };
         assert_eq!(
             current_umask, 0o022,
-            "process umask must be restored to 0o022 after create_or_open"
+            "process umask must remain 0o022 after create_or_open"
         );
 
         // Verify initialize_arena preserves SHM_HEADER_FLAG_WORLD_RW and zeroes reserved[1..].
         arena.header_mut().reserved[1] = 0xAA;
         arena.header_mut().reserved[2] = 0x55;
         arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, 12345);
+        #[cfg(target_os = "macos")]
         assert_ne!(
             arena.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
             0,
@@ -1138,6 +1360,7 @@ mod tests {
         let _ = ShmArena::unlink(&shm_name);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn adr0117_i2_i3_a2_create_or_open_recreates_stale_segment_without_world_rw_flag() {
         use std::ffi::CString;
@@ -1161,7 +1384,7 @@ mod tests {
                 "stale shm_open failed: {}",
                 std::io::Error::last_os_error()
             );
-            ShmArena::configure_rw_fd(fd, len, &shm_name).expect("configure stale fd");
+            ShmArena::configure_rw_fd(fd, len, &shm_name, 0o666).expect("configure stale fd");
             let mut arena = ShmArena::map_and_close_fd(fd, len, &shm_name).expect("map stale fd");
             arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, 99999);
             arena.header_mut().reserved[0] = 0;
@@ -1186,6 +1409,7 @@ mod tests {
         let _ = ShmArena::unlink(&shm_name);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn adr0117_i4_a3_create_or_open_preserves_existing_world_rw_segment() {
         let _umask_guard = TestUmaskGuard::lock_only();
@@ -1213,19 +1437,18 @@ mod tests {
 
     #[test]
     fn adr0125_i7_a2_create_or_open_file_sets_world_rw_restores_umask_and_recreates_stale() {
+        use std::os::unix::fs::PermissionsExt;
+
         let _umask_guard = TestUmaskGuard::set(0o022);
         let dir = std::env::temp_dir().join(format!("voxid-t125-i7-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let path = dir.join("voxid-shm-test");
         let _ = std::fs::remove_file(&path);
 
-        // 1. Fresh file creation sets SHM_HEADER_FLAG_WORLD_RW and restores umask to 0o022.
+        // 1. Fresh file creation uses 0o600 and leaves parent umask at 0o022.
         let mut fresh = ShmArena::create_or_open_file(&path).expect("fresh create_or_open_file");
-        assert_ne!(
-            fresh.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
-            0,
-            "newly created file-backed arena must have SHM_HEADER_FLAG_WORLD_RW set"
-        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "fresh file-backed arena must be 0o600");
         let current_umask = unsafe {
             let m = libc::umask(0o022);
             libc::umask(m);
@@ -1233,20 +1456,21 @@ mod tests {
         };
         assert_eq!(
             current_umask, 0o022,
-            "process umask must be restored to 0o022 after create_or_open_file"
+            "process umask must remain 0o022 after create_or_open_file"
         );
 
-        // 2. Simulate a stale file without SHM_HEADER_FLAG_WORLD_RW.
-        fresh.header_mut().reserved[0] = 0;
+        // 2. Simulate a stale same-UID file with group/other permission bits set (0o644).
         fresh.header_mut().magic = SHM_ARENA_MAGIC;
         drop(fresh);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod stale file to 0o644");
 
         let recreated =
             ShmArena::create_or_open_file(&path).expect("recreate stale file-backed arena");
-        assert_ne!(
-            recreated.header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
-            0,
-            "recreated file-backed arena must have SHM_HEADER_FLAG_WORLD_RW set"
+        let recreated_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            recreated_mode, 0o600,
+            "recreated file-backed arena must be 0o600"
         );
         assert_eq!(
             recreated.header().magic,
@@ -1264,6 +1488,7 @@ mod tests {
         let _umask_guard = TestUmaskGuard::lock_only();
 
         let mut backend = MacOsShmAudioBackend::open_default().expect("open_default");
+        #[cfg(target_os = "macos")]
         assert_ne!(
             backend.arena().header().reserved[0] & SHM_HEADER_FLAG_WORLD_RW,
             0,
@@ -1308,7 +1533,7 @@ mod tests {
 
         let mut backend = MacOsShmAudioBackend::open_file(&path).expect("open_file");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o666, "explicit file-backed shm must have 0o666");
+        assert_eq!(mode, 0o600, "explicit file-backed shm must have 0o600");
 
         backend
             .add_device(VirtualDeviceSpec {
@@ -1340,5 +1565,177 @@ mod tests {
         drop(reader);
         drop(backend);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn adr0186_i1_a1_shm_create_does_not_mutate_parent_umask() {
+        use std::sync::atomic::AtomicBool;
+
+        let _umask_guard = TestUmaskGuard::set(0o022);
+        let stop = Arc::new(AtomicBool::new(false));
+        let observed_zero = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let zero_bg = Arc::clone(&observed_zero);
+        let watcher = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                let m = unsafe { libc::umask(0o022) };
+                if m == 0 {
+                    zero_bg.store(true, Ordering::Relaxed);
+                }
+                if m != 0o022 {
+                    unsafe { libc::umask(0o022) };
+                }
+            }
+        });
+
+        let pid = std::process::id();
+        let shm_pub = format!("/voxid-t186-p-{pid}");
+        let shm_priv = format!("/voxid-t186-r-{pid}");
+        let file_path = std::env::temp_dir().join(format!("voxid-t186-f-{pid}.bin"));
+        let _ = ShmArena::unlink(&shm_pub);
+        let _ = ShmArena::unlink(&shm_priv);
+        let _ = std::fs::remove_file(&file_path);
+
+        for _ in 0..8 {
+            let a = ShmArena::create_or_open(&shm_pub).expect("create_or_open");
+            drop(a);
+            let _ = ShmArena::unlink(&shm_pub);
+
+            let b = ShmArena::create_or_open_private(&shm_priv).expect("create_or_open_private");
+            drop(b);
+            let _ = ShmArena::unlink(&shm_priv);
+
+            let c = ShmArena::create_or_open_file(&file_path).expect("create_or_open_file");
+            drop(c);
+            let _ = std::fs::remove_file(&file_path);
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        watcher.join().expect("watcher thread");
+
+        let final_umask = unsafe { libc::umask(0o022) };
+        assert_eq!(final_umask, 0o022);
+        assert!(
+            !observed_zero.load(Ordering::Relaxed),
+            "parent process umask must never become 0 during SHM creation"
+        );
+    }
+
+    #[test]
+    fn adr0186_i2_a1_file_shm_enforces_0600_and_rejects_symlinks() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let _umask_guard = TestUmaskGuard::set(0o022);
+        let dir = std::env::temp_dir().join(format!("voxid-t186-i2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let target = dir.join("target.bin");
+        let sym = dir.join("link.bin");
+        let fifo = dir.join("pipe.fifo");
+        let regular = dir.join("regular.bin");
+
+        std::fs::write(&target, b"placeholder").expect("create target");
+        symlink(&target, &sym).expect("create symlink");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        // Symlinks must be rejected with IpcError and not unlinked.
+        assert!(matches!(
+            ShmArena::create_or_open_file(&sym),
+            Err(AudioBackendError::IpcError(_))
+        ));
+        assert!(sym.symlink_metadata().is_ok());
+        assert!(matches!(
+            ShmArena::open_existing_file(&sym),
+            Err(AudioBackendError::IpcError(_))
+        ));
+
+        // Non-regular files (FIFO) must be rejected with IpcError and not unlinked.
+        assert!(matches!(
+            ShmArena::create_or_open_file(&fifo),
+            Err(AudioBackendError::IpcError(_))
+        ));
+        assert!(fifo.exists());
+        assert!(matches!(
+            ShmArena::open_existing_file(&fifo),
+            Err(AudioBackendError::IpcError(_))
+        ));
+
+        // Fresh regular file must be created with 0o600.
+        let mut arena = ShmArena::create_or_open_file(&regular).expect("create regular");
+        arena.header_mut().magic = SHM_ARENA_MAGIC;
+        drop(arena);
+        assert_eq!(
+            std::fs::metadata(&regular).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // open_existing_file must reject (st_mode & 0o077) != 0 with PermissionDenied.
+        std::fs::set_permissions(&regular, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            ShmArena::open_existing_file(&regular),
+            Err(AudioBackendError::PermissionDenied(_))
+        ));
+
+        // create_or_open_file must unlink same-UID stale file with 0o077 bits and recreate at 0o600.
+        let recreated = ShmArena::create_or_open_file(&regular).expect("recreate stale file");
+        assert_eq!(recreated.header().magic, 0);
+        assert_eq!(
+            std::fs::metadata(&regular).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(recreated);
+
+        // Shared regular-file stat validator rejects wrong UID with PermissionDenied.
+        let mut fake_stat: libc::stat = unsafe { core::mem::zeroed() };
+        fake_stat.st_mode = libc::S_IFREG | 0o600;
+        fake_stat.st_uid = unsafe { libc::geteuid() }.wrapping_add(1);
+        assert!(matches!(
+            ShmArena::validate_regular_file_stat(&fake_stat, unsafe { libc::geteuid() }, "test"),
+            Err(AudioBackendError::PermissionDenied(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0186_i2_i3_a1_private_posix_shm_and_uid_validation() {
+        use std::ffi::CString;
+
+        let _umask_guard = TestUmaskGuard::set(0o022);
+        let shm_name = format!("/voxid-t186-priv-{}", std::process::id());
+        assert!(shm_name.len() < 31, "shm name too long: {shm_name}");
+        let _ = ShmArena::unlink(&shm_name);
+
+        let mut arena =
+            ShmArena::create_or_open_private(&shm_name).expect("create_or_open_private");
+        arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, 77777);
+
+        let c_name = CString::new(shm_name.as_str()).unwrap();
+        let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDONLY, 0) };
+        assert!(fd >= 0);
+        let st = unsafe { ShmArena::fstat_fd(fd, &shm_name) }.expect("fstat");
+        unsafe { libc::close(fd) };
+        assert_eq!(st.st_mode & 0o777, 0o600, "private POSIX shm must be 0o600");
+
+        // open_existing_owned succeeds for the same effective UID.
+        let owned = ShmArena::open_existing_owned(&shm_name).expect("open_existing_owned");
+        assert_eq!(owned.header().magic, SHM_ARENA_MAGIC);
+        assert_eq!(owned.header().engine_pid.load(Ordering::Acquire), 77777);
+
+        // Shared UID ownership validator rejects mismatched UID with PermissionDenied.
+        let current_uid = unsafe { libc::geteuid() };
+        assert!(matches!(
+            ShmArena::verify_uid_owner(current_uid.wrapping_add(1), current_uid, &shm_name),
+            Err(AudioBackendError::PermissionDenied(_))
+        ));
+        assert!(ShmArena::verify_uid_owner(current_uid, current_uid, &shm_name).is_ok());
+
+        drop(owned);
+        drop(arena);
+        let _ = ShmArena::unlink(&shm_name);
     }
 }

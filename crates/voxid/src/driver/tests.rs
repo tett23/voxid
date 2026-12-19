@@ -832,3 +832,66 @@ fn adr0157_a1_driver_inspect_uses_absolute_command_paths() {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0186_i4_a2_tcc_block_copy_dispose_balances_arc_refcount() {
+    use std::sync::{Arc, mpsc};
+
+    use super::inspect::macos_tcc::{
+        AUTH_BLOCK_DESCRIPTOR, AuthBlockLiteral, BLOCK_HAS_COPY_DISPOSE, RawArcGuard, copy_helper,
+        dispose_helper,
+    };
+
+    unsafe extern "C" fn noop_invoke(_block: *mut AuthBlockLiteral, _granted: bool) {}
+
+    // Path 1: block is copied once and later disposed; both copy and stack guard release.
+    let (tx1, _rx1) = mpsc::sync_channel::<bool>(1);
+    let arc1 = Arc::new(tx1);
+    let weak1 = Arc::downgrade(&arc1);
+    let raw1 = Arc::into_raw(arc1);
+    let guard1 = RawArcGuard(raw1);
+    let src_block = AuthBlockLiteral {
+        isa: core::ptr::null(),
+        flags: BLOCK_HAS_COPY_DISPOSE,
+        reserved: 0,
+        invoke: noop_invoke,
+        descriptor: &raw const AUTH_BLOCK_DESCRIPTOR,
+        tx_ptr: raw1,
+    };
+    let mut dst_block = AuthBlockLiteral {
+        isa: core::ptr::null(),
+        flags: BLOCK_HAS_COPY_DISPOSE,
+        reserved: 0,
+        invoke: noop_invoke,
+        descriptor: &raw const AUTH_BLOCK_DESCRIPTOR,
+        tx_ptr: core::ptr::null(),
+    };
+    assert_eq!(
+        AUTH_BLOCK_DESCRIPTOR.size,
+        core::mem::size_of::<AuthBlockLiteral>()
+    );
+    unsafe { copy_helper(&raw mut dst_block, &raw const src_block) };
+    assert_eq!(dst_block.tx_ptr, raw1);
+    assert_eq!(weak1.strong_count(), 2);
+
+    unsafe { dispose_helper(&raw mut dst_block) };
+    assert!(dst_block.tx_ptr.is_null());
+    assert_eq!(weak1.strong_count(), 1);
+    // Repeated dispose on cleared block must be a no-op.
+    unsafe { dispose_helper(&raw mut dst_block) };
+    assert_eq!(weak1.strong_count(), 1);
+
+    drop(guard1);
+    assert!(weak1.upgrade().is_none());
+
+    // Path 2: block is never copied; only the stack RAII guard releases the single strong ref.
+    let (tx2, _rx2) = mpsc::sync_channel::<bool>(1);
+    let arc2 = Arc::new(tx2);
+    let weak2 = Arc::downgrade(&arc2);
+    let raw2 = Arc::into_raw(arc2);
+    let guard2 = RawArcGuard(raw2);
+    assert_eq!(weak2.strong_count(), 1);
+    drop(guard2);
+    assert!(weak2.upgrade().is_none());
+}

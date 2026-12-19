@@ -205,7 +205,7 @@ pub fn collect_status(
 }
 
 #[cfg(target_os = "macos")]
-mod macos_tcc {
+pub(super) mod macos_tcc {
     use core::ffi::{c_char, c_void};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
@@ -237,25 +237,72 @@ mod macos_tcc {
         static _NSConcreteStackBlock: *const c_void;
     }
 
+    pub(in crate::driver) const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
+
     #[repr(C)]
-    struct BlockDescriptor {
-        reserved: usize,
-        size: usize,
+    pub(in crate::driver) struct BlockDescriptor {
+        pub(in crate::driver) reserved: usize,
+        pub(in crate::driver) size: usize,
+        pub(in crate::driver) copy_helper:
+            unsafe extern "C" fn(*mut AuthBlockLiteral, *const AuthBlockLiteral),
+        pub(in crate::driver) dispose_helper: unsafe extern "C" fn(*mut AuthBlockLiteral),
     }
 
     #[repr(C)]
-    struct AuthBlockLiteral {
-        isa: *const c_void,
-        flags: i32,
-        reserved: i32,
-        invoke: unsafe extern "C" fn(*mut AuthBlockLiteral, bool),
-        descriptor: *const BlockDescriptor,
-        tx_ptr: *const mpsc::SyncSender<bool>,
+    pub(in crate::driver) struct AuthBlockLiteral {
+        pub(in crate::driver) isa: *const c_void,
+        pub(in crate::driver) flags: i32,
+        pub(in crate::driver) reserved: i32,
+        pub(in crate::driver) invoke: unsafe extern "C" fn(*mut AuthBlockLiteral, bool),
+        pub(in crate::driver) descriptor: *const BlockDescriptor,
+        pub(in crate::driver) tx_ptr: *const mpsc::SyncSender<bool>,
     }
 
-    static AUTH_BLOCK_DESCRIPTOR: BlockDescriptor = BlockDescriptor {
+    pub(in crate::driver) struct RawArcGuard<T>(pub(in crate::driver) *const T);
+
+    impl<T> Drop for RawArcGuard<T> {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: Constructed from `Arc::into_raw`; dropped once on scope exit.
+                unsafe { drop(Arc::from_raw(self.0)) };
+            }
+        }
+    }
+
+    pub(in crate::driver) unsafe extern "C" fn copy_helper(
+        dst: *mut AuthBlockLiteral,
+        src: *const AuthBlockLiteral,
+    ) {
+        if !dst.is_null() && !src.is_null() {
+            // SAFETY: Caller (ObjC block runtime) provides valid `dst` and `src` block pointers.
+            unsafe {
+                let tx_ptr = (*src).tx_ptr;
+                (*dst).tx_ptr = tx_ptr;
+                if !tx_ptr.is_null() {
+                    Arc::increment_strong_count(tx_ptr);
+                }
+            }
+        }
+    }
+
+    pub(in crate::driver) unsafe extern "C" fn dispose_helper(block: *mut AuthBlockLiteral) {
+        if !block.is_null() {
+            // SAFETY: Caller invokes dispose once per copied block; clearing `tx_ptr` prevents reuse.
+            unsafe {
+                let tx_ptr = (*block).tx_ptr;
+                if !tx_ptr.is_null() {
+                    (*block).tx_ptr = core::ptr::null();
+                    drop(Arc::from_raw(tx_ptr));
+                }
+            }
+        }
+    }
+
+    pub(in crate::driver) static AUTH_BLOCK_DESCRIPTOR: BlockDescriptor = BlockDescriptor {
         reserved: 0,
         size: std::mem::size_of::<AuthBlockLiteral>(),
+        copy_helper,
+        dispose_helper,
     };
 
     unsafe extern "C" fn auth_block_invoke(block: *mut AuthBlockLiteral, granted: bool) {
@@ -301,12 +348,12 @@ mod macos_tcc {
             }
             let sel = sel_registerName(c"requestAccessForMediaType:completionHandler:".as_ptr());
             let (tx, rx) = mpsc::sync_channel::<bool>(1);
-            let tx_arc = Arc::new(tx);
-            let tx_raw = Arc::into_raw(Arc::clone(&tx_arc));
+            let tx_raw = Arc::into_raw(Arc::new(tx));
+            let _tx_guard = RawArcGuard(tx_raw);
 
             let mut block = AuthBlockLiteral {
                 isa: &raw const _NSConcreteStackBlock as *const c_void,
-                flags: 0,
+                flags: BLOCK_HAS_COPY_DISPOSE,
                 reserved: 0,
                 invoke: auth_block_invoke,
                 descriptor: &raw const AUTH_BLOCK_DESCRIPTOR,

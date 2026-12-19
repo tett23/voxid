@@ -208,7 +208,10 @@ fn adr0106_i2_shm_create_sets_0666_permissions() {
         libc::close(fd);
     }
     assert_eq!(rc, 0);
+    #[cfg(target_os = "macos")]
     assert_eq!(stat.st_mode & 0o777, 0o666);
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(stat.st_mode & 0o777, 0o600);
 
     drop(arena);
     let _ = ShmArena::unlink(&shm_name);

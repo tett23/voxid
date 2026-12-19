@@ -18,7 +18,7 @@ fn adr0113_i5_shm_file_fallback_reads_writes_and_sets_permissions() {
 
     let mut backend = MacOsShmAudioBackend::open_file(&path).expect("open file-backed shm");
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o666, "file-backed shm must have 0o666 permissions");
+    assert_eq!(mode, 0o600, "file-backed shm must have 0o600 permissions");
 
     backend
         .add_device(VirtualDeviceSpec {
