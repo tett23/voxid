@@ -1,0 +1,602 @@
+//! Unified modal backdrops, confirmation dialogs, context menus, toast banners, and tooltip cards
+//! (root ADR 0178).
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Styled, Window, div, px, rgb, rgba,
+};
+
+use crate::ui::tokens::{ACCENT_BLUE, BACKDROP_MODAL, BG_CARD, BG_PANEL, TEXT_MUTED, TEXT_PRIMARY};
+
+/// Structural specification for a modal backdrop and centered card (root ADR 0178).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModalFrameSpec {
+    pub backdrop_id: &'static str,
+    pub card_id: &'static str,
+    pub width_px: f32,
+    pub max_height_px: Option<f32>,
+    pub border_color: u32,
+}
+
+type MouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+type KeyDownHandler = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App) + 'static>;
+
+fn block_all_pointer_and_scroll(el: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    el.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+}
+
+/// Standardized modal container enforcing `.occlude()`, `BACKDROP_MODAL`, and all 8 pointer/scroll
+/// propagation blockers on the backdrop (root ADR 0178, invariant `I2`).
+pub struct ModalFrame {
+    spec: ModalFrameSpec,
+    card_max_width_px: Option<f32>,
+    backdrop_left_down: Option<MouseDownHandler>,
+    backdrop_focus: Option<FocusHandle>,
+    backdrop_key_down: Option<KeyDownHandler>,
+    card_focus: Option<FocusHandle>,
+    card_key_down: Option<KeyDownHandler>,
+    children: Vec<AnyElement>,
+}
+
+impl ModalFrame {
+    /// Creates a new modal frame from `spec`.
+    #[must_use]
+    pub fn new(spec: ModalFrameSpec) -> Self {
+        Self {
+            spec,
+            card_max_width_px: None,
+            backdrop_left_down: None,
+            backdrop_focus: None,
+            backdrop_key_down: None,
+            card_focus: None,
+            card_key_down: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// Returns the underlying [`ModalFrameSpec`].
+    #[must_use]
+    pub const fn spec(&self) -> ModalFrameSpec {
+        self.spec
+    }
+
+    /// Applies an upper width bound to the modal card.
+    #[must_use]
+    pub fn card_max_width_px(mut self, max_width_px: f32) -> Self {
+        self.card_max_width_px = Some(max_width_px);
+        self
+    }
+
+    /// Registers a left-button mouse-down handler on the backdrop outside the card.
+    ///
+    /// `ModalFrame` always invokes `cx.stop_propagation()` after `handler` so clicks never leak
+    /// to elements beneath the modal.
+    #[must_use]
+    pub fn on_backdrop_mouse_down(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.backdrop_left_down = Some(Box::new(handler));
+        self
+    }
+
+    /// Tracks `focus_handle` on the modal backdrop.
+    #[must_use]
+    pub fn backdrop_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.backdrop_focus = Some(focus_handle.clone());
+        self
+    }
+
+    /// Registers a key-down listener on the modal backdrop.
+    #[must_use]
+    pub fn on_backdrop_key_down(
+        mut self,
+        handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.backdrop_key_down = Some(Box::new(handler));
+        self
+    }
+
+    /// Tracks `focus_handle` on the modal card.
+    #[must_use]
+    pub fn card_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.card_focus = Some(focus_handle.clone());
+        self
+    }
+
+    /// Registers a key-down listener on the modal card.
+    #[must_use]
+    pub fn on_card_key_down(
+        mut self,
+        handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.card_key_down = Some(Box::new(handler));
+        self
+    }
+
+    /// Appends a child element to the modal card.
+    #[must_use]
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    /// Appends multiple child elements to the modal card.
+    #[must_use]
+    pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    /// Builds the GPUI element tree with `.occlude()`, `BACKDROP_MODAL`, and all 8 event blockers.
+    #[must_use]
+    pub fn build(self) -> gpui::Stateful<gpui::Div> {
+        let backdrop_id = self.spec.backdrop_id;
+        let card_id = self.spec.card_id;
+
+        let mut card = div()
+            .id(card_id)
+            .debug_selector(move || card_id.to_string())
+            .w(px(self.spec.width_px))
+            .when_some(self.card_max_width_px, |el, max_w| el.max_w(px(max_w)))
+            .when_some(self.spec.max_height_px, |el, max_h| el.max_h(px(max_h)))
+            .p_4()
+            .rounded_md()
+            .bg(rgb(BG_PANEL))
+            .border_1()
+            .border_color(rgb(self.spec.border_color))
+            .flex()
+            .flex_col()
+            .gap_3()
+            // Stop pointer-down inside the card so it never triggers an optional backdrop dismiss.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation());
+
+        if let Some(focus) = self.card_focus {
+            card = card.track_focus(&focus);
+        }
+        if let Some(on_key_down) = self.card_key_down {
+            card = card.on_key_down(on_key_down);
+        }
+        card = card.children(self.children);
+
+        let mut backdrop = div()
+            .id(backdrop_id)
+            .debug_selector(move || backdrop_id.to_string())
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(BACKDROP_MODAL))
+            .flex()
+            .items_center()
+            .justify_center();
+
+        backdrop = match self.backdrop_left_down {
+            Some(handler) => backdrop.on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                handler(ev, window, cx);
+                cx.stop_propagation();
+            }),
+            None => backdrop.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        };
+
+        backdrop = block_all_pointer_and_scroll(backdrop);
+
+        if let Some(focus) = self.backdrop_focus {
+            backdrop = backdrop.track_focus(&focus);
+        }
+        if let Some(on_key_down) = self.backdrop_key_down {
+            backdrop = backdrop.on_key_down(on_key_down);
+        }
+
+        backdrop.child(card)
+    }
+}
+
+impl IntoElement for ModalFrame {
+    type Element = <gpui::Stateful<gpui::Div> as IntoElement>::Element;
+
+    fn into_element(self) -> Self::Element {
+        self.build().into_element()
+    }
+}
+
+/// Standardized confirmation dialog built on [`ModalFrame`], supporting 2-choice and 3-choice
+/// action rows (root ADR 0178).
+pub struct ConfirmDialogFrame {
+    frame: ModalFrame,
+    title: SharedString,
+    body_lines: Vec<SharedString>,
+    actions: Vec<AnyElement>,
+}
+
+impl ConfirmDialogFrame {
+    /// Creates a confirmation dialog backed by a [`ModalFrame`].
+    #[must_use]
+    pub fn new(spec: ModalFrameSpec, title: impl Into<SharedString>) -> Self {
+        Self {
+            frame: ModalFrame::new(spec),
+            title: title.into(),
+            body_lines: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Appends a body paragraph line.
+    #[must_use]
+    pub fn body(mut self, text: impl Into<SharedString>) -> Self {
+        self.body_lines.push(text.into());
+        self
+    }
+
+    /// Appends multiple body lines rendered in a vertical stack.
+    #[must_use]
+    pub fn body_lines(mut self, lines: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.body_lines.extend(lines.into_iter().map(Into::into));
+        self
+    }
+
+    /// Appends an action button to the right-aligned footer row.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// Registers an optional backdrop left-button handler (still stopping propagation).
+    #[must_use]
+    pub fn on_backdrop_mouse_down(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.frame = self.frame.on_backdrop_mouse_down(handler);
+        self
+    }
+
+    /// Builds the confirmation dialog element tree.
+    #[must_use]
+    pub fn build(self) -> gpui::Stateful<gpui::Div> {
+        let body = if self.body_lines.len() <= 1 {
+            div()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .children(self.body_lines)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .children(self.body_lines.into_iter().map(|line| div().child(line)))
+        };
+
+        self.frame
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child(self.title),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .children(self.actions),
+            )
+            .build()
+    }
+}
+
+impl IntoElement for ConfirmDialogFrame {
+    type Element = <gpui::Stateful<gpui::Div> as IntoElement>::Element;
+
+    fn into_element(self) -> Self::Element {
+        self.build().into_element()
+    }
+}
+
+/// Positioned floating context menu frame with occlusion and pointer/scroll isolation within its
+/// own bounds (root ADR 0178).
+pub struct ContextMenuFrame {
+    id: &'static str,
+    left_px: f32,
+    top_px: f32,
+    width_px: Option<f32>,
+    min_width_px: Option<f32>,
+    padding_px: f32,
+    bg_color: u32,
+    border_color: u32,
+    children: Vec<AnyElement>,
+}
+
+impl ContextMenuFrame {
+    /// Creates a floating context menu anchored at `(left_px, top_px)`.
+    #[must_use]
+    pub fn new(id: &'static str, left_px: f32, top_px: f32) -> Self {
+        Self {
+            id,
+            left_px,
+            top_px,
+            width_px: None,
+            min_width_px: None,
+            padding_px: 4.0,
+            bg_color: BG_CARD,
+            border_color: ACCENT_BLUE,
+            children: Vec::new(),
+        }
+    }
+
+    /// Sets a fixed menu width in logical pixels.
+    #[must_use]
+    pub fn width_px(mut self, width_px: f32) -> Self {
+        self.width_px = Some(width_px);
+        self
+    }
+
+    /// Sets a minimum menu width in logical pixels.
+    #[must_use]
+    pub fn min_width_px(mut self, min_width_px: f32) -> Self {
+        self.min_width_px = Some(min_width_px);
+        self
+    }
+
+    /// Sets uniform inner padding in logical pixels.
+    #[must_use]
+    pub fn padding_px(mut self, padding_px: f32) -> Self {
+        self.padding_px = padding_px;
+        self
+    }
+
+    /// Sets the menu surface background color token.
+    #[must_use]
+    pub fn bg_color(mut self, bg_color: u32) -> Self {
+        self.bg_color = bg_color;
+        self
+    }
+
+    /// Sets the menu border color token.
+    #[must_use]
+    pub fn border_color(mut self, border_color: u32) -> Self {
+        self.border_color = border_color;
+        self
+    }
+
+    /// Appends a menu item or separator.
+    #[must_use]
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    /// Builds the context menu element tree with `.occlude()` and all 8 event blockers.
+    #[must_use]
+    pub fn build(self) -> gpui::Stateful<gpui::Div> {
+        let id = self.id;
+        let el = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .absolute()
+            .left(px(self.left_px))
+            .top(px(self.top_px))
+            .occlude()
+            .when_some(self.width_px, |el, w| el.w(px(w)))
+            .when_some(self.min_width_px, |el, w| el.min_w(px(w)))
+            .p(px(self.padding_px))
+            .rounded_md()
+            .bg(rgb(self.bg_color))
+            .border_1()
+            .border_color(rgb(self.border_color))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        block_all_pointer_and_scroll(el).children(self.children)
+    }
+}
+
+impl IntoElement for ContextMenuFrame {
+    type Element = <gpui::Stateful<gpui::Div> as IntoElement>::Element;
+
+    fn into_element(self) -> Self::Element {
+        self.build().into_element()
+    }
+}
+
+/// Positioned non-modal toast notification banner (root ADR 0178).
+pub struct ToastBanner {
+    id: &'static str,
+    bottom_px: f32,
+    right_px: f32,
+    border_color: u32,
+    message: SharedString,
+    actions: Vec<AnyElement>,
+}
+
+impl ToastBanner {
+    /// Creates a toast banner anchored at the bottom-right corner of the viewport.
+    #[must_use]
+    pub fn new(id: &'static str, message: impl Into<SharedString>) -> Self {
+        Self {
+            id,
+            bottom_px: 56.0,
+            right_px: 20.0,
+            border_color: ACCENT_BLUE,
+            message: message.into(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Overrides the bottom offset in logical pixels.
+    #[must_use]
+    pub fn bottom_px(mut self, bottom_px: f32) -> Self {
+        self.bottom_px = bottom_px;
+        self
+    }
+
+    /// Overrides the right offset in logical pixels.
+    #[must_use]
+    pub fn right_px(mut self, right_px: f32) -> Self {
+        self.right_px = right_px;
+        self
+    }
+
+    /// Overrides the border color token.
+    #[must_use]
+    pub fn border_color(mut self, border_color: u32) -> Self {
+        self.border_color = border_color;
+        self
+    }
+
+    /// Appends an action button to the toast row.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// Builds the toast banner element tree.
+    #[must_use]
+    pub fn build(self) -> gpui::Stateful<gpui::Div> {
+        let id = self.id;
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .absolute()
+            .bottom(px(self.bottom_px))
+            .right(px(self.right_px))
+            .occlude()
+            .p_3()
+            .rounded_md()
+            .bg(rgb(BG_PANEL))
+            .border_1()
+            .border_color(rgb(self.border_color))
+            .flex()
+            .items_center()
+            .gap_3()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child(self.message),
+            )
+            .children(self.actions)
+    }
+}
+
+impl IntoElement for ToastBanner {
+    type Element = <gpui::Stateful<gpui::Div> as IntoElement>::Element;
+
+    fn into_element(self) -> Self::Element {
+        self.build().into_element()
+    }
+}
+
+/// Non-interactive floating tooltip card positioned in viewport coordinates (root ADR 0178).
+pub struct TooltipCard {
+    left_px: f32,
+    top_px: f32,
+    max_width_px: f32,
+    title: SharedString,
+    description: Option<SharedString>,
+}
+
+impl TooltipCard {
+    /// Creates a tooltip card anchored at `(left_px, top_px)`.
+    #[must_use]
+    pub fn new(
+        left_px: f32,
+        top_px: f32,
+        max_width_px: f32,
+        title: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            left_px,
+            top_px,
+            max_width_px,
+            title: title.into(),
+            description: None,
+        }
+    }
+
+    /// Sets optional descriptive body text; empty strings are omitted.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        let desc: SharedString = description.into();
+        self.description = (!desc.is_empty()).then_some(desc);
+        self
+    }
+
+    /// Builds the tooltip card element tree.
+    #[must_use]
+    pub fn build(self) -> gpui::Div {
+        div()
+            .absolute()
+            .left(px(self.left_px))
+            .top(px(self.top_px))
+            .max_w(px(self.max_width_px))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded_md()
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(ACCENT_BLUE))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child(self.title),
+            )
+            .when_some(self.description, |card, desc| {
+                card.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(desc))
+            })
+    }
+}
+
+impl IntoElement for TooltipCard {
+    type Element = gpui::Div;
+
+    fn into_element(self) -> Self::Element {
+        self.build()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tokens::BORDER_SUBTLE;
+
+    #[test]
+    fn modal_frame_spec_preserves_fields() {
+        let spec = ModalFrameSpec {
+            backdrop_id: "sample-backdrop",
+            card_id: "sample-card",
+            width_px: 420.0,
+            max_height_px: Some(360.0),
+            border_color: BORDER_SUBTLE,
+        };
+        let frame = ModalFrame::new(spec);
+        assert_eq!(frame.spec(), spec);
+    }
+}
