@@ -1,6 +1,6 @@
 # ADR 0161: OBS WebSocket v5 連携によるシーン連動プリセット切替
 
-Status: proposed {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
+Status: accepted-pending {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
 
 ## 文脈
 

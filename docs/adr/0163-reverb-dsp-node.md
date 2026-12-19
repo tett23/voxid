@@ -1,6 +1,6 @@
 # ADR 0163: ゼロアロケーションのステレオリバーブ DSP ノードの追加
 
-Status: proposed {"depends":["docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md","docs/adr/0158-declarative-state-reconciler-architecture.md"]}
+Status: accepted-pending {"depends":["docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md","docs/adr/0158-declarative-state-reconciler-architecture.md"]}
 
 ## 文脈
 

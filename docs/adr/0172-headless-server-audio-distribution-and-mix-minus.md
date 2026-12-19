@@ -1,6 +1,6 @@
 # ADR 0172: ヘッドレスサーバー音声配信、ミックスマイナス送出、およびリモート制御プレーン
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0169-network-audio-server-and-remote-sources.md","docs/adr/0171-wan-collab-opus-fec-and-zero-config-traversal.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0169-network-audio-server-and-remote-sources.md","docs/adr/0171-wan-collab-opus-fec-and-zero-config-traversal.md"]}
 
 ## 文脈
 

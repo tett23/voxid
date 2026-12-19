@@ -1,6 +1,6 @@
 # ADR 0166: バイナリ IPC フレーミングと差分ライブコミットの導入
 
-Status: proposed {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
+Status: accepted-pending {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
 
 ## 文脈
 

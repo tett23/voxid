@@ -1,6 +1,6 @@
 # ADR 0169: ネットワーク音声受信サーバーとリモート入力ソース
 
-Status: proposed {"depends":["docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
+Status: accepted-pending {"depends":["docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md"]}
 
 ## 文脈
 
