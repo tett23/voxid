@@ -1265,6 +1265,7 @@ impl AudioEngineRuntime {
 
 /// Applies `desired` onto `runtime` (and an optional `io_driver`) via
 /// [`super::EngineReconciler::diff`], returning the executed [`super::ReconcilePlan`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn commit_config_on_runtime(
     runtime: &mut AudioEngineRuntime,
     desired: VoxidConfig,
@@ -1349,5 +1350,32 @@ pub fn commit_config_on_runtime(
         }
     }
 
+    Ok(plan)
+}
+
+/// Applies `desired` onto `runtime` on `wasm32` targets without a native `PlatformAudioIoDriver`.
+#[cfg(target_arch = "wasm32")]
+pub fn commit_config_on_runtime(
+    runtime: &mut AudioEngineRuntime,
+    desired: VoxidConfig,
+) -> Result<super::ReconcilePlan, EngineError> {
+    let plan = super::EngineReconciler::diff(runtime.config(), &desired)?;
+    let norm = desired.normalized();
+    match &plan {
+        super::ReconcilePlan::NoOp => {
+            if runtime.config() != &norm {
+                runtime.sync_config(norm);
+            }
+        }
+        super::ReconcilePlan::LiveCommands { commands, .. } => {
+            for cmd in commands {
+                runtime.send_command(cmd.clone())?;
+            }
+            runtime.sync_config(norm);
+        }
+        super::ReconcilePlan::Structural { .. } => {
+            runtime.reload_config(norm)?;
+        }
+    }
     Ok(plan)
 }

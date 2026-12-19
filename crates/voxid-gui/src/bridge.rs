@@ -2262,11 +2262,11 @@ impl GuiEngineBridge {
 
         if let Some(rt) = &mut self.runtime {
             #[cfg(all(unix, not(target_family = "wasm")))]
-            let io_driver = self.io_driver.as_mut();
-            #[cfg(not(all(unix, not(target_family = "wasm"))))]
-            let io_driver: Option<&mut voxid::io::PlatformAudioIoDriver> = None;
-
-            voxid::engine::commit_config_on_runtime(rt, norm.clone(), io_driver)?;
+            voxid::engine::commit_config_on_runtime(rt, norm.clone(), self.io_driver.as_mut())?;
+            #[cfg(all(not(unix), not(target_family = "wasm")))]
+            voxid::engine::commit_config_on_runtime(rt, norm.clone(), None)?;
+            #[cfg(target_family = "wasm")]
+            voxid::engine::commit_config_on_runtime(rt, norm.clone())?;
             self.backend_warnings.extend(rt.take_backend_warnings());
             self.config = rt.config().clone();
             self.mark_dirty();

@@ -785,6 +785,7 @@ fn adr0157_i1_dev_build_script_ignores_untrusted_cwd_ancestors() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0157_i2_applescript_escape_sanitizes_control_characters() {
     use super::inspect::applescript_escape;
