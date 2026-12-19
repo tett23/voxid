@@ -141,6 +141,7 @@ Commands:
   ducking   Manage sidechain ducking rules
   bgm       Control the BGM deck playback and fade transitions
   se        Trigger and inspect independent FIFO SE queues
+  obs       Manage OBS WebSocket v5 scene-triggered preset switching
   help      Show human-readable or AI-structured help for voxid commands
 
 Options:

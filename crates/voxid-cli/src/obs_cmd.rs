@@ -4,7 +4,9 @@ use std::path::Path;
 
 use clap::{Subcommand, ValueEnum};
 use voxid::config::{ObsDisconnectPolicy, ObsSceneBinding, validate_obs_websocket_config};
-use voxid::engine::{IpcRequest, ObsAuthSource, inspect_auth_source};
+use voxid::engine::IpcRequest;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+use voxid::engine::{ObsAuthSource, inspect_auth_source};
 
 use crate::engine_cmd::CliResult;
 use crate::load_or_default;
@@ -86,13 +88,21 @@ pub fn run_obs(path: &Path, command: ObsCommand) -> CliResult<()> {
         ObsCommand::Status => {
             let (config, _) = load_or_default(path)?;
             let obs = &config.obs_websocket;
-            let auth_source = inspect_auth_source(obs);
-            let auth_desc = match auth_source {
-                ObsAuthSource::None => "none",
-                ObsAuthSource::EnvSet => "env (set)",
-                ObsAuthSource::EnvUnset => "env (unset)",
-                ObsAuthSource::KeychainRef => "keychain ([REDACTED])",
-                ObsAuthSource::InlineRedacted => "inline ([REDACTED])",
+            let auth_desc = {
+                #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+                {
+                    match inspect_auth_source(obs) {
+                        ObsAuthSource::None => "none",
+                        ObsAuthSource::EnvSet => "env (set)",
+                        ObsAuthSource::EnvUnset => "env (unset)",
+                        ObsAuthSource::KeychainRef => "keychain ([REDACTED])",
+                        ObsAuthSource::InlineRedacted => "inline ([REDACTED])",
+                    }
+                }
+                #[cfg(not(all(feature = "ipc", not(target_arch = "wasm32"))))]
+                {
+                    "unavailable"
+                }
             };
             let policy = match obs.on_disconnect {
                 ObsDisconnectPolicy::KeepCurrent => "keep_current",
