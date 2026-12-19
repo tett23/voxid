@@ -20,6 +20,9 @@ pub use crate::ui::controls::{
 pub use crate::ui::icons::{
     ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
 };
+use crate::ui::overlay::{
+    ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, TooltipCard,
+};
 pub use crate::ui::primitives::{BadgeTone, empty_state_card};
 pub use crate::ui::tokens::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BACKDROP_MODAL, BG_CARD,
@@ -2110,37 +2113,15 @@ impl VoxidApp {
             anchor_x, anchor_y, tooltip_w, tooltip_h, vw, vh,
         );
 
-        let mut card = div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .max_w(px(crate::tooltip::TOOLTIP_MAX_WIDTH_PX))
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded_md()
-            .bg(rgb(BG_CARD))
-            .border_1()
-            .border_color(rgb(ACCENT_BLUE))
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child(content.title.clone()),
-            );
-        if !content.description.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(content.description.clone()),
-            );
-        }
-        Some(card)
+        Some(
+            TooltipCard::new(
+                x,
+                y,
+                crate::tooltip::TOOLTIP_MAX_WIDTH_PX,
+                content.title.clone(),
+            )
+            .description(content.description.clone()),
+        )
     }
 
     pub fn refresh_preflight(&mut self) {
@@ -9570,24 +9551,8 @@ impl VoxidApp {
         let my = y.clamp(4.0, (vh - menu_h - 4.0).max(4.0));
 
         Some(
-            div()
-                .id("channel-context-menu")
-                .debug_selector(|| "channel-context-menu".to_string())
-                .absolute()
-                .left(px(mx))
-                .top(px(my))
-                .w(px(menu_w))
-                .p_1()
-                .rounded_md()
-                .bg(rgb(BG_CARD))
-                .border_1()
-                .border_color(rgb(ACCENT_BLUE))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
+            ContextMenuFrame::new("channel-context-menu", mx, my)
+                .width_px(menu_w)
                 .child(
                     pill_button_menu_item("ctx-ch-rename", "Rename")
                         .debug_selector(|| "ctx-ch-rename".to_string())
@@ -15969,106 +15934,80 @@ impl VoxidApp {
             SettingsTab::Driver => self.render_settings_driver_tab(cx).into_any_element(),
         };
 
-        div()
-            .id("settings-panel-overlay")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x0000_00aa))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .track_focus(&self.asset_text_focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if is_quit_shortcut(&event.keystroke) {
-                    let outcome = this.request_quit(QuitRequestSource::CmdQ);
-                    cx.notify();
-                    cx.stop_propagation();
-                    match outcome {
-                        QuitRequestOutcome::ProceedQuit(mode) => {
-                            match resolve_quit_execution_action(mode, this.tray_active) {
-                                QuitExecutionAction::EnterTrayResident => {
-                                    apply_tray_resident_hide(cx);
-                                }
-                                QuitExecutionAction::DetachAndExitProcess
-                                | QuitExecutionAction::StopEngineAndExitProcess => {
-                                    cx.quit();
-                                }
+        ModalFrame::new(ModalFrameSpec {
+            backdrop_id: "settings-panel-overlay",
+            card_id: "settings-panel-modal",
+            width_px: 700.0,
+            max_height_px: None,
+            border_color: BORDER_SUBTLE,
+        })
+        .backdrop_focus(&self.asset_text_focus)
+        .on_backdrop_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            if is_quit_shortcut(&event.keystroke) {
+                let outcome = this.request_quit(QuitRequestSource::CmdQ);
+                cx.notify();
+                cx.stop_propagation();
+                match outcome {
+                    QuitRequestOutcome::ProceedQuit(mode) => {
+                        match resolve_quit_execution_action(mode, this.tray_active) {
+                            QuitExecutionAction::EnterTrayResident => {
+                                apply_tray_resident_hide(cx);
+                            }
+                            QuitExecutionAction::DetachAndExitProcess
+                            | QuitExecutionAction::StopEngineAndExitProcess => {
+                                cx.quit();
                             }
                         }
-                        QuitRequestOutcome::ShowConfirmation(_) => {
-                            apply_tray_resident_show(cx);
-                        }
-                        QuitRequestOutcome::Ignored => {}
                     }
-                    return;
+                    QuitRequestOutcome::ShowConfirmation(_) => {
+                        apply_tray_resident_show(cx);
+                    }
+                    QuitRequestOutcome::Ignored => {}
                 }
-                if event.keystroke.key.as_str() == "escape" && this.cancel_quit_confirmation() {
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                if this.active_asset_text_field.is_some() && !is_settings_shortcut(&event.keystroke)
-                {
-                    this.handle_asset_text_key_down(event, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .id("settings-panel-modal")
-                    .debug_selector(|| "settings-panel-modal".to_string())
-                    .w(px(700.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child("Settings"),
-                            )
-                            .child(
-                                small_icon_toggle(
-                                    "settings-close",
-                                    render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.toggle_settings_panel();
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                return;
+            }
+            if event.keystroke.key.as_str() == "escape" && this.cancel_quit_confirmation() {
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if this.active_asset_text_field.is_some() && !is_settings_shortcut(&event.keystroke) {
+                this.handle_asset_text_key_down(event, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Settings"),
+                )
+                .child(
+                    small_icon_toggle(
+                        "settings-close",
+                        render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                        false,
                     )
-                    .child(
-                        div().flex().items_start().gap_4().child(sidebar).child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .child(right_pane),
-                        ),
-                    ),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_settings_panel();
+                        cx.notify();
+                    })),
+                ),
+        )
+        .child(
+            div().flex().items_start().gap_4().child(sidebar).child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .child(right_pane),
+            ),
+        )
     }
 }
 
@@ -16462,24 +16401,11 @@ impl VoxidApp {
             .as_ref()
             .and_then(|b| b.active_config_profile_id().map(ToString::to_string));
 
-        let mut menu = div()
-            .id("config-profile-menu")
-            .debug_selector(|| "config-profile-menu".to_string())
-            .absolute()
-            .top(px(44.0))
-            .left(px(280.0))
-            .min_w(px(220.0))
-            .p_2()
-            .rounded_md()
-            .bg(rgb(BG_PANEL))
-            .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            });
+        let mut menu = ContextMenuFrame::new("config-profile-menu", 280.0, 44.0)
+            .min_width_px(220.0)
+            .padding_px(8.0)
+            .bg_color(BG_PANEL)
+            .border_color(BORDER_SUBTLE);
 
         if profiles.is_empty() {
             menu = menu.child(
@@ -16641,143 +16567,112 @@ impl VoxidApp {
             );
         }
 
-        div()
-            .id("config-profile-manage-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(BACKDROP_MODAL))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
+        ModalFrame::new(ModalFrameSpec {
+            backdrop_id: "config-profile-manage-backdrop",
+            card_id: "config-profile-manage-modal",
+            width_px: 560.0,
+            max_height_px: None,
+            border_color: BORDER_SUBTLE,
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Manage Configuration Profiles"),
+                )
+                .child(
+                    pill_button("config-profile-manage-close", "Close", false)
+                        .debug_selector(|| "config-profile-manage-close".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_config_profile_manage_modal();
+                            cx.notify();
+                        })),
+                ),
+        )
+        .when_some(self.config_profile_error.clone(), |card, err| {
+            card.child(
                 div()
-                    .id("config-profile-manage-modal")
-                    .debug_selector(|| "config-profile-manage-modal".to_string())
-                    .w(px(560.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child("Manage Configuration Profiles"),
-                            )
-                            .child(
-                                pill_button("config-profile-manage-close", "Close", false)
-                                    .debug_selector(|| "config-profile-manage-close".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_config_profile_manage_modal();
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .when_some(self.config_profile_error.clone(), |card, err| {
-                        card.child(
-                            div()
-                                .id("config-profile-error")
-                                .debug_selector(|| "config-profile-error".to_string())
-                                .text_xs()
-                                .text_color(rgb(ACCENT_RED))
-                                .child(err),
-                        )
-                    })
-                    .child(list)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                pill_button(
-                                    "config-profile-toggle-audio",
-                                    if self.config_profile_include_audio {
-                                        "Include Audio: ON"
-                                    } else {
-                                        "Include Audio: OFF"
-                                    },
-                                    self.config_profile_include_audio,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.config_profile_include_audio =
-                                            !this.config_profile_include_audio;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                pill_button(
-                                    "config-profile-toggle-fallback",
-                                    if self.config_profile_fallback_inline {
-                                        "Delete Fallback Inline: ON"
-                                    } else {
-                                        "Delete Fallback Inline: OFF"
-                                    },
-                                    self.config_profile_fallback_inline,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.config_profile_fallback_inline =
-                                            !this.config_profile_fallback_inline;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                pill_button(
-                                    "config-profile-chain-export",
-                                    "Export Shareable TOML",
-                                    false,
-                                )
-                                .debug_selector(|| "config-profile-chain-export".to_string())
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.config_profile_manage_open = false;
-                                        this.open_chain_export_modal();
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                pill_button(
-                                    "config-profile-chain-import",
-                                    "Import Shareable TOML",
-                                    false,
-                                )
-                                .debug_selector(|| "config-profile-chain-import".to_string())
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.config_profile_manage_open = false;
-                                        this.open_chain_import_modal();
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
+                    .id("config-profile-error")
+                    .debug_selector(|| "config-profile-error".to_string())
+                    .text_xs()
+                    .text_color(rgb(ACCENT_RED))
+                    .child(err),
             )
+        })
+        .child(list)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    pill_button(
+                        "config-profile-toggle-audio",
+                        if self.config_profile_include_audio {
+                            "Include Audio: ON"
+                        } else {
+                            "Include Audio: OFF"
+                        },
+                        self.config_profile_include_audio,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_profile_include_audio = !this.config_profile_include_audio;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    pill_button(
+                        "config-profile-toggle-fallback",
+                        if self.config_profile_fallback_inline {
+                            "Delete Fallback Inline: ON"
+                        } else {
+                            "Delete Fallback Inline: OFF"
+                        },
+                        self.config_profile_fallback_inline,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_profile_fallback_inline = !this.config_profile_fallback_inline;
+                        cx.notify();
+                    })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    pill_button(
+                        "config-profile-chain-export",
+                        "Export Shareable TOML",
+                        false,
+                    )
+                    .debug_selector(|| "config-profile-chain-export".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_profile_manage_open = false;
+                        this.open_chain_export_modal();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    pill_button(
+                        "config-profile-chain-import",
+                        "Import Shareable TOML",
+                        false,
+                    )
+                    .debug_selector(|| "config-profile-chain-import".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_profile_manage_open = false;
+                        this.open_chain_import_modal();
+                        cx.notify();
+                    })),
+                ),
+        )
     }
 
     /// Opens the audio status diagnosis and recovery modal, refreshing cached diagnostics first (ADR 0192).
@@ -17200,57 +17095,27 @@ impl VoxidApp {
             .filter_map(|a| (!a.enabled).then_some(a.disabled_reason.clone()).flatten())
             .collect();
 
-        div()
-            .id("degraded-diagnosis-backdrop")
-            .debug_selector(|| "degraded-diagnosis-backdrop".to_string())
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(rgba(BACKDROP_MODAL))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.close_degraded_diagnosis_modal();
-                    cx.notify();
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("degraded-diagnosis-modal")
-                    .debug_selector(|| "degraded-diagnosis-modal".to_string())
-                    .track_focus(&self.degraded_diagnosis_focus)
-                    .w(px(540.0))
-                    .max_w(px(640.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(border_color))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                        if ev.keystroke.key.as_str() == "escape" {
-                            this.close_degraded_diagnosis_modal();
-                            cx.notify();
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(
+        ModalFrame::new(ModalFrameSpec {
+            backdrop_id: "degraded-diagnosis-backdrop",
+            card_id: "degraded-diagnosis-modal",
+            width_px: 540.0,
+            max_height_px: None,
+            border_color,
+        })
+        .card_max_width_px(640.0)
+        .on_backdrop_mouse_down(cx.listener(|this, _, _, cx| {
+            this.close_degraded_diagnosis_modal();
+            cx.notify();
+        }))
+        .card_focus(&self.degraded_diagnosis_focus)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            if ev.keystroke.key.as_str() == "escape" {
+                this.close_degraded_diagnosis_modal();
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
+        .child(
                         div()
                             .flex()
                             .items_center()
@@ -17394,8 +17259,7 @@ impl VoxidApp {
                             );
                         }
                         col.child(notes)
-                    }),
-            )
+                    })
     }
 
     fn render_restart_confirmation_modal(
@@ -17406,68 +17270,35 @@ impl VoxidApp {
         let elapsed_sec = confirm.recording_elapsed_ms / 1000;
         let mins = elapsed_sec / 60;
         let secs = elapsed_sec % 60;
-        div()
-            .id("restart-confirm-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(BACKDROP_MODAL))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                div()
-                    .id("restart-confirm-card")
-                    .w(px(380.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(ACCENT_AMBER))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Restart Daemon While Recording?"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format!(
-                                "Recording is currently active ({mins:02}:{secs:02}). Restarting the daemon will stop the active recording."
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                pill_button("restart-confirm-cancel-btn", "Cancel", false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_restart_daemon();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button("restart-confirm-proceed-btn", "Restart Daemon", true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let _ = this.confirm_restart_daemon();
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
+        ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "restart-confirm-backdrop",
+                card_id: "restart-confirm-card",
+                width_px: 380.0,
+                max_height_px: None,
+                border_color: ACCENT_AMBER,
+            },
+            "Restart Daemon While Recording?",
+        )
+        .body(format!(
+            "Recording is currently active ({mins:02}:{secs:02}). Restarting the daemon will stop the active recording."
+        ))
+        .action(
+            pill_button("restart-confirm-cancel-btn", "Cancel", false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.cancel_restart_daemon();
+                    cx.notify();
+                },
+            )),
+        )
+        .action(
+            pill_button("restart-confirm-proceed-btn", "Restart Daemon", true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    let _ = this.confirm_restart_daemon();
+                    cx.notify();
+                }),
+            ),
+        )
     }
 
     fn render_quit_confirmation_modal(
@@ -17481,7 +17312,18 @@ impl VoxidApp {
             .lines()
             .map(std::string::ToString::to_string)
             .collect();
-        let mut actions = div().flex().items_center().justify_end().gap_2().child(
+        let mut dialog = ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "quit-confirm-backdrop",
+                card_id: "quit-confirm-card",
+                width_px: 540.0,
+                max_height_px: None,
+                border_color: ACCENT_AMBER,
+            },
+            plan.title,
+        )
+        .body_lines(message_lines)
+        .action(
             pill_button("quit-confirm-cancel-btn", plan.cancel_label, false).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.resolve_quit_confirmation(QuitConfirmationChoice::Cancel);
@@ -17490,7 +17332,7 @@ impl VoxidApp {
             )),
         );
         if let Some(keep_label) = plan.keep_running_label {
-            actions = actions.child(
+            dialog = dialog.action(
                 pill_button("quit-confirm-keep-btn", keep_label, false).on_click(cx.listener(
                     |this, _, _, cx| {
                         if let QuitRequestOutcome::ProceedQuit(mode) = this
@@ -17513,7 +17355,7 @@ impl VoxidApp {
                 )),
             );
         }
-        actions = actions.child(
+        dialog.action(
             pill_button_danger("quit-confirm-stop-btn", plan.stop_and_quit_label).on_click(
                 cx.listener(|this, _, _, cx| {
                     if let QuitRequestOutcome::ProceedQuit(mode) =
@@ -17532,50 +17374,7 @@ impl VoxidApp {
                     cx.notify();
                 }),
             ),
-        );
-        div()
-            .id("quit-confirm-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(rgba(BACKDROP_MODAL))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("quit-confirm-card")
-                    .w(px(540.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(ACCENT_AMBER))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(plan.title),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .children(message_lines.into_iter().map(|line| div().child(line))),
-                    )
-                    .child(actions),
-            )
+        )
     }
 
     fn render_consent_modal(
@@ -17583,79 +17382,33 @@ impl VoxidApp {
         prompt: &ConsentPromptState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id("consent-modal-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(BACKDROP_MODAL))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                div()
-                    .id("consent-modal-card")
-                    .w(px(380.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(ACCENT_RED))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(prompt.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(prompt.message.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                pill_button(
-                                    "consent-cancel-btn",
-                                    prompt.cancel_label.clone(),
-                                    false,
-                                )
-                                .debug_selector(|| "consent-cancel-btn".to_string())
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.cancel_consent_prompt();
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                pill_button_danger(
-                                    "consent-confirm-btn",
-                                    prompt.confirm_label.clone(),
-                                )
-                                .debug_selector(|| "consent-confirm-btn".to_string())
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.confirm_consent_prompt();
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
-            )
+        ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "consent-modal-backdrop",
+                card_id: "consent-modal-card",
+                width_px: 380.0,
+                max_height_px: None,
+                border_color: ACCENT_RED,
+            },
+            prompt.title.clone(),
+        )
+        .body(prompt.message.clone())
+        .action(
+            pill_button("consent-cancel-btn", prompt.cancel_label.clone(), false)
+                .debug_selector(|| "consent-cancel-btn".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_consent_prompt();
+                    cx.notify();
+                })),
+        )
+        .action(
+            pill_button_danger("consent-confirm-btn", prompt.confirm_label.clone())
+                .debug_selector(|| "consent-confirm-btn".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_consent_prompt();
+                    cx.notify();
+                })),
+        )
     }
 }
 

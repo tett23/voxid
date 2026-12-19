@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use gpui::{
-    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, rgba,
+    ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, rgb,
 };
 use voxid::chain::{
     ChainApplyMode, ChainApplyOptions, ChainExportOptions, ChainSlotMapping, ChainSummary,
@@ -16,9 +16,10 @@ use voxid::chain::{
 };
 
 use crate::app::{
-    ACCENT_BLUE, ACCENT_RED, BG_CARD, BG_PANEL, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
+    ACCENT_BLUE, ACCENT_RED, BG_CARD, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
     pill_button, pill_button_disabled,
 };
+use crate::ui::overlay::{ModalFrame, ModalFrameSpec, ToastBanner};
 
 /// State for the Export Shareable TOML dialog (ADR 0170).
 #[derive(Debug, Clone)]
@@ -435,269 +436,222 @@ impl VoxidApp {
     }
 
     pub(crate) fn render_chain_export_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("chain-export-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x090d16cc))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+        ModalFrame::new(ModalFrameSpec {
+            backdrop_id: "chain-export-backdrop",
+            card_id: "chain-export-modal",
+            width_px: 500.0,
+            max_height_px: None,
+            border_color: BORDER_SUBTLE,
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Export Shareable TOML"),
+                )
+                .child(
+                    pill_button("chain-export-close", "Close", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_chain_export_modal();
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
+        .child(
+            div()
+                .p_2()
+                .rounded_sm()
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child("Device IDs, local paths, and credentials are removed automatically."),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .text_xs()
+                .text_color(rgb(TEXT_PRIMARY))
+                .child(format!("Name: {}", self.chain_export.name))
+                .when(!self.chain_export.author.is_empty(), |d| {
+                    d.child(format!("Author: {}", self.chain_export.author))
+                })
+                .when(!self.chain_export.description.is_empty(), |d| {
+                    d.child(format!("Description: {}", self.chain_export.description))
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    pill_button(
+                        "chain-export-toggle-howling",
+                        if self.chain_export.include_howling_guard {
+                            "Include Howling Guard: ON"
+                        } else {
+                            "Include Howling Guard: OFF"
+                        },
+                        self.chain_export.include_howling_guard,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.chain_export.include_howling_guard =
+                            !this.chain_export.include_howling_guard;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    pill_button(
+                        "chain-export-toggle-vp",
+                        if self.chain_export.include_voice_profiles {
+                            "Include Voice Profiles: ON"
+                        } else {
+                            "Include Voice Profiles: OFF"
+                        },
+                        self.chain_export.include_voice_profiles,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.chain_export.include_voice_profiles =
+                            !this.chain_export.include_voice_profiles;
+                        cx.notify();
+                    })),
+                ),
+        )
+        .when_some(self.chain_export.error.clone(), |d, err| {
+            d.child(
                 div()
-                    .id("chain-export-modal")
-                    .debug_selector(|| "chain-export-modal".to_string())
-                    .w(px(500.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child("Export Shareable TOML"),
-                            )
-                            .child(
-                                pill_button("chain-export-close", "Close", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.close_chain_export_modal();
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded_sm()
-                            .bg(rgb(BG_CARD))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(
-                                "Device IDs, local paths, and credentials are removed automatically.",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("Name: {}", self.chain_export.name))
-                            .when(!self.chain_export.author.is_empty(), |d| {
-                                d.child(format!("Author: {}", self.chain_export.author))
-                            })
-                            .when(!self.chain_export.description.is_empty(), |d| {
-                                d.child(format!("Description: {}", self.chain_export.description))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                pill_button(
-                                    "chain-export-toggle-howling",
-                                    if self.chain_export.include_howling_guard {
-                                        "Include Howling Guard: ON"
-                                    } else {
-                                        "Include Howling Guard: OFF"
-                                    },
-                                    self.chain_export.include_howling_guard,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.chain_export.include_howling_guard =
-                                        !this.chain_export.include_howling_guard;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                pill_button(
-                                    "chain-export-toggle-vp",
-                                    if self.chain_export.include_voice_profiles {
-                                        "Include Voice Profiles: ON"
-                                    } else {
-                                        "Include Voice Profiles: OFF"
-                                    },
-                                    self.chain_export.include_voice_profiles,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.chain_export.include_voice_profiles =
-                                        !this.chain_export.include_voice_profiles;
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .when_some(self.chain_export.error.clone(), |d, err| {
-                        d.child(
-                            div()
-                                .id("chain-export-error")
-                                .debug_selector(|| "chain-export-error".to_string())
-                                .text_xs()
-                                .text_color(rgb(ACCENT_RED))
-                                .child(err),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                pill_button(
-                                    "chain-export-copy",
-                                    "Copy to Clipboard",
-                                    false,
-                                )
-                                .debug_selector(|| "chain-export-copy".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.copy_portable_chain_to_clipboard(cx);
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                pill_button(
-                                    "chain-export-save",
-                                    "Save .voxid-chain.toml",
-                                    true,
-                                )
-                                .debug_selector(|| "chain-export-save".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    #[cfg(not(target_family = "wasm"))]
-                                    {
-                                        let slug = sanitize_suggested_profile_id(
-                                            &this.chain_export.name,
-                                        );
-                                        let default_name = format!("{slug}.voxid-chain.toml");
-                                        let base = this
-                                            .bridge
-                                            .as_ref()
-                                            .and_then(|b| b.config_path().parent())
-                                            .map(|p| p.to_path_buf())
-                                            .unwrap_or_default();
-                                        let target = base.join(default_name);
-                                        let _ = this.save_portable_chain_to_path(&target);
-                                    }
-                                    #[cfg(target_family = "wasm")]
-                                    {
-                                        let _ = this.copy_portable_chain_to_clipboard(cx);
-                                    }
-                                    cx.notify();
-                                })),
-                            ),
-                    ),
+                    .id("chain-export-error")
+                    .debug_selector(|| "chain-export-error".to_string())
+                    .text_xs()
+                    .text_color(rgb(ACCENT_RED))
+                    .child(err),
             )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(
+                    pill_button("chain-export-copy", "Copy to Clipboard", false)
+                        .debug_selector(|| "chain-export-copy".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.copy_portable_chain_to_clipboard(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    pill_button("chain-export-save", "Save .voxid-chain.toml", true)
+                        .debug_selector(|| "chain-export-save".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            #[cfg(not(target_family = "wasm"))]
+                            {
+                                let slug = sanitize_suggested_profile_id(&this.chain_export.name);
+                                let default_name = format!("{slug}.voxid-chain.toml");
+                                let base = this
+                                    .bridge
+                                    .as_ref()
+                                    .and_then(|b| b.config_path().parent())
+                                    .map(|p| p.to_path_buf())
+                                    .unwrap_or_default();
+                                let target = base.join(default_name);
+                                let _ = this.save_portable_chain_to_path(&target);
+                            }
+                            #[cfg(target_family = "wasm")]
+                            {
+                                let _ = this.copy_portable_chain_to_clipboard(cx);
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     pub(crate) fn render_chain_import_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("chain-import-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x090d16cc))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+        ModalFrame::new(ModalFrameSpec {
+            backdrop_id: "chain-import-backdrop",
+            card_id: "chain-import-modal",
+            width_px: 500.0,
+            max_height_px: None,
+            border_color: BORDER_SUBTLE,
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Import Shareable TOML"),
+                )
+                .child(
+                    pill_button("chain-import-close", "Close", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_chain_import_modal();
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child("Paste a preset from your clipboard or open a .voxid-chain.toml file."),
+        )
+        .when_some(self.chain_import.error.clone(), |d, err| {
+            d.child(
                 div()
-                    .id("chain-import-modal")
-                    .debug_selector(|| "chain-import-modal".to_string())
-                    .w(px(500.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
+                    .id("chain-import-error")
+                    .debug_selector(|| "chain-import-error".to_string())
+                    .p_2()
+                    .rounded_sm()
+                    .bg(rgb(BG_CARD))
                     .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child("Import Shareable TOML"),
-                            )
-                            .child(pill_button("chain-import-close", "Close", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.close_chain_import_modal();
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                        "Paste a preset from your clipboard or open a .voxid-chain.toml file.",
-                    ))
-                    .when_some(self.chain_import.error.clone(), |d, err| {
-                        d.child(
-                            div()
-                                .id("chain-import-error")
-                                .debug_selector(|| "chain-import-error".to_string())
-                                .p_2()
-                                .rounded_sm()
-                                .bg(rgb(BG_CARD))
-                                .border_1()
-                                .border_color(rgb(ACCENT_RED))
-                                .text_xs()
-                                .text_color(rgb(ACCENT_RED))
-                                .child(err),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                pill_button("chain-import-paste", "Paste from Clipboard", true)
-                                    .debug_selector(|| "chain-import-paste".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let _ = this.paste_portable_chain_from_clipboard(cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button(
-                                    "chain-import-open-file",
-                                    "Open / Drop .toml File",
-                                    false,
-                                )
-                                .debug_selector(|| "chain-import-open-file".to_string())
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if !this.chain_import.raw_input.trim().is_empty() {
-                                            let raw = this.chain_import.raw_input.clone();
-                                            let _ = this.stage_portable_chain_import_str(&raw);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
+                    .border_color(rgb(ACCENT_RED))
+                    .text_xs()
+                    .text_color(rgb(ACCENT_RED))
+                    .child(err),
             )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    pill_button("chain-import-paste", "Paste from Clipboard", true)
+                        .debug_selector(|| "chain-import-paste".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.paste_portable_chain_from_clipboard(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    pill_button("chain-import-open-file", "Open / Drop .toml File", false)
+                        .debug_selector(|| "chain-import-open-file".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.chain_import.raw_input.trim().is_empty() {
+                                let raw = this.chain_import.raw_input.clone();
+                                let _ = this.stage_portable_chain_import_str(&raw);
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     pub(crate) fn render_chain_preview_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -884,30 +838,14 @@ impl VoxidApp {
                 },
             );
 
-        div()
-            .id("chain-preview-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x090d16cc))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("chain-preview-modal")
-                    .debug_selector(|| "chain-preview-modal".to_string())
-                    .w(px(580.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
+        ModalFrame::new(ModalFrameSpec {
+            backdrop_id: "chain-preview-backdrop",
+            card_id: "chain-preview-modal",
+            width_px: 580.0,
+            max_height_px: None,
+            border_color: BORDER_SUBTLE,
+        })
+        .child(
                         div()
                             .flex()
                             .items_center()
@@ -1005,52 +943,30 @@ impl VoxidApp {
                                     .debug_selector(|| "chain-preview-apply".to_string())
                                     .into_any_element()
                             }),
-                    ),
-            )
+                    )
     }
 
     pub(crate) fn render_chain_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let toast = self.chain_toast.as_ref()?;
-        Some(
-            div()
-                .id("chain-toast")
-                .debug_selector(|| "chain-toast".to_string())
-                .absolute()
-                .bottom(px(56.0))
-                .right(px(20.0))
-                .p_3()
-                .rounded_md()
-                .bg(rgb(BG_PANEL))
-                .border_1()
-                .border_color(rgb(ACCENT_BLUE))
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child(toast.message.clone()),
-                )
-                .when(toast.can_undo, |d| {
-                    d.child(
-                        pill_button("chain-toast-undo", "Undo", true)
-                            .debug_selector(|| "chain-toast-undo".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.undo_last_chain_import();
-                                cx.notify();
-                            })),
-                    )
-                })
-                .child(
-                    pill_button("chain-toast-dismiss", "Dismiss", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.chain_toast = None;
-                            cx.notify();
-                        },
-                    )),
-                ),
-        )
+        let mut banner = ToastBanner::new("chain-toast", toast.message.clone());
+        if toast.can_undo {
+            banner = banner.action(
+                pill_button("chain-toast-undo", "Undo", true)
+                    .debug_selector(|| "chain-toast-undo".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.undo_last_chain_import();
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(banner.action(
+            pill_button("chain-toast-dismiss", "Dismiss", false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.chain_toast = None;
+                    cx.notify();
+                },
+            )),
+        ))
     }
 }
 

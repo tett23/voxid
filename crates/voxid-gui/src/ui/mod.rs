@@ -1,9 +1,10 @@
-//! Shared UI foundation: design tokens, accessibility helpers, icons, primitives, and controls
-//! (root ADR 0178).
+//! Shared UI foundation: design tokens, accessibility helpers, icons, primitives, controls, and
+//! overlays (root ADR 0178).
 
 pub mod accessibility;
 pub mod controls;
 pub mod icons;
+pub mod overlay;
 pub mod primitives;
 pub mod tokens;
 
@@ -22,6 +23,9 @@ pub use controls::{
 pub use icons::{
     ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_chevron_icon,
     render_close_icon, render_svg_icon,
+};
+pub use overlay::{
+    ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, ToastBanner, TooltipCard,
 };
 pub use primitives::{
     BadgeTone, badge, badge_colors, divider_horizontal, divider_vertical, empty_state_card,

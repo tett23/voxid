@@ -25,11 +25,12 @@ use voxid::file_source::{AudioFormat, DecodedAudioClip};
 use voxid::mixer::StereoFrame;
 
 use crate::app::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK,
-    BORDER_SUBTLE, ControlVisualKind, EQ_CURVE_STEP_PX, EqCurveCache, TEXT_MUTED, TEXT_PRIMARY,
-    VoxidApp, WAVE_PEAK_L, WAVE_PEAK_R, apply_interactive_feedback, control_visual_palette,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_TRACK, BORDER_SUBTLE,
+    ControlVisualKind, EQ_CURVE_STEP_PX, EqCurveCache, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
+    WAVE_PEAK_L, WAVE_PEAK_R, apply_interactive_feedback, control_visual_palette,
     shape_waveform_sample, small_toggle,
 };
+use crate::ui::overlay::{ModalFrame, ModalFrameSpec};
 
 /// Maximum number of undo/redo snapshots retained by [`WaveformEditorSession`] (ADR 0063).
 pub const FOLEY_EDIT_UNDO_LIMIT: usize = 64;
@@ -899,600 +900,544 @@ impl VoxidApp {
             );
         }
 
-        div()
-            .id("foley-editor-overlay")
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .size_full()
-            .bg(rgba(0x000000aa))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .id("foley-editor-modal")
-                    .w(px(920.0))
-                    .max_h(px(720.0))
-                    .p_4()
-                    .rounded_md()
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    // 1. Header
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
+        ModalFrame::new(ModalFrameSpec {
+            backdrop_id: "foley-editor-overlay",
+            card_id: "foley-editor-modal",
+            width_px: 920.0,
+            max_height_px: Some(720.0),
+            border_color: BORDER_SUBTLE,
+        })
+        // 1. Header
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("Foley Editor — {}", session.asset_name)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("{sr} Hz · {duration_str}")),
+                        )
+                        .when(session.dirty, |row| {
+                            row.child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child(format!(
-                                                "Foley Editor — {}",
-                                                session.asset_name
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child(format!("{sr} Hz · {duration_str}")),
-                                    )
-                                    .when(session.dirty, |row| {
-                                        row.child(
-                                            div()
-                                                .px_1()
-                                                .rounded_sm()
-                                                .bg(rgb(BG_CARD))
-                                                .text_xs()
-                                                .text_color(rgb(ACCENT_AMBER))
-                                                .child("* Modified"),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .when(session.confirm_discard_on_close, |row| {
-                                        row.child(
-                                            small_toggle(
-                                                "foley-editor-discard-close",
-                                                "Discard & Close",
-                                                true,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.close_foley_editor_force();
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            small_toggle(
-                                                "foley-editor-cancel-close",
-                                                "Cancel",
-                                                false,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    if let Some(s) = &mut this.foley_editor {
-                                                        s.confirm_discard_on_close = false;
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
-                                    })
-                                    .child(
-                                        small_toggle("foley-editor-close", "Close", false)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.request_close_foley_editor();
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
-                    )
-                    // 2. Overview bar
-                    .child(
-                        div()
-                            .id("foley-editor-overview")
-                            .h(px(36.0))
-                            .w_full()
-                            .rounded_sm()
-                            .bg(rgb(BG_TRACK))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .child(
-                                canvas(
-                                    |bounds, _, _| bounds,
-                                    move |bounds, _, window, _| {
-                                        paint_foley_waveform(
-                                            bounds,
-                                            &overview_frames,
-                                            0,
-                                            overview_frames.len(),
-                                            Some(FrameRange {
-                                                start: main_view_start,
-                                                end: main_view_end,
-                                            }),
-                                            None,
-                                            window,
-                                        );
-                                    },
-                                )
-                                .size_full(),
-                            ),
-                    )
-                    // 3. Main waveform canvas
-                    .child(
-                        div()
-                            .id("foley-editor-waveform")
-                            .h(px(160.0))
-                            .w_full()
-                            .rounded_sm()
-                            .bg(rgb(BG_TRACK))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-                                if let Some(s) = &mut this.foley_editor {
-                                    let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
-                                    let dx: f32 = ev.delta.pixel_delta(px(20.0)).x.into();
-                                    if dx.abs() > dy.abs() {
-                                        s.scroll_by_fraction(-dx * 0.002);
-                                    } else if dy > 0.0 {
-                                        s.zoom_by(1.15, 0.5);
-                                    } else if dy < 0.0 {
-                                        s.zoom_by(0.87, 0.5);
-                                    }
-                                    cx.notify();
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
-                                        let total = s.working_frames.len();
-                                        let view_start = s.view_start;
-                                        let view_end = s.view_end;
-                                        let click_x: f32 = ev.position.x.into();
-                                        // Approximate frame using last known or normalized modal width
-                                        let approx_bounds = Bounds {
-                                            origin: point(px(0.0), px(0.0)),
-                                            size: size(px(888.0), px(160.0)),
-                                        };
-                                        let frame = frame_from_canvas_x(
-                                            click_x.min(888.0),
-                                            approx_bounds,
-                                            view_start,
-                                            view_end,
-                                        )
-                                        .min(total);
-                                        s.drag_anchor_frame = Some(frame);
-                                        s.set_selection(None);
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
-                                if let Some(s) = &mut this.foley_editor
-                                    && let Some(anchor) = s.drag_anchor_frame
-                                {
-                                    let click_x: f32 = ev.position.x.into();
-                                    let approx_bounds = Bounds {
-                                        origin: point(px(0.0), px(0.0)),
-                                        size: size(px(888.0), px(160.0)),
-                                    };
-                                    let cur = frame_from_canvas_x(
-                                        click_x.min(888.0),
-                                        approx_bounds,
-                                        s.view_start,
-                                        s.view_end,
-                                    );
-                                    s.set_selection(Some(FrameRange {
-                                        start: anchor,
-                                        end: cur,
-                                    }));
-                                    cx.notify();
-                                }
-                            }))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, _| {
-                                    if let Some(s) = &mut this.foley_editor {
-                                        s.drag_anchor_frame = None;
-                                    }
-                                }),
-                            )
-                            .child(
-                                canvas(
-                                    |bounds, _, _| bounds,
-                                    move |bounds, _, window, _| {
-                                        paint_foley_waveform(
-                                            bounds,
-                                            &main_frames,
-                                            main_view_start,
-                                            main_view_end,
-                                            main_selection,
-                                            playhead_frame,
-                                            window,
-                                        );
-                                    },
-                                )
-                                .size_full(),
-                            ),
-                    )
-                    // 4. Zoom, scroll, selection & preview controls
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        small_toggle(
-                                            "foley-play-preview",
-                                            if session.preview_playing {
-                                                "Stop"
-                                            } else {
-                                                "Play"
-                                            },
-                                            session.preview_playing,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.toggle_foley_editor_preview();
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(small_toggle("foley-zoom-in", "Zoom +", false).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.zoom_in();
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(
-                                        small_toggle("foley-zoom-out", "Zoom -", false).on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                if let Some(s) = &mut this.foley_editor {
-                                                    s.zoom_out();
-                                                }
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(small_toggle("foley-zoom-fit", "Fit", false).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.zoom_fit();
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(small_toggle("foley-scroll-left", "<", false).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.scroll_by_fraction(-0.25);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(small_toggle("foley-scroll-right", ">", false).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.scroll_by_fraction(0.25);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child(format!("{zoom_ratio:.1}x")),
-                                    ),
-                            )
-                            .child(
-                                div()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_CARD))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(sel_summary),
-                            ),
-                    )
-                    // 5. Editing toolbar
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .flex_wrap()
-                            .child(
-                                small_toggle("foley-trim", "Trim", false).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if let Some(s) = &mut this.foley_editor
-                                            && let Err(err) = s.trim_selection()
-                                        {
-                                            s.status_message = Some(err);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
+                                    .text_color(rgb(ACCENT_AMBER))
+                                    .child("* Modified"),
                             )
-                            .child(
-                                small_toggle("foley-cut", "Cut", false).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if let Some(s) = &mut this.foley_editor
-                                            && let Err(err) = s.cut_selection()
-                                        {
-                                            s.status_message = Some(err);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle("foley-auto-trim", "Auto Trim Silence", false)
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(session.confirm_discard_on_close, |row| {
+                            row.child(
+                                small_toggle("foley-editor-discard-close", "Discard & Close", true)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(s) = &mut this.foley_editor
-                                            && let Err(err) = s.auto_trim_silence()
-                                        {
-                                            s.status_message = Some(err);
+                                        this.close_foley_editor_force();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                small_toggle("foley-editor-cancel-close", "Cancel", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(s) = &mut this.foley_editor {
+                                            s.confirm_discard_on_close = false;
                                         }
                                         cx.notify();
                                     })),
                             )
-                            .child(small_toggle("foley-fade-in", "Fade In", false).on_click(
-                                cx.listener(|this, _, _, cx| {
+                        })
+                        .child(small_toggle("foley-editor-close", "Close", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.request_close_foley_editor();
+                                cx.notify();
+                            }),
+                        )),
+                ),
+        )
+        // 2. Overview bar
+        .child(
+            div()
+                .id("foley-editor-overview")
+                .h(px(36.0))
+                .w_full()
+                .rounded_sm()
+                .bg(rgb(BG_TRACK))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(
+                    canvas(
+                        |bounds, _, _| bounds,
+                        move |bounds, _, window, _| {
+                            paint_foley_waveform(
+                                bounds,
+                                &overview_frames,
+                                0,
+                                overview_frames.len(),
+                                Some(FrameRange {
+                                    start: main_view_start,
+                                    end: main_view_end,
+                                }),
+                                None,
+                                window,
+                            );
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+        // 3. Main waveform canvas
+        .child(
+            div()
+                .id("foley-editor-waveform")
+                .h(px(160.0))
+                .w_full()
+                .rounded_sm()
+                .bg(rgb(BG_TRACK))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                    if let Some(s) = &mut this.foley_editor {
+                        let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
+                        let dx: f32 = ev.delta.pixel_delta(px(20.0)).x.into();
+                        if dx.abs() > dy.abs() {
+                            s.scroll_by_fraction(-dx * 0.002);
+                        } else if dy > 0.0 {
+                            s.zoom_by(1.15, 0.5);
+                        } else if dy < 0.0 {
+                            s.zoom_by(0.87, 0.5);
+                        }
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(s) = &mut this.foley_editor {
+                            let total = s.working_frames.len();
+                            let view_start = s.view_start;
+                            let view_end = s.view_end;
+                            let click_x: f32 = ev.position.x.into();
+                            // Approximate frame using last known or normalized modal width
+                            let approx_bounds = Bounds {
+                                origin: point(px(0.0), px(0.0)),
+                                size: size(px(888.0), px(160.0)),
+                            };
+                            let frame = frame_from_canvas_x(
+                                click_x.min(888.0),
+                                approx_bounds,
+                                view_start,
+                                view_end,
+                            )
+                            .min(total);
+                            s.drag_anchor_frame = Some(frame);
+                            s.set_selection(None);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    if let Some(s) = &mut this.foley_editor
+                        && let Some(anchor) = s.drag_anchor_frame
+                    {
+                        let click_x: f32 = ev.position.x.into();
+                        let approx_bounds = Bounds {
+                            origin: point(px(0.0), px(0.0)),
+                            size: size(px(888.0), px(160.0)),
+                        };
+                        let cur = frame_from_canvas_x(
+                            click_x.min(888.0),
+                            approx_bounds,
+                            s.view_start,
+                            s.view_end,
+                        );
+                        s.set_selection(Some(FrameRange {
+                            start: anchor,
+                            end: cur,
+                        }));
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        if let Some(s) = &mut this.foley_editor {
+                            s.drag_anchor_frame = None;
+                        }
+                    }),
+                )
+                .child(
+                    canvas(
+                        |bounds, _, _| bounds,
+                        move |bounds, _, window, _| {
+                            paint_foley_waveform(
+                                bounds,
+                                &main_frames,
+                                main_view_start,
+                                main_view_end,
+                                main_selection,
+                                playhead_frame,
+                                window,
+                            );
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+        // 4. Zoom, scroll, selection & preview controls
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            small_toggle(
+                                "foley-play-preview",
+                                if session.preview_playing {
+                                    "Stop"
+                                } else {
+                                    "Play"
+                                },
+                                session.preview_playing,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_foley_editor_preview();
+                                cx.notify();
+                            })),
+                        )
+                        .child(small_toggle("foley-zoom-in", "Zoom +", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(s) = &mut this.foley_editor {
+                                    s.zoom_in();
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(small_toggle("foley-zoom-out", "Zoom -", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(s) = &mut this.foley_editor {
+                                    s.zoom_out();
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            small_toggle("foley-zoom-fit", "Fit", false).on_click(cx.listener(
+                                |this, _, _, cx| {
                                     if let Some(s) = &mut this.foley_editor {
-                                        s.apply_fade(true);
+                                        s.zoom_fit();
                                     }
                                     cx.notify();
-                                }),
-                            ))
-                            .child(small_toggle("foley-fade-out", "Fade Out", false).on_click(
-                                cx.listener(|this, _, _, cx| {
+                                },
+                            )),
+                        )
+                        .child(
+                            small_toggle("foley-scroll-left", "<", false).on_click(cx.listener(
+                                |this, _, _, cx| {
                                     if let Some(s) = &mut this.foley_editor {
-                                        s.apply_fade(false);
+                                        s.scroll_by_fraction(-0.25);
                                     }
                                     cx.notify();
-                                }),
-                            ))
-                            .child(
-                                small_toggle(
-                                    "foley-undo",
-                                    format!("Undo ({})", session.undo_stack.len()),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if let Some(s) = &mut this.foley_editor {
-                                            s.undo();
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                small_toggle(
-                                    "foley-redo",
-                                    format!("Redo ({})", session.redo_stack.len()),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if let Some(s) = &mut this.foley_editor {
-                                            s.redo();
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    // 6. EQ preview panel
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded_sm()
-                            .bg(rgb(BG_CARD))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
-                                                    .child("Offline EQ Preview"),
-                                            )
-                                            .child(
-                                                small_toggle(
-                                                    "foley-eq-preview-toggle",
-                                                    if session.eq_preview_enabled {
-                                                        "EQ Preview: ON"
-                                                    } else {
-                                                        "EQ Preview: BYPASS"
-                                                    },
-                                                    session.eq_preview_enabled,
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(s) = &mut this.foley_editor {
-                                                        s.eq_preview_enabled =
-                                                            !s.eq_preview_enabled;
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                small_toggle("foley-eq-flat", "Flat", false)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        if let Some(s) = &mut this.foley_editor {
-                                                            s.apply_eq_preset(FoleyEqPreset::Flat);
-                                                        }
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                            .child(
-                                                small_toggle(
-                                                    "foley-eq-rumble",
-                                                    "Rumble Cut",
-                                                    false,
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(s) = &mut this.foley_editor {
-                                                        s.apply_eq_preset(
-                                                            FoleyEqPreset::FoleyRumbleCut,
-                                                        );
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .child(
-                                                small_toggle(
-                                                    "foley-eq-presence",
-                                                    "Voice Presence",
-                                                    false,
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(s) = &mut this.foley_editor {
-                                                        s.apply_eq_preset(
-                                                            FoleyEqPreset::VoicePresence,
-                                                        );
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .child(
-                                                small_toggle("foley-eq-crisp", "Crisp", false)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        if let Some(s) = &mut this.foley_editor {
-                                                            s.apply_eq_preset(
-                                                                FoleyEqPreset::CrispFoley,
-                                                            );
-                                                        }
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                            .child(
-                                                small_toggle("foley-eq-add-band", "+ Band", false)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        if let Some(s) = &mut this.foley_editor {
-                                                            s.add_eq_band();
-                                                        }
-                                                        cx.notify();
-                                                    })),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .h(px(64.0))
-                                    .w_full()
-                                    .rounded_sm()
-                                    .bg(rgb(BG_TRACK))
-                                    .border_1()
-                                    .border_color(rgb(BORDER_SUBTLE))
-                                    .child(
-                                        canvas(
-                                            |bounds, _, _| bounds,
-                                            move |bounds, _, window, _| {
-                                                paint_foley_eq_curve(
-                                                    bounds,
-                                                    &eq_for_curve,
-                                                    sr as f32,
-                                                    &mut eq_curve_cache.borrow_mut(),
-                                                    window,
-                                                );
-                                            },
-                                        )
-                                        .size_full(),
-                                    ),
-                            )
-                            .child(band_rows),
-                    )
-                    // 7. Export controls
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(ACCENT_GREEN))
-                                    .child(session.status_message.unwrap_or_default()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        small_toggle("foley-save-new", "Save New", false).on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.save_foley_editor(false);
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        small_toggle(
-                                            "foley-save-overwrite",
-                                            "Overwrite (Backup)",
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.save_foley_editor(true);
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    ),
-                            ),
+                                },
+                            )),
+                        )
+                        .child(small_toggle("foley-scroll-right", ">", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(s) = &mut this.foley_editor {
+                                    s.scroll_by_fraction(0.25);
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("{zoom_ratio:.1}x")),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(sel_summary),
+                ),
+        )
+        // 5. Editing toolbar
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_wrap()
+                .child(
+                    small_toggle("foley-trim", "Trim", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor
+                                && let Err(err) = s.trim_selection()
+                            {
+                                s.status_message = Some(err);
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    small_toggle("foley-cut", "Cut", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor
+                                && let Err(err) = s.cut_selection()
+                            {
+                                s.status_message = Some(err);
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    small_toggle("foley-auto-trim", "Auto Trim Silence", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor
+                                && let Err(err) = s.auto_trim_silence()
+                            {
+                                s.status_message = Some(err);
+                            }
+                            cx.notify();
+                        }),
                     ),
-            )
-            .into_any_element()
+                )
+                .child(
+                    small_toggle("foley-fade-in", "Fade In", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.apply_fade(true);
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    small_toggle("foley-fade-out", "Fade Out", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.apply_fade(false);
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    small_toggle(
+                        "foley-undo",
+                        format!("Undo ({})", session.undo_stack.len()),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(s) = &mut this.foley_editor {
+                            s.undo();
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle(
+                        "foley-redo",
+                        format!("Redo ({})", session.redo_stack.len()),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(s) = &mut this.foley_editor {
+                            s.redo();
+                        }
+                        cx.notify();
+                    })),
+                ),
+        )
+        // 6. EQ preview panel
+        .child(
+            div()
+                .p_2()
+                .rounded_sm()
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child("Offline EQ Preview"),
+                                )
+                                .child(
+                                    small_toggle(
+                                        "foley-eq-preview-toggle",
+                                        if session.eq_preview_enabled {
+                                            "EQ Preview: ON"
+                                        } else {
+                                            "EQ Preview: BYPASS"
+                                        },
+                                        session.eq_preview_enabled,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if let Some(s) = &mut this.foley_editor {
+                                                s.eq_preview_enabled = !s.eq_preview_enabled;
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(small_toggle("foley-eq-flat", "Flat", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(s) = &mut this.foley_editor {
+                                            s.apply_eq_preset(FoleyEqPreset::Flat);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    small_toggle("foley-eq-rumble", "Rumble Cut", false).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Some(s) = &mut this.foley_editor {
+                                                s.apply_eq_preset(FoleyEqPreset::FoleyRumbleCut);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    small_toggle("foley-eq-presence", "Voice Presence", false)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(s) = &mut this.foley_editor {
+                                                s.apply_eq_preset(FoleyEqPreset::VoicePresence);
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(small_toggle("foley-eq-crisp", "Crisp", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(s) = &mut this.foley_editor {
+                                            s.apply_eq_preset(FoleyEqPreset::CrispFoley);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    small_toggle("foley-eq-add-band", "+ Band", false).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Some(s) = &mut this.foley_editor {
+                                                s.add_eq_band();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(64.0))
+                        .w_full()
+                        .rounded_sm()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .child(
+                            canvas(
+                                |bounds, _, _| bounds,
+                                move |bounds, _, window, _| {
+                                    paint_foley_eq_curve(
+                                        bounds,
+                                        &eq_for_curve,
+                                        sr as f32,
+                                        &mut eq_curve_cache.borrow_mut(),
+                                        window,
+                                    );
+                                },
+                            )
+                            .size_full(),
+                        ),
+                )
+                .child(band_rows),
+        )
+        // 7. Export controls
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(ACCENT_GREEN))
+                        .child(session.status_message.unwrap_or_default()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(small_toggle("foley-save-new", "Save New", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.save_foley_editor(false);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            small_toggle("foley-save-overwrite", "Overwrite (Backup)", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_foley_editor(true);
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
+        .into_any_element()
     }
 }
 
