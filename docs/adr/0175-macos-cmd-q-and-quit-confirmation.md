@@ -1,6 +1,6 @@
 # ADR 0175: macOS の Cmd+Q 終了対応と録音中および送出中の確認ダイアログ
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0174: メニューバーとシステムトレイへの常駐デーモン状態表示と再起動操作の追加
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
 
 ## 文脈
 
