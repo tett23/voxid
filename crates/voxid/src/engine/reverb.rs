@@ -95,7 +95,7 @@ fn param_f32(val: Option<&toml::Value>) -> Option<f32> {
 
 #[derive(Debug, Clone, PartialEq)]
 struct CombFilter {
-    buffer: [f32; MAX_COMB_SAMPLES],
+    buffer: Box<[f32]>,
     len: usize,
     pos: usize,
     filter_store: f32,
@@ -104,7 +104,7 @@ struct CombFilter {
 impl CombFilter {
     fn new(len: usize) -> Self {
         Self {
-            buffer: [0.0; MAX_COMB_SAMPLES],
+            buffer: vec![0.0; MAX_COMB_SAMPLES].into_boxed_slice(),
             len: len.clamp(1, MAX_COMB_SAMPLES),
             pos: 0,
             filter_store: 0.0,
@@ -132,7 +132,7 @@ impl CombFilter {
 
 #[derive(Debug, Clone, PartialEq)]
 struct AllpassFilter {
-    buffer: [f32; MAX_ALLPASS_SAMPLES],
+    buffer: Box<[f32]>,
     len: usize,
     pos: usize,
 }
@@ -140,7 +140,7 @@ struct AllpassFilter {
 impl AllpassFilter {
     fn new(len: usize) -> Self {
         Self {
-            buffer: [0.0; MAX_ALLPASS_SAMPLES],
+            buffer: vec![0.0; MAX_ALLPASS_SAMPLES].into_boxed_slice(),
             len: len.clamp(1, MAX_ALLPASS_SAMPLES),
             pos: 0,
         }
@@ -186,7 +186,7 @@ pub struct ReverbProcessor {
     ramp_samples: usize,
     needs_state_reset: bool,
     low_cut_hpf: BiquadState,
-    pre_delay_ring: [[f32; 2]; MAX_REVERB_PRE_DELAY_SAMPLES],
+    pre_delay_ring: Box<[[f32; 2]]>,
     pre_delay_write_pos: usize,
     combs_l: [CombFilter; NUM_REVERB_COMBS],
     combs_r: [CombFilter; NUM_REVERB_COMBS],
@@ -266,7 +266,7 @@ impl ReverbProcessor {
             ramp_samples: smoothing_samples_for_rate(sr),
             needs_state_reset: false,
             low_cut_hpf,
-            pre_delay_ring: [[0.0; 2]; MAX_REVERB_PRE_DELAY_SAMPLES],
+            pre_delay_ring: vec![[0.0; 2]; MAX_REVERB_PRE_DELAY_SAMPLES].into_boxed_slice(),
             pre_delay_write_pos: 0,
             combs_l,
             combs_r,
