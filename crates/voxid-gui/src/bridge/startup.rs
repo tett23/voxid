@@ -465,6 +465,9 @@ impl GuiEngineBridge {
             backend_warnings.extend(runtime.take_backend_warnings());
             (Some(arena), runtime.virtual_backend_device_ids().clone())
         };
+        // Populate `runtime.file_source_faults` for DEGRADED diagnosis without
+        // polluting `VoxidApp::last_error` with startup warnings (ADR 0197).
+        let _ = runtime.load_file_sources(&voxid::file_source::SymphoniaAudioDecoder);
         let mut io_driver = new_io_driver_with_shm(
             config.audio.buffer_frames as usize,
             virtual_shm_arena.as_ref(),

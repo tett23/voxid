@@ -1,17 +1,20 @@
 //! Pure, GPUI-independent diagnosis model and recovery action planner for
-//! `DEGRADED`, `STOPPED`, and `ACTIVE` audio status inspection (ADR 0192).
+//! `DEGRADED`, `STOPPED`, and `ACTIVE` audio status inspection (ADR 0192, ADR 0197).
 
 use std::collections::VecDeque;
 
 use voxid::driver::{
     Compatibility, MicrophonePermission, PreflightReport, PreflightWarning, SystemAudioPermission,
 };
-use voxid::engine::{IoDiagnosticsSnapshot, RuntimeMode};
+use voxid::engine::{
+    FaultReasonKind, FaultedDeviceDirection, FaultedDeviceEntry, FaultedSourceKind,
+    IoDiagnosticsSnapshot, RuntimeMode,
+};
 use voxid::ui_state::{AudioEngineStatus, IoClockMode};
 
 use crate::tray::DaemonLifecycleState;
 
-/// Safe fallback buffer size offered as a one-click recovery action (ADR 0192).
+/// Safe fallback buffer size offered as a one-click recovery action (ADR 0192, ADR 0197).
 pub const SAFE_BUFFER_FRAMES: u32 = 512;
 
 /// Maximum number of recent I/O warnings retained in memory (ADR 0192).
@@ -25,7 +28,7 @@ pub enum DiagnosisSeverity {
     StoppedOrDisconnected,
 }
 
-/// Structured cause of a degraded or stopped audio state (ADR 0192).
+/// Structured cause of a degraded or stopped audio state (ADR 0192, ADR 0197).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DegradedReason {
     TimerFallback {
@@ -58,12 +61,28 @@ pub enum DegradedReason {
     },
 }
 
-/// One-click recovery or inspection action presented in the diagnosis modal (ADR 0192).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One-click recovery or inspection action presented in the diagnosis modal (ADR 0192, ADR 0197).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DegradedAction {
+    TurnOffChannel {
+        device_id: String,
+        direction: FaultedDeviceDirection,
+        display_name: String,
+    },
+    ChooseAnotherDevice {
+        device_id: String,
+        source_kind: FaultedSourceKind,
+        direction: FaultedDeviceDirection,
+    },
+    ChooseAudioFile {
+        source_id: String,
+        source_kind: FaultedSourceKind,
+    },
     RetryAudioIo,
     RestartDaemon,
-    SwitchToSafeBuffer { target_frames: u32 },
+    SwitchToSafeBuffer {
+        target_frames: u32,
+    },
     InstallDriver,
     UpdateDriver,
     OpenDriverSettings,
@@ -87,10 +106,28 @@ pub struct DegradedReasonEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DegradedActionSpec {
     pub action: DegradedAction,
-    pub label: &'static str,
+    pub label: String,
     pub is_primary: bool,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
+}
+
+/// Plain-language title, explanation, and redacted technical detail for a single faulted entry (ADR 0197).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HumanFaultDescription {
+    pub title: String,
+    pub explanation: String,
+    pub technical_detail: String,
+}
+
+/// Per-device or per-file fault card rendered in the main diagnosis view (ADR 0197).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaultedDeviceCard {
+    pub entry: FaultedDeviceEntry,
+    pub friendly_title: String,
+    pub friendly_explanation: String,
+    pub technical_detail: String,
+    pub actions: Vec<DegradedActionSpec>,
 }
 
 /// Complete diagnosis result rendered by the modal and copied to the clipboard.
@@ -99,9 +136,12 @@ pub struct DegradedDiagnosis {
     pub severity: DiagnosisSeverity,
     pub headline: String,
     pub summary_line: String,
+    pub device_cards: Vec<FaultedDeviceCard>,
     pub reasons: Vec<DegradedReasonEntry>,
     pub actions: Vec<DegradedActionSpec>,
+    pub advanced_actions: Vec<DegradedActionSpec>,
     pub details_limited_over_ipc: bool,
+    pub os_settings_supported: bool,
     pub redacted_summary: String,
 }
 
@@ -123,6 +163,7 @@ pub struct DegradedDiagnosisInput<'a> {
     pub io_driver_restarting: bool,
     pub buffer_switch_in_progress: bool,
     pub driver_operation_in_progress: bool,
+    pub os_settings_supported: bool,
 }
 
 /// Appends an I/O warning to `buf`, evicting the oldest entry past [`MAX_RECENT_IO_WARNINGS`].
@@ -134,14 +175,83 @@ pub fn push_recent_io_warning(buf: &mut VecDeque<String>, warning: String) {
 }
 
 /// Redacts registered secrets and structured auth/password/token values from diagnostic text,
-/// delegating directly to [`voxid::diagnostics::redact_log_message`] (ADR 0182, ADR 0192).
+/// delegating directly to [`voxid::diagnostics::redact_log_message`] (ADR 0182, ADR 0192, ADR 0197).
 #[must_use]
 pub fn redact_diagnostic_text(text: &str, secrets: &[String]) -> String {
     voxid::diagnostics::redact_log_message(text, secrets)
 }
 
+/// Converts a structured [`FaultedDeviceEntry`] into plain-language copy and a redacted technical
+/// detail string suitable for `Details / Advanced` (ADR 0197).
+#[must_use]
+pub fn describe_faulted_device(
+    entry: &FaultedDeviceEntry,
+    secrets: &[String],
+) -> HumanFaultDescription {
+    let name = redact_diagnostic_text(&entry.display_name, secrets);
+    let safe_name = if name.trim().is_empty() {
+        "Audio Device".to_string()
+    } else {
+        name
+    };
+    let title = match (entry.source_kind, entry.direction) {
+        (FaultedSourceKind::SeButton, _) => format!("SE Button: {safe_name}"),
+        (FaultedSourceKind::MasterOutput, _) => format!("{safe_name} (Main Output)"),
+        (_, Some(FaultedDeviceDirection::Input)) => {
+            if entry.reason_kind == FaultReasonKind::FileMissing {
+                format!("{safe_name} (Audio File)")
+            } else {
+                format!("{safe_name} (Mic)")
+            }
+        }
+        (_, Some(FaultedDeviceDirection::Output)) => format!("{safe_name} (Output)"),
+        (_, None) => safe_name.clone(),
+    };
+    let explanation = match entry.reason_kind {
+        FaultReasonKind::DeviceNotFound => format!(
+            "\"{safe_name}\" could not be found. It may be unplugged or turned off. Reconnect it, choose another device, or turn it off if you do not need it right now."
+        ),
+        FaultReasonKind::PermissionDenied => match entry.source_kind {
+            FaultedSourceKind::Input => {
+                "Your computer is blocking audio access for this source. Allow permission in System Settings, then press Retry.".to_string()
+            }
+            _ => "Your computer is blocking audio access. Allow permission in System Settings, then press Retry.".to_string(),
+        },
+        FaultReasonKind::FileMissing => {
+            format!("\"{safe_name}\" audio file could not be found or loaded. Choose a valid audio file to fix it.")
+        }
+        FaultReasonKind::SampleRateMismatch => format!(
+            "\"{safe_name}\" does not match the current audio sample rate. Choose another device or turn it off."
+        ),
+        FaultReasonKind::StreamOpenFailed => format!(
+            "Could not start audio with \"{safe_name}\". Make sure another app is not blocking it, then press Retry or choose another device."
+        ),
+        FaultReasonKind::Unknown => format!(
+            "An unexpected issue occurred with \"{safe_name}\". Press Retry or turn it off if you do not need it."
+        ),
+    };
+    let driver_part = entry
+        .driver_device
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("driver_device={}", redact_diagnostic_text(s, secrets)))
+        .unwrap_or_else(|| "driver_device=(none)".to_string());
+    let technical_detail = format!(
+        "id={} kind={:?} reason={:?} {driver_part} raw_error={}",
+        redact_diagnostic_text(&entry.device_id, secrets),
+        entry.source_kind,
+        entry.reason_kind,
+        redact_diagnostic_text(&entry.raw_error, secrets),
+    );
+    HumanFaultDescription {
+        title,
+        explanation,
+        technical_detail,
+    }
+}
+
 /// Classifies the current audio status, warnings, preflight report, and daemon lifecycle into
-/// a user-facing diagnosis and prioritized terminal-free recovery actions (ADR 0192).
+/// a user-facing diagnosis and prioritized terminal-free recovery actions (ADR 0192, ADR 0197).
 #[must_use]
 pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedDiagnosis {
     let secrets = input.secrets;
@@ -151,10 +261,165 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         .io_diagnostics
         .map(|d| d.recent_warnings.iter().map(String::as_str).collect())
         .unwrap_or_default();
+    let faulted_devices: &[FaultedDeviceEntry] = input
+        .io_diagnostics
+        .map_or(&[], |d| d.faulted_devices.as_slice());
+
+    let retry_action = if input.runtime_mode == Some(RuntimeMode::AttachedClient) {
+        DegradedAction::RestartDaemon
+    } else {
+        DegradedAction::RetryAudioIo
+    };
+    let restart_busy = input.io_driver_restarting || input.buffer_switch_in_progress;
+    let retry_enabled = if input.runtime_mode == Some(RuntimeMode::AttachedClient) {
+        !restart_busy
+            && input
+                .daemon_lifecycle
+                .can_restart(RuntimeMode::AttachedClient)
+    } else {
+        !restart_busy
+    };
+
+    let (mic_perm, sys_perm, preflight_perm_issue) = resolve_permission_issue(input.preflight);
+    let fault_has_perm_denied = faulted_devices
+        .iter()
+        .any(|f| f.reason_kind == FaultReasonKind::PermissionDenied);
+    let has_permission_issue = preflight_perm_issue || fault_has_perm_denied;
+
+    // Build per-device / per-file plain-language cards when structured faults exist (ADR 0197).
+    let mut has_stream_open_failed = false;
+    let device_cards: Vec<FaultedDeviceCard> = faulted_devices
+        .iter()
+        .map(|entry| {
+            if entry.reason_kind == FaultReasonKind::StreamOpenFailed {
+                has_stream_open_failed = true;
+            }
+            let mut desc = describe_faulted_device(entry, secrets);
+            let mut card_actions = Vec::new();
+            let safe_name = redact(&entry.display_name);
+            let label_name = if safe_name.trim().is_empty() {
+                "Device".to_string()
+            } else {
+                safe_name
+            };
+            match entry.reason_kind {
+                FaultReasonKind::FileMissing => {
+                    card_actions.push(DegradedActionSpec {
+                        action: DegradedAction::ChooseAudioFile {
+                            source_id: entry.device_id.clone(),
+                            source_kind: entry.source_kind,
+                        },
+                        label: "Choose Audio File".to_string(),
+                        is_primary: true,
+                        enabled: true,
+                        disabled_reason: None,
+                    });
+                    // Only Inputs can be turned off; SeButton has no `enabled` field (I5).
+                    if entry.source_kind == FaultedSourceKind::Input
+                        && let Some(dir) = entry.direction
+                    {
+                        card_actions.push(DegradedActionSpec {
+                            action: DegradedAction::TurnOffChannel {
+                                device_id: entry.device_id.clone(),
+                                direction: dir,
+                                display_name: label_name.clone(),
+                            },
+                            label: format!("Turn Off \"{label_name}\""),
+                            is_primary: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        });
+                    }
+                    card_actions.push(DegradedActionSpec {
+                        action: retry_action.clone(),
+                        label: "Retry".to_string(),
+                        is_primary: false,
+                        enabled: retry_enabled,
+                        disabled_reason: None,
+                    });
+                }
+                FaultReasonKind::PermissionDenied => {
+                    let prefer_system_audio =
+                        entry.driver_device.as_deref().is_some_and(|d| {
+                            let l = d.to_ascii_lowercase();
+                            l.contains("system") || l.contains("application") || l.contains("tap")
+                        }) || entry.raw_error.to_ascii_lowercase().contains("screen")
+                            || entry
+                                .raw_error
+                                .to_ascii_lowercase()
+                                .contains("system audio");
+                    append_permission_actions(
+                        &mut card_actions,
+                        &mut desc.explanation,
+                        mic_perm,
+                        sys_perm,
+                        true,
+                        prefer_system_audio,
+                        input.os_settings_supported,
+                    );
+                    card_actions.push(DegradedActionSpec {
+                        action: retry_action.clone(),
+                        label: "Retry".to_string(),
+                        is_primary: !card_actions.iter().any(|a| a.is_primary && a.enabled),
+                        enabled: retry_enabled,
+                        disabled_reason: None,
+                    });
+                }
+                FaultReasonKind::DeviceNotFound
+                | FaultReasonKind::SampleRateMismatch
+                | FaultReasonKind::StreamOpenFailed
+                | FaultReasonKind::Unknown => {
+                    let can_turn_off = matches!(
+                        entry.source_kind,
+                        FaultedSourceKind::Input | FaultedSourceKind::OutputBus
+                    );
+                    if can_turn_off && let Some(dir) = entry.direction {
+                        card_actions.push(DegradedActionSpec {
+                            action: DegradedAction::TurnOffChannel {
+                                device_id: entry.device_id.clone(),
+                                direction: dir,
+                                display_name: label_name.clone(),
+                            },
+                            label: format!("Turn Off \"{label_name}\""),
+                            is_primary: true,
+                            enabled: true,
+                            disabled_reason: None,
+                        });
+                    }
+                    if let Some(dir) = entry.direction {
+                        card_actions.push(DegradedActionSpec {
+                            action: DegradedAction::ChooseAnotherDevice {
+                                device_id: entry.device_id.clone(),
+                                source_kind: entry.source_kind,
+                                direction: dir,
+                            },
+                            label: "Choose Another Device".to_string(),
+                            is_primary: !can_turn_off,
+                            enabled: true,
+                            disabled_reason: None,
+                        });
+                    }
+                    card_actions.push(DegradedActionSpec {
+                        action: retry_action.clone(),
+                        label: "Retry".to_string(),
+                        is_primary: !can_turn_off && entry.direction.is_none(),
+                        enabled: retry_enabled,
+                        disabled_reason: None,
+                    });
+                }
+            }
+            FaultedDeviceCard {
+                entry: entry.clone(),
+                friendly_title: desc.title,
+                friendly_explanation: desc.explanation,
+                technical_detail: desc.technical_detail,
+                actions: card_actions,
+            }
+        })
+        .collect();
 
     let mut reasons = Vec::new();
     let mut has_timer_fallback = false;
-    let mut has_faulted_capture = false;
     let mut has_buffer_or_rate_mismatch = false;
 
     // 1. DaemonDisconnected
@@ -168,8 +433,8 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
     if attached_disconnected {
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::DaemonDisconnected,
-            title: "Background Daemon Disconnected".to_string(),
-            explanation: "The connection to the background audio daemon was lost. Restart the daemon to restore audio processing.".to_string(),
+            title: "Audio service disconnected".to_string(),
+            explanation: "The connection to the audio service was lost. Press Reconnect Audio Service to start it again.".to_string(),
         });
     }
 
@@ -192,18 +457,17 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         }),
     };
     if let Some(details) = daemon_proto_err.or(driver_proto_mismatch) {
-        let explanation = if input.preflight.compatibility != Compatibility::Compatible
-            && matches!(
-                input.preflight.compatibility,
-                Compatibility::ProtocolMismatch { .. }
-            ) {
-            "The virtual audio driver version does not match this version of Voxid. Update the driver from the app to restore virtual devices.".to_string()
+        let explanation = if matches!(
+            input.preflight.compatibility,
+            Compatibility::ProtocolMismatch { .. }
+        ) {
+            "The virtual audio driver needs an update to work with this version of Voxid. Press Update Audio Driver below.".to_string()
         } else {
-            "The background audio daemon or virtual driver version does not match this version of Voxid. Update the driver or restart the daemon.".to_string()
+            "The audio service version does not match this version of Voxid. Press Retry or update the audio driver.".to_string()
         };
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::ProtocolMismatch { details },
-            title: "Version or Protocol Mismatch".to_string(),
+            title: "Audio component needs an update".to_string(),
             explanation,
         });
     }
@@ -218,21 +482,24 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
     if driver_not_installed {
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::DriverNotInstalled,
-            title: "Virtual Audio Driver Not Installed".to_string(),
-            explanation: "The virtual audio driver is not installed, so virtual audio devices are unavailable. Use Install Driver below to set it up.".to_string(),
+            title: "Virtual audio driver not installed".to_string(),
+            explanation: "Virtual audio devices are unavailable until the driver is installed. Press Install Audio Driver below.".to_string(),
         });
     }
 
     // 4. PermissionDenied (microphone / system audio)
-    let (mic_perm, sys_perm, has_permission_issue) = resolve_permission_issue(input.preflight);
-    if has_permission_issue {
+    if preflight_perm_issue || (fault_has_perm_denied && device_cards.is_empty()) {
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::PermissionDenied {
                 microphone: mic_perm,
                 system_audio: sys_perm,
             },
-            title: "Audio Permissions Required".to_string(),
-            explanation: format_permission_explanation(mic_perm, sys_perm),
+            title: "Audio permissions required".to_string(),
+            explanation: format_permission_explanation(
+                mic_perm,
+                sys_perm,
+                input.os_settings_supported,
+            ),
         });
     }
 
@@ -251,8 +518,8 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
             reason: DegradedReason::PipeWireUnavailable {
                 reason: redact(&reason),
             },
-            title: "PipeWire Session Unavailable".to_string(),
-            explanation: "Cannot connect to the PipeWire audio session, so virtual devices are operating in app-only mode.".to_string(),
+            title: "PipeWire audio session unavailable".to_string(),
+            explanation: "Cannot connect to PipeWire right now. Virtual devices are paused until the audio session is available again.".to_string(),
         });
     }
 
@@ -275,12 +542,12 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
             reason: DegradedReason::TimerFallback {
                 planned_mode: input.planned_clock_mode,
             },
-            title: "Software Timer Fallback Active".to_string(),
-            explanation: "The physical output device could not be opened, so audio is running on a software timer. Latency and dropouts may increase.".to_string(),
+            title: "Using software timing fallback".to_string(),
+            explanation: "Your main speakers or headphones could not be opened, so audio may have extra delay or dropouts. Check that your output device is connected and press Retry.".to_string(),
         });
     }
 
-    // 7. FaultedCaptureSlots
+    // 7. Legacy FaultedCaptureSlots fallback when structured `faulted_devices` is empty (I5).
     let faulted_slots = input.io_diagnostics.map_or(0, |d| d.faulted_slots);
     let capture_open_warnings: Vec<String> = collect_matching_warnings(
         &raw_warnings,
@@ -288,15 +555,14 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         is_capture_open_failed_text,
         &redact,
     );
-    if faulted_slots > 0 || !capture_open_warnings.is_empty() {
-        has_faulted_capture = true;
+    if device_cards.is_empty() && (faulted_slots > 0 || !capture_open_warnings.is_empty()) {
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::FaultedCaptureSlots {
                 faulted_slots,
                 details: capture_open_warnings,
             },
-            title: "Audio Capture Slot Faulted".to_string(),
-            explanation: "One or more audio input or system audio capture streams failed to start. Retry audio I/O or switch to a safer buffer size.".to_string(),
+            title: "An audio device could not start".to_string(),
+            explanation: "An audio device could not start. Check that your microphone or speakers are connected, then press Retry. Expand Details / Advanced below for technical information.".to_string(),
         });
     }
 
@@ -337,8 +603,12 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
                 actual_buffer_frames: actual_buf,
                 warnings: mismatch_warnings,
             },
-            title: "Buffer Size or Sample Rate Mismatch".to_string(),
-            explanation: "The hardware buffer size or sample rate does not match your current setting. Switching to 512 frames or retrying audio I/O can help stabilize playback.".to_string(),
+            title: "Audio timing does not match settings".to_string(),
+            explanation: if configured_buf < SAFE_BUFFER_FRAMES {
+                "Your audio device is using a different buffer size or sample rate. Try Use Safer Buffer (512) or press Retry.".to_string()
+            } else {
+                "Your audio device is using a different buffer size or sample rate. Press Retry to reconnect.".to_string()
+            },
         });
     }
 
@@ -351,21 +621,21 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
     {
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::NoActiveIoDriver,
-            title: "Audio I/O Driver Stopped".to_string(),
-            explanation:
-                "The audio input/output driver is currently stopped. Retry audio I/O to restart it."
-                    .to_string(),
+            title: "Audio playback is paused".to_string(),
+            explanation: "Audio is not running right now. Press Retry to start it again."
+                .to_string(),
         });
     }
 
-    // 10. UnknownDegraded fallback (ensures I3 holds whenever any error/degraded flag is set)
+    // 10. UnknownDegraded fallback (only when neither device_cards nor reasons exist)
     let has_daemon_error = matches!(input.daemon_lifecycle, DaemonLifecycleState::Error { .. });
     let has_any_issue_signal = input.is_degraded
         || !input.audio_status.running
+        || !faulted_devices.is_empty()
         || !input.preflight.warnings.is_empty()
         || input.last_error.is_some()
         || has_daemon_error;
-    if reasons.is_empty() && has_any_issue_signal {
+    if device_cards.is_empty() && reasons.is_empty() && has_any_issue_signal {
         let raw_summary = input
             .last_error
             .or(match input.daemon_lifecycle {
@@ -373,14 +643,14 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
                 _ => None,
             })
             .or_else(|| raw_warnings.last().copied())
-            .unwrap_or("A non-fatal audio engine warning was reported.");
+            .unwrap_or("An unexpected audio warning was reported.");
         let redacted_summary_text = redact(raw_summary);
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::UnknownDegraded {
-                summary: redacted_summary_text.clone(),
+                summary: redacted_summary_text,
             },
-            title: "Audio Engine Warning".to_string(),
-            explanation: redacted_summary_text,
+            title: "Unexpected audio issue".to_string(),
+            explanation: "Something interrupted audio processing. Press Retry to reconnect, or expand Details / Advanced below for technical information.".to_string(),
         });
     }
 
@@ -388,54 +658,61 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         || matches!(input.daemon_lifecycle, DaemonLifecycleState::Disconnected)
     {
         DiagnosisSeverity::StoppedOrDisconnected
-    } else if !reasons.is_empty() || has_any_issue_signal {
+    } else if !device_cards.is_empty() || !reasons.is_empty() || has_any_issue_signal {
         DiagnosisSeverity::Degraded
     } else {
         DiagnosisSeverity::Healthy
     };
 
+    // Never repeat a card or reason title in headline / summary_line (I3).
+    let issue_count = device_cards.len() + reasons.len();
     let (headline, summary_line) = match severity {
         DiagnosisSeverity::Healthy => (
-            "Audio Engine Healthy".to_string(),
+            "Audio is working normally".to_string(),
             format!(
-                "Running in {:?} mode at {} Hz ({} frames configured).",
-                input.audio_status.clock_mode,
-                input.audio_status.sample_rate_hz,
-                input.configured_buffer_frames
+                "Running at {} Hz ({} frames configured).",
+                input.audio_status.sample_rate_hz, input.configured_buffer_frames
             ),
         ),
         DiagnosisSeverity::Degraded => (
-            "Audio Status: Degraded".to_string(),
-            if reasons.len() == 1 {
-                reasons[0].title.clone()
+            "Audio needs attention".to_string(),
+            if issue_count <= 1 {
+                "1 audio source needs your attention.".to_string()
             } else {
-                format!("{} issues detected affecting audio I/O.", reasons.len())
+                format!("{issue_count} audio sources need your attention.")
             },
         ),
         DiagnosisSeverity::StoppedOrDisconnected => (
-            "Audio Status: Stopped".to_string(),
-            if reasons.len() == 1 {
-                reasons[0].title.clone()
+            "Audio is stopped".to_string(),
+            if issue_count <= 1 {
+                "1 item is keeping audio from running.".to_string()
             } else {
-                "Audio processing is currently stopped or disconnected.".to_string()
+                format!("{issue_count} items are keeping audio from running.")
             },
         ),
     };
 
-    let actions = build_actions(
+    let suggest_safe_buffer =
+        has_timer_fallback || has_buffer_or_rate_mismatch || has_stream_open_failed;
+    let actions = build_main_actions(
         input,
         severity,
-        has_timer_fallback || has_faulted_capture || has_buffer_or_rate_mismatch,
+        attached_disconnected,
+        suggest_safe_buffer,
         has_permission_issue,
         mic_perm,
         sys_perm,
+        retry_action,
+        retry_enabled,
     );
+    let advanced_actions = build_advanced_actions(input, restart_busy);
 
     let redacted_summary = build_redacted_summary(
         input,
         severity,
         &headline,
         &summary_line,
+        &device_cards,
         &reasons,
         &raw_warnings,
         &redact,
@@ -445,9 +722,12 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         severity,
         headline,
         summary_line,
+        device_cards,
         reasons,
         actions,
+        advanced_actions,
         details_limited_over_ipc: input.io_diagnostics_unavailable_over_ipc,
+        os_settings_supported: input.os_settings_supported,
         redacted_summary,
     }
 }
@@ -541,6 +821,7 @@ fn resolve_permission_issue(
 fn format_permission_explanation(
     microphone: MicrophonePermission,
     system_audio: SystemAudioPermission,
+    os_settings_supported: bool,
 ) -> String {
     let mic_issue = matches!(
         microphone,
@@ -552,89 +833,113 @@ fn format_permission_explanation(
         system_audio,
         SystemAudioPermission::Denied | SystemAudioPermission::NotDetermined
     );
+    if !os_settings_supported {
+        return match (mic_issue, sys_issue) {
+            (true, true) => "Open your computer's privacy settings to allow microphone and system audio recording access, then press Retry.".to_string(),
+            (true, false) => "Open your computer's privacy settings to allow microphone access, then press Retry.".to_string(),
+            (false, true) => "Open your computer's privacy settings to allow system audio recording access, then press Retry.".to_string(),
+            (false, false) => "Open your computer's privacy settings to review audio permissions, then press Retry.".to_string(),
+        };
+    }
     match (mic_issue, sys_issue) {
-        (true, true) => "Microphone and system audio recording permissions are not authorized. Grant access below or open System Settings.".to_string(),
-        (true, false) => "Microphone permission is not authorized. Grant access below or open System Settings.".to_string(),
-        (false, true) => "System audio recording permission is not authorized. Grant access below or open System Settings.".to_string(),
+        (true, true) => "Microphone and system audio recording permissions are needed. Allow access below or open System Settings.".to_string(),
+        (true, false) => "Microphone permission is needed. Allow access below or open System Mic Settings.".to_string(),
+        (false, true) => "System audio recording permission is needed. Allow access below or open System Sound Settings.".to_string(),
         (false, false) => "Audio permissions need review in System Settings.".to_string(),
     }
 }
 
-fn build_actions(
+fn append_permission_actions(
+    actions: &mut Vec<DegradedActionSpec>,
+    guidance_target: &mut String,
+    mic_perm: MicrophonePermission,
+    sys_perm: SystemAudioPermission,
+    from_fault_entry: bool,
+    prefer_system_audio: bool,
+    os_settings_supported: bool,
+) {
+    let mut added_any = false;
+    let mic_denied = matches!(
+        mic_perm,
+        MicrophonePermission::Denied | MicrophonePermission::Restricted
+    );
+    let sys_denied = matches!(sys_perm, SystemAudioPermission::Denied);
+
+    if mic_perm == MicrophonePermission::NotDetermined && os_settings_supported {
+        actions.push(DegradedActionSpec {
+            action: DegradedAction::RequestMicrophoneAccess,
+            label: "Allow Microphone Access".to_string(),
+            is_primary: true,
+            enabled: true,
+            disabled_reason: None,
+        });
+        added_any = true;
+    } else if mic_denied || (from_fault_entry && !prefer_system_audio && !sys_denied) {
+        if os_settings_supported {
+            actions.push(DegradedActionSpec {
+                action: DegradedAction::OpenMicrophoneSettings,
+                label: "Open System Mic Settings".to_string(),
+                is_primary: true,
+                enabled: true,
+                disabled_reason: None,
+            });
+            added_any = true;
+        } else {
+            *guidance_target = "Open your computer's privacy settings to allow microphone access, then press Retry.".to_string();
+        }
+    }
+
+    if sys_perm == SystemAudioPermission::NotDetermined && os_settings_supported {
+        actions.push(DegradedActionSpec {
+            action: DegradedAction::RequestSystemAudioAccess,
+            label: "Allow System Audio Access".to_string(),
+            is_primary: !added_any,
+            enabled: true,
+            disabled_reason: None,
+        });
+    } else if sys_denied || (from_fault_entry && prefer_system_audio) {
+        if os_settings_supported {
+            actions.push(DegradedActionSpec {
+                action: DegradedAction::OpenSystemAudioSettings,
+                label: "Open System Sound Settings".to_string(),
+                is_primary: !added_any,
+                enabled: true,
+                disabled_reason: None,
+            });
+        } else {
+            *guidance_target = "Open your computer's privacy settings to allow system audio recording access, then press Retry.".to_string();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_main_actions(
     input: &DegradedDiagnosisInput<'_>,
     severity: DiagnosisSeverity,
+    attached_disconnected: bool,
     suggest_safe_buffer: bool,
     has_permission_issue: bool,
     mic_perm: MicrophonePermission,
     sys_perm: SystemAudioPermission,
+    retry_action: DegradedAction,
+    retry_enabled: bool,
 ) -> Vec<DegradedActionSpec> {
     let mut actions = Vec::new();
-    let restart_busy = input.io_driver_restarting || input.buffer_switch_in_progress;
-
-    // Primary recovery action when not healthy.
-    if severity != DiagnosisSeverity::Healthy {
-        if input.runtime_mode == Some(RuntimeMode::AttachedClient) {
-            let can_restart = input
-                .daemon_lifecycle
-                .can_restart(RuntimeMode::AttachedClient);
-            let (enabled, disabled_reason) = if restart_busy {
-                (
-                    false,
-                    Some("An audio recovery or buffer switch is already in progress.".to_string()),
-                )
-            } else if !can_restart {
-                (
-                    false,
-                    Some("Daemon restart is currently unavailable.".to_string()),
-                )
-            } else {
-                (true, None)
-            };
-            actions.push(DegradedActionSpec {
-                action: DegradedAction::RestartDaemon,
-                label: "Restart Daemon",
-                is_primary: true,
-                enabled,
-                disabled_reason,
-            });
-        } else {
-            let (enabled, disabled_reason) = if restart_busy {
-                (
-                    false,
-                    Some("An audio recovery or buffer switch is already in progress.".to_string()),
-                )
-            } else {
-                (true, None)
-            };
-            actions.push(DegradedActionSpec {
-                action: DegradedAction::RetryAudioIo,
-                label: "Retry Audio I/O",
-                is_primary: true,
-                enabled,
-                disabled_reason,
-            });
-        }
+    if severity == DiagnosisSeverity::Healthy {
+        return actions;
     }
 
-    // Safe buffer action (I4).
-    if suggest_safe_buffer {
-        let (enabled, disabled_reason) = if input.configured_buffer_frames >= SAFE_BUFFER_FRAMES {
+    // Use Safer Buffer (512) ONLY when configured_buffer_frames < 512 and buffer-related issue exists (I4).
+    if suggest_safe_buffer && input.configured_buffer_frames < SAFE_BUFFER_FRAMES {
+        let (enabled, disabled_reason) = if input.buffer_switch_in_progress {
             (
                 false,
-                Some(
-                    "Already using 512 frames (or larger); switching to 512 frames is unnecessary."
-                        .to_string(),
-                ),
-            )
-        } else if input.buffer_switch_in_progress {
-            (
-                false,
-                Some("Buffer size switch is already in progress.".to_string()),
+                Some("Changing audio timing is already in progress.".to_string()),
             )
         } else if input.io_driver_restarting {
             (
                 false,
-                Some("Audio I/O restart is already in progress.".to_string()),
+                Some("Audio recovery is already in progress.".to_string()),
             )
         } else {
             (true, None)
@@ -643,126 +948,137 @@ fn build_actions(
             action: DegradedAction::SwitchToSafeBuffer {
                 target_frames: SAFE_BUFFER_FRAMES,
             },
-            label: "Switch to Safe Buffer (512)",
+            label: "Use Safer Buffer (512)".to_string(),
+            is_primary: true,
+            enabled,
+            disabled_reason,
+        });
+    }
+
+    // Driver install / update (only when applicable).
+    match input.preflight.compatibility {
+        Compatibility::NotInstalled => {
+            actions.push(DegradedActionSpec {
+                action: DegradedAction::InstallDriver,
+                label: "Install Audio Driver".to_string(),
+                is_primary: actions.is_empty(),
+                enabled: !input.driver_operation_in_progress,
+                disabled_reason: input
+                    .driver_operation_in_progress
+                    .then(|| "A driver update is already in progress.".to_string()),
+            });
+        }
+        Compatibility::ProtocolMismatch { .. } => {
+            actions.push(DegradedActionSpec {
+                action: DegradedAction::UpdateDriver,
+                label: "Update Audio Driver".to_string(),
+                is_primary: actions.is_empty(),
+                enabled: !input.driver_operation_in_progress,
+                disabled_reason: input
+                    .driver_operation_in_progress
+                    .then(|| "A driver update is already in progress.".to_string()),
+            });
+        }
+        Compatibility::Compatible | Compatibility::NotApplicable => {}
+    }
+
+    // Permission actions (4-way branch gated by `os_settings_supported`).
+    if has_permission_issue {
+        let mut unused_guidance = String::new();
+        append_permission_actions(
+            &mut actions,
+            &mut unused_guidance,
+            mic_perm,
+            sys_perm,
+            false,
+            false,
+            input.os_settings_supported,
+        );
+    }
+
+    // Always provide a friendly Retry / Reconnect Audio Service action in the main area when non-healthy (I5).
+    let retry_label = if attached_disconnected {
+        "Reconnect Audio Service".to_string()
+    } else {
+        "Retry".to_string()
+    };
+    let retry_primary = actions.is_empty();
+    actions.push(DegradedActionSpec {
+        action: retry_action,
+        label: retry_label,
+        is_primary: retry_primary,
+        enabled: retry_enabled,
+        disabled_reason: (!retry_enabled)
+            .then(|| "Audio recovery is already in progress or unavailable.".to_string()),
+    });
+
+    actions
+}
+
+fn build_advanced_actions(
+    input: &DegradedDiagnosisInput<'_>,
+    restart_busy: bool,
+) -> Vec<DegradedActionSpec> {
+    let mut actions = Vec::new();
+    if input.runtime_mode == Some(RuntimeMode::AttachedClient) {
+        let can_restart = input
+            .daemon_lifecycle
+            .can_restart(RuntimeMode::AttachedClient);
+        let (enabled, disabled_reason) = if restart_busy {
+            (
+                false,
+                Some("An audio recovery or buffer switch is already in progress.".to_string()),
+            )
+        } else if !can_restart {
+            (
+                false,
+                Some("Daemon restart is currently unavailable.".to_string()),
+            )
+        } else {
+            (true, None)
+        };
+        actions.push(DegradedActionSpec {
+            action: DegradedAction::RestartDaemon,
+            label: "Restart Daemon".to_string(),
+            is_primary: false,
+            enabled,
+            disabled_reason,
+        });
+    } else {
+        let (enabled, disabled_reason) = if restart_busy {
+            (
+                false,
+                Some("An audio recovery or buffer switch is already in progress.".to_string()),
+            )
+        } else {
+            (true, None)
+        };
+        actions.push(DegradedActionSpec {
+            action: DegradedAction::RetryAudioIo,
+            label: "Retry Audio I/O".to_string(),
             is_primary: false,
             enabled,
             disabled_reason,
         });
     }
 
-    // Driver compatibility actions (I5).
-    match input.preflight.compatibility {
-        Compatibility::NotApplicable => {
-            actions.push(DegradedActionSpec {
-                action: DegradedAction::OpenDriverSettings,
-                label: "Open Driver Settings",
-                is_primary: false,
-                enabled: false,
-                disabled_reason: Some(
-                    "No separate system driver is required on this platform.".to_string(),
-                ),
-            });
-        }
-        Compatibility::NotInstalled => {
-            let (enabled, disabled_reason) = if input.driver_operation_in_progress {
-                (
-                    false,
-                    Some("A driver operation is already in progress.".to_string()),
-                )
-            } else {
-                (true, None)
-            };
-            actions.push(DegradedActionSpec {
-                action: DegradedAction::InstallDriver,
-                label: "Install Driver",
-                is_primary: false,
-                enabled,
-                disabled_reason,
-            });
-            actions.push(DegradedActionSpec {
-                action: DegradedAction::OpenDriverSettings,
-                label: "Open Driver Settings",
-                is_primary: false,
-                enabled: true,
-                disabled_reason: None,
-            });
-        }
-        Compatibility::ProtocolMismatch { .. } => {
-            let (enabled, disabled_reason) = if input.driver_operation_in_progress {
-                (
-                    false,
-                    Some("A driver operation is already in progress.".to_string()),
-                )
-            } else {
-                (true, None)
-            };
-            actions.push(DegradedActionSpec {
-                action: DegradedAction::UpdateDriver,
-                label: "Update Driver",
-                is_primary: false,
-                enabled,
-                disabled_reason,
-            });
-            actions.push(DegradedActionSpec {
-                action: DegradedAction::OpenDriverSettings,
-                label: "Open Driver Settings",
-                is_primary: false,
-                enabled: true,
-                disabled_reason: None,
-            });
-        }
-        Compatibility::Compatible => {
-            actions.push(DegradedActionSpec {
-                action: DegradedAction::OpenDriverSettings,
-                label: "Open Driver Settings",
-                is_primary: false,
-                enabled: true,
-                disabled_reason: None,
-            });
-        }
-    }
+    let (driver_enabled, driver_disabled_reason) =
+        if input.preflight.compatibility == Compatibility::NotApplicable {
+            (
+                false,
+                Some("No separate system driver is required on this platform.".to_string()),
+            )
+        } else {
+            (true, None)
+        };
+    actions.push(DegradedActionSpec {
+        action: DegradedAction::OpenDriverSettings,
+        label: "Open Driver Settings".to_string(),
+        is_primary: false,
+        enabled: driver_enabled,
+        disabled_reason: driver_disabled_reason,
+    });
 
-    // TCC permission actions.
-    if has_permission_issue {
-        match mic_perm {
-            MicrophonePermission::NotDetermined => actions.push(DegradedActionSpec {
-                action: DegradedAction::RequestMicrophoneAccess,
-                label: "Request Access",
-                is_primary: false,
-                enabled: true,
-                disabled_reason: None,
-            }),
-            MicrophonePermission::Denied | MicrophonePermission::Restricted => {
-                actions.push(DegradedActionSpec {
-                    action: DegradedAction::OpenMicrophoneSettings,
-                    label: "Open System Settings",
-                    is_primary: false,
-                    enabled: true,
-                    disabled_reason: None,
-                })
-            }
-            MicrophonePermission::Authorized | MicrophonePermission::NotApplicable => {}
-        }
-        match sys_perm {
-            SystemAudioPermission::NotDetermined => actions.push(DegradedActionSpec {
-                action: DegradedAction::RequestSystemAudioAccess,
-                label: "Request Access",
-                is_primary: false,
-                enabled: true,
-                disabled_reason: None,
-            }),
-            SystemAudioPermission::Denied => actions.push(DegradedActionSpec {
-                action: DegradedAction::OpenSystemAudioSettings,
-                label: "Open System Settings",
-                is_primary: false,
-                enabled: true,
-                disabled_reason: None,
-            }),
-            SystemAudioPermission::Authorized | SystemAudioPermission::NotApplicable => {}
-        }
-    }
-
-    // Logs & clipboard summary actions (always listed).
     let (logs_enabled, logs_disabled_reason) =
         if input.runtime_mode == Some(RuntimeMode::WasmInProcess) {
             (
@@ -774,14 +1090,15 @@ fn build_actions(
         };
     actions.push(DegradedActionSpec {
         action: DegradedAction::OpenLogs,
-        label: "Open Logs",
+        label: "Open Logs".to_string(),
         is_primary: false,
         enabled: logs_enabled,
         disabled_reason: logs_disabled_reason,
     });
+
     actions.push(DegradedActionSpec {
         action: DegradedAction::CopyDiagnosticSummary,
-        label: "Copy Diagnostic Summary",
+        label: "Copy Diagnostic Summary".to_string(),
         is_primary: false,
         enabled: true,
         disabled_reason: None,
@@ -790,11 +1107,13 @@ fn build_actions(
     actions
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_redacted_summary(
     input: &DegradedDiagnosisInput<'_>,
     severity: DiagnosisSeverity,
     headline: &str,
     summary_line: &str,
+    device_cards: &[FaultedDeviceCard],
     reasons: &[DegradedReasonEntry],
     raw_warnings: &[&str],
     redact: &impl Fn(&str) -> String,
@@ -820,11 +1139,21 @@ fn build_redacted_summary(
     }
     if let Some(diag) = input.io_diagnostics {
         lines.push(format!(
-            "io_diagnostics: clock_mode={:?} faulted_slots={} capture_streams={}",
+            "io_diagnostics: clock_mode={:?} faulted_slots={} faulted_devices={} capture_streams={}",
             diag.clock_mode,
             diag.faulted_slots,
+            diag.faulted_devices.len(),
             diag.capture_stream_metrics.len()
         ));
+    }
+    if !device_cards.is_empty() {
+        lines.push("faulted_devices:".to_string());
+        for card in device_cards {
+            lines.push(format!(
+                "- {}: {} ({})",
+                card.friendly_title, card.friendly_explanation, card.technical_detail
+            ));
+        }
     }
     if !reasons.is_empty() {
         lines.push("reasons:".to_string());

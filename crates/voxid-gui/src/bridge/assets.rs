@@ -912,7 +912,10 @@ impl GuiEngineBridge {
                     .iter()
                     .any(|btn| Path::new(&btn.asset_path) == source_path);
                 if references_source && let Some(rt) = &mut self.runtime {
-                    let _ = rt.load_file_sources(&SymphoniaAudioDecoder);
+                    for (id, err) in rt.load_file_sources(&SymphoniaAudioDecoder) {
+                        let msg = format!("failed to load audio file for `{id}`: {err}");
+                        crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, msg);
+                    }
                 }
             }
             Ok((report.output_path, report.backup_path))

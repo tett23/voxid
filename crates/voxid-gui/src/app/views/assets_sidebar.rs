@@ -1138,9 +1138,7 @@ impl VoxidApp {
                 }),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if this.active_picker.is_some() {
-                    this.active_picker = None;
-                    this.picker_search_query.clear();
+                if this.close_picker() {
                     cx.notify();
                 }
             }))
@@ -1162,8 +1160,7 @@ impl VoxidApp {
                     .child(
                         small_icon_toggle("picker-close", render_close_icon(TEXT_MUTED), false)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_picker = None;
-                                this.picker_search_query.clear();
+                                this.close_picker();
                                 cx.notify();
                             })),
                     ),

@@ -54,6 +54,22 @@ pub enum StateAction {
         id: String,
         eq: ParametricEqConfig,
     },
+    /// Replaces `driver_device` (and display name if requested) of an existing input channel (ADR 0197).
+    SetInputDriverDevice {
+        id: String,
+        name: Option<String>,
+        driver_device: Option<String>,
+    },
+    /// Replaces `audio_file.path` of an existing file-source input channel (ADR 0197).
+    SetInputAudioFile {
+        id: String,
+        path: String,
+    },
+    /// Replaces `asset_path` of an existing SE button (ADR 0197).
+    SetSeButtonAudioFile {
+        id: String,
+        path: String,
+    },
 
     // Output bus operations
     SetBusEnabled {
@@ -75,6 +91,12 @@ pub enum StateAction {
     SetBusEq {
         id: String,
         eq: ParametricEqConfig,
+    },
+    /// Replaces `driver_device` (and display name if requested) of an existing output bus (ADR 0197).
+    SetBusDriverDevice {
+        id: String,
+        name: Option<String>,
+        driver_device: Option<String>,
     },
 
     // Channel group operations
@@ -258,6 +280,56 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             dev.eq = eq.normalized();
             validate_and_normalize(next)
         }
+        StateAction::SetInputDriverDevice {
+            id,
+            name,
+            driver_device,
+        } => {
+            let mut next = current.clone();
+            let Some(dev) = next.inputs.iter_mut().find(|d| d.id == id) else {
+                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
+            };
+            if let Some(new_name) = name {
+                dev.name = new_name;
+            }
+            dev.driver_device = driver_device;
+            dev.enabled = true;
+            if let Some(ref mut graph) = next.graph {
+                for node in &mut graph.nodes {
+                    if node.kind == GraphNodeKind::Input
+                        && node.device_id.as_deref() == Some(id.as_str())
+                    {
+                        node.enabled = true;
+                    }
+                }
+            }
+            validate_and_normalize(next)
+        }
+        StateAction::SetInputAudioFile { id, path } => {
+            let mut next = current.clone();
+            let Some(dev) = next.inputs.iter_mut().find(|d| d.id == id) else {
+                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
+            };
+            if let Some(ref mut file_cfg) = dev.audio_file {
+                file_cfg.path = path;
+            } else {
+                dev.audio_file = Some(voxid::config::AudioFileSourceConfig {
+                    path,
+                    auto_play: true,
+                });
+            }
+            validate_and_normalize(next)
+        }
+        StateAction::SetSeButtonAudioFile { id, path } => {
+            let mut next = current.clone();
+            let Some(btn) = next.se_buttons.iter_mut().find(|b| b.id == id) else {
+                return Err(EngineError::InvalidConfig(format!(
+                    "unknown se button `{id}`"
+                )));
+            };
+            btn.asset_path = path;
+            validate_and_normalize(next)
+        }
 
         StateAction::SetBusEnabled { id, enabled } => {
             let mut next = current.clone();
@@ -297,6 +369,31 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
                 return Err(EngineError::InvalidConfig(format!("unknown bus `{id}`")));
             };
             dev.eq = eq.normalized();
+            validate_and_normalize(next)
+        }
+        StateAction::SetBusDriverDevice {
+            id,
+            name,
+            driver_device,
+        } => {
+            let mut next = current.clone();
+            let Some(dev) = next.outputs.iter_mut().find(|d| d.id == id) else {
+                return Err(EngineError::InvalidConfig(format!("unknown bus `{id}`")));
+            };
+            if let Some(new_name) = name {
+                dev.name = new_name;
+            }
+            dev.driver_device = driver_device;
+            dev.enabled = true;
+            if let Some(ref mut graph) = next.graph {
+                for node in &mut graph.nodes {
+                    if node.kind == GraphNodeKind::Output
+                        && node.device_id.as_deref() == Some(id.as_str())
+                    {
+                        node.enabled = true;
+                    }
+                }
+            }
             validate_and_normalize(next)
         }
 

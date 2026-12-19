@@ -1567,6 +1567,7 @@ pub struct PlatformAudioIoDriver {
     callbacks_processed: Arc<AtomicU64>,
     capture_counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
     faulted_slots: u32,
+    faulted_devices: Vec<crate::engine::FaultedDeviceEntry>,
     clock_mode: IoClockMode,
     latency_metrics: DeviceLatencyMetrics,
     capture_block_policy: CaptureBlockPolicy,
@@ -1616,6 +1617,7 @@ impl PlatformAudioIoDriver {
             callbacks_processed: Arc::new(AtomicU64::new(0)),
             capture_counters: Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             faulted_slots: 0,
+            faulted_devices: Vec::new(),
             clock_mode: IoClockMode::TimerFallback,
             latency_metrics: DeviceLatencyMetrics {
                 actual_buffer_frames: clamped as u32,
@@ -1769,6 +1771,39 @@ impl PlatformAudioIoDriver {
     #[must_use]
     pub const fn faulted_slots(&self) -> u32 {
         self.faulted_slots
+    }
+
+    /// Returns the structured list of currently faulted audio devices (ADR 0197).
+    #[must_use]
+    pub fn faulted_devices(&self) -> &[crate::engine::FaultedDeviceEntry] {
+        &self.faulted_devices
+    }
+
+    fn record_faulted_device(&mut self, entry: crate::engine::FaultedDeviceEntry) {
+        self.faulted_devices
+            .retain(|e| !(e.device_id == entry.device_id && e.source_kind == entry.source_kind));
+        self.faulted_devices.push(entry);
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn clear_faulted_device(
+        &mut self,
+        device_id: &str,
+        source_kind: crate::engine::FaultedSourceKind,
+    ) {
+        self.faulted_devices
+            .retain(|e| !(e.device_id == device_id && e.source_kind == source_kind));
+    }
+
+    /// Re-inserts previously captured faulted device entries (e.g. preserving master/output
+    /// failures across `start_timer_fallback` recovery) (ADR 0197).
+    pub(crate) fn restore_faulted_devices(
+        &mut self,
+        entries: &[crate::engine::FaultedDeviceEntry],
+    ) {
+        for entry in entries {
+            self.record_faulted_device(entry.clone());
+        }
     }
 
     /// Returns the configured block size in frames.
@@ -1932,9 +1967,11 @@ impl PlatformAudioIoDriver {
             }
 
             let mut opened_report: Option<CaptureStreamLatencyReport> = None;
+            let mut clear_input_fault = false;
             if !enabled {
                 let _ = slots[input_idx].take();
                 self.capture_stream_metrics.retain(|r| r.input_id != inp.id);
+                clear_input_fault = true;
             } else if matches!(
                 inp.source_kind,
                 InputSourceKind::PhysicalDevice
@@ -1959,10 +1996,21 @@ impl PlatformAudioIoDriver {
                             });
                         }
                         slots[input_idx] = stream;
+                        clear_input_fault = true;
                     }
                     Err(err) => {
                         producer.mark_faulted();
                         self.faulted_slots = self.faulted_slots.saturating_add(1);
+                        let raw_err = err.to_string();
+                        self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                            device_id: inp.id.clone(),
+                            display_name: inp.name.clone(),
+                            source_kind: crate::engine::FaultedSourceKind::Input,
+                            direction: Some(crate::engine::FaultedDeviceDirection::Input),
+                            driver_device: inp.driver_device.clone(),
+                            reason_kind: crate::engine::classify_fault_reason(&raw_err, false),
+                            raw_error: raw_err,
+                        });
                         if let Some(cfg_inp) = self.input_configs.get_mut(input_idx) {
                             cfg_inp.enabled = false;
                         }
@@ -1993,6 +2041,9 @@ impl PlatformAudioIoDriver {
                 .unwrap_or(0);
             if !matches!(self.backend, IoDriverBackend::MacOsFullDuplex { .. }) {
                 self.latency_metrics.input_device_latency_frames = extra_in_latency;
+            }
+            if clear_input_fault {
+                self.clear_faulted_device(&inp.id, crate::engine::FaultedSourceKind::Input);
             }
             if let Some(report) = opened_report {
                 self.record_capture_stream_metrics(report);
@@ -2048,6 +2099,7 @@ impl PlatformAudioIoDriver {
                 {
                     cfg_out.enabled = false;
                 }
+                self.clear_faulted_device(&out.id, crate::engine::FaultedSourceKind::OutputBus);
                 return Ok(());
             }
 
@@ -2091,6 +2143,10 @@ impl PlatformAudioIoDriver {
                         if let Some(flag) = flag_opt {
                             flag.store(true, Ordering::Release);
                         }
+                        self.clear_faulted_device(
+                            &out.id,
+                            crate::engine::FaultedSourceKind::OutputBus,
+                        );
                     }
                     Err(err) => {
                         if let Some(flag) = flag_opt {
@@ -2102,6 +2158,16 @@ impl PlatformAudioIoDriver {
                         {
                             cfg_out.enabled = false;
                         }
+                        let raw_err = err.to_string();
+                        self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                            device_id: out.id.clone(),
+                            display_name: out.name.clone(),
+                            source_kind: crate::engine::FaultedSourceKind::OutputBus,
+                            direction: Some(crate::engine::FaultedDeviceDirection::Output),
+                            driver_device: out.driver_device.clone(),
+                            reason_kind: crate::engine::classify_fault_reason(&raw_err, false),
+                            raw_error: raw_err,
+                        });
                         let dev_label = uid_opt.unwrap_or(out.name.as_str());
                         self.warnings.push(format!(
                             "extra output stream open failed for output `{}` ({dev_label}): {err}",
@@ -2294,6 +2360,7 @@ impl PlatformAudioIoDriver {
 
         self.clock_mode = plan.mode;
         self.faulted_slots = 0;
+        self.faulted_devices.clear();
         self.capture_block_policy = config.audio.capture_block_policy;
         self.capture_stream_metrics.clear();
 
@@ -2381,6 +2448,20 @@ impl PlatformAudioIoDriver {
                                         p.mark_faulted();
                                     }
                                     self.faulted_slots = self.faulted_slots.saturating_add(1);
+                                    let raw_err = err.to_string();
+                                    self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                                        device_id: inp.id.clone(),
+                                        display_name: inp.name.clone(),
+                                        source_kind: crate::engine::FaultedSourceKind::Input,
+                                        direction: Some(
+                                            crate::engine::FaultedDeviceDirection::Input,
+                                        ),
+                                        driver_device: inp.driver_device.clone(),
+                                        reason_kind: crate::engine::classify_fault_reason(
+                                            &raw_err, false,
+                                        ),
+                                        raw_error: raw_err,
+                                    });
                                     let dev_label = inp
                                         .driver_device
                                         .as_deref()
@@ -2418,6 +2499,20 @@ impl PlatformAudioIoDriver {
                                     if let Some(flag) = self.extra_output_enabled.get(idx) {
                                         flag.store(false, Ordering::Release);
                                     }
+                                    let raw_err = err.to_string();
+                                    self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                                        device_id: out.id.clone(),
+                                        display_name: out.name.clone(),
+                                        source_kind: crate::engine::FaultedSourceKind::OutputBus,
+                                        direction: Some(
+                                            crate::engine::FaultedDeviceDirection::Output,
+                                        ),
+                                        driver_device: out.driver_device.clone(),
+                                        reason_kind: crate::engine::classify_fault_reason(
+                                            &raw_err, false,
+                                        ),
+                                        raw_error: raw_err,
+                                    });
                                     let dev_label = uid_opt.unwrap_or(out.name.as_str());
                                     self.warnings.push(format!(
                                         "extra output stream open failed for output `{}` ({dev_label}): {err}",
@@ -2448,6 +2543,32 @@ impl PlatformAudioIoDriver {
                         ) {
                             Ok(s) => s,
                             Err((proc_back, err)) => {
+                                let raw_err = err.to_string();
+                                let (device_id, display_name) = plan
+                                    .master_output_bus
+                                    .and_then(|idx| config.outputs.get(idx))
+                                    .map_or_else(
+                                        || {
+                                            (
+                                                "master-output".to_string(),
+                                                plan.master_output_uid
+                                                    .clone()
+                                                    .unwrap_or_else(|| "Master Output".to_string()),
+                                            )
+                                        },
+                                        |out| (out.id.clone(), out.name.clone()),
+                                    );
+                                self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                                    device_id,
+                                    display_name,
+                                    source_kind: crate::engine::FaultedSourceKind::MasterOutput,
+                                    direction: Some(crate::engine::FaultedDeviceDirection::Output),
+                                    driver_device: plan.master_output_uid.clone(),
+                                    reason_kind: crate::engine::classify_fault_reason(
+                                        &raw_err, false,
+                                    ),
+                                    raw_error: raw_err,
+                                });
                                 self.active_config = None;
                                 self.active_clock_plan = None;
                                 return Err((proc_back.into_graph(), err));
@@ -2471,6 +2592,34 @@ impl PlatformAudioIoDriver {
                             ) {
                                 Ok(s) => s,
                                 Err((proc_back, err)) => {
+                                    let raw_err = err.to_string();
+                                    let (device_id, display_name) = plan
+                                        .master_output_bus
+                                        .and_then(|idx| config.outputs.get(idx))
+                                        .map_or_else(
+                                            || {
+                                                (
+                                                    "master-output".to_string(),
+                                                    plan.master_output_uid.clone().unwrap_or_else(
+                                                        || "Master Output".to_string(),
+                                                    ),
+                                                )
+                                            },
+                                            |out| (out.id.clone(), out.name.clone()),
+                                        );
+                                    self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                                        device_id,
+                                        display_name,
+                                        source_kind: crate::engine::FaultedSourceKind::MasterOutput,
+                                        direction: Some(
+                                            crate::engine::FaultedDeviceDirection::Output,
+                                        ),
+                                        driver_device: plan.master_output_uid.clone(),
+                                        reason_kind: crate::engine::classify_fault_reason(
+                                            &raw_err, false,
+                                        ),
+                                        raw_error: raw_err,
+                                    });
                                     self.active_config = None;
                                     self.active_clock_plan = None;
                                     return Err((proc_back.into_graph(), err));
@@ -2513,6 +2662,7 @@ impl PlatformAudioIoDriver {
         }
         self.clock_mode = IoClockMode::TimerFallback;
         self.faulted_slots = 0;
+        self.faulted_devices.clear();
         self.start_timer_fallback_inner(graph, config)
     }
 
@@ -2527,12 +2677,27 @@ impl PlatformAudioIoDriver {
         let mut warnings = Vec::new();
         let mut unrecovered_graph = None;
         if let Err((graph, err)) = self.start_with_config_recoverable(graph, config) {
+            let preserved_faults: Vec<_> = self
+                .faulted_devices
+                .iter()
+                .filter(|f| {
+                    matches!(
+                        f.source_kind,
+                        crate::engine::FaultedSourceKind::MasterOutput
+                            | crate::engine::FaultedSourceKind::OutputBus
+                    )
+                })
+                .cloned()
+                .collect();
             warnings.push(format!(
                 "{context_label} failed ({err}); falling back to timer mode"
             ));
             if let Err((graph, fb_err)) = self.start_timer_fallback(graph, config) {
                 warnings.push(format!("{context_label} timer fallback failed ({fb_err})"));
                 unrecovered_graph = Some(graph);
+            }
+            for entry in preserved_faults {
+                self.record_faulted_device(entry);
             }
         }
         warnings.extend(self.take_warnings());
@@ -2623,6 +2788,16 @@ impl PlatformAudioIoDriver {
                             p.mark_faulted();
                         }
                         self.faulted_slots = self.faulted_slots.saturating_add(1);
+                        let raw_err = err.to_string();
+                        self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                            device_id: inp.id.clone(),
+                            display_name: inp.name.clone(),
+                            source_kind: crate::engine::FaultedSourceKind::Input,
+                            direction: Some(crate::engine::FaultedDeviceDirection::Input),
+                            driver_device: inp.driver_device.clone(),
+                            reason_kind: crate::engine::classify_fault_reason(&raw_err, false),
+                            raw_error: raw_err,
+                        });
                         let dev_label = inp
                             .driver_device
                             .as_deref()
@@ -2779,6 +2954,7 @@ impl AudioIoDriver for PlatformAudioIoDriver {
         }
         self.clock_mode = IoClockMode::TimerFallback;
         self.faulted_slots = 0;
+        self.faulted_devices.clear();
         self.latency_metrics = DeviceLatencyMetrics {
             actual_buffer_frames: self.block_frames as u32,
             ..Default::default()

@@ -689,6 +689,12 @@ impl VoxidApp {
                         let pill = div()
                             .id("audio-status-label")
                             .debug_selector(|| "audio-status-label".to_string())
+                            .min_h(px(WCAG_TARGET_MIN_PX))
+                            .max_w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
                             .px_1p5()
                             .py_0p5()
                             .rounded_sm()
@@ -704,7 +710,31 @@ impl VoxidApp {
                             .bg(rgb(pill_palette.default.bg_color))
                             .text_xs()
                             .text_color(rgb(pill_palette.default.text_color))
-                            .child(status_label)
+                            .when(!is_healthy_pill, |el| {
+                                el.child(render_svg_icon(
+                                    IconKind::Warning,
+                                    ICON_SIZE_SM_PX,
+                                    pill_palette.default.text_color,
+                                ))
+                            })
+                            .child(div().min_w_0().child(status_label))
+                            .when(!is_healthy_pill, |el| {
+                                el.child(
+                                    div()
+                                        .id("audio-status-fix-cue")
+                                        .debug_selector(|| "audio-status-fix-cue".to_string())
+                                        .flex()
+                                        .items_center()
+                                        .gap_0p5()
+                                        .flex_shrink_0()
+                                        .child("Fix")
+                                        .child(render_svg_icon(
+                                            IconKind::ChevronRight,
+                                            ICON_SIZE_XS_PX,
+                                            pill_palette.default.text_color,
+                                        )),
+                                )
+                            })
                             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                                 let changed = if *hovered {
                                     let pos = window.mouse_position();

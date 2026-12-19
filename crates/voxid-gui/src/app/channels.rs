@@ -9,6 +9,27 @@ impl VoxidApp {
         target_kind: OutputTargetKind,
         driver_device: Option<String>,
     ) {
+        if let Some(replace_cid) = self.active_picker_replace_channel
+            && let Some(out_idx) = replace_cid
+                .0
+                .checked_sub(crate::bridge::OUTPUT_CHANNEL_ID_OFFSET)
+            && let Some(bus_id) = self
+                .desired_config
+                .outputs
+                .get(out_idx as usize)
+                .map(|d| d.id.clone())
+        {
+            if self.dispatch_action(StateAction::SetBusDriverDevice {
+                id: bus_id,
+                name: Some(name.to_string()),
+                driver_device,
+            }) {
+                let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
+                self.state.selected_target = Some(SelectionTarget::Channel(replace_cid));
+            }
+            self.close_picker();
+            return;
+        }
         if let Some(bridge) = &mut self.bridge {
             let (str_id, _) = bridge.next_unique_output_id();
             if let Err(err) =
@@ -28,11 +49,11 @@ impl VoxidApp {
                 self.state.selected_target = Some(SelectionTarget::Channel(cid));
             }
             self.last_error = None;
-            self.active_picker = None;
+            self.close_picker();
             return;
         }
         self.add_new_channel(IoDirection::Output);
-        self.active_picker = None;
+        self.close_picker();
     }
 
     pub(super) fn select_monitor_device(&mut self, _label: String, device: Option<String>) {
@@ -56,7 +77,7 @@ impl VoxidApp {
         }
         self.sync_desired_from_bridge();
         self.last_error = None;
-        self.active_picker = None;
+        self.close_picker();
     }
 
     pub(crate) fn drain_bridge_warnings(&mut self) -> bool {

@@ -169,10 +169,7 @@ impl VoxidApp {
             return false;
         }
         self.close_all_context_menus();
-        if self.active_picker.take().is_some() {
-            self.picker_search_query.clear();
-        }
-        let _ = self.ui.set_active_picker(None);
+        self.close_picker();
         match &menu {
             ContextMenuState::ConfigProfileMenu => self.config_profile_menu_open = true,
             ContextMenuState::Channel { id, x, y } => {
@@ -270,6 +267,7 @@ impl VoxidApp {
         if keep != OverlayKind::None {
             self.close_all_context_menus();
             self.active_picker = None;
+            self.active_picker_replace_channel = None;
             let _ = self.ui.set_active_picker(None);
         }
     }
@@ -368,9 +366,7 @@ impl VoxidApp {
         if self.close_all_context_menus() {
             return EscapeOutcome::ClosedContextMenu;
         }
-        if self.active_picker.take().is_some() {
-            self.picker_search_query.clear();
-            let _ = self.ui.set_active_picker(None);
+        if self.close_picker() {
             return EscapeOutcome::ClosedPicker;
         }
         // 3. Inline text editing.
@@ -384,8 +380,7 @@ impl VoxidApp {
                 TextFocusTarget::EqFreqInput => self.cancel_eq_freq_input(),
                 TextFocusTarget::AssetTextField(_) => self.active_asset_text_field = None,
                 TextFocusTarget::PickerSearch => {
-                    self.active_picker = None;
-                    self.picker_search_query.clear();
+                    self.close_picker();
                 }
                 TextFocusTarget::ConfigProfileField => {
                     self.config_profile_rename_target = None;

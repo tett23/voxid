@@ -1009,9 +1009,23 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Returns the non-destructive local or cached `IoDiagnosticsSnapshot` without issuing IPC (ADR 0192).
+    /// Returns `true` when the current platform and injected opener support opening OS privacy
+    /// settings panes (ADR 0197).
+    #[must_use]
+    pub fn os_settings_supported(&self) -> bool {
+        self.platform == Platform::MacOs
+            && self.mode != RuntimeMode::WasmInProcess
+            && self.settings_opener.is_supported()
+    }
+
+    /// Returns the non-destructive local or cached `IoDiagnosticsSnapshot` without issuing IPC (ADR 0192, ADR 0197).
     #[must_use]
     pub fn local_io_diagnostics_snapshot(&self) -> Option<voxid::engine::IoDiagnosticsSnapshot> {
+        let file_faults: Vec<voxid::engine::FaultedDeviceEntry> = self
+            .runtime
+            .as_ref()
+            .map(|rt| rt.file_source_faults().to_vec())
+            .unwrap_or_default();
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
             if self.mode == RuntimeMode::AttachedClient {
@@ -1020,16 +1034,25 @@ impl GuiEngineBridge {
             if let Some(driver) = &self.io_driver {
                 use voxid::io::AudioIoDriver;
                 let stats = driver.stats();
+                let mut faulted_devices = driver.faulted_devices().to_vec();
+                for entry in file_faults {
+                    faulted_devices.retain(|e| {
+                        !(e.device_id == entry.device_id && e.source_kind == entry.source_kind)
+                    });
+                    faulted_devices.push(entry);
+                }
                 return Some(voxid::engine::IoDiagnosticsSnapshot {
                     clock_mode: stats.clock_mode,
                     faulted_slots: stats.faulted_slots,
                     recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
                     capture_stream_metrics: driver.capture_stream_metrics().to_vec(),
+                    faulted_devices,
                 });
             }
-            if !self.recent_io_warnings.is_empty() {
+            if !self.recent_io_warnings.is_empty() || !file_faults.is_empty() {
                 return Some(voxid::engine::IoDiagnosticsSnapshot {
                     recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
+                    faulted_devices: file_faults,
                     ..Default::default()
                 });
             }
@@ -1037,9 +1060,10 @@ impl GuiEngineBridge {
         }
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
         {
-            if !self.recent_io_warnings.is_empty() {
+            if !self.recent_io_warnings.is_empty() || !file_faults.is_empty() {
                 Some(voxid::engine::IoDiagnosticsSnapshot {
                     recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
+                    faulted_devices: file_faults,
                     ..Default::default()
                 })
             } else {
@@ -1103,17 +1127,25 @@ impl GuiEngineBridge {
         voxid::diagnostics::collect_config_secrets(&self.config, generated_token)
     }
 
-    /// Returns `true` when the embedded audio driver (or cached `AttachedClient` diagnostics)
-    /// has faulted capture slots or fell back to `TimerFallback` despite physical outputs being
-    /// configured (ADR 0111, ADR 0192). Never issues synchronous IPC.
+    /// Returns `true` when the embedded audio driver (or local runtime file sources, or cached
+    /// `AttachedClient` diagnostics) has faulted devices/slots or fell back to `TimerFallback`
+    /// despite physical outputs being configured (ADR 0111, ADR 0192, ADR 0197). Never issues
+    /// synchronous IPC.
     #[must_use]
     pub fn is_audio_degraded(&self) -> bool {
+        if self
+            .runtime
+            .as_ref()
+            .is_some_and(|rt| !rt.file_source_faults().is_empty())
+        {
+            return true;
+        }
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
             if let Some(driver) = &self.io_driver {
                 use voxid::io::AudioIoDriver;
                 let stats = driver.stats();
-                if stats.faulted_slots > 0 {
+                if stats.faulted_slots > 0 || !driver.faulted_devices().is_empty() {
                     return true;
                 }
                 if stats.clock_mode == voxid::ui_state::IoClockMode::TimerFallback {
@@ -1135,7 +1167,7 @@ impl GuiEngineBridge {
                     .and_then(|g| g.clone());
                 let is_running = cached_status.as_ref().is_some_and(|s| s.running);
                 if let Some(diag) = &self.last_attached_io_diagnostics {
-                    if diag.faulted_slots > 0 {
+                    if diag.faulted_slots > 0 || !diag.faulted_devices.is_empty() {
                         return true;
                     }
                     if is_running

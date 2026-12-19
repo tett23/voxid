@@ -100,7 +100,7 @@ fn assert_no_forbidden_terminal_commands(diagnosis: &DegradedDiagnosis) {
         texts.push(&r.explanation);
     }
     for a in &diagnosis.actions {
-        texts.push(a.label);
+        texts.push(&a.label);
         if let Some(reason) = &a.disabled_reason {
             texts.push(reason);
         }
@@ -178,6 +178,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert!(
         d1.reasons
@@ -214,6 +215,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert!(
         d2.reasons
@@ -244,6 +246,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert!(
         d3.reasons
@@ -280,6 +283,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert!(d4.reasons.iter().any(|r| matches!(
         r.reason,
@@ -321,6 +325,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert_eq!(d5.severity, DiagnosisSeverity::Degraded);
     assert!(
@@ -349,6 +354,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert!(d6.reasons.iter().any(|r| matches!(
         r.reason,
@@ -366,6 +372,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
             "capture stream open failed for input mic auth_token=secret1234".to_string(),
         ],
         capture_stream_metrics: Vec::new(),
+        faulted_devices: Vec::new(),
     };
     let d7 = diagnose_degraded_status(&DegradedDiagnosisInput {
         runtime_mode: Some(RuntimeMode::EmbeddedInGui),
@@ -383,6 +390,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert!(d7.reasons.iter().any(|r| matches!(
         r.reason,
@@ -411,6 +419,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
                 ..Default::default()
             },
         }],
+        faulted_devices: Vec::new(),
     };
     let d8 = diagnose_degraded_status(&DegradedDiagnosisInput {
         runtime_mode: Some(RuntimeMode::EmbeddedInGui),
@@ -428,6 +437,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert!(
         d8.reasons
@@ -455,6 +465,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert_eq!(d9.severity, DiagnosisSeverity::StoppedOrDisconnected);
     assert!(
@@ -481,6 +492,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert!(
         d10.reasons
@@ -514,6 +526,7 @@ fn adr0192_i3_healthy_vs_degraded_and_stopped_classification() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert_eq!(healthy.severity, DiagnosisSeverity::Healthy);
     assert!(healthy.reasons.is_empty());
@@ -534,6 +547,7 @@ fn adr0192_i3_healthy_vs_degraded_and_stopped_classification() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert_eq!(err_only.severity, DiagnosisSeverity::Degraded);
     assert!(!err_only.reasons.is_empty());
@@ -559,6 +573,7 @@ fn adr0192_i3_healthy_vs_degraded_and_stopped_classification() {
         io_driver_restarting: false,
         buffer_switch_in_progress: false,
         driver_operation_in_progress: false,
+        os_settings_supported: true,
     });
     assert_eq!(warn_only.severity, DiagnosisSeverity::Degraded);
     assert!(!warn_only.reasons.is_empty());
@@ -569,7 +584,7 @@ fn adr0192_i4_safe_buffer_512_boundary_and_disabled_reason() {
     let lifecycle = DaemonLifecycleState::Running { pid: Some(1) };
     let preflight = compatible_preflight();
 
-    for (frames, expect_enabled) in [(64_u32, true), (256, true), (512, false), (1024, false)] {
+    for (frames, expect_present) in [(64_u32, true), (256, true), (512, false), (1024, false)] {
         let mut status = healthy_status(frames);
         status.clock_mode = IoClockMode::TimerFallback;
         let d = diagnose_degraded_status(&DegradedDiagnosisInput {
@@ -588,23 +603,24 @@ fn adr0192_i4_safe_buffer_512_boundary_and_disabled_reason() {
             io_driver_restarting: false,
             buffer_switch_in_progress: false,
             driver_operation_in_progress: false,
+            os_settings_supported: true,
         });
-        let spec = d
-            .actions
-            .iter()
-            .find(|a| {
-                a.action
-                    == DegradedAction::SwitchToSafeBuffer {
-                        target_frames: SAFE_BUFFER_FRAMES,
-                    }
-            })
-            .expect("SwitchToSafeBuffer(512) must be offered for TimerFallback");
-        assert_eq!(spec.enabled, expect_enabled, "frames={frames}");
-        assert_eq!(
-            spec.disabled_reason.is_some(),
-            !expect_enabled,
-            "frames={frames}"
-        );
+        let spec = d.actions.iter().find(|a| {
+            a.action
+                == DegradedAction::SwitchToSafeBuffer {
+                    target_frames: SAFE_BUFFER_FRAMES,
+                }
+        });
+        if expect_present {
+            let spec = spec.expect("SwitchToSafeBuffer(512) must be offered below 512 frames");
+            assert!(spec.enabled, "frames={frames}");
+            assert!(spec.disabled_reason.is_none(), "frames={frames}");
+        } else {
+            assert!(
+                spec.is_none(),
+                "SwitchToSafeBuffer(512) must be hidden at or above 512 frames (frames={frames})"
+            );
+        }
     }
 }
 
@@ -635,6 +651,7 @@ fn adr0192_i5_driver_compatibility_and_not_applicable_alignment() {
             io_driver_restarting: false,
             buffer_switch_in_progress: false,
             driver_operation_in_progress: false,
+            os_settings_supported: true,
         })
     };
 
@@ -650,7 +667,7 @@ fn adr0192_i5_driver_compatibility_and_not_applicable_alignment() {
     );
     assert!(
         d_missing
-            .actions
+            .advanced_actions
             .iter()
             .any(|a| a.action == DegradedAction::OpenDriverSettings && a.enabled)
     );
@@ -673,7 +690,7 @@ fn adr0192_i5_driver_compatibility_and_not_applicable_alignment() {
     );
     assert!(
         d_mismatch
-            .actions
+            .advanced_actions
             .iter()
             .any(|a| a.action == DegradedAction::OpenDriverSettings && a.enabled)
     );
@@ -693,7 +710,7 @@ fn adr0192_i5_driver_compatibility_and_not_applicable_alignment() {
     );
     assert!(
         d_compat
-            .actions
+            .advanced_actions
             .iter()
             .any(|a| a.action == DegradedAction::OpenDriverSettings && a.enabled)
     );
@@ -712,7 +729,7 @@ fn adr0192_i5_driver_compatibility_and_not_applicable_alignment() {
             .any(|a| a.action == DegradedAction::UpdateDriver)
     );
     let settings = d_na
-        .actions
+        .advanced_actions
         .iter()
         .find(|a| a.action == DegradedAction::OpenDriverSettings)
         .expect("OpenDriverSettings must be listed as disabled for NotApplicable");
@@ -746,6 +763,7 @@ fn adr0192_i6_a2_a6_attached_client_cached_degraded_and_ipc_diagnostics_fallback
                 "capture stream open failed for input mic token=topsecret99".to_string(),
             ],
             capture_stream_metrics: Vec::new(),
+            faulted_devices: Vec::new(),
         },
     )));
     let status_state = Arc::new(Mutex::new({

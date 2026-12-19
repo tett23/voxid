@@ -6,11 +6,13 @@ pub mod lifecycle;
 pub mod quit_controller;
 pub mod state;
 
-pub use self::actions::{AppAction, AppEffect, BridgeEffect, SessionAudioState};
+pub use self::actions::{AppAction, AppEffect, BridgeEffect, SessionAudioState, StateAction};
+pub use self::driver_assets::{AudioFilePicker, SystemAudioFilePicker};
 pub use self::quit_controller::execute_quit_action;
 pub use self::state::{
     ContextMenuState, EscapeOutcome, OverlayKind, OverlayState, TextFocusTarget, WorkspaceUiState,
 };
+use crate::degraded::redact_diagnostic_text;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -318,6 +320,9 @@ pub struct VoxidApp {
     pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
     pub active_picker: Option<PickerKind>,
+    pub active_picker_replace_channel: Option<ChannelId>,
+    audio_file_picker: Box<dyn AudioFilePicker>,
+    os_settings_supported_override: Option<bool>,
     pub picker_search_query: String,
     pub picker_focus: gpui::FocusHandle,
     pub root_focus: gpui::FocusHandle,
@@ -525,10 +530,7 @@ impl Render for VoxidApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     let mut changed = this.dismiss_tooltip();
-                    if this.active_picker.is_some() {
-                        this.active_picker = None;
-                        this.picker_search_query.clear();
-                        let _ = this.ui.set_active_picker(None);
+                    if this.close_picker() {
                         changed = true;
                     }
                     if this.close_all_context_menus() {
@@ -1163,6 +1165,9 @@ impl VoxidApp {
             next_node_seq: 1,
             inline_rename: None,
             active_picker: None,
+            active_picker_replace_channel: None,
+            audio_file_picker: Box::new(SystemAudioFilePicker),
+            os_settings_supported_override: None,
             picker_search_query: String::new(),
             picker_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
