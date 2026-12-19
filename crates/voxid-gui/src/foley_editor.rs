@@ -26,8 +26,9 @@ use voxid::mixer::StereoFrame;
 
 use crate::app::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK,
-    BORDER_SUBTLE, EQ_CURVE_STEP_PX, EqCurveCache, TEXT_MUTED, TEXT_PRIMARY, VoxidApp, WAVE_PEAK_L,
-    WAVE_PEAK_R, shape_waveform_sample, small_toggle,
+    BORDER_SUBTLE, ControlVisualKind, EQ_CURVE_STEP_PX, EqCurveCache, TEXT_MUTED, TEXT_PRIMARY,
+    VoxidApp, WAVE_PEAK_L, WAVE_PEAK_R, apply_interactive_feedback, control_visual_palette,
+    shape_waveform_sample, small_toggle,
 };
 
 /// Maximum number of undo/redo snapshots retained by [`WaveformEditorSession`] (ADR 0063).
@@ -713,173 +714,189 @@ impl VoxidApp {
         for (idx, band) in session.eq_config.bands.iter().enumerate() {
             let selected = idx == session.selected_eq_band;
             let b = *band;
-            band_rows =
-                band_rows.child(
+            let mut band_palette = control_visual_palette(ControlVisualKind::MenuItem);
+            if selected {
+                band_palette.default.border_color = Some(ACCENT_BLUE);
+            }
+            band_rows = band_rows.child(
+                apply_interactive_feedback(
                     div()
                         .id(SharedString::from(format!("foley-eq-band-{idx}")))
                         .px_2()
                         .py_1()
                         .rounded_sm()
                         .border_1()
-                        .border_color(rgb(if selected { ACCENT_BLUE } else { BORDER_SUBTLE }))
-                        .bg(rgb(BG_TRACK))
+                        .border_color(rgb(band_palette
+                            .default
+                            .border_color
+                            .unwrap_or(BORDER_SUBTLE)))
+                        .bg(rgb(band_palette.default.bg_color))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
-                                s.selected_eq_band = idx;
-                            }
-                            cx.notify();
-                        }))
+                        .gap_2(),
+                    band_palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(s) = &mut this.foley_editor {
+                        s.selected_eq_band = idx;
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    small_toggle(
-                                        format!("foley-eq-en-{idx}"),
-                                        if b.enabled { "ON" } else { "OFF" },
-                                        b.enabled,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.toggle_eq_band(idx);
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    small_toggle(
-                                        format!("foley-eq-type-{idx}"),
-                                        b.filter_type.label(),
-                                        false,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.cycle_eq_band_filter_type(idx);
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
+                            small_toggle(
+                                format!("foley-eq-en-{idx}"),
+                                if b.enabled { "ON" } else { "OFF" },
+                                b.enabled,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.toggle_eq_band(idx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(format!("{:.0} Hz", b.freq_hz))
-                                .child(
-                                    small_toggle(format!("foley-eq-fdec-{idx}"), "-F", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.set_eq_band_params(
-                                                    idx,
-                                                    (b.freq_hz / 1.25).max(EQ_MIN_FREQ_HZ),
-                                                    b.gain_db,
-                                                    b.q,
-                                                    false,
-                                                );
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    small_toggle(format!("foley-eq-finc-{idx}"), "+F", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.set_eq_band_params(
-                                                    idx,
-                                                    (b.freq_hz * 1.25).min(EQ_MAX_FREQ_HZ),
-                                                    b.gain_db,
-                                                    b.q,
-                                                    false,
-                                                );
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(format!("{:+.1} dB", b.gain_db))
-                                .child(
-                                    small_toggle(format!("foley-eq-gdec-{idx}"), "-G", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.set_eq_band_params(
-                                                    idx,
-                                                    b.freq_hz,
-                                                    b.gain_db - 1.0,
-                                                    b.q,
-                                                    false,
-                                                );
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    small_toggle(format!("foley-eq-ginc-{idx}"), "+G", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.set_eq_band_params(
-                                                    idx,
-                                                    b.freq_hz,
-                                                    b.gain_db + 1.0,
-                                                    b.q,
-                                                    false,
-                                                );
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(format!("Q {:.2}", b.q))
-                                .child(
-                                    small_toggle(format!("foley-eq-qdec-{idx}"), "-Q", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.set_eq_band_params(
-                                                    idx,
-                                                    b.freq_hz,
-                                                    b.gain_db,
-                                                    (b.q / 1.2).max(EQ_MIN_Q),
-                                                    false,
-                                                );
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    small_toggle(format!("foley-eq-qinc-{idx}"), "+Q", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.set_eq_band_params(
-                                                    idx,
-                                                    b.freq_hz,
-                                                    b.gain_db,
-                                                    (b.q * 1.2).min(EQ_MAX_Q),
-                                                    false,
-                                                );
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    small_toggle(format!("foley-eq-rm-{idx}"), "×", false)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
-                                                s.remove_eq_band(idx);
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
+                            small_toggle(
+                                format!("foley-eq-type-{idx}"),
+                                b.filter_type.label(),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.cycle_eq_band_filter_type(idx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         ),
-                );
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(format!("{:.0} Hz", b.freq_hz))
+                        .child(
+                            small_toggle(format!("foley-eq-fdec-{idx}"), "-F", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.set_eq_band_params(
+                                            idx,
+                                            (b.freq_hz / 1.25).max(EQ_MIN_FREQ_HZ),
+                                            b.gain_db,
+                                            b.q,
+                                            false,
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            small_toggle(format!("foley-eq-finc-{idx}"), "+F", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.set_eq_band_params(
+                                            idx,
+                                            (b.freq_hz * 1.25).min(EQ_MAX_FREQ_HZ),
+                                            b.gain_db,
+                                            b.q,
+                                            false,
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(format!("{:+.1} dB", b.gain_db))
+                        .child(
+                            small_toggle(format!("foley-eq-gdec-{idx}"), "-G", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.set_eq_band_params(
+                                            idx,
+                                            b.freq_hz,
+                                            b.gain_db - 1.0,
+                                            b.q,
+                                            false,
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            small_toggle(format!("foley-eq-ginc-{idx}"), "+G", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.set_eq_band_params(
+                                            idx,
+                                            b.freq_hz,
+                                            b.gain_db + 1.0,
+                                            b.q,
+                                            false,
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(format!("Q {:.2}", b.q))
+                        .child(
+                            small_toggle(format!("foley-eq-qdec-{idx}"), "-Q", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.set_eq_band_params(
+                                            idx,
+                                            b.freq_hz,
+                                            b.gain_db,
+                                            (b.q / 1.2).max(EQ_MIN_Q),
+                                            false,
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            small_toggle(format!("foley-eq-qinc-{idx}"), "+Q", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.set_eq_band_params(
+                                            idx,
+                                            b.freq_hz,
+                                            b.gain_db,
+                                            (b.q * 1.2).min(EQ_MAX_Q),
+                                            false,
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            small_toggle(format!("foley-eq-rm-{idx}"), "×", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = &mut this.foley_editor {
+                                        s.remove_eq_band(idx);
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+            );
         }
 
         div()
