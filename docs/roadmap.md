@@ -36,6 +36,7 @@ v1.0.0-rc.1 で扱う項目は、すべて実装した。
 - **ネットワーク音声受信サーバーとリモート入力ソース（未実装）**：LAN 上の別 PC やスマートフォンコンパニオンアプリから暗号化バイナリ UDP および認証付き制御プレーンで音声を受信し、`InputSourceKind::Network` とジッタバッファおよび ASRC を通じてミキサーへ取り込めるようにする（[ADR 0169](adr/0169-network-audio-server-and-remote-sources.md)）。
 - **ゼロコンフィグ WAN コラボ接続（未実装）**：NAT や VPN の知識を持たない配信者でも招待 URL だけで別拠点や iPhone ブラウザからコラボ参加できるよう、Opus、In-Band FEC、適応型ジッタバッファ、WebRTC 互換 ICE/STUN/TURN、および Cloudflare Tunnel 併用運用に対応する（[ADR 0171](adr/0171-wan-collab-opus-fec-and-zero-config-traversal.md)）。
 - **ヘッドレスサーバー音声配信・Mix-Minus・サイマルキャスト（未実装）**：物理オーディオデバイスを持たないサーバー上で定周期クロック駆動の `voxid` を稼働させ、`OutputTargetKind::Network`、3 層 Opus サイマルキャスト、Mix-Minus 返却、無停止設定切替、ノードエディタ統合、およびエンジニア向けリモート GUI 操作を提供する（[ADR 0172](adr/0172-headless-server-audio-distribution-and-mix-minus.md)）。
+- **送出中の終了確認ダイアログ**：ネットワーク音声送出中に GUI を閉じようとしたとき（`Cmd+Q`、ウィンドウ終了、トレイ終了）、録音中の終了確認と同じ確認フローで警告と選択肢を表示する（[ADR 0169](adr/0169-network-audio-server-and-remote-sources.md)、[ADR 0172](adr/0172-headless-server-audio-distribution-and-mix-minus.md)）。
 
 ## v1.0.0-rc.4
 
@@ -56,11 +57,13 @@ v1.0.0-rc.1 で扱う項目は、すべて実装した。
 
 ## 手で確かめる項目
 
-実装と自動テストは完了しているが、実機・外部アプリ・ブラウザ環境での手動確認が残っている項目（`accepted-pending` の ADR）は以下のとおりである。
+実装と自動テストは完了しているが、実機、外部アプリ、またはブラウザ環境での手動確認が残っている項目（`accepted-pending` の ADR、およびリリース前確認へ回した受け入れ済み ADR の手動確認項目）は以下のとおりである。
 
 - **仮想音声ドライバと実機オーディオ入出力・OBS 接続（`v1.0.0-rc.1` / `v1.0.0` で確かめる）**：CoreAudio HAL ドライバ（`Voxid.driver`）経由の仮想入出力、OBS Studio からの認識、物理マイク／物理出力／`SystemAudio`／`Application` キャプチャ、低遅延バッファ・ASRC・`AudioWorkgroup`、およびハウリング保護の実機動作を確認する（[ADR 0002](adr/0002-virtual-audio-device-backend.md)、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)、[ADR 0008](adr/0008-native-driver-install-and-permissions.md)、[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)、[ADR 0015](adr/0015-realtime-audio-io-and-file-sources.md)、[ADR 0021](adr/0021-howling-detection-and-auto-protection.md)、[ADR 0022](adr/0022-callback-driven-low-latency-audio-io.md)、[ADR 0023](adr/0023-hardware-buffer-size-and-latency-metrics.md)、[ADR 0024](adr/0024-audio-workgroup-and-rt-scheduling.md)、[ADR 0025](adr/0025-adaptive-asrc-for-async-inputs.md)）。
 - **GUI・CLI・Wasm ブラウザ試用の手動確認（`v1.0.0-rc.1` で確かめる）**：デスクトップ GUI 上の 2D 波形・メーター表示、空状態・非ブロッキング読み込み、アセットブラウザと外部ファイルドロップ、CLI ミキサーコマンド、およびブラウザ上での WebAssembly 試用動作を確認する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0006](adr/0006-level-and-loudness-metering.md)、[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)、[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)、[ADR 0010](adr/0010-cli-mixer-group-send-commands.md)、[ADR 0016](adr/0016-ui-empty-state-design-principle.md)、[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)、[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)、[ADR 0020](adr/0020-external-file-drop-copy-to-assets.md)）。
 - **32-bit float 録音と通常 CI 予算の実運用確認（`v1.0.0-rc.2` で確かめる）**：実機環境での 32-bit float WAV 連続録音とフォルダ選択ダイアログ、および GitHub Actions 上での通常 CI 300 秒予算の達成を確認する（[ADR 0026](adr/0026-audio-recording-and-output-directory.md)、[ADR 0027](adr/0027-standard-ci-duration-budget.md)）。
+- **メニューバーとシステムトレイの実機表示とクリック操作（`v1.0.0` のリリースで確かめる）**：macOS メニューバー（ライトおよびダーク外観）と Windows タスクバー（100% および 200% DPI）で 5 状態のアイコン識別性、ヘッダ文字列の切れ防止、およびクリックによるバイパスとミュートの切替を確認する（[ADR 0164](adr/0164-system-tray-menubar-status-and-bypass.md) `A4`）。Windows の `windows-latest` CI はビルドとオフスクリーン PNG ラスタライズまでを自動検証し、Explorer 通知領域の実描画とクリック操作は手動確認対象とする。
+- **高解像度波形描画のリリースビルド CPU 使用率（`v1.0.0` のリリースで確かめる）**：`voxid-gui` リリースビルドで 1 トラックおよび 4 トラック表示（`250 ms` および `2 s`）中の CPU 使用率を `top` と `sample` で計測し、`5.0%` 以下を確認する（[ADR 0165](adr/0165-high-resolution-waveform-zoom-and-detail.md) `A4`）。
 
 ## 未決事項
 
