@@ -610,6 +610,13 @@ pub struct GuiEngineBridge {
     profiles: Vec<VoiceProfileConfig>,
     config_profiles: Vec<ConfigProfile>,
     backend_warnings: Vec<String>,
+    recent_io_warnings: std::collections::VecDeque<String>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    last_attached_status: std::sync::Mutex<Option<AudioEngineStatus>>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    last_attached_io_diagnostics: Option<voxid::engine::IoDiagnosticsSnapshot>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    io_diagnostics_unavailable_over_ipc: bool,
     ipc_recording_dirty: bool,
     structural_graph_swap_count: u64,
 }
@@ -1055,7 +1062,7 @@ impl GuiEngineBridge {
             .map_or(0, voxid::engine::TelemetryShmReader::last_epoch);
         let runtime_dir = socket_path.parent().unwrap_or_else(|| Path::new("."));
         let initial_pid = read_daemon_lock_pid(runtime_dir);
-        Self {
+        let mut bridge = Self {
             mode: RuntimeMode::AttachedClient,
             daemon_lifecycle_state: crate::tray::DaemonLifecycleState::Running { pid: initial_pid },
             daemon_restart_rx: None,
@@ -1109,9 +1116,20 @@ impl GuiEngineBridge {
             profiles,
             config_profiles,
             backend_warnings: Vec::new(),
+            recent_io_warnings: std::collections::VecDeque::new(),
+            last_attached_status: std::sync::Mutex::new(None),
+            last_attached_io_diagnostics: None,
+            io_diagnostics_unavailable_over_ipc: false,
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
+        };
+        if let Ok(IpcResponse::Status(status)) = bridge.send_attached_request(&IpcRequest::Status)
+            && let Ok(mut guard) = bridge.last_attached_status.lock()
+        {
+            *guard = Some(status);
         }
+        let _ = bridge.refresh_io_diagnostics();
+        bridge
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -1288,6 +1306,10 @@ impl GuiEngineBridge {
             profiles,
             config_profiles,
             backend_warnings,
+            recent_io_warnings: std::collections::VecDeque::new(),
+            last_attached_status: std::sync::Mutex::new(None),
+            last_attached_io_diagnostics: None,
+            io_diagnostics_unavailable_over_ipc: false,
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
         };
@@ -1339,6 +1361,7 @@ impl GuiEngineBridge {
             profiles,
             config_profiles,
             backend_warnings: Vec::new(),
+            recent_io_warnings: std::collections::VecDeque::new(),
             obs_warnings: Vec::new(),
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
@@ -1445,6 +1468,13 @@ impl GuiEngineBridge {
             profiles: Vec::new(),
             config_profiles: Vec::new(),
             backend_warnings: Vec::new(),
+            recent_io_warnings: std::collections::VecDeque::new(),
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            last_attached_status: std::sync::Mutex::new(None),
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            last_attached_io_diagnostics: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            io_diagnostics_unavailable_over_ipc: false,
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
         })
@@ -1558,6 +1588,10 @@ impl GuiEngineBridge {
                     };
                     self.daemon_lifecycle_state =
                         crate::tray::DaemonLifecycleState::Running { pid: existing_pid };
+                    if let Ok(mut guard) = self.last_attached_status.lock() {
+                        *guard = Some(status.clone());
+                    }
+                    let _ = self.refresh_io_diagnostics();
                     Some(status)
                 }
                 Err(err) => {
@@ -1720,6 +1754,10 @@ impl GuiEngineBridge {
                         .map_or(info.config_revision, |st| st.config_revision);
                     self.daemon_lifecycle_state =
                         crate::tray::DaemonLifecycleState::Running { pid: info.pid };
+                    if let Ok(mut guard) = self.last_attached_status.lock() {
+                        *guard = completion.status.clone();
+                    }
+                    let _ = self.refresh_io_diagnostics();
                 }
                 DaemonRestartOutcome::ProtocolMismatch { message, .. }
                 | DaemonRestartOutcome::Failed { message } => {
@@ -1931,6 +1969,9 @@ impl GuiEngineBridge {
         if self.mode == RuntimeMode::AttachedClient
             && let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status)
         {
+            if let Ok(mut guard) = self.last_attached_status.lock() {
+                *guard = Some(status.clone());
+            }
             return status;
         }
         let sr = self.config.audio.sample_rate.max(1);
@@ -2014,6 +2055,7 @@ impl GuiEngineBridge {
             let norm = next.normalized();
             self.send_full_config_commit(norm)?;
             let _ = self.save_config_now();
+            let _ = self.refresh_io_diagnostics();
             return Ok(self.status());
         }
 
@@ -2817,6 +2859,9 @@ impl GuiEngineBridge {
                     voxid::profiler::drain_global_samples(&mut agg);
                     IpcResponse::ProfilerTraceJson(agg.to_chrome_trace_json())
                 }
+            }
+            IpcRequest::IoDiagnostics => {
+                IpcResponse::IoDiagnostics(self.local_io_diagnostics_snapshot().unwrap_or_default())
             }
             IpcRequest::SetHowlingProtectionMode { mode } => {
                 match self.set_howling_protection_mode(mode) {
@@ -5350,7 +5395,7 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Drains non-fatal OS virtual device and audio driver warnings (ADR 0111).
+    /// Drains non-fatal OS virtual device and audio driver warnings (ADR 0111, ADR 0192).
     pub fn take_warnings(&mut self) -> Vec<String> {
         if let Some(rt) = &mut self.runtime {
             self.backend_warnings.extend(rt.take_backend_warnings());
@@ -5359,23 +5404,180 @@ impl GuiEngineBridge {
         if let Some(driver) = &mut self.io_driver {
             self.backend_warnings.extend(driver.take_warnings());
         }
-        core::mem::take(&mut self.backend_warnings)
+        let warnings = core::mem::take(&mut self.backend_warnings);
+        for w in &warnings {
+            crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, w.clone());
+        }
+        warnings
     }
 
-    /// Returns `true` when the embedded audio driver has faulted capture slots or fell back
-    /// to `TimerFallback` despite physical outputs being configured (ADR 0111).
+    /// Returns the cached `IoDiagnosticsSnapshot` retrieved from an attached daemon, if any (ADR 0192).
+    #[must_use]
+    pub fn cached_io_diagnostics(&self) -> Option<&voxid::engine::IoDiagnosticsSnapshot> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.last_attached_io_diagnostics.as_ref()
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            None
+        }
+    }
+
+    /// Returns `true` when the last `IpcRequest::IoDiagnostics` attempt failed over IPC (ADR 0192).
+    #[must_use]
+    pub const fn io_diagnostics_unavailable_over_ipc(&self) -> bool {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            self.io_diagnostics_unavailable_over_ipc
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            false
+        }
+    }
+
+    /// Returns the non-destructive local or cached `IoDiagnosticsSnapshot` without issuing IPC (ADR 0192).
+    #[must_use]
+    pub fn local_io_diagnostics_snapshot(&self) -> Option<voxid::engine::IoDiagnosticsSnapshot> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if self.mode == RuntimeMode::AttachedClient {
+                return self.last_attached_io_diagnostics.clone();
+            }
+            if let Some(driver) = &self.io_driver {
+                use voxid::io::AudioIoDriver;
+                let stats = driver.stats();
+                return Some(voxid::engine::IoDiagnosticsSnapshot {
+                    clock_mode: stats.clock_mode,
+                    faulted_slots: stats.faulted_slots,
+                    recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
+                    capture_stream_metrics: driver.capture_stream_metrics().to_vec(),
+                });
+            }
+            if !self.recent_io_warnings.is_empty() {
+                return Some(voxid::engine::IoDiagnosticsSnapshot {
+                    recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
+                    ..Default::default()
+                });
+            }
+            None
+        }
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            if !self.recent_io_warnings.is_empty() {
+                Some(voxid::engine::IoDiagnosticsSnapshot {
+                    recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
+                    ..Default::default()
+                })
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Refreshes the cached `IoDiagnosticsSnapshot` from the attached daemon (or local driver) (ADR 0192).
+    pub fn refresh_io_diagnostics(&mut self) -> Option<voxid::engine::IoDiagnosticsSnapshot> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return match self.send_attached_request(&IpcRequest::IoDiagnostics) {
+                Ok(IpcResponse::IoDiagnostics(snap)) => {
+                    self.recent_io_warnings.clear();
+                    for w in &snap.recent_warnings {
+                        crate::degraded::push_recent_io_warning(
+                            &mut self.recent_io_warnings,
+                            w.clone(),
+                        );
+                    }
+                    self.io_diagnostics_unavailable_over_ipc = false;
+                    self.last_attached_io_diagnostics = Some(snap.clone());
+                    Some(snap)
+                }
+                Ok(_) | Err(_) => {
+                    self.last_attached_io_diagnostics = None;
+                    self.io_diagnostics_unavailable_over_ipc = true;
+                    None
+                }
+            };
+        }
+        self.local_io_diagnostics_snapshot()
+    }
+
+    /// Clears retained recent I/O warnings after a verified healthy recovery (ADR 0192).
+    pub fn clear_recent_io_warnings(&mut self) {
+        self.recent_io_warnings.clear();
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if let Some(diag) = &mut self.last_attached_io_diagnostics {
+            diag.recent_warnings.clear();
+        }
+    }
+
+    /// Returns a snapshot of retained recent I/O warnings (ADR 0192).
+    #[must_use]
+    pub fn recent_io_warnings(&self) -> Vec<String> {
+        self.recent_io_warnings.iter().cloned().collect()
+    }
+
+    /// Collects secrets used to redact diagnostic text and clipboard summaries (ADR 0182, ADR 0192).
+    #[must_use]
+    pub fn diagnostic_redaction_secrets(&self) -> Vec<String> {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let generated_token = self
+            .local_bridge
+            .as_ref()
+            .map(LocalBridgeServer::auth_token);
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        let generated_token: Option<&str> = None;
+        voxid::diagnostics::collect_config_secrets(&self.config, generated_token)
+    }
+
+    /// Returns `true` when the embedded audio driver (or cached `AttachedClient` diagnostics)
+    /// has faulted capture slots or fell back to `TimerFallback` despite physical outputs being
+    /// configured (ADR 0111, ADR 0192). Never issues synchronous IPC.
     #[must_use]
     pub fn is_audio_degraded(&self) -> bool {
         #[cfg(all(unix, not(target_family = "wasm")))]
-        if let Some(driver) = &self.io_driver {
-            use voxid::io::AudioIoDriver;
-            let stats = driver.stats();
-            if stats.faulted_slots > 0 {
-                return true;
+        {
+            if let Some(driver) = &self.io_driver {
+                use voxid::io::AudioIoDriver;
+                let stats = driver.stats();
+                if stats.faulted_slots > 0 {
+                    return true;
+                }
+                if stats.clock_mode == voxid::ui_state::IoClockMode::TimerFallback {
+                    let planned =
+                        voxid::io::select_clock_plan_with_resolver(&self.config, |_| None);
+                    if planned.mode != voxid::ui_state::IoClockMode::TimerFallback {
+                        return true;
+                    }
+                }
+                return false;
             }
-            if stats.clock_mode == voxid::ui_state::IoClockMode::TimerFallback {
-                let planned = voxid::io::select_clock_plan_with_resolver(&self.config, |_| None);
-                if planned.mode != voxid::ui_state::IoClockMode::TimerFallback {
+            if self.mode == RuntimeMode::AttachedClient {
+                let planned_mode =
+                    voxid::io::select_clock_plan_with_resolver(&self.config, |_| None).mode;
+                let cached_status = self
+                    .last_attached_status
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                let is_running = cached_status.as_ref().is_some_and(|s| s.running);
+                if let Some(diag) = &self.last_attached_io_diagnostics {
+                    if diag.faulted_slots > 0 {
+                        return true;
+                    }
+                    if is_running
+                        && diag.clock_mode == voxid::ui_state::IoClockMode::TimerFallback
+                        && planned_mode != voxid::ui_state::IoClockMode::TimerFallback
+                    {
+                        return true;
+                    }
+                }
+                if let Some(status) = cached_status
+                    && status.running
+                    && status.clock_mode == voxid::ui_state::IoClockMode::TimerFallback
+                    && planned_mode != voxid::ui_state::IoClockMode::TimerFallback
+                {
                     return true;
                 }
             }
@@ -5383,14 +5585,37 @@ impl GuiEngineBridge {
         false
     }
 
-    /// Returns `true` when the embedded `PlatformAudioIoDriver` is currently running a timer fallback loop.
+    /// Returns `true` when the embedded `PlatformAudioIoDriver` or cached `AttachedClient`
+    /// daemon state is currently running in `TimerFallback` mode (ADR 0192).
     #[must_use]
     pub fn is_timer_fallback_active(&self) -> bool {
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
-            self.io_driver
-                .as_ref()
-                .is_some_and(|d| d.uses_timer_thread())
+            if let Some(driver) = &self.io_driver {
+                return driver.uses_timer_thread();
+            }
+            if self.mode == RuntimeMode::AttachedClient {
+                let cached_status = self
+                    .last_attached_status
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                if cached_status.as_ref().is_some_and(|s| !s.running) {
+                    return false;
+                }
+                if let Some(diag) = &self.last_attached_io_diagnostics
+                    && diag.clock_mode == voxid::ui_state::IoClockMode::TimerFallback
+                {
+                    return true;
+                }
+                if let Some(status) = cached_status
+                    && status.running
+                    && status.clock_mode == voxid::ui_state::IoClockMode::TimerFallback
+                {
+                    return true;
+                }
+            }
+            false
         }
         #[cfg(not(all(unix, not(target_family = "wasm"))))]
         {

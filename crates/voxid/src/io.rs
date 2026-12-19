@@ -187,7 +187,7 @@ fn build_asrc_slot_configs(
 }
 
 /// Observed hardware buffer and latency metrics for an open OS capture stream (ADR 0188).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CaptureStreamLatencyReport {
     pub input_id: String,
     pub source_kind: InputSourceKind,

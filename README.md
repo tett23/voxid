@@ -34,6 +34,7 @@ cargo run -p voxid-cli -- daemon logs --lines 50
 
 Resident daemon logs default to `~/Library/Logs/voxid/` on macOS, `$XDG_STATE_HOME/voxid/` (or `~/.local/state/voxid/`) on Linux, and `%LOCALAPPDATA%\voxid\logs\` on Windows.
 You can override the directory with `VOXID_LOG_DIR` or `[logging].dir` in `config.toml`, inspect logs with `voxid daemon logs` (`--lines`, `--follow`, `--bootstrap`, `--path`), or open them from the tray menu's `Open Logs` item.
+In the desktop GUI, clicking the top-bar audio status pill (`ACTIVE`, `DEGRADED`, or `STOPPED`) opens a diagnosis and recovery modal showing plain-language causes, redacted diagnostic summaries, and terminal-free recovery actions such as restarting audio I/O or the daemon, switching to a 512-frame safe buffer, managing drivers and permissions, and opening daemon logs.
 
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
 

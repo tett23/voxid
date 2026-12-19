@@ -555,6 +555,19 @@ pub enum IpcRequest {
     SeQueueStatus {
         queue_id: Option<String>,
     },
+    /// On-demand non-destructive I/O diagnostics snapshot over cold JSON IPC (ADR 0192).
+    IoDiagnostics,
+}
+
+/// Non-destructive I/O diagnostics snapshot returned by `IpcRequest::IoDiagnostics` (ADR 0192).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IoDiagnosticsSnapshot {
+    pub clock_mode: crate::ui_state::IoClockMode,
+    pub faulted_slots: u32,
+    #[serde(default)]
+    pub recent_warnings: Vec<String>,
+    #[serde(default)]
+    pub capture_stream_metrics: Vec<crate::io::CaptureStreamLatencyReport>,
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.
@@ -584,6 +597,7 @@ pub enum IpcResponse {
     SeQueueStatus(Vec<SeQueueStatusEntry>),
     ProfilerReport(crate::profiler::ProfilerReport),
     ProfilerTraceJson(String),
+    IoDiagnostics(IoDiagnosticsSnapshot),
     Error {
         code: String,
         message: String,
