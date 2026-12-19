@@ -917,6 +917,8 @@ fn follow_log_file(path: &Path, mut file: std::fs::File) -> std::io::Result<()> 
         use std::os::unix::fs::MetadataExt;
         (meta.dev(), meta.ino())
     };
+    #[cfg(not(unix))]
+    let mut current_created = meta.created().ok();
 
     loop {
         {
@@ -943,7 +945,13 @@ fn follow_log_file(path: &Path, mut file: std::fs::File) -> std::io::Result<()> 
             (path_meta.dev(), path_meta.ino()) != current_id
         };
         #[cfg(not(unix))]
-        let rotated = false;
+        let rotated = {
+            let created_changed = matches!(
+                (path_meta.created().ok(), current_created),
+                (Some(next), Some(prev)) if next != prev
+            );
+            created_changed || path_meta.len() < offset
+        };
 
         if rotated {
             // Drain any remaining lines written to the old inode before switching.
@@ -955,10 +963,16 @@ fn follow_log_file(path: &Path, mut file: std::fs::File) -> std::io::Result<()> 
             }
             drop(out);
             if let Ok(next_file) = std::fs::File::open(path) {
-                #[cfg(unix)]
                 if let Ok(next_meta) = next_file.metadata() {
-                    use std::os::unix::fs::MetadataExt;
-                    current_id = (next_meta.dev(), next_meta.ino());
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        current_id = (next_meta.dev(), next_meta.ino());
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        current_created = next_meta.created().ok();
+                    }
                 }
                 file = next_file;
                 offset = 0;

@@ -55,12 +55,16 @@ fn adr0182_i3_a2_service_templates_and_bootstrap_log_wiring() {
         Some(boot_logs),
     );
     assert!(plist.contains("<key>VOXID_LOG_DIR</key>\n    <string>/custom/env-logs</string>"));
-    assert!(plist.contains(
-        "<key>StandardOutPath</key>\n  <string>/Users/u/Library/Logs/voxid &amp; test/daemon-bootstrap.log</string>"
-    ));
-    assert!(plist.contains(
-        "<key>StandardErrorPath</key>\n  <string>/Users/u/Library/Logs/voxid &amp; test/daemon-bootstrap.log</string>"
-    ));
+    let expected_boot = boot_logs
+        .join("daemon-bootstrap.log")
+        .to_string_lossy()
+        .replace('&', "&amp;");
+    assert!(plist.contains(&format!(
+        "<key>StandardOutPath</key>\n  <string>{expected_boot}</string>"
+    )));
+    assert!(plist.contains(&format!(
+        "<key>StandardErrorPath</key>\n  <string>{expected_boot}</string>"
+    )));
 
     let unit_compat = render_linux_systemd_daemon_unit(bin, cfg, Some(rt));
     assert!(!unit_compat.contains("StandardOutput="));
