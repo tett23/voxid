@@ -20,7 +20,7 @@ pub enum RtScheduleMode {
     WorkgroupJoined,
     /// Applied macOS Mach `THREAD_TIME_CONSTRAINT_POLICY`.
     TimeConstraint,
-    /// Applied Linux `RTKit` or `SCHED_FIFO` real-time priority.
+    /// Applied Windows MMCSS, Linux `RTKit`, or `SCHED_FIFO` real-time priority.
     RtPriority,
     /// Standard priority fallback (permission denied, unsupported, or test).
     #[default]
@@ -98,6 +98,10 @@ pub trait AudioWorkgroup: Send {
     fn leave(&mut self) -> Result<(), RtScheduleError>;
     /// Returns whether the current thread is currently joined.
     fn is_joined(&self) -> bool;
+    /// Returns a fallback reason when `join` succeeded with degraded scheduling.
+    fn fallback_reason(&self) -> Option<RtScheduleError> {
+        None
+    }
 }
 
 /// RAII guard that enforces symmetric join/leave and safe fallback to [`RtScheduleMode::Standard`].
@@ -112,14 +116,17 @@ impl<W: AudioWorkgroup> RtWorkgroupGuard<W> {
     #[must_use]
     pub fn enter(mut workgroup: W, config: &RtScheduleConfig) -> Self {
         match workgroup.join(config) {
-            Ok(mode) => Self {
-                workgroup,
-                outcome: RtScheduleOutcome {
-                    mode,
-                    fallback_reason: None,
-                },
-                active: true,
-            },
+            Ok(mode) => {
+                let fallback_reason = workgroup.fallback_reason();
+                Self {
+                    workgroup,
+                    outcome: RtScheduleOutcome {
+                        mode,
+                        fallback_reason,
+                    },
+                    active: true,
+                }
+            }
             Err(err) => Self {
                 workgroup,
                 outcome: RtScheduleOutcome {
@@ -575,25 +582,756 @@ mod macos {
 #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
 pub use macos::MacOsAudioWorkgroup;
 
-#[cfg(all(target_os = "linux", not(target_family = "wasm")))]
-mod linux {
+#[cfg(all(target_os = "windows", not(target_family = "wasm")))]
+mod windows {
+    use std::ffi::c_void;
+    use std::ptr::{self, NonNull};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
     use super::{AudioWorkgroup, RtScheduleConfig, RtScheduleError, RtScheduleMode};
 
-    /// Linux real-time thread priority adapter (`SCHED_FIFO` with safe fallback).
-    pub struct LinuxAudioWorkgroup {
-        joined: bool,
-        prev_policy: libc::c_int,
-        prev_param: libc::sched_param,
+    const AVRT_PRIORITY_HIGH: i32 = 1;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    /// UTF-16 null-terminated `"Pro Audio\0"`.
+    const PRO_AUDIO_TASK_NAME: &[u16] = &[
+        b'P' as u16,
+        b'r' as u16,
+        b'o' as u16,
+        b' ' as u16,
+        b'A' as u16,
+        b'u' as u16,
+        b'd' as u16,
+        b'i' as u16,
+        b'o' as u16,
+        0,
+    ];
+
+    #[link(name = "avrt")]
+    unsafe extern "system" {
+        fn AvSetMmThreadCharacteristicsW(
+            task_name: *const u16,
+            task_index: *mut u32,
+        ) -> *mut c_void;
+        fn AvRevertMmThreadCharacteristics(avrt_handle: *mut c_void) -> i32;
+        fn AvSetMmThreadPriority(avrt_handle: *mut c_void, priority: i32) -> i32;
     }
 
-    impl LinuxAudioWorkgroup {
-        /// Creates a new [`LinuxAudioWorkgroup`].
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLastError() -> u32;
+    }
+
+    /// Minimal abstraction over Windows MMCSS thread registration APIs (`avrt.dll`).
+    pub trait MmcssApi: Send {
+        /// Calls `AvSetMmThreadCharacteristicsW`, returning the Win32 error code on failure.
+        fn set_mm_thread_characteristics(
+            &mut self,
+            task_name: &'static [u16],
+            task_index: &mut u32,
+        ) -> Result<*mut c_void, u32>;
+        /// Calls `AvRevertMmThreadCharacteristics`, returning the Win32 error code on failure.
+        fn revert_mm_thread_characteristics(&mut self, handle: *mut c_void) -> Result<(), u32>;
+        /// Calls `AvSetMmThreadPriority`, returning the Win32 error code on failure.
+        fn set_mm_thread_priority(&mut self, handle: *mut c_void, priority: i32)
+        -> Result<(), u32>;
+    }
+
+    /// Production [`MmcssApi`] backed directly by `avrt.dll` and `kernel32.dll`.
+    #[derive(Debug, Default)]
+    pub struct Win32MmcssApi;
+
+    impl MmcssApi for Win32MmcssApi {
+        fn set_mm_thread_characteristics(
+            &mut self,
+            task_name: &'static [u16],
+            task_index: &mut u32,
+        ) -> Result<*mut c_void, u32> {
+            let handle = unsafe { AvSetMmThreadCharacteristicsW(task_name.as_ptr(), task_index) };
+            if handle.is_null() {
+                Err(unsafe { GetLastError() })
+            } else {
+                Ok(handle)
+            }
+        }
+
+        // `MmcssApi` follows ADR 0184's safe trait signature; callers pass handles from `set_mm_thread_characteristics`.
+        #[allow(clippy::not_unsafe_ptr_arg_deref)]
+        fn revert_mm_thread_characteristics(&mut self, handle: *mut c_void) -> Result<(), u32> {
+            let rc = unsafe { AvRevertMmThreadCharacteristics(handle) };
+            if rc == 0 {
+                Err(unsafe { GetLastError() })
+            } else {
+                Ok(())
+            }
+        }
+
+        // `MmcssApi` follows ADR 0184's safe trait signature; callers pass handles from `set_mm_thread_characteristics`.
+        #[allow(clippy::not_unsafe_ptr_arg_deref)]
+        fn set_mm_thread_priority(
+            &mut self,
+            handle: *mut c_void,
+            priority: i32,
+        ) -> Result<(), u32> {
+            let rc = unsafe { AvSetMmThreadPriority(handle, priority) };
+            if rc == 0 {
+                Err(unsafe { GetLastError() })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct MockMmcssStateInner {
+        set_characteristics_calls: AtomicUsize,
+        revert_calls: AtomicUsize,
+        set_priority_calls: AtomicUsize,
+        last_priority: AtomicI32,
+        last_task_name_matches_pro_audio: std::sync::atomic::AtomicBool,
+    }
+
+    /// Shared inspection handle for [`MockMmcssApi`].
+    #[derive(Debug, Clone)]
+    pub struct MockMmcssState {
+        inner: Arc<MockMmcssStateInner>,
+    }
+
+    impl MockMmcssState {
+        /// Number of `set_mm_thread_characteristics` calls.
+        #[must_use]
+        pub fn set_characteristics_calls(&self) -> usize {
+            self.inner.set_characteristics_calls.load(Ordering::Acquire)
+        }
+
+        /// Number of `revert_mm_thread_characteristics` calls.
+        #[must_use]
+        pub fn revert_calls(&self) -> usize {
+            self.inner.revert_calls.load(Ordering::Acquire)
+        }
+
+        /// Number of `set_mm_thread_priority` calls.
+        #[must_use]
+        pub fn set_priority_calls(&self) -> usize {
+            self.inner.set_priority_calls.load(Ordering::Acquire)
+        }
+
+        /// Last priority value passed to `set_mm_thread_priority`.
+        #[must_use]
+        pub fn last_priority(&self) -> i32 {
+            self.inner.last_priority.load(Ordering::Acquire)
+        }
+
+        /// Whether the last `task_name` passed matched UTF-16 null-terminated `"Pro Audio\0"`.
+        #[must_use]
+        pub fn last_task_name_matches_pro_audio(&self) -> bool {
+            self.inner
+                .last_task_name_matches_pro_audio
+                .load(Ordering::Acquire)
+        }
+    }
+
+    /// Deterministic [`MmcssApi`] test double with call tracking and error injection.
+    #[derive(Debug, Default)]
+    pub struct MockMmcssApi {
+        set_characteristics_error: Option<u32>,
+        set_priority_error: Option<u32>,
+        revert_error: Option<u32>,
+        returned_task_index: u32,
+        state: Arc<MockMmcssStateInner>,
+    }
+
+    impl MockMmcssApi {
+        /// Creates a mock MMCSS API where all calls succeed.
         #[must_use]
         pub fn new() -> Self {
             Self {
-                joined: false,
+                returned_task_index: 42,
+                ..Self::default()
+            }
+        }
+
+        /// Injects a Win32 error code returned by `AvSetMmThreadCharacteristicsW`.
+        #[must_use]
+        pub const fn with_set_characteristics_error(mut self, code: u32) -> Self {
+            self.set_characteristics_error = Some(code);
+            self
+        }
+
+        /// Injects a Win32 error code returned by `AvSetMmThreadPriority`.
+        #[must_use]
+        pub const fn with_set_priority_error(mut self, code: u32) -> Self {
+            self.set_priority_error = Some(code);
+            self
+        }
+
+        /// Injects a Win32 error code returned by `AvRevertMmThreadCharacteristics`.
+        #[must_use]
+        pub const fn with_revert_error(mut self, code: u32) -> Self {
+            self.revert_error = Some(code);
+            self
+        }
+
+        /// Returns a handle to inspect recorded calls after ownership moves into [`WindowsAudioWorkgroup`].
+        #[must_use]
+        pub fn state_handle(&self) -> MockMmcssState {
+            MockMmcssState {
+                inner: Arc::clone(&self.state),
+            }
+        }
+    }
+
+    impl MmcssApi for MockMmcssApi {
+        fn set_mm_thread_characteristics(
+            &mut self,
+            task_name: &'static [u16],
+            task_index: &mut u32,
+        ) -> Result<*mut c_void, u32> {
+            self.state
+                .set_characteristics_calls
+                .fetch_add(1, Ordering::AcqRel);
+            self.state
+                .last_task_name_matches_pro_audio
+                .store(task_name == PRO_AUDIO_TASK_NAME, Ordering::Release);
+            if let Some(code) = self.set_characteristics_error {
+                return Err(code);
+            }
+            *task_index = self.returned_task_index;
+            Ok(NonNull::<c_void>::dangling().as_ptr())
+        }
+
+        fn revert_mm_thread_characteristics(&mut self, _handle: *mut c_void) -> Result<(), u32> {
+            self.state.revert_calls.fetch_add(1, Ordering::AcqRel);
+            if let Some(code) = self.revert_error {
+                return Err(code);
+            }
+            Ok(())
+        }
+
+        fn set_mm_thread_priority(
+            &mut self,
+            _handle: *mut c_void,
+            priority: i32,
+        ) -> Result<(), u32> {
+            self.state.set_priority_calls.fetch_add(1, Ordering::AcqRel);
+            self.state.last_priority.store(priority, Ordering::Release);
+            if let Some(code) = self.set_priority_error {
+                return Err(code);
+            }
+            Ok(())
+        }
+    }
+
+    /// Windows MMCSS (`avrt.dll`) implementation of [`AudioWorkgroup`].
+    pub struct WindowsAudioWorkgroup {
+        api: Box<dyn MmcssApi>,
+        task_name: &'static [u16],
+        handle: *mut c_void,
+        task_index: u32,
+        priority_adjusted: bool,
+    }
+
+    // Safety: `handle` is only accessed mutably through `&mut self` on the owning audio thread,
+    // and `AvSetMmThreadCharacteristicsW` / `AvRevertMmThreadCharacteristics` are paired there.
+    unsafe impl Send for WindowsAudioWorkgroup {}
+
+    impl WindowsAudioWorkgroup {
+        /// Creates a new [`WindowsAudioWorkgroup`] backed by `Win32MmcssApi`.
+        #[must_use]
+        pub fn new() -> Self {
+            Self::with_api(Box::new(Win32MmcssApi))
+        }
+
+        /// Creates a new [`WindowsAudioWorkgroup`] with an injected [`MmcssApi`].
+        #[must_use]
+        pub fn with_api(api: Box<dyn MmcssApi>) -> Self {
+            Self {
+                api,
+                task_name: PRO_AUDIO_TASK_NAME,
+                handle: ptr::null_mut(),
+                task_index: 0,
+                priority_adjusted: false,
+            }
+        }
+
+        /// Returns the MMCSS task index assigned by `AvSetMmThreadCharacteristicsW`.
+        #[must_use]
+        pub const fn task_index(&self) -> u32 {
+            self.task_index
+        }
+
+        /// Returns whether `AvSetMmThreadPriority(AVRT_PRIORITY_HIGH)` succeeded on join.
+        #[must_use]
+        pub const fn is_priority_adjusted(&self) -> bool {
+            self.priority_adjusted
+        }
+    }
+
+    impl Default for WindowsAudioWorkgroup {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl AudioWorkgroup for WindowsAudioWorkgroup {
+        fn join(&mut self, _config: &RtScheduleConfig) -> Result<RtScheduleMode, RtScheduleError> {
+            if !self.handle.is_null() {
+                return Err(RtScheduleError::AlreadyJoined);
+            }
+            let mut task_index: u32 = 0;
+            let handle = match self
+                .api
+                .set_mm_thread_characteristics(self.task_name, &mut task_index)
+            {
+                Ok(h) if !h.is_null() => h,
+                Ok(_) => return Err(RtScheduleError::OsError(0)),
+                Err(code) => {
+                    return Err(if code == ERROR_ACCESS_DENIED {
+                        RtScheduleError::PermissionDenied
+                    } else {
+                        RtScheduleError::OsError(code as i32)
+                    });
+                }
+            };
+            self.handle = handle;
+            self.task_index = task_index;
+            // Priority fine-tuning failure must not abort a valid MMCSS registration (I3).
+            self.priority_adjusted = self
+                .api
+                .set_mm_thread_priority(handle, AVRT_PRIORITY_HIGH)
+                .is_ok();
+            Ok(RtScheduleMode::RtPriority)
+        }
+
+        fn leave(&mut self) -> Result<(), RtScheduleError> {
+            if self.handle.is_null() {
+                return Ok(());
+            }
+            let handle = self.handle;
+            self.handle = ptr::null_mut();
+            self.task_index = 0;
+            self.priority_adjusted = false;
+            self.api
+                .revert_mm_thread_characteristics(handle)
+                .map_err(|code| RtScheduleError::OsError(code as i32))
+        }
+
+        fn is_joined(&self) -> bool {
+            !self.handle.is_null()
+        }
+    }
+
+    impl Drop for WindowsAudioWorkgroup {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                let _ = self.leave();
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "windows", not(target_family = "wasm")))]
+pub use windows::{MmcssApi, MockMmcssApi, MockMmcssState, Win32MmcssApi, WindowsAudioWorkgroup};
+
+#[cfg(all(target_os = "linux", not(target_family = "wasm")))]
+mod linux {
+    use std::sync::{Arc, Mutex};
+
+    use super::{AudioWorkgroup, RtScheduleConfig, RtScheduleError, RtScheduleMode};
+
+    const HIGH_PRIORITY_NICE_TARGET: i32 = -11;
+
+    /// `RLIMIT_RTTIME` limits in microseconds (`None` represents `RLIM_INFINITY`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RttimeLimit {
+        pub soft_usec: Option<u64>,
+        pub hard_usec: Option<u64>,
+    }
+
+    /// Limits exposed by `org.freedesktop.RealtimeKit1`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RtKitLimits {
+        pub max_realtime_priority: u32,
+        pub min_nice_level: i32,
+        pub rttime_usec_max: u64,
+    }
+
+    /// Synchronous abstraction over `org.freedesktop.RealtimeKit1`, `RLIMIT_RTTIME`, and thread nice.
+    pub trait RtKitClient: Send {
+        /// Reads `MaxRealtimePriority`, `MinNiceLevel`, and `RTTimeUSecMax`.
+        fn limits(&mut self) -> Result<RtKitLimits, RtScheduleError>;
+        /// Reads the current process `RLIMIT_RTTIME` soft and hard limits.
+        fn get_rlimit_rttime(&self) -> Result<RttimeLimit, RtScheduleError>;
+        /// Updates only the `RLIMIT_RTTIME` soft limit (must leave the hard limit unchanged).
+        fn set_rlimit_rttime_soft(&mut self, soft_usec: u64) -> Result<(), RtScheduleError>;
+        /// Reads the calling thread's current nice value.
+        fn get_thread_nice(&self) -> Result<i32, RtScheduleError>;
+        /// Restores the calling thread's nice value.
+        fn set_thread_nice(&mut self, nice_level: i32) -> Result<(), RtScheduleError>;
+        /// Requests `SCHED_RR` / realtime priority for `kernel_tid` via RTKit.
+        fn make_thread_realtime(
+            &mut self,
+            kernel_tid: u64,
+            priority: u32,
+        ) -> Result<(), RtScheduleError>;
+        /// Requests a lower nice value for `kernel_tid` via RTKit.
+        fn make_thread_high_priority(
+            &mut self,
+            kernel_tid: u64,
+            nice_level: i32,
+        ) -> Result<(), RtScheduleError>;
+    }
+
+    #[derive(Debug)]
+    struct MockRtKitStateInner {
+        limits_calls: usize,
+        get_rlimit_calls: usize,
+        set_rlimit_calls: Vec<u64>,
+        current_rttime: RttimeLimit,
+        get_nice_calls: usize,
+        set_nice_calls: Vec<i32>,
+        current_nice: i32,
+        realtime_calls: Vec<(u64, u32)>,
+        high_priority_calls: Vec<(u64, i32)>,
+    }
+
+    /// Shared inspection handle for [`MockRtKitClient`].
+    #[derive(Debug, Clone)]
+    pub struct MockRtKitState {
+        inner: Arc<Mutex<MockRtKitStateInner>>,
+    }
+
+    impl MockRtKitState {
+        /// Number of `limits()` calls.
+        #[must_use]
+        pub fn limits_calls(&self) -> usize {
+            self.inner.lock().expect("mock lock").limits_calls
+        }
+
+        /// Number of `get_rlimit_rttime()` calls.
+        #[must_use]
+        pub fn get_rlimit_calls(&self) -> usize {
+            self.inner.lock().expect("mock lock").get_rlimit_calls
+        }
+
+        /// Soft limit values passed to `set_rlimit_rttime_soft`.
+        #[must_use]
+        pub fn set_rlimit_calls(&self) -> Vec<u64> {
+            self.inner
+                .lock()
+                .expect("mock lock")
+                .set_rlimit_calls
+                .clone()
+        }
+
+        /// Current simulated `RLIMIT_RTTIME` limits.
+        #[must_use]
+        pub fn current_rttime(&self) -> RttimeLimit {
+            self.inner.lock().expect("mock lock").current_rttime
+        }
+
+        /// Number of `get_thread_nice()` calls.
+        #[must_use]
+        pub fn get_nice_calls(&self) -> usize {
+            self.inner.lock().expect("mock lock").get_nice_calls
+        }
+
+        /// Nice values passed to `set_thread_nice`.
+        #[must_use]
+        pub fn set_nice_calls(&self) -> Vec<i32> {
+            self.inner.lock().expect("mock lock").set_nice_calls.clone()
+        }
+
+        /// Current simulated thread nice value.
+        #[must_use]
+        pub fn current_nice(&self) -> i32 {
+            self.inner.lock().expect("mock lock").current_nice
+        }
+
+        /// Recorded `(kernel_tid, priority)` calls to `make_thread_realtime`.
+        #[must_use]
+        pub fn realtime_calls(&self) -> Vec<(u64, u32)> {
+            self.inner.lock().expect("mock lock").realtime_calls.clone()
+        }
+
+        /// Recorded `(kernel_tid, nice_level)` calls to `make_thread_high_priority`.
+        #[must_use]
+        pub fn high_priority_calls(&self) -> Vec<(u64, i32)> {
+            self.inner
+                .lock()
+                .expect("mock lock")
+                .high_priority_calls
+                .clone()
+        }
+    }
+
+    /// Deterministic [`RtKitClient`] test double with call history and error injection.
+    #[derive(Debug)]
+    pub struct MockRtKitClient {
+        limits: Result<RtKitLimits, RtScheduleError>,
+        set_rlimit_error: Option<RtScheduleError>,
+        get_nice_error: Option<RtScheduleError>,
+        set_nice_error: Option<RtScheduleError>,
+        realtime_error: Option<RtScheduleError>,
+        high_priority_error: Option<RtScheduleError>,
+        state: Arc<Mutex<MockRtKitStateInner>>,
+    }
+
+    impl MockRtKitClient {
+        /// Creates a mock client with the given RTKit limits and initial `RLIMIT_RTTIME`.
+        #[must_use]
+        pub fn new(limits: RtKitLimits, initial_rttime: RttimeLimit) -> Self {
+            Self {
+                limits: Ok(limits),
+                set_rlimit_error: None,
+                get_nice_error: None,
+                set_nice_error: None,
+                realtime_error: None,
+                high_priority_error: None,
+                state: Arc::new(Mutex::new(MockRtKitStateInner {
+                    limits_calls: 0,
+                    get_rlimit_calls: 0,
+                    set_rlimit_calls: Vec::new(),
+                    current_rttime: initial_rttime,
+                    get_nice_calls: 0,
+                    set_nice_calls: Vec::new(),
+                    current_nice: 0,
+                    realtime_calls: Vec::new(),
+                    high_priority_calls: Vec::new(),
+                })),
+            }
+        }
+
+        /// Overrides `limits()` to fail with `err`.
+        #[must_use]
+        pub fn with_limits_error(mut self, err: RtScheduleError) -> Self {
+            self.limits = Err(err);
+            self
+        }
+
+        /// Injects an error returned by `set_rlimit_rttime_soft`.
+        #[must_use]
+        pub const fn with_set_rlimit_error(mut self, err: RtScheduleError) -> Self {
+            self.set_rlimit_error = Some(err);
+            self
+        }
+
+        /// Sets the initial simulated thread nice value.
+        #[must_use]
+        pub fn with_initial_nice(self, nice_level: i32) -> Self {
+            self.state.lock().expect("mock lock").current_nice = nice_level;
+            self
+        }
+
+        /// Injects an error returned by `get_thread_nice`.
+        #[must_use]
+        pub const fn with_get_nice_error(mut self, err: RtScheduleError) -> Self {
+            self.get_nice_error = Some(err);
+            self
+        }
+
+        /// Injects an error returned by `set_thread_nice`.
+        #[must_use]
+        pub const fn with_set_nice_error(mut self, err: RtScheduleError) -> Self {
+            self.set_nice_error = Some(err);
+            self
+        }
+
+        /// Injects an error returned by `make_thread_realtime`.
+        #[must_use]
+        pub const fn with_realtime_error(mut self, err: RtScheduleError) -> Self {
+            self.realtime_error = Some(err);
+            self
+        }
+
+        /// Injects an error returned by `make_thread_high_priority`.
+        #[must_use]
+        pub const fn with_high_priority_error(mut self, err: RtScheduleError) -> Self {
+            self.high_priority_error = Some(err);
+            self
+        }
+
+        /// Returns a handle to inspect recorded calls after ownership moves into [`LinuxAudioWorkgroup`].
+        #[must_use]
+        pub fn state_handle(&self) -> MockRtKitState {
+            MockRtKitState {
+                inner: Arc::clone(&self.state),
+            }
+        }
+    }
+
+    impl RtKitClient for MockRtKitClient {
+        fn limits(&mut self) -> Result<RtKitLimits, RtScheduleError> {
+            self.state.lock().expect("mock lock").limits_calls += 1;
+            self.limits
+        }
+
+        fn get_rlimit_rttime(&self) -> Result<RttimeLimit, RtScheduleError> {
+            let mut inner = self.state.lock().expect("mock lock");
+            inner.get_rlimit_calls += 1;
+            Ok(inner.current_rttime)
+        }
+
+        fn set_rlimit_rttime_soft(&mut self, soft_usec: u64) -> Result<(), RtScheduleError> {
+            let mut inner = self.state.lock().expect("mock lock");
+            inner.set_rlimit_calls.push(soft_usec);
+            if let Some(err) = self.set_rlimit_error {
+                return Err(err);
+            }
+            inner.current_rttime.soft_usec = Some(soft_usec);
+            Ok(())
+        }
+
+        fn get_thread_nice(&self) -> Result<i32, RtScheduleError> {
+            let mut inner = self.state.lock().expect("mock lock");
+            inner.get_nice_calls += 1;
+            if let Some(err) = self.get_nice_error {
+                return Err(err);
+            }
+            Ok(inner.current_nice)
+        }
+
+        fn set_thread_nice(&mut self, nice_level: i32) -> Result<(), RtScheduleError> {
+            let mut inner = self.state.lock().expect("mock lock");
+            inner.set_nice_calls.push(nice_level);
+            if let Some(err) = self.set_nice_error {
+                return Err(err);
+            }
+            inner.current_nice = nice_level;
+            Ok(())
+        }
+
+        fn make_thread_realtime(
+            &mut self,
+            kernel_tid: u64,
+            priority: u32,
+        ) -> Result<(), RtScheduleError> {
+            self.state
+                .lock()
+                .expect("mock lock")
+                .realtime_calls
+                .push((kernel_tid, priority));
+            if let Some(err) = self.realtime_error {
+                return Err(err);
+            }
+            Ok(())
+        }
+
+        fn make_thread_high_priority(
+            &mut self,
+            kernel_tid: u64,
+            nice_level: i32,
+        ) -> Result<(), RtScheduleError> {
+            let mut inner = self.state.lock().expect("mock lock");
+            inner.high_priority_calls.push((kernel_tid, nice_level));
+            if let Some(err) = self.high_priority_error {
+                return Err(err);
+            }
+            inner.current_nice = nice_level;
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LinuxAppliedMode {
+        RtKitRealtime,
+        SchedFifo,
+        RtKitHighPriority { prev_nice: i32 },
+    }
+
+    fn current_kernel_tid() -> u64 {
+        // SAFETY: `SYS_gettid` takes no arguments and returns the calling thread ID on Linux.
+        unsafe { libc::syscall(libc::SYS_gettid) as u64 }
+    }
+
+    /// Attempts Stage 1 (`RTKit::MakeThreadRealtime`).
+    ///
+    /// Returns `Ok(())` on success, or `Err(Some(limits))` / `Err(None)` so Stage 3
+    /// can reuse limits when they were already retrieved.
+    fn try_rtkit_realtime(
+        client: &mut dyn RtKitClient,
+        kernel_tid: u64,
+        config: &RtScheduleConfig,
+    ) -> Result<(), Option<RtKitLimits>> {
+        let Ok(limits) = client.limits() else {
+            return Err(None);
+        };
+        if limits.max_realtime_priority == 0 || limits.rttime_usec_max == 0 {
+            return Err(Some(limits));
+        }
+        let Ok(current) = client.get_rlimit_rttime() else {
+            return Err(Some(limits));
+        };
+        let needs_adjust = current
+            .soft_usec
+            .is_none_or(|soft| soft > limits.rttime_usec_max);
+        if needs_adjust {
+            let target = current
+                .hard_usec
+                .map_or(limits.rttime_usec_max, |h| h.min(limits.rttime_usec_max));
+            if client.set_rlimit_rttime_soft(target).is_err() {
+                return Err(Some(limits));
+            }
+        }
+        let clamped_priority = u32::from(config.rt_priority).clamp(1, limits.max_realtime_priority);
+        match client.make_thread_realtime(kernel_tid, clamped_priority) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(Some(limits)),
+        }
+    }
+
+    /// Attempts Stage 3 (`RTKit::MakeThreadHighPriority`) as an optional nice adjustment.
+    ///
+    /// Returns `Some(prev_nice)` when applied so `leave()`/`Drop` can restore it.
+    fn try_rtkit_high_priority(
+        client: &mut dyn RtKitClient,
+        kernel_tid: u64,
+        limits: RtKitLimits,
+    ) -> Option<i32> {
+        if limits.min_nice_level >= 0 {
+            return None;
+        }
+        let nice_level = HIGH_PRIORITY_NICE_TARGET
+            .max(limits.min_nice_level)
+            .clamp(-20, 19);
+        let prev_nice = client.get_thread_nice().ok()?;
+        client
+            .make_thread_high_priority(kernel_tid, nice_level)
+            .ok()
+            .map(|()| prev_nice)
+    }
+
+    /// Linux real-time thread priority adapter (RTKit staged escalation + `SCHED_FIFO` fallback).
+    pub struct LinuxAudioWorkgroup {
+        mode: Option<LinuxAppliedMode>,
+        fallback_reason: Option<RtScheduleError>,
+        prev_policy: libc::c_int,
+        prev_param: libc::sched_param,
+        rtkit: Option<Box<dyn RtKitClient>>,
+    }
+
+    impl LinuxAudioWorkgroup {
+        /// Creates a new [`LinuxAudioWorkgroup`] without an RTKit client (Stage 2 `SCHED_FIFO` only).
+        #[must_use]
+        pub fn new() -> Self {
+            Self {
+                mode: None,
+                fallback_reason: None,
                 prev_policy: libc::SCHED_OTHER,
                 prev_param: libc::sched_param { sched_priority: 0 },
+                rtkit: None,
+            }
+        }
+
+        /// Creates a new [`LinuxAudioWorkgroup`] with an injected [`RtKitClient`].
+        #[must_use]
+        pub fn with_rtkit(client: Box<dyn RtKitClient>) -> Self {
+            Self {
+                mode: None,
+                fallback_reason: None,
+                prev_policy: libc::SCHED_OTHER,
+                prev_param: libc::sched_param { sched_priority: 0 },
+                rtkit: Some(client),
             }
         }
     }
@@ -606,60 +1344,115 @@ mod linux {
 
     impl AudioWorkgroup for LinuxAudioWorkgroup {
         fn join(&mut self, config: &RtScheduleConfig) -> Result<RtScheduleMode, RtScheduleError> {
-            if self.joined {
+            if self.mode.is_some() {
                 return Err(RtScheduleError::AlreadyJoined);
             }
-            let tid = unsafe { libc::pthread_self() };
+            let pthread_id = unsafe { libc::pthread_self() };
             let mut prev_policy: libc::c_int = libc::SCHED_OTHER;
             let mut prev_param = libc::sched_param { sched_priority: 0 };
             let get_rc = unsafe {
-                libc::pthread_getschedparam(tid, &raw mut prev_policy, &raw mut prev_param)
+                libc::pthread_getschedparam(pthread_id, &raw mut prev_policy, &raw mut prev_param)
             };
             if get_rc == 0 {
                 self.prev_policy = prev_policy;
                 self.prev_param = prev_param;
             }
 
+            let kernel_tid = current_kernel_tid();
+            let mut cached_limits: Option<RtKitLimits> = None;
+
+            // Stage 1: RTKit::MakeThreadRealtime
+            if let Some(client) = self.rtkit.as_mut() {
+                match try_rtkit_realtime(client.as_mut(), kernel_tid, config) {
+                    Ok(()) => {
+                        self.mode = Some(LinuxAppliedMode::RtKitRealtime);
+                        self.fallback_reason = None;
+                        return Ok(RtScheduleMode::RtPriority);
+                    }
+                    Err(limits) => {
+                        cached_limits = limits;
+                    }
+                }
+            }
+
+            // Stage 2: Direct SCHED_FIFO
             let prio = i32::from(config.rt_priority.clamp(1, 99));
             let rt_param = libc::sched_param {
                 sched_priority: prio,
             };
-            let rc =
-                unsafe { libc::pthread_setschedparam(tid, libc::SCHED_FIFO, &raw const rt_param) };
+            let rc = unsafe {
+                libc::pthread_setschedparam(pthread_id, libc::SCHED_FIFO, &raw const rt_param)
+            };
             if rc == 0 {
-                self.joined = true;
+                self.mode = Some(LinuxAppliedMode::SchedFifo);
+                self.fallback_reason = None;
                 return Ok(RtScheduleMode::RtPriority);
             }
-            if rc == libc::EPERM || rc == libc::EACCES {
-                return Err(RtScheduleError::PermissionDenied);
+            let stage2_err = if rc == libc::EPERM || rc == libc::EACCES {
+                RtScheduleError::PermissionDenied
+            } else {
+                RtScheduleError::OsError(rc)
+            };
+
+            // Stage 3: RTKit::MakeThreadHighPriority (degraded Standard mode with saved nice)
+            if let Some(client) = self.rtkit.as_mut()
+                && let Some(limits) = cached_limits
+                && let Some(prev_nice) =
+                    try_rtkit_high_priority(client.as_mut(), kernel_tid, limits)
+            {
+                self.mode = Some(LinuxAppliedMode::RtKitHighPriority { prev_nice });
+                self.fallback_reason = Some(stage2_err);
+                return Ok(RtScheduleMode::Standard);
             }
-            Err(RtScheduleError::OsError(rc))
+
+            self.mode = None;
+            self.fallback_reason = None;
+            Err(stage2_err)
         }
 
         fn leave(&mut self) -> Result<(), RtScheduleError> {
-            if !self.joined {
+            self.fallback_reason = None;
+            let Some(mode) = self.mode.take() else {
                 return Ok(());
-            }
-            self.joined = false;
-            let tid = unsafe { libc::pthread_self() };
-            let rc = unsafe {
-                libc::pthread_setschedparam(tid, self.prev_policy, &raw const self.prev_param)
             };
-            if rc == 0 {
-                Ok(())
-            } else {
-                Err(RtScheduleError::OsError(rc))
+            match mode {
+                LinuxAppliedMode::RtKitRealtime | LinuxAppliedMode::SchedFifo => {
+                    let pthread_id = unsafe { libc::pthread_self() };
+                    let rc = unsafe {
+                        libc::pthread_setschedparam(
+                            pthread_id,
+                            self.prev_policy,
+                            &raw const self.prev_param,
+                        )
+                    };
+                    if rc == 0 {
+                        Ok(())
+                    } else {
+                        Err(RtScheduleError::OsError(rc))
+                    }
+                }
+                LinuxAppliedMode::RtKitHighPriority { prev_nice } => {
+                    if let Some(client) = self.rtkit.as_mut() {
+                        client.set_thread_nice(prev_nice)
+                    } else {
+                        Ok(())
+                    }
+                }
             }
         }
 
         fn is_joined(&self) -> bool {
-            self.joined
+            self.mode.is_some()
+        }
+
+        fn fallback_reason(&self) -> Option<RtScheduleError> {
+            self.fallback_reason
         }
     }
 
     impl Drop for LinuxAudioWorkgroup {
         fn drop(&mut self) {
-            if self.joined {
+            if self.mode.is_some() {
                 let _ = self.leave();
             }
         }
@@ -667,4 +1460,6 @@ mod linux {
 }
 
 #[cfg(all(target_os = "linux", not(target_family = "wasm")))]
-pub use linux::LinuxAudioWorkgroup;
+pub use linux::{
+    LinuxAudioWorkgroup, MockRtKitClient, MockRtKitState, RtKitClient, RtKitLimits, RttimeLimit,
+};

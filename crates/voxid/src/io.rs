@@ -1415,7 +1415,14 @@ impl PlatformAudioIoDriver {
                         &rt_cfg,
                     ));
                 }
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                #[cfg(target_os = "windows")]
+                {
+                    _rt_guard = Some(crate::rt_workgroup::RtWorkgroupGuard::enter(
+                        crate::rt_workgroup::WindowsAudioWorkgroup::new(),
+                        &rt_cfg,
+                    ));
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
                 {
                     _rt_guard = Some(crate::rt_workgroup::RtWorkgroupGuard::enter(
                         crate::rt_workgroup::NoopAudioWorkgroup::new(),
