@@ -465,6 +465,9 @@ impl GuiEngineBridge {
             backend_warnings.extend(runtime.take_backend_warnings());
             (Some(arena), runtime.virtual_backend_device_ids().clone())
         };
+        for (id, err) in runtime.load_file_sources(&voxid::file_source::SymphoniaAudioDecoder) {
+            backend_warnings.push(format!("failed to load audio file for `{id}`: {err}"));
+        }
         let mut io_driver = new_io_driver_with_shm(
             config.audio.buffer_frames as usize,
             virtual_shm_arena.as_ref(),

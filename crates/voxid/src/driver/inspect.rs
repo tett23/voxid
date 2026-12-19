@@ -1151,6 +1151,10 @@ impl GuiDriverInstaller for OsascriptDriverInstaller {
 pub struct MacOsSystemSettingsOpener;
 
 impl SystemSettingsOpener for MacOsSystemSettingsOpener {
+    fn is_supported(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
     fn open_pane(&mut self, pane: SystemSettingsPane) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         {

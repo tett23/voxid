@@ -115,7 +115,7 @@ async fn adr0178_i6_a4_catalog_entries_meet_wcag_and_target_size(cx: &mut gpui::
             "catalog missing state `{state}`"
         );
     }
-    assert_eq!(IconKind::ALL.len(), 16);
+    assert_eq!(IconKind::ALL.len(), 17);
 
     // Render UiCatalogView at standard (1360x860) and narrow (960x640) sizes.
     for (w, h) in [(1360.0_f32, 860.0_f32), (960.0_f32, 640.0_f32)] {

@@ -1,6 +1,6 @@
 # ADR 0197: 非 IT ユーザー向けの DEGRADED 診断表示とワンクリック復旧アクションおよびトップバー発見性改善
 
-Status: proposed {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0192-degraded-status-diagnosis-and-recovery-ui.md"]}
+Status: accepted-pending {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0192-degraded-status-diagnosis-and-recovery-ui.md"]}
 
 ## 文脈
 

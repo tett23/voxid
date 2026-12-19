@@ -363,11 +363,11 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
         }
         (Some(arena), runtime.virtual_backend_device_ids().clone())
     };
+    let mut startup_file_warnings = Vec::new();
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-        logger.warn(
-            "file_source",
-            &format!("failed to load audio file for `{id}`: {err}"),
-        );
+        let msg = format!("failed to load audio file for `{id}`: {err}");
+        logger.warn("file_source", &msg);
+        startup_file_warnings.push(msg);
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
     let mut io_driver = prepare_daemon_io_driver(
@@ -407,6 +407,9 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     );
     let mut last_metrics_eval_at = Instant::now();
     let mut recent_io_warnings: VecDeque<String> = VecDeque::new();
+    for warning in startup_file_warnings {
+        push_recent_io_warning(&mut recent_io_warnings, warning);
+    }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let signal_flag = Arc::clone(&stop_flag);
@@ -856,32 +859,52 @@ fn maybe_clear_recent_io_warnings_after_commit(
     }
     let io_count = drain_io_driver_warnings(io_driver.as_deref_mut(), recent_warnings, logger);
     let stats = io_driver.as_deref().map(AudioIoDriver::stats);
-    if should_clear_recent_io_warnings(backend_count > 0 || io_count > 0, stats, runtime.config()) {
+    if should_clear_recent_io_warnings(
+        backend_count > 0 || io_count > 0 || !runtime.file_source_faults().is_empty(),
+        stats,
+        runtime.config(),
+    ) {
         recent_warnings.clear();
     }
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn build_io_diagnostics_snapshot(
+    runtime: &AudioEngineRuntime,
     io_driver: Option<&PlatformAudioIoDriver>,
     recent_warnings: &VecDeque<String>,
 ) -> IoDiagnosticsSnapshot {
-    let (clock_mode, faulted_slots, capture_stream_metrics) = io_driver.map_or_else(
-        || (voxid::ui_state::IoClockMode::default(), 0, Vec::new()),
-        |driver| {
-            let stats = driver.stats();
-            (
-                stats.clock_mode,
-                stats.faulted_slots,
-                driver.capture_stream_metrics().to_vec(),
-            )
-        },
-    );
+    let (clock_mode, faulted_slots, capture_stream_metrics, mut faulted_devices) = io_driver
+        .map_or_else(
+            || {
+                (
+                    voxid::ui_state::IoClockMode::default(),
+                    0,
+                    Vec::new(),
+                    Vec::new(),
+                )
+            },
+            |driver| {
+                let stats = driver.stats();
+                (
+                    stats.clock_mode,
+                    stats.faulted_slots,
+                    driver.capture_stream_metrics().to_vec(),
+                    driver.faulted_devices().to_vec(),
+                )
+            },
+        );
+    for entry in runtime.file_source_faults() {
+        faulted_devices
+            .retain(|e| !(e.device_id == entry.device_id && e.source_kind == entry.source_kind));
+        faulted_devices.push(entry.clone());
+    }
     IoDiagnosticsSnapshot {
         clock_mode,
         faulted_slots,
         recent_warnings: recent_warnings.iter().cloned().collect(),
         capture_stream_metrics,
+        faulted_devices,
     }
 }
 
@@ -1369,6 +1392,7 @@ fn handle_ipc_request(
         IpcRequest::IoDiagnostics => {
             drain_io_driver_warnings(io_driver.as_deref_mut(), recent_io_warnings, logger);
             IpcResponse::IoDiagnostics(build_io_diagnostics_snapshot(
+                runtime,
                 io_driver.as_deref(),
                 recent_io_warnings,
             ))
@@ -1656,11 +1680,11 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
     for w in runtime.take_backend_warnings() {
         logger.warn("backend", &w);
     }
+    let mut startup_file_warnings = Vec::new();
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-        logger.warn(
-            "file_source",
-            &format!("failed to load audio file for `{id}`: {err}"),
-        );
+        let msg = format!("failed to load audio file for `{id}`: {err}");
+        logger.warn("file_source", &msg);
+        startup_file_warnings.push(msg);
     }
 
     let stop_flag = Arc::new(AtomicBool::new(false));

@@ -204,6 +204,7 @@ pub struct AudioEngineRuntime {
     virtual_backend: Option<Box<dyn AudioBackend>>,
     virtual_backend_devices: BTreeMap<(DeviceDirection, String), DeviceId>,
     backend_warnings: Vec<String>,
+    file_source_faults: Vec<super::FaultedDeviceEntry>,
 }
 
 impl AudioEngineRuntime {
@@ -269,6 +270,7 @@ impl AudioEngineRuntime {
             virtual_backend: None,
             virtual_backend_devices: BTreeMap::new(),
             backend_warnings: Vec::new(),
+            file_source_faults: Vec::new(),
         })
     }
 
@@ -461,6 +463,18 @@ impl AudioEngineRuntime {
         self.file_return_rx.drain_drop()
     }
 
+    /// Returns structured faults recorded during the most recent `load_file_sources` run (ADR 0197).
+    #[must_use]
+    pub fn file_source_faults(&self) -> &[super::FaultedDeviceEntry] {
+        &self.file_source_faults
+    }
+
+    /// Removes a specific input or SE button fault from `file_source_faults` (ADR 0197).
+    pub fn clear_file_source_fault(&mut self, id: &str, source_kind: super::FaultedSourceKind) {
+        self.file_source_faults
+            .retain(|f| !(f.device_id == id && f.source_kind == source_kind));
+    }
+
     /// Decodes all configured `LoopAudio` and `OneShotAudio` inputs on the control thread
     /// and dispatches [`EngineCommand::LoadFileClip`] to the audio thread.
     ///
@@ -470,19 +484,30 @@ impl AudioEngineRuntime {
         &mut self,
         decoder: &dyn AudioFileDecoder,
     ) -> Vec<(String, EngineError)> {
+        self.file_source_faults.clear();
         let mut failures = Vec::new();
         let inputs = self.config.inputs.clone();
         for input in inputs {
+            if !input.enabled {
+                continue;
+            }
             let mode = match input.source_kind {
                 InputSourceKind::LoopAudio => FilePlaybackMode::Loop,
                 InputSourceKind::OneShotAudio => FilePlaybackMode::OneShot,
                 _ => continue,
             };
             let Some(ref file_cfg) = input.audio_file else {
-                failures.push((
-                    input.id.clone(),
-                    EngineError::InvalidConfig("missing audio_file config".to_string()),
-                ));
+                let err = EngineError::InvalidConfig("missing audio_file config".to_string());
+                self.file_source_faults.push(super::FaultedDeviceEntry {
+                    device_id: input.id.clone(),
+                    display_name: input.name.clone(),
+                    source_kind: super::FaultedSourceKind::Input,
+                    direction: Some(super::FaultedDeviceDirection::Input),
+                    driver_device: None,
+                    reason_kind: super::FaultReasonKind::FileMissing,
+                    raw_error: err.to_string(),
+                });
+                failures.push((input.id.clone(), err));
                 continue;
             };
             let Some(input_id) = self.input_id(&input.id) else {
@@ -504,10 +529,28 @@ impl AudioEngineRuntime {
                         clip,
                         auto_play: file_cfg.auto_play,
                     }) {
+                        self.file_source_faults.push(super::FaultedDeviceEntry {
+                            device_id: input.id.clone(),
+                            display_name: input.name.clone(),
+                            source_kind: super::FaultedSourceKind::Input,
+                            direction: Some(super::FaultedDeviceDirection::Input),
+                            driver_device: Some(file_cfg.path.clone()),
+                            reason_kind: super::FaultReasonKind::FileMissing,
+                            raw_error: err.to_string(),
+                        });
                         failures.push((input.id, err));
                     }
                 }
                 Err(err) => {
+                    self.file_source_faults.push(super::FaultedDeviceEntry {
+                        device_id: input.id.clone(),
+                        display_name: input.name.clone(),
+                        source_kind: super::FaultedSourceKind::Input,
+                        direction: Some(super::FaultedDeviceDirection::Input),
+                        driver_device: Some(file_cfg.path.clone()),
+                        reason_kind: super::FaultReasonKind::FileMissing,
+                        raw_error: err.to_string(),
+                    });
                     failures.push((input.id, err));
                 }
             }
@@ -519,10 +562,28 @@ impl AudioEngineRuntime {
                     if let Err(err) =
                         self.send_command(EngineCommand::SeLoadClip { clip_idx, clip })
                     {
+                        self.file_source_faults.push(super::FaultedDeviceEntry {
+                            device_id: btn.id.clone(),
+                            display_name: btn.label.clone(),
+                            source_kind: super::FaultedSourceKind::SeButton,
+                            direction: None,
+                            driver_device: Some(btn.asset_path.clone()),
+                            reason_kind: super::FaultReasonKind::FileMissing,
+                            raw_error: err.to_string(),
+                        });
                         failures.push((btn.id, err));
                     }
                 }
                 Err(err) => {
+                    self.file_source_faults.push(super::FaultedDeviceEntry {
+                        device_id: btn.id.clone(),
+                        display_name: btn.label.clone(),
+                        source_kind: super::FaultedSourceKind::SeButton,
+                        direction: None,
+                        driver_device: Some(btn.asset_path.clone()),
+                        reason_kind: super::FaultReasonKind::FileMissing,
+                        raw_error: err.to_string(),
+                    });
                     failures.push((btn.id, err));
                 }
             }
@@ -1348,7 +1409,27 @@ pub fn commit_config_on_runtime_with_crossfade(
             for cmd in commands {
                 runtime.send_command(cmd.clone())?;
             }
+            let mut needs_file_reload = false;
+            for &(idx, enabled) in input_driver_toggles {
+                if let Some(inp) = norm.inputs.get(idx) {
+                    if !enabled {
+                        runtime.clear_file_source_fault(&inp.id, super::FaultedSourceKind::Input);
+                    } else if matches!(
+                        inp.source_kind,
+                        InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
+                    ) {
+                        needs_file_reload = true;
+                    }
+                }
+            }
             runtime.sync_config(norm);
+            if needs_file_reload {
+                for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
+                    runtime.push_backend_warning(format!(
+                        "failed to load audio file for `{id}`: {err}"
+                    ));
+                }
+            }
         }
         super::ReconcilePlan::Structural {
             requires_stream_rebuild,
@@ -1379,6 +1460,18 @@ pub fn commit_config_on_runtime_with_crossfade(
                         if let Err((graph, err)) =
                             driver.start_with_config_recoverable(graph, &norm)
                         {
+                            let preserved_faults: Vec<_> = driver
+                                .faulted_devices()
+                                .iter()
+                                .filter(|f| {
+                                    matches!(
+                                        f.source_kind,
+                                        super::FaultedSourceKind::MasterOutput
+                                            | super::FaultedSourceKind::OutputBus
+                                    )
+                                })
+                                .cloned()
+                                .collect();
                             runtime.push_backend_warning(format!(
                                 "audio driver config reload failed ({err}); falling back to timer mode"
                             ));
@@ -1389,6 +1482,7 @@ pub fn commit_config_on_runtime_with_crossfade(
                                 ));
                                 runtime.restore_graph(graph);
                             }
+                            driver.restore_faulted_devices(&preserved_faults);
                         }
                         for warning in driver.take_warnings() {
                             runtime.push_backend_warning(warning);
@@ -1397,6 +1491,11 @@ pub fn commit_config_on_runtime_with_crossfade(
                 }
             } else {
                 runtime.reload_config(norm)?;
+                for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
+                    runtime.push_backend_warning(format!(
+                        "failed to load audio file for `{id}`: {err}"
+                    ));
+                }
                 if let Some(driver) = io_driver {
                     for &(idx, enabled) in input_driver_toggles {
                         let _ = driver.set_input_enabled(idx, enabled);
@@ -1470,7 +1569,26 @@ pub fn apply_live_commit_on_runtime(
         runtime.send_command(cmd.clone())?;
     }
 
+    let mut needs_file_reload = false;
+    for &(idx, enabled) in &payload.input_driver_toggles {
+        if let Some(inp) = next_config.inputs.get(idx as usize) {
+            if !enabled {
+                runtime.clear_file_source_fault(&inp.id, super::FaultedSourceKind::Input);
+            } else if matches!(
+                inp.source_kind,
+                InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
+            ) {
+                needs_file_reload = true;
+            }
+        }
+    }
+
     let new_revision = runtime.commit_live_config(next_config);
+    if needs_file_reload {
+        for (id, err) in runtime.load_file_sources(&crate::file_source::SymphoniaAudioDecoder) {
+            runtime.push_backend_warning(format!("failed to load audio file for `{id}`: {err}"));
+        }
+    }
     Ok(Ok(super::AckPayload {
         config_revision: new_revision,
     }))

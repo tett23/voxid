@@ -72,6 +72,71 @@ pub(super) fn resolve_trusted_binary_path<'a>(candidates: &[&'a str]) -> Option<
         .find(|candidate| std::path::Path::new(candidate).is_file())
 }
 
+/// Abstracts picking an audio file via the OS file dialog (production vs. test mock) (ADR 0197).
+pub trait AudioFilePicker {
+    fn is_supported(&self) -> bool;
+    fn pick_audio_file(&mut self, prompt: &str) -> Option<String>;
+}
+
+/// Production OS audio file dialog backed by `osascript` (macOS) or `zenity` (Linux) (ADR 0197).
+#[derive(Debug, Default)]
+pub struct SystemAudioFilePicker;
+
+impl AudioFilePicker for SystemAudioFilePicker {
+    fn is_supported(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            true
+        }
+        #[cfg(target_os = "linux")]
+        {
+            resolve_trusted_binary_path(TRUSTED_ZENITY_PATHS).is_some()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            false
+        }
+    }
+
+    fn pick_audio_file(&mut self, prompt: &str) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "POSIX path of (choose file with prompt \"{}\")",
+                voxid::driver::inspect::applescript_escape(prompt)
+            );
+            let output = std::process::Command::new("/usr/bin/osascript")
+                .args(["-e", &script])
+                .output()
+                .ok()?;
+            if output.status.success() {
+                let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                return (!trimmed.is_empty()).then_some(trimmed);
+            }
+            None
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = prompt;
+            let zenity_bin = resolve_trusted_binary_path(TRUSTED_ZENITY_PATHS)?;
+            let output = std::process::Command::new(zenity_bin)
+                .args(["--file-selection"])
+                .output()
+                .ok()?;
+            if output.status.success() {
+                let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                return (!trimmed.is_empty()).then_some(trimmed);
+            }
+            None
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = prompt;
+            None
+        }
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(super) fn pick_directory_via_system_dialog(macos_prompt: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
@@ -112,6 +177,38 @@ pub(super) fn pick_directory_via_system_dialog(macos_prompt: &str) -> Option<Str
 }
 
 impl VoxidApp {
+    /// Injects a mock [`AudioFilePicker`] for automated tests (ADR 0197).
+    pub fn set_audio_file_picker_for_test(&mut self, picker: Box<dyn AudioFilePicker>) {
+        self.audio_file_picker = picker;
+    }
+
+    /// Overrides `os_settings_supported` for automated tests (ADR 0197).
+    pub fn set_os_settings_supported_for_test(&mut self, supported: Option<bool>) {
+        self.os_settings_supported_override = supported;
+    }
+
+    /// Returns whether OS privacy settings panes can be opened in the current environment (ADR 0197).
+    #[must_use]
+    pub fn is_os_settings_supported(&self) -> bool {
+        if let Some(override_val) = self.os_settings_supported_override {
+            return override_val;
+        }
+        self.bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::os_settings_supported)
+    }
+
+    /// Clears the active picker, replacement channel target, and search query (ADR 0197).
+    pub(crate) fn close_picker(&mut self) -> bool {
+        let had_picker = self.active_picker.take().is_some();
+        self.active_picker_replace_channel = None;
+        if had_picker {
+            self.picker_search_query.clear();
+        }
+        let _ = self.ui.set_active_picker(None);
+        had_picker
+    }
+
     pub fn refresh_preflight(&mut self) {
         if let Some(bridge) = &self.bridge {
             self.driver_status = bridge.driver_status();
@@ -314,8 +411,7 @@ impl VoxidApp {
         } else {
             // Preserve Settings -> Driver underneath the uninstall consent prompt (ADR 0189 / 0191).
             self.close_all_context_menus();
-            self.active_picker = None;
-            let _ = self.ui.set_active_picker(None);
+            self.close_picker();
         }
         self.state.consent_prompt = Some(prompt.clone());
         self.ui.open_overlay(OverlayState::Consent(prompt));
@@ -919,9 +1015,7 @@ impl VoxidApp {
         }
         match event.keystroke.key.as_str() {
             "escape" => {
-                self.active_picker = None;
-                self.picker_search_query.clear();
-                let _ = self.ui.set_active_picker(None);
+                self.close_picker();
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -949,11 +1043,10 @@ impl VoxidApp {
 
     pub(super) fn toggle_picker(&mut self, kind: PickerKind) {
         if self.active_picker == Some(kind) {
-            self.active_picker = None;
-            self.picker_search_query.clear();
-            let _ = self.ui.set_active_picker(None);
+            self.close_picker();
             return;
         }
+        self.active_picker_replace_channel = None;
         self.open_picker(kind);
     }
 
@@ -1023,6 +1116,24 @@ impl VoxidApp {
         driver_device: Option<String>,
         app_selector: Option<AppAudioSelector>,
     ) {
+        if let Some(replace_cid) = self.active_picker_replace_channel
+            && let Some(input_id) = self
+                .desired_config
+                .inputs
+                .get(replace_cid.0 as usize)
+                .map(|d| d.id.clone())
+        {
+            if self.dispatch_action(StateAction::SetInputDriverDevice {
+                id: input_id,
+                name: Some(name.to_string()),
+                driver_device,
+            }) {
+                let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
+                self.state.selected_target = Some(SelectionTarget::Channel(replace_cid));
+            }
+            self.close_picker();
+            return;
+        }
         if let Some(bridge) = &mut self.bridge {
             let (str_id, _) = bridge.next_unique_input_id();
             if let Err(err) = bridge.add_input_from_source(
@@ -1047,11 +1158,11 @@ impl VoxidApp {
             }
             self.last_error = None;
             self.drain_bridge_warnings();
-            self.active_picker = None;
+            self.close_picker();
             return;
         }
         self.add_new_channel(IoDirection::Input);
-        self.active_picker = None;
+        self.close_picker();
     }
 
     pub fn add_picked_file_input(
@@ -1084,11 +1195,11 @@ impl VoxidApp {
             }
             self.last_error = None;
             self.drain_bridge_warnings();
-            self.active_picker = None;
+            self.close_picker();
             return;
         }
         self.add_new_channel(IoDirection::Input);
-        self.active_picker = None;
+        self.close_picker();
     }
 
     pub(super) fn add_se_queue_input_inner(
@@ -1114,7 +1225,7 @@ impl VoxidApp {
                 }
                 self.last_error = None;
                 if close_picker {
-                    self.active_picker = None;
+                    self.close_picker();
                 } else {
                     self.se_panel_collapsed = false;
                     self.persist_ui_layout();

@@ -563,7 +563,90 @@ pub enum IpcRequest {
     IoDiagnostics,
 }
 
-/// Non-destructive I/O diagnostics snapshot returned by `IpcRequest::IoDiagnostics` (ADR 0192).
+/// Source category of a faulted audio device or file entry (ADR 0197).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FaultedSourceKind {
+    #[default]
+    Input,
+    OutputBus,
+    MasterOutput,
+    SeButton,
+}
+
+/// Direction of a faulted audio device or source entry (ADR 0197).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FaultedDeviceDirection {
+    Input,
+    Output,
+}
+
+/// Normalized failure category for user-facing diagnosis and recovery routing (ADR 0197).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FaultReasonKind {
+    DeviceNotFound,
+    PermissionDenied,
+    FileMissing,
+    SampleRateMismatch,
+    StreamOpenFailed,
+    Unknown,
+}
+
+/// Structured record of a single faulted device or file source returned in `IoDiagnosticsSnapshot` (ADR 0197).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FaultedDeviceEntry {
+    pub device_id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub source_kind: FaultedSourceKind,
+    #[serde(default)]
+    pub direction: Option<FaultedDeviceDirection>,
+    #[serde(default)]
+    pub driver_device: Option<String>,
+    pub reason_kind: FaultReasonKind,
+    #[serde(default)]
+    pub raw_error: String,
+}
+
+/// Classifies a raw audio I/O or file-source error message into a normalized [`FaultReasonKind`] (ADR 0197).
+#[must_use]
+pub fn classify_fault_reason(raw_error: &str, is_file_source: bool) -> FaultReasonKind {
+    if is_file_source {
+        return FaultReasonKind::FileMissing;
+    }
+    let lower = raw_error.to_ascii_lowercase();
+    if lower.contains("no macos input device found")
+        || lower.contains("no macos output device found")
+        || lower.contains("no macos full-duplex device found")
+        || lower.contains("no coreaudio process object found")
+        || lower.contains("not found")
+    {
+        FaultReasonKind::DeviceNotFound
+    } else if lower.contains("not authorized")
+        || lower.contains("permission denied")
+        || lower.contains("not allowed")
+        || lower.contains("permission")
+    {
+        FaultReasonKind::PermissionDenied
+    } else if lower.contains("sample rate")
+        || lower.contains("sample_rate")
+        || lower.contains("outputcallbackdirect")
+    {
+        FaultReasonKind::SampleRateMismatch
+    } else if lower.contains("stream")
+        || lower.contains("open failed")
+        || lower.contains("osstatus")
+        || lower.contains("busy")
+        || lower.contains("audio unit")
+        || lower.contains("coreaudio")
+        || lower.contains("hardware")
+    {
+        FaultReasonKind::StreamOpenFailed
+    } else {
+        FaultReasonKind::Unknown
+    }
+}
+
+/// Non-destructive I/O diagnostics snapshot returned by `IpcRequest::IoDiagnostics` (ADR 0192, ADR 0197).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IoDiagnosticsSnapshot {
     pub clock_mode: crate::ui_state::IoClockMode,
@@ -572,6 +655,8 @@ pub struct IoDiagnosticsSnapshot {
     pub recent_warnings: Vec<String>,
     #[serde(default)]
     pub capture_stream_metrics: Vec<crate::io::CaptureStreamLatencyReport>,
+    #[serde(default)]
+    pub faulted_devices: Vec<FaultedDeviceEntry>,
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.
@@ -619,4 +704,50 @@ pub enum RuntimeMode {
     AttachedClient,
     /// In-process engine running in `wasm32` without IPC.
     WasmInProcess,
+}
+
+#[cfg(all(test, feature = "ipc"))]
+mod adr0197_tests {
+    use super::*;
+    use crate::ui_state::IoClockMode;
+
+    #[test]
+    fn adr0197_i1_io_diagnostics_snapshot_legacy_compat_and_roundtrip() {
+        let legacy_json = r#"{"clock_mode":"TimerFallback","faulted_slots":1}"#;
+        let parsed: IoDiagnosticsSnapshot =
+            serde_json::from_str(legacy_json).expect("legacy JSON must deserialize");
+        assert_eq!(parsed.clock_mode, IoClockMode::TimerFallback);
+        assert_eq!(parsed.faulted_slots, 1);
+        assert!(parsed.faulted_devices.is_empty());
+
+        let snap = IoDiagnosticsSnapshot {
+            clock_mode: IoClockMode::OutputCallbackDirect,
+            faulted_slots: 1,
+            recent_warnings: Vec::new(),
+            capture_stream_metrics: Vec::new(),
+            faulted_devices: vec![
+                FaultedDeviceEntry {
+                    device_id: "in-7".to_string(),
+                    display_name: "AirPods Pro".to_string(),
+                    source_kind: FaultedSourceKind::Input,
+                    direction: Some(FaultedDeviceDirection::Input),
+                    driver_device: Some("30-A7-F5-2A-AD-E3:input".to_string()),
+                    reason_kind: FaultReasonKind::DeviceNotFound,
+                    raw_error: "no macOS input device found".to_string(),
+                },
+                FaultedDeviceEntry {
+                    device_id: "se-1".to_string(),
+                    display_name: "Airhorn".to_string(),
+                    source_kind: FaultedSourceKind::SeButton,
+                    direction: None,
+                    driver_device: Some("assets/missing.wav".to_string()),
+                    reason_kind: FaultReasonKind::FileMissing,
+                    raw_error: "file not found".to_string(),
+                },
+            ],
+        };
+        let encoded = serde_json::to_string(&snap).expect("serialize");
+        let decoded: IoDiagnosticsSnapshot = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, snap);
+    }
 }

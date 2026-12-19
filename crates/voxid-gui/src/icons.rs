@@ -22,10 +22,11 @@ pub enum IconKind {
     Settings,
     Folder,
     VolumeMute,
+    Warning,
 }
 
 impl IconKind {
-    pub const ALL: [IconKind; 16] = [
+    pub const ALL: [IconKind; 17] = [
         IconKind::Close,
         IconKind::ChevronLeft,
         IconKind::ChevronRight,
@@ -42,6 +43,7 @@ impl IconKind {
         IconKind::Settings,
         IconKind::Folder,
         IconKind::VolumeMute,
+        IconKind::Warning,
     ];
 
     #[must_use]
@@ -63,6 +65,7 @@ impl IconKind {
             IconKind::Settings => "assets/icons/settings.svg",
             IconKind::Folder => "assets/icons/folder.svg",
             IconKind::VolumeMute => "assets/icons/volume-mute.svg",
+            IconKind::Warning => "assets/icons/warning.svg",
         }
     }
 
@@ -85,6 +88,7 @@ impl IconKind {
             IconKind::Settings => include_bytes!("../../../assets/icons/settings.svg"),
             IconKind::Folder => include_bytes!("../../../assets/icons/folder.svg"),
             IconKind::VolumeMute => include_bytes!("../../../assets/icons/volume-mute.svg"),
+            IconKind::Warning => include_bytes!("../../../assets/icons/warning.svg"),
         }
     }
 }
@@ -114,6 +118,6 @@ mod tests {
             assert!(markup.contains("viewBox="), "{kind:?} missing viewBox=");
             let _elem = render_svg_icon(kind, ICON_SIZE_SM_PX, 0xe6eaf2);
         }
-        assert_eq!(paths.len(), 16);
+        assert_eq!(paths.len(), 17);
     }
 }

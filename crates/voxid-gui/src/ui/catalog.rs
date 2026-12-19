@@ -414,6 +414,19 @@ const OVERLAY_CONTRAST_PAIRS: &[ContrastPair] = &[
     },
 ];
 
+const AUDIO_STATUS_PILL_CONTRAST_PAIRS: &[ContrastPair] = &[
+    ContrastPair {
+        name: "ACTIVE Pill / BG_TRACK",
+        fg_rgb: ACCENT_GREEN,
+        bg_rgb: BG_TRACK,
+    },
+    ContrastPair {
+        name: "DEGRADED Pill / BG_TRACK",
+        fg_rgb: ACCENT_AMBER,
+        bg_rgb: BG_TRACK,
+    },
+];
+
 /// Complete built-in UI catalog entries across all 5 architectural layers.
 pub const DEFAULT_CATALOG_ENTRIES: &[CatalogEntry] = &[
     // Tokens
@@ -636,6 +649,22 @@ pub const DEFAULT_CATALOG_ENTRIES: &[CatalogEntry] = &[
         states: &["Default", "LongText", "Narrow"],
         contrast_pairs: SURFACE_CONTRAST_PAIRS,
         min_target: None,
+    },
+    CatalogEntry {
+        id: "domain-audio-status-pill",
+        layer: CatalogLayer::DomainParts,
+        title: "AudioStatusPill",
+        states: &["Default", "Active", "Warning", "LongText", "Narrow"],
+        contrast_pairs: AUDIO_STATUS_PILL_CONTRAST_PAIRS,
+        min_target: Some(InteractiveButtonKind::PillButton),
+    },
+    CatalogEntry {
+        id: "overlays-degraded-diagnosis-modal",
+        layer: CatalogLayer::Overlays,
+        title: "DegradedDiagnosisModal",
+        states: OVERLAY_STATES,
+        contrast_pairs: OVERLAY_CONTRAST_PAIRS,
+        min_target: Some(InteractiveButtonKind::PillButton),
     },
 ];
 

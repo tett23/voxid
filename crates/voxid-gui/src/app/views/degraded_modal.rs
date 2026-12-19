@@ -1,4 +1,6 @@
-//! `views/degraded_modal` submodule of `VoxidApp` (root ADR 0178).
+//! `views/degraded_modal` submodule of `VoxidApp` (root ADR 0178, ADR 0192, ADR 0197).
+
+use voxid::engine::{FaultedDeviceDirection, FaultedSourceKind};
 
 use crate::app::*;
 
@@ -10,12 +12,13 @@ pub enum DegradedRecoveryFeedback {
     Failed { message: String },
 }
 
-/// UI state for the top-bar audio status diagnosis and recovery modal (ADR 0192).
+/// UI state for the top-bar audio status diagnosis and recovery modal (ADR 0192, ADR 0197).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DegradedDiagnosisModalState {
     pub open: bool,
     pub active_action: Option<DegradedAction>,
     pub feedback: Option<DegradedRecoveryFeedback>,
+    pub details_expanded: bool,
 }
 
 impl VoxidApp {
@@ -38,7 +41,7 @@ impl VoxidApp {
         }
     }
 
-    /// Evaluates the current audio diagnosis purely from cached UI and bridge state (ADR 0192).
+    /// Evaluates the current audio diagnosis purely from cached UI and bridge state (ADR 0192, ADR 0197).
     #[must_use]
     pub fn current_degraded_diagnosis(&self) -> DegradedDiagnosis {
         let runtime_mode = self.bridge.as_ref().map(GuiEngineBridge::mode);
@@ -97,6 +100,7 @@ impl VoxidApp {
             io_driver_restarting,
             buffer_switch_in_progress: self.is_buffer_switch_in_progress(),
             driver_operation_in_progress: self.is_driver_operation_in_progress(),
+            os_settings_supported: self.is_os_settings_supported(),
         };
         diagnose_degraded_status(&input)
     }
@@ -204,7 +208,7 @@ impl VoxidApp {
         }
     }
 
-    /// Executes a recovery or inspection action from the diagnosis modal with double-trigger guards (ADR 0192).
+    /// Executes a recovery or inspection action from the diagnosis modal with double-trigger guards (ADR 0192, ADR 0197).
     pub fn trigger_degraded_action(&mut self, action: DegradedAction) -> bool {
         let is_recovery_op = matches!(
             action,
@@ -234,6 +238,127 @@ impl VoxidApp {
         }
 
         match action {
+            DegradedAction::TurnOffChannel {
+                device_id,
+                direction,
+                display_name,
+            } => {
+                let state_action = match direction {
+                    FaultedDeviceDirection::Input => StateAction::SetInputEnabled {
+                        id: device_id,
+                        enabled: false,
+                    },
+                    FaultedDeviceDirection::Output => StateAction::SetBusEnabled {
+                        id: device_id,
+                        enabled: false,
+                    },
+                };
+                if !self.dispatch_action(state_action) {
+                    let msg = self
+                        .last_error
+                        .clone()
+                        .unwrap_or_else(|| format!("Could not turn off \"{display_name}\"."));
+                    self.degraded_diagnosis_modal.feedback =
+                        Some(DegradedRecoveryFeedback::Failed { message: msg });
+                    return false;
+                }
+                let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
+                self.finalize_degraded_recovery_action(
+                    &format!("Turned off \"{display_name}\"."),
+                    &format!("Turned off \"{display_name}\", but another issue remains"),
+                );
+                true
+            }
+            DegradedAction::ChooseAnotherDevice {
+                device_id,
+                source_kind,
+                direction: _,
+            } => {
+                if !self.can_open_non_confirmation_overlay() {
+                    return false;
+                }
+                let resolved = match source_kind {
+                    FaultedSourceKind::Input => self
+                        .desired_config
+                        .inputs
+                        .iter()
+                        .position(|d| d.id == device_id)
+                        .map(|idx| (Some(ChannelId(idx as u32)), PickerKind::InputSource)),
+                    FaultedSourceKind::OutputBus => self
+                        .desired_config
+                        .outputs
+                        .iter()
+                        .position(|d| d.id == device_id)
+                        .map(|idx| {
+                            (
+                                Some(ChannelId(
+                                    crate::bridge::OUTPUT_CHANNEL_ID_OFFSET + idx as u32,
+                                )),
+                                PickerKind::OutputTarget,
+                            )
+                        }),
+                    FaultedSourceKind::MasterOutput => Some((None, PickerKind::MonitorDevice)),
+                    FaultedSourceKind::SeButton => None,
+                };
+                let Some((replace_cid, picker_kind)) = resolved else {
+                    self.degraded_diagnosis_modal.feedback =
+                        Some(DegradedRecoveryFeedback::Failed {
+                            message: "Could not find that audio channel to replace.".to_string(),
+                        });
+                    return false;
+                };
+                self.close_degraded_diagnosis_modal();
+                if let Some(cid) = replace_cid {
+                    self.state.selected_target = Some(SelectionTarget::Channel(cid));
+                }
+                self.active_picker_replace_channel = replace_cid;
+                self.open_picker(picker_kind);
+                true
+            }
+            DegradedAction::ChooseAudioFile {
+                source_id,
+                source_kind,
+            } => {
+                if !self.audio_file_picker.is_supported() {
+                    self.degraded_diagnosis_modal.feedback =
+                        Some(DegradedRecoveryFeedback::Failed {
+                            message: "File selection dialog is not available on this platform. Update the audio file path from the channel settings.".to_string(),
+                        });
+                    return false;
+                }
+                let Some(path) = self
+                    .audio_file_picker
+                    .pick_audio_file("Choose an audio file")
+                else {
+                    return false;
+                };
+                let state_action = match source_kind {
+                    FaultedSourceKind::Input => StateAction::SetInputAudioFile {
+                        id: source_id,
+                        path,
+                    },
+                    FaultedSourceKind::SeButton => StateAction::SetSeButtonAudioFile {
+                        id: source_id,
+                        path,
+                    },
+                    _ => return false,
+                };
+                if !self.dispatch_action(state_action) {
+                    let msg = self
+                        .last_error
+                        .clone()
+                        .unwrap_or_else(|| "Could not update audio file.".to_string());
+                    self.degraded_diagnosis_modal.feedback =
+                        Some(DegradedRecoveryFeedback::Failed { message: msg });
+                    return false;
+                }
+                let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
+                self.finalize_degraded_recovery_action(
+                    "Updated audio file.",
+                    "Updated audio file, but another issue remains",
+                );
+                true
+            }
             DegradedAction::RetryAudioIo => {
                 let Some(bridge) = &mut self.bridge else {
                     self.degraded_diagnosis_modal.feedback =
@@ -248,12 +373,12 @@ impl VoxidApp {
                         Some(DegradedAction::RetryAudioIo);
                     self.degraded_diagnosis_modal.feedback =
                         Some(DegradedRecoveryFeedback::InProgress {
-                            message: "Restarting audio I/O driver...".to_string(),
+                            message: "Restarting audio...".to_string(),
                         });
                 } else {
                     self.finalize_degraded_recovery_action(
-                        "Audio I/O restart completed.",
-                        "Audio I/O restart did not fully recover",
+                        "Audio restart completed.",
+                        "Audio restart did not fully recover",
                     );
                 }
                 true
@@ -264,7 +389,7 @@ impl VoxidApp {
                         Some(DegradedAction::RestartDaemon);
                     self.degraded_diagnosis_modal.feedback =
                         Some(DegradedRecoveryFeedback::InProgress {
-                            message: "Restarting background daemon...".to_string(),
+                            message: "Reconnecting audio service...".to_string(),
                         });
                     true
                 }
@@ -279,7 +404,9 @@ impl VoxidApp {
                             }
                             _ => None,
                         })
-                        .unwrap_or_else(|| "Daemon restart is currently unavailable.".to_string());
+                        .unwrap_or_else(|| {
+                            "Audio service restart is currently unavailable.".to_string()
+                        });
                     self.degraded_diagnosis_modal.feedback =
                         Some(DegradedRecoveryFeedback::Failed { message });
                     false
@@ -326,10 +453,11 @@ impl VoxidApp {
                 {
                     return false;
                 }
+                let is_install = action == DegradedAction::InstallDriver;
                 self.degraded_diagnosis_modal.active_action = Some(action);
                 self.degraded_diagnosis_modal.feedback =
                     Some(DegradedRecoveryFeedback::InProgress {
-                        message: if action == DegradedAction::InstallDriver {
+                        message: if is_install {
                             "Installing virtual audio driver...".to_string()
                         } else {
                             "Updating virtual audio driver...".to_string()
@@ -416,7 +544,7 @@ impl VoxidApp {
                 Ok(()) => {
                     self.degraded_diagnosis_modal.feedback =
                         Some(DegradedRecoveryFeedback::Succeeded {
-                            message: "Opened daemon diagnostic logs.".to_string(),
+                            message: "Opened diagnostic logs.".to_string(),
                         });
                     true
                 }
@@ -446,17 +574,28 @@ impl VoxidApp {
             DiagnosisSeverity::Degraded | DiagnosisSeverity::StoppedOrDisconnected => ACCENT_AMBER,
         };
         let redacted_summary_for_copy = diagnosis.redacted_summary.clone();
-        let disabled_notes: Vec<String> = diagnosis
-            .actions
-            .iter()
-            .filter_map(|a| (!a.enabled).then_some(a.disabled_reason.clone()).flatten())
-            .collect();
+        let file_picker_supported = self.audio_file_picker.is_supported();
+        let details_expanded = self.degraded_diagnosis_modal.details_expanded;
+        let secrets = self.bridge.as_ref().map_or_else(
+            || voxid::diagnostics::collect_config_secrets(&self.desired_config, None),
+            GuiEngineBridge::diagnostic_redaction_secrets,
+        );
+        let io_diag = self
+            .bridge
+            .as_ref()
+            .and_then(GuiEngineBridge::local_io_diagnostics_snapshot);
+        let configured_buffer = self
+            .bridge
+            .as_ref()
+            .map_or(self.desired_config.audio.buffer_frames, |b| {
+                b.config().audio.buffer_frames
+            });
 
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "degraded-diagnosis-backdrop",
             card_id: "degraded-diagnosis-modal",
             width_px: 540.0,
-            max_height_px: None,
+            max_height_px: Some(640.0),
             border_color,
         })
         .card_max_width_px(640.0)
@@ -472,150 +611,301 @@ impl VoxidApp {
                 cx.stop_propagation();
             }
         }))
+        // Header: concise status headline & count summary (never repeating card titles).
         .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgb(border_color))
-                                            .child(diagnosis.headline.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child(diagnosis.summary_line.clone()),
-                                    ),
-                            )
-                            .child(
-                                small_icon_toggle(
-                                    "degraded-diagnosis-close",
-                                    render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
-                                    false,
-                                )
-                                .debug_selector(|| "degraded-diagnosis-close".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_degraded_diagnosis_modal();
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .when(diagnosis.details_limited_over_ipc, |col| {
-                        col.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
                             div()
-                                .id("degraded-diagnosis-ipc-note")
-                                .p_2()
-                                .rounded_sm()
-                                .bg(rgb(BG_CARD))
-                                .border_1()
-                                .border_color(rgb(BORDER_SUBTLE))
+                                .id("degraded-diagnosis-headline")
+                                .debug_selector(|| "degraded-diagnosis-headline".to_string())
+                                .text_sm()
+                                .text_color(rgb(border_color))
+                                .child(diagnosis.headline.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("degraded-diagnosis-summary")
+                                .debug_selector(|| "degraded-diagnosis-summary".to_string())
                                 .text_xs()
                                 .text_color(rgb(TEXT_MUTED))
-                                .child("Detailed I/O diagnostics are unavailable from the current background daemon over IPC. Showing summary information from status and preflight checks."),
-                        )
-                    })
-                    .when(!diagnosis.reasons.is_empty(), |col| {
-                        let mut list = div().flex().flex_col().gap_2();
-                        for (idx, entry) in diagnosis.reasons.iter().enumerate() {
-                            list = list.child(
-                                div()
-                                    .id(("degraded-diagnosis-reason", idx))
-                                    .p_2()
-                                    .rounded_sm()
-                                    .bg(rgb(BG_CARD))
-                                    .border_1()
-                                    .border_color(rgb(BORDER_SUBTLE))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child(entry.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child(entry.explanation.clone()),
-                                    ),
-                            );
-                        }
-                        col.child(list)
-                    })
-                    .when_some(self.degraded_diagnosis_modal.feedback.clone(), |col, fb| {
-                        let (fb_color, fb_msg) = match fb {
-                            DegradedRecoveryFeedback::InProgress { message } => {
-                                (ACCENT_BLUE, message)
-                            }
-                            DegradedRecoveryFeedback::Succeeded { message } => {
-                                (ACCENT_GREEN, message)
-                            }
-                            DegradedRecoveryFeedback::Failed { message } => {
-                                (ACCENT_AMBER, message)
-                            }
-                        };
-                        col.child(
+                                .child(diagnosis.summary_line.clone()),
+                        ),
+                )
+                .child(
+                    small_icon_toggle(
+                        "degraded-diagnosis-close",
+                        render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                        false,
+                    )
+                    .debug_selector(|| "degraded-diagnosis-close".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_degraded_diagnosis_modal();
+                        cx.notify();
+                    })),
+                ),
+        )
+        // Per-device / per-file plain-language cards (ADR 0197).
+        .when(!diagnosis.device_cards.is_empty(), |col| {
+            let mut list = div().flex().flex_col().gap_2();
+            for (card_idx, card) in diagnosis.device_cards.iter().enumerate() {
+                let mut action_row = div().flex().flex_wrap().items_center().gap_2();
+                let mut needs_file_picker_note = false;
+                for (act_idx, spec) in card.actions.iter().enumerate() {
+                    if matches!(spec.action, DegradedAction::ChooseAudioFile { .. })
+                        && !file_picker_supported
+                    {
+                        needs_file_picker_note = true;
+                        continue;
+                    }
+                    let btn_id = format!("degraded-card-{card_idx}-action-{act_idx}");
+                    let action = spec.action.clone();
+                    let btn = if spec.enabled {
+                        pill_button(btn_id.clone(), spec.label.clone(), spec.is_primary)
+                            .debug_selector(move || btn_id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.trigger_degraded_action(action.clone());
+                                cx.notify();
+                            }))
+                    } else {
+                        pill_button_disabled(btn_id.clone(), spec.label.clone())
+                            .debug_selector(move || btn_id.clone())
+                    };
+                    action_row = action_row.child(btn);
+                }
+                list = list.child(
+                    div()
+                        .id(("degraded-device-card", card_idx))
+                        .debug_selector(move || format!("degraded-device-card-{card_idx}"))
+                        .p_2()
+                        .rounded_sm()
+                        .bg(rgb(BG_CARD))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
                             div()
-                                .id("degraded-diagnosis-feedback")
-                                .debug_selector(|| "degraded-diagnosis-feedback".to_string())
-                                .p_2()
-                                .rounded_sm()
-                                .bg(rgb(BG_TRACK))
-                                .border_1()
-                                .border_color(rgb(fb_color))
                                 .text_xs()
-                                .text_color(rgb(fb_color))
-                                .child(fb_msg),
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(card.friendly_title.clone()),
                         )
-                    })
-                    .child({
-                        let mut row = div().flex().flex_wrap().items_center().gap_2();
-                        for (idx, spec) in diagnosis.actions.iter().enumerate() {
-                            let btn_id = format!("degraded-action-{idx}");
-                            let action = spec.action;
-                            let summary_copy = redacted_summary_for_copy.clone();
-                            let btn = if spec.enabled {
-                                pill_button(btn_id.clone(), spec.label, spec.is_primary)
-                                    .debug_selector(move || btn_id.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if action == DegradedAction::CopyDiagnosticSummary {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                summary_copy.clone(),
-                                            ));
-                                        }
-                                        let _ = this.trigger_degraded_action(action);
-                                        cx.notify();
-                                    }))
-                            } else {
-                                pill_button_disabled(btn_id.clone(), spec.label)
-                                    .debug_selector(move || btn_id.clone())
-                            };
-                            row = row.child(btn);
-                        }
-                        row
-                    })
-                    .when(!disabled_notes.is_empty(), |col| {
-                        let mut notes = div().flex().flex_col().gap_0p5();
-                        for note in disabled_notes {
-                            notes = notes.child(
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(card.friendly_explanation.clone()),
+                        )
+                        .when(needs_file_picker_note, |c| {
+                            c.child(
                                 div()
                                     .text_xs()
                                     .text_color(rgb(TEXT_MUTED))
-                                    .child(note),
+                                    .child("Choose a replacement file from the channel settings."),
+                            )
+                        })
+                        .child(action_row),
+                );
+            }
+            col.child(list)
+        })
+        // General plain-language reason cards (permissions, driver, timer fallback, legacy fallback).
+        .when(!diagnosis.reasons.is_empty(), |col| {
+            let mut list = div().flex().flex_col().gap_2();
+            for (idx, entry) in diagnosis.reasons.iter().enumerate() {
+                list = list.child(
+                    div()
+                        .id(("degraded-diagnosis-reason", idx))
+                        .p_2()
+                        .rounded_sm()
+                        .bg(rgb(BG_CARD))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(entry.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(entry.explanation.clone()),
+                        ),
+                );
+            }
+            col.child(list)
+        })
+        .when_some(self.degraded_diagnosis_modal.feedback.clone(), |col, fb| {
+            let (fb_color, fb_msg) = match fb {
+                DegradedRecoveryFeedback::InProgress { message } => (ACCENT_BLUE, message),
+                DegradedRecoveryFeedback::Succeeded { message } => (ACCENT_GREEN, message),
+                DegradedRecoveryFeedback::Failed { message } => (ACCENT_AMBER, message),
+            };
+            col.child(
+                div()
+                    .id("degraded-diagnosis-feedback")
+                    .debug_selector(|| "degraded-diagnosis-feedback".to_string())
+                    .p_2()
+                    .rounded_sm()
+                    .bg(rgb(BG_TRACK))
+                    .border_1()
+                    .border_color(rgb(fb_color))
+                    .text_xs()
+                    .text_color(rgb(fb_color))
+                    .child(fb_msg),
+            )
+        })
+        // Main non-technical action buttons (never contains developer buttons or disabled 512 button).
+        .when(!diagnosis.actions.is_empty(), |col| {
+            let mut row = div().flex().flex_wrap().items_center().gap_2();
+            for (idx, spec) in diagnosis.actions.iter().enumerate() {
+                let btn_id = format!("degraded-action-{idx}");
+                let action = spec.action.clone();
+                let btn = if spec.enabled {
+                    pill_button(btn_id.clone(), spec.label.clone(), spec.is_primary)
+                        .debug_selector(move || btn_id.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.trigger_degraded_action(action.clone());
+                            cx.notify();
+                        }))
+                } else {
+                    pill_button_disabled(btn_id.clone(), spec.label.clone())
+                        .debug_selector(move || btn_id.clone())
+                };
+                row = row.child(btn);
+            }
+            col.child(row)
+        })
+        // Collapsible `Details / Advanced` section (collapsed by default, I3 / A4).
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .pt_1()
+                .border_t_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(
+                    div()
+                        .id("degraded-details-toggle")
+                        .debug_selector(|| "degraded-details-toggle".to_string())
+                        .min_h(px(WCAG_TARGET_MIN_PX))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(render_svg_icon(
+                            if details_expanded {
+                                IconKind::ChevronDown
+                            } else {
+                                IconKind::ChevronRight
+                            },
+                            ICON_SIZE_XS_PX,
+                            TEXT_MUTED,
+                        ))
+                        .child("Details / Advanced")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.degraded_diagnosis_modal.details_expanded =
+                                !this.degraded_diagnosis_modal.details_expanded;
+                            cx.notify();
+                        })),
+                )
+                .when(details_expanded, |col| {
+                    let mut adv_panel = div()
+                        .id("degraded-details-panel")
+                        .debug_selector(|| "degraded-details-panel".to_string())
+                        .p_2()
+                        .rounded_sm()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap_2();
+
+                    adv_panel = adv_panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!(
+                                "clock_mode={:?} buffer_frames={configured_buffer}",
+                                self.state.audio_status.clock_mode
+                            )),
+                    );
+
+                    if diagnosis.details_limited_over_ipc {
+                        adv_panel = adv_panel.child(
+                            div()
+                                .id("degraded-diagnosis-ipc-note")
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Detailed I/O diagnostics are unavailable from the current daemon over IPC."),
+                        );
+                    }
+
+                    for card in &diagnosis.device_cards {
+                        adv_panel = adv_panel.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(card.technical_detail.clone()),
+                        );
+                    }
+
+                    if let Some(diag) = &io_diag
+                        && !diag.recent_warnings.is_empty()
+                    {
+                        for warn in &diag.recent_warnings {
+                            adv_panel = adv_panel.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(redact_diagnostic_text(warn, &secrets)),
                             );
                         }
-                        col.child(notes)
-                    })
+                    }
+
+                    let mut adv_row = div().flex().flex_wrap().items_center().gap_2();
+                    for (idx, spec) in diagnosis.advanced_actions.iter().enumerate() {
+                        let btn_id = format!("degraded-advanced-action-{idx}");
+                        let action = spec.action.clone();
+                        let summary_copy = redacted_summary_for_copy.clone();
+                        let btn = if spec.enabled {
+                            pill_button(btn_id.clone(), spec.label.clone(), false)
+                                .debug_selector(move || btn_id.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if action == DegradedAction::CopyDiagnosticSummary {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            summary_copy.clone(),
+                                        ));
+                                    }
+                                    let _ = this.trigger_degraded_action(action.clone());
+                                    cx.notify();
+                                }))
+                        } else {
+                            pill_button_disabled(btn_id.clone(), spec.label.clone())
+                                .debug_selector(move || btn_id.clone())
+                        };
+                        adv_row = adv_row.child(btn);
+                    }
+                    col.child(adv_panel.child(adv_row))
+                }),
+        )
     }
 }

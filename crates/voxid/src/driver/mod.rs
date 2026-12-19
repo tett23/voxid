@@ -420,6 +420,9 @@ impl SystemSettingsPane {
 /// Abstracts opening macOS System Settings privacy panes (production vs. mock).
 pub trait SystemSettingsOpener {
     fn open_pane(&mut self, pane: SystemSettingsPane) -> Result<(), String>;
+    fn is_supported(&self) -> bool {
+        false
+    }
 }
 
 /// Read-only probe for the Windows virtual audio driver installation state (ADR 0191).

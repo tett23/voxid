@@ -131,7 +131,7 @@ fn adr0075_i2_a2_all_svg_icon_assets_exist_and_valid() {
         .and_then(Path::parent)
         .expect("workspace root");
 
-    assert_eq!(IconKind::ALL.len(), 16, "IconKind::ALL must have 16 icons");
+    assert_eq!(IconKind::ALL.len(), 17, "IconKind::ALL must have 17 icons");
 
     for kind in IconKind::ALL {
         let rel = kind.asset_rel_path();
