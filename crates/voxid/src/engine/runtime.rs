@@ -176,6 +176,7 @@ pub struct AudioEngineRuntime {
     mode: RuntimeMode,
     running: bool,
     config: VoxidConfig,
+    config_revision: u64,
     input_id_map: BTreeMap<String, InputId>,
     bus_id_map: BTreeMap<String, BusId>,
     group_id_map: BTreeMap<String, GroupId>,
@@ -241,6 +242,7 @@ impl AudioEngineRuntime {
             mode,
             running: true,
             config: norm,
+            config_revision: 0,
             input_id_map,
             bus_id_map,
             group_id_map,
@@ -282,8 +284,17 @@ impl AudioEngineRuntime {
         &self.config
     }
 
+    /// Returns the monotonic configuration revision counter (ADR 0162).
+    #[must_use]
+    pub const fn config_revision(&self) -> u64 {
+        self.config_revision
+    }
+
     /// Replaces the control-thread snapshot of `config` without rebuilding the audio graph.
     pub fn sync_config(&mut self, config: VoxidConfig) {
+        if self.config != config {
+            self.config_revision = self.config_revision.wrapping_add(1);
+        }
         self.config = config;
     }
 
@@ -293,6 +304,9 @@ impl AudioEngineRuntime {
         next.audio.buffer_frames = buffer_frames;
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        if self.config.audio.buffer_frames != buffer_frames {
+            self.config_revision = self.config_revision.wrapping_add(1);
+        }
         self.config.audio.buffer_frames = buffer_frames;
         if let Some(ref mut graph) = self.graph {
             graph.set_max_block_frames(buffer_frames as usize);
@@ -335,6 +349,7 @@ impl AudioEngineRuntime {
             recording_elapsed_ms,
             recording_dropped_frames: self.recording_telemetry.dropped_frames(),
             recording_output_path: self.recording_output_path.clone(),
+            config_revision: self.config_revision,
         }
     }
 
@@ -611,6 +626,9 @@ impl AudioEngineRuntime {
         self.graph_node_index_map = next_node_map;
         self.graph_node_group_index_map = next_node_group_map;
         self.sync_virtual_device_names_to_backend(&norm);
+        if self.config != norm {
+            self.config_revision = self.config_revision.wrapping_add(1);
+        }
         self.config = norm;
         Ok(())
     }

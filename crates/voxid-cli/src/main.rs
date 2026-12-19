@@ -1,5 +1,6 @@
 //! `voxid` command line interface (docs/adr/0001-crate-layout-cli-and-plaintext-config.md).
 
+mod daemon_cmd;
 mod driver_cmd;
 mod engine_cmd;
 mod help_cmd;
@@ -99,6 +100,19 @@ enum Command {
     Driver {
         #[command(subcommand)]
         command: driver_cmd::DriverCommand,
+    },
+    #[command(
+        about = "Manage the unprivileged user-level voxid audio daemon service",
+        long_about = "Manage the unprivileged user-level voxid audio daemon service\n\nInstalls, removes, starts, stops, and inspects the resident audio engine\ndaemon for the current user (LaunchAgent on macOS, systemd --user on Linux,\nor user-level Task Scheduler on Windows). Never requires root and refuses to\nrun install/start as root on Unix."
+    )]
+    Daemon {
+        #[command(subcommand)]
+        command: daemon_cmd::DaemonCommand,
+    },
+    #[command(about = "Low-level audio engine runtime commands")]
+    Engine {
+        #[command(subcommand)]
+        command: daemon_cmd::EngineCommand,
     },
     #[command(about = "Manage the systemd user unit for `voxid run` (Linux)")]
     Service {
@@ -415,6 +429,7 @@ fn main() -> ExitCode {
     match cli.command {
         None => help_cmd::run_root_human_help(&mut Cli::command()),
         Some(Command::Help(args)) => help_cmd::run_help(&mut Cli::command(), args),
+        Some(Command::Daemon { command }) => daemon_cmd::run_daemon_cli(&path, command),
         Some(Command::Driver { command }) => driver_cmd::run_driver(command),
         Some(Command::Service { command }) => driver_cmd::run_service(&path, command),
         Some(other) => match run_command(&path, other) {
@@ -444,6 +459,10 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Monitor { command } => engine_cmd::run_monitor(path, command),
         Command::Bus { command } => engine_cmd::run_bus(path, command),
         Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
+        Command::Engine {
+            command: daemon_cmd::EngineCommand::Serve { foreground },
+        } => engine_cmd::run_daemon(path, foreground),
+        Command::Daemon { .. } => unreachable!("daemon command is handled with ExitCode"),
         Command::Perf { command } => perf_cmd::run_perf(command),
         Command::Record { command } => run_record(path, command),
         Command::Ducking { command } => mixer_cmd::run_ducking(path, command),

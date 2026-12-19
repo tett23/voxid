@@ -88,6 +88,7 @@ fn new_shell_state() -> VoxidShellState {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            config_revision: 0,
         },
     )
 }

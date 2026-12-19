@@ -1,0 +1,372 @@
+//! Platform-independent user-level resident daemon service definitions,
+//! privilege checks, and status reporting types (ADR 0162).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::driver::{EXIT_NOPERM, Platform, Privilege, systemd_user_unit_path};
+
+/// Reverse-DNS label for the macOS user `LaunchAgent`.
+pub const MACOS_LAUNCH_AGENT_LABEL: &str = "com.voxid.engine";
+
+/// Filename of the macOS user `LaunchAgent` plist.
+pub const MACOS_LAUNCH_AGENT_FILENAME: &str = "com.voxid.engine.plist";
+
+/// Filename of the Linux `systemd --user` unit introduced by ADR 0162.
+pub const LINUX_DAEMON_UNIT_FILENAME: &str = "voxid-engine.service";
+
+/// Task Scheduler task name for Windows non-elevated user logon startup.
+pub const WINDOWS_TASK_NAME: &str = "VoxidEngine";
+
+/// Registry Run key used as fallback when Task Scheduler registration fails.
+pub const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// OS-specific user-level background service mechanism.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonServiceKind {
+    MacOsLaunchAgent,
+    LinuxSystemdUser,
+    WindowsUserTask,
+}
+
+impl DaemonServiceKind {
+    /// Returns the default service kind for `platform`.
+    #[must_use]
+    pub const fn for_platform(platform: Platform) -> Self {
+        match platform {
+            Platform::MacOs => Self::MacOsLaunchAgent,
+            Platform::Linux | Platform::Other => Self::LinuxSystemdUser,
+            Platform::Windows => Self::WindowsUserTask,
+        }
+    }
+
+    /// Returns the compile-time target's default service kind.
+    #[must_use]
+    pub const fn current() -> Self {
+        Self::for_platform(Platform::current())
+    }
+
+    /// Returns a stable lowercase identifier for text/JSON output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MacOsLaunchAgent => "macos_launch_agent",
+            Self::LinuxSystemdUser => "linux_systemd_user",
+            Self::WindowsUserTask => "windows_user_task",
+        }
+    }
+}
+
+/// Structured status snapshot returned by `voxid daemon status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonStatusReport {
+    pub service_kind: DaemonServiceKind,
+    pub service_installed: bool,
+    pub service_path: String,
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub ipc_protocol_version: Option<u32>,
+    pub config_revision: Option<u64>,
+    pub legacy_service_warning: Option<String>,
+}
+
+/// Rejects root execution on Unix for unprivileged daemon `install` / `start` (ADR 0162 `I1`).
+pub const fn check_daemon_privilege(privilege: Privilege) -> Result<(), u8> {
+    match privilege {
+        Privilege::Root => Err(EXIT_NOPERM),
+        Privilege::User => Ok(()),
+    }
+}
+
+/// Escapes special XML characters for plist and Task Scheduler XML output.
+#[must_use]
+pub fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Resolves `~/Library/LaunchAgents/com.voxid.engine.plist` on macOS.
+#[must_use]
+pub fn macos_launch_agent_path(home: Option<&str>) -> Option<PathBuf> {
+    let home = home.filter(|h| !h.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join("Library")
+            .join("LaunchAgents")
+            .join(MACOS_LAUNCH_AGENT_FILENAME),
+    )
+}
+
+/// Renders the macOS user `LaunchAgent` plist (`RunAtLoad`, `KeepAlive` on abnormal exit only).
+#[must_use]
+pub fn render_macos_launch_agent_plist(
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+) -> String {
+    let bin = xml_escape(&voxid_bin.display().to_string());
+    let cfg = xml_escape(&config_path.display().to_string());
+    let env_section = match runtime_dir {
+        Some(dir) => {
+            let dir_esc = xml_escape(&dir.display().to_string());
+            format!(
+                "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>VOXID_RUNTIME_DIR</key>\n    <string>{dir_esc}</string>\n  </dict>\n"
+            )
+        }
+        None => String::new(),
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+  <key>Label</key>\n\
+  <string>{MACOS_LAUNCH_AGENT_LABEL}</string>\n\
+  <key>ProgramArguments</key>\n\
+  <array>\n\
+    <string>{bin}</string>\n\
+    <string>--config</string>\n\
+    <string>{cfg}</string>\n\
+    <string>run</string>\n\
+    <string>--foreground</string>\n\
+  </array>\n\
+{env_section}\
+  <key>RunAtLoad</key>\n\
+  <true/>\n\
+  <key>KeepAlive</key>\n\
+  <dict>\n\
+    <key>SuccessfulExit</key>\n\
+    <false/>\n\
+  </dict>\n\
+</dict>\n\
+</plist>\n"
+    )
+}
+
+/// Resolves `$XDG_CONFIG_HOME/systemd/user/voxid-engine.service` on Linux.
+#[must_use]
+pub fn linux_daemon_unit_path(
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    let base = match xdg_config_home {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".config"),
+    };
+    Some(
+        base.join("systemd")
+            .join("user")
+            .join(LINUX_DAEMON_UNIT_FILENAME),
+    )
+}
+
+/// Renders the Linux `systemd --user` unit (`voxid-engine.service`).
+#[must_use]
+pub fn render_linux_systemd_daemon_unit(
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+) -> String {
+    let env_line = runtime_dir
+        .map(|d| format!("Environment=\"VOXID_RUNTIME_DIR={}\"\n", d.display()))
+        .unwrap_or_default();
+    format!(
+        "[Unit]\n\
+Description=voxid resident audio engine daemon\n\
+Wants=pipewire.service\n\
+After=pipewire.service\n\
+\n\
+[Service]\n\
+Type=simple\n\
+{env_line}\
+ExecStart={} --config {} run --foreground\n\
+Restart=on-failure\n\
+RestartSec=2\n\
+\n\
+[Install]\n\
+WantedBy=default.target\n",
+        voxid_bin.display(),
+        config_path.display()
+    )
+}
+
+/// Returns a warning message when the legacy ADR 0008 `voxid.service` unit exists.
+#[must_use]
+pub fn check_legacy_linux_service_warning(
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+) -> Option<String> {
+    let legacy = systemd_user_unit_path(xdg_config_home, home)?;
+    if legacy.exists() {
+        Some(format!(
+            "legacy systemd unit {} exists; disable/remove it (`voxid service uninstall`) to avoid running two daemons alongside {LINUX_DAEMON_UNIT_FILENAME}",
+            legacy.display()
+        ))
+    } else {
+        None
+    }
+}
+
+/// Resolves the Windows Task Scheduler XML staging path under `%APPDATA%\voxid\VoxidEngine.xml`.
+#[must_use]
+pub fn windows_task_xml_path(appdata: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let base = match appdata {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(home.filter(|h| !h.is_empty())?)
+            .join("AppData")
+            .join("Roaming"),
+    };
+    Some(base.join("voxid").join(format!("{WINDOWS_TASK_NAME}.xml")))
+}
+
+/// Renders a non-elevated Windows Task Scheduler XML definition (`LeastPrivilege`)
+/// for user logon autostart and automatic restart on abnormal exit.
+#[must_use]
+pub fn render_windows_user_task_xml(voxid_bin: &Path, config_path: &Path) -> String {
+    let bin = xml_escape(&voxid_bin.display().to_string());
+    let args = xml_escape(&format!(
+        "--config \"{}\" run --foreground",
+        config_path.display()
+    ));
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
+<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
+  <RegistrationInfo>\n\
+    <Description>voxid unprivileged user-level audio daemon</Description>\n\
+  </RegistrationInfo>\n\
+  <Triggers>\n\
+    <LogonTrigger>\n\
+      <Enabled>true</Enabled>\n\
+    </LogonTrigger>\n\
+  </Triggers>\n\
+  <Principals>\n\
+    <Principal id=\"Author\">\n\
+      <LogonType>InteractiveToken</LogonType>\n\
+      <RunLevel>LeastPrivilege</RunLevel>\n\
+    </Principal>\n\
+  </Principals>\n\
+  <Settings>\n\
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n\
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n\
+    <RestartOnFailure>\n\
+      <Interval>PT5S</Interval>\n\
+      <Count>3</Count>\n\
+    </RestartOnFailure>\n\
+  </Settings>\n\
+  <Actions Context=\"Author\">\n\
+    <Exec>\n\
+      <Command>{bin}</Command>\n\
+      <Arguments>{args}</Arguments>\n\
+    </Exec>\n\
+  </Actions>\n\
+</Task>\n"
+    )
+}
+
+/// Returns `schtasks.exe` arguments to create/update the non-elevated `VoxidEngine` task.
+#[must_use]
+pub fn windows_schtasks_create_args(xml_path: &Path) -> Vec<String> {
+    vec![
+        "/Create".to_string(),
+        "/TN".to_string(),
+        WINDOWS_TASK_NAME.to_string(),
+        "/XML".to_string(),
+        xml_path.display().to_string(),
+        "/F".to_string(),
+    ]
+}
+
+/// Returns `reg.exe` fallback arguments adding `VoxidEngine` under `HKCU\...\Run`.
+#[must_use]
+pub fn windows_hkcu_run_fallback_args(voxid_bin: &Path, config_path: &Path) -> Vec<String> {
+    let cmd = format!(
+        "\"{}\" --config \"{}\" run --foreground",
+        voxid_bin.display(),
+        config_path.display()
+    );
+    vec![
+        "add".to_string(),
+        WINDOWS_RUN_KEY.to_string(),
+        "/v".to_string(),
+        WINDOWS_TASK_NAME.to_string(),
+        "/t".to_string(),
+        "REG_SZ".to_string(),
+        "/d".to_string(),
+        cmd,
+        "/f".to_string(),
+    ]
+}
+
+/// Resolves the target service definition path for `kind`.
+#[must_use]
+pub fn daemon_service_path(
+    kind: DaemonServiceKind,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+    appdata: Option<&str>,
+) -> Option<PathBuf> {
+    match kind {
+        DaemonServiceKind::MacOsLaunchAgent => macos_launch_agent_path(home),
+        DaemonServiceKind::LinuxSystemdUser => linux_daemon_unit_path(xdg_config_home, home),
+        DaemonServiceKind::WindowsUserTask => windows_task_xml_path(appdata, home),
+    }
+}
+
+/// Renders the OS-appropriate user-level daemon service definition.
+#[must_use]
+pub fn render_service_definition(
+    kind: DaemonServiceKind,
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+) -> String {
+    match kind {
+        DaemonServiceKind::MacOsLaunchAgent => {
+            render_macos_launch_agent_plist(voxid_bin, config_path, runtime_dir)
+        }
+        DaemonServiceKind::LinuxSystemdUser => {
+            render_linux_systemd_daemon_unit(voxid_bin, config_path, runtime_dir)
+        }
+        DaemonServiceKind::WindowsUserTask => render_windows_user_task_xml(voxid_bin, config_path),
+    }
+}
+
+/// Formats a [`DaemonStatusReport`] as human-readable text.
+#[must_use]
+pub fn format_daemon_status_text(report: &DaemonStatusReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "service_kind: {}\nservice_installed: {}\nservice_path: {}\nrunning: {}\n",
+        report.service_kind.as_str(),
+        report.service_installed,
+        report.service_path,
+        report.running
+    ));
+    if let Some(pid) = report.pid {
+        out.push_str(&format!("pid: {pid}\n"));
+    }
+    if let Some(ver) = report.ipc_protocol_version {
+        out.push_str(&format!("ipc_protocol_version: {ver}\n"));
+    }
+    if let Some(rev) = report.config_revision {
+        out.push_str(&format!("config_revision: {rev}\n"));
+    }
+    if let Some(warn) = &report.legacy_service_warning {
+        out.push_str(&format!("warning: {warn}\n"));
+    }
+    out
+}
