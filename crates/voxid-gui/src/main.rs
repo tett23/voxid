@@ -67,6 +67,7 @@ fn run_render_tray_preview(out_dir: &std::path::Path) -> Result<(), String> {
         let snapshot =
             voxid_gui::tray::build_tray_menu_snapshot(voxid_gui::tray::TrayStatusInputs {
                 daemon_connected: false,
+                daemon_lifecycle: &voxid_gui::tray::DaemonLifecycleState::Disconnected,
                 degraded: false,
                 master_bypass: false,
                 os_muted: false,
@@ -410,7 +411,8 @@ fn start_system_tray_loop(
             let mut should_quit = false;
             for outcome in outcomes {
                 match outcome {
-                    voxid_gui::tray::TrayDispatchOutcome::None => {}
+                    voxid_gui::tray::TrayDispatchOutcome::None
+                    | voxid_gui::tray::TrayDispatchOutcome::RestartDaemonStarted => {}
                     voxid_gui::tray::TrayDispatchOutcome::SetWindowVisible(visible) => {
                         cx.update(|cx| {
                             if visible {
@@ -419,6 +421,10 @@ fn start_system_tray_loop(
                                 cx.hide();
                             }
                         });
+                    }
+                    voxid_gui::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording
+                    | voxid_gui::tray::TrayDispatchOutcome::ShowQuitConfirmation => {
+                        cx.update(|cx| cx.activate(true));
                     }
                     voxid_gui::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
                     | voxid_gui::tray::TrayDispatchOutcome::StopEngineAndQuit => {

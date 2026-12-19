@@ -216,6 +216,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check workspace build on Windows
         run: cargo check -p voxid -p voxid-cli
+      - name: Check voxid-gui system-tray build on Windows
+        run: cargo check -p voxid-gui --features system-tray
       - name: Run voxid and voxid-cli tests on Windows
         run: cargo test -p voxid -p voxid-cli
 

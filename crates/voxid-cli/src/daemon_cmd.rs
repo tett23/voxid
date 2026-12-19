@@ -8,14 +8,14 @@ use clap::{Subcommand, ValueEnum};
 
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::daemon::{
-    DaemonServiceKind, DaemonStatusReport, check_daemon_privilege,
+    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, check_daemon_privilege,
     check_legacy_linux_service_warning, daemon_service_path, format_daemon_status_text,
-    render_service_definition,
+    plan_daemon_restart, render_service_definition,
 };
 #[cfg(target_arch = "wasm32")]
 use voxid::driver::EXIT_UNAVAILABLE;
 #[cfg(not(target_arch = "wasm32"))]
-use voxid::driver::{EXIT_IOERR, EXIT_NOPERM, Privilege};
+use voxid::driver::{EXIT_IOERR, EXIT_NOPERM, EXIT_PROTOCOL, Privilege};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum DaemonOutputFormat {
@@ -41,6 +41,11 @@ pub enum DaemonCommand {
     Start,
     #[command(about = "Stop the resident audio daemon")]
     Stop,
+    #[command(
+        about = "Restart the resident audio daemon",
+        long_about = "Restart the resident audio daemon\n\nGracefully shuts down the running daemon if reachable, waits for lock/socket release, starts it via the installed user-level service manager (or detached process if no service is installed), and waits for IPC Hello readiness. Refuses to run as root on Unix (exit 77)."
+    )]
+    Restart,
     #[command(about = "Show service installation, process, and IPC protocol status")]
     Status {
         #[arg(long, value_enum, default_value_t = DaemonOutputFormat::Text)]
@@ -100,14 +105,14 @@ pub fn run_daemon_command(
     command: DaemonCommand,
     privilege: Privilege,
 ) -> ExitCode {
-    // Reject root execution for install and start before touching files or spawning processes (ADR 0162 I1).
+    // Reject root execution for install, start, and restart before touching files or spawning processes (ADR 0162 I1, ADR 0174 I6).
     if matches!(
         command,
-        DaemonCommand::Install { .. } | DaemonCommand::Start
+        DaemonCommand::Install { .. } | DaemonCommand::Start | DaemonCommand::Restart
     ) && let Err(code) = check_daemon_privilege(privilege)
     {
         eprintln!(
-            "error: voxid daemon does not require root and refuses to run install/start as root (exit {EXIT_NOPERM})."
+            "error: voxid daemon does not require root and refuses to run install/start/restart as root (exit {EXIT_NOPERM})."
         );
         return ExitCode::from(code);
     }
@@ -215,6 +220,11 @@ pub fn run_daemon_command(
             }
             ExitCode::SUCCESS
         }
+        DaemonCommand::Restart => {
+            let steps =
+                plan_daemon_restart(kind, service_path.exists(), &service_path, &exe, &abs_cfg);
+            execute_restart_plan(&steps, kind, runtime_dir.as_deref())
+        }
         DaemonCommand::Status { format } => {
             let report = collect_daemon_status(kind, &service_path, legacy_warning);
             match format {
@@ -230,6 +240,160 @@ pub fn run_daemon_command(
             ExitCode::SUCCESS
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn execute_restart_plan(
+    steps: &[DaemonRestartStep],
+    kind: DaemonServiceKind,
+    runtime_dir: Option<&Path>,
+) -> ExitCode {
+    const EXIT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+    const HELLO_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+    #[cfg(unix)]
+    let rt = runtime_dir
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(voxid::engine::default_runtime_dir);
+    #[cfg(unix)]
+    let sock = voxid::engine::socket_file_path(&rt);
+    #[cfg(unix)]
+    let lock_path = voxid::engine::lock_file_path(&rt);
+
+    for step in steps {
+        match step {
+            DaemonRestartStep::SendIpcShutdown => {
+                #[cfg(unix)]
+                {
+                    let _ = voxid::engine::send_ipc_request(
+                        &sock,
+                        &voxid::engine::IpcRequest::Shutdown,
+                    );
+                }
+            }
+            DaemonRestartStep::WaitForExit => {
+                #[cfg(unix)]
+                {
+                    let old_pid = std::fs::read_to_string(&lock_path)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<i32>().ok());
+                    let deadline = std::time::Instant::now() + EXIT_WAIT_TIMEOUT;
+                    while std::time::Instant::now() < deadline {
+                        let done = match old_pid {
+                            Some(pid) => !unix_pid_alive(pid) && !sock.exists(),
+                            None => !sock.exists() && !lock_path.exists(),
+                        };
+                        if done {
+                            break;
+                        }
+                        if let Some(pid) = old_pid
+                            && !unix_pid_alive(pid)
+                        {
+                            // Dead process may leave a stale socket/lock file; let startup clean it up.
+                            break;
+                        }
+                        std::thread::sleep(POLL_INTERVAL);
+                    }
+                }
+            }
+            DaemonRestartStep::RunCommand {
+                program,
+                args,
+                fallback_command,
+            } => {
+                let is_windows_end = kind == DaemonServiceKind::WindowsUserTask
+                    && args.first().map(String::as_str) == Some("/End");
+                let primary_ok = matches!(
+                    std::process::Command::new(program).args(args).status(),
+                    Ok(s) if s.success()
+                );
+                if !primary_ok && !is_windows_end {
+                    let fallback_ok =
+                        fallback_command.as_ref().is_some_and(|(fb_prog, fb_args)| {
+                            matches!(
+                                std::process::Command::new(fb_prog).args(fb_args).status(),
+                                Ok(s) if s.success()
+                            )
+                        });
+                    if !fallback_ok {
+                        eprintln!(
+                            "error: failed to restart daemon via `{program} {}`",
+                            args.join(" ")
+                        );
+                        return ExitCode::from(EXIT_IOERR);
+                    }
+                }
+            }
+            DaemonRestartStep::SpawnDetached {
+                voxid_bin,
+                config_path,
+            } => {
+                if let Err(err) = spawn_detached_daemon(voxid_bin, config_path, runtime_dir) {
+                    eprintln!("error: failed to spawn detached daemon: {err}");
+                    return ExitCode::from(EXIT_IOERR);
+                }
+            }
+            DaemonRestartStep::WaitForHello => {
+                #[cfg(unix)]
+                {
+                    let deadline = std::time::Instant::now() + HELLO_WAIT_TIMEOUT;
+                    let mut ready = false;
+                    while std::time::Instant::now() < deadline {
+                        match voxid::engine::send_ipc_request(
+                            &sock,
+                            &voxid::engine::IpcRequest::Hello {
+                                protocol_version: voxid::engine::IPC_PROTOCOL_VERSION,
+                            },
+                        ) {
+                            Ok(voxid::engine::IpcResponse::Hello {
+                                protocol_version, ..
+                            }) => {
+                                if protocol_version != voxid::engine::IPC_PROTOCOL_VERSION {
+                                    eprintln!(
+                                        "error: protocol_mismatch: expected {}, got {protocol_version}",
+                                        voxid::engine::IPC_PROTOCOL_VERSION
+                                    );
+                                    return ExitCode::from(EXIT_PROTOCOL);
+                                }
+                                ready = true;
+                                break;
+                            }
+                            Ok(voxid::engine::IpcResponse::Error { code, message })
+                                if code == "protocol_mismatch" =>
+                            {
+                                eprintln!("error: protocol_mismatch: {message}");
+                                return ExitCode::from(EXIT_PROTOCOL);
+                            }
+                            _ => std::thread::sleep(POLL_INTERVAL),
+                        }
+                    }
+                    if !ready {
+                        eprintln!(
+                            "error: daemon did not respond to IPC Hello within {}s",
+                            HELLO_WAIT_TIMEOUT.as_secs()
+                        );
+                        return ExitCode::from(EXIT_IOERR);
+                    }
+                }
+            }
+        }
+    }
+    println!("restarted");
+    ExitCode::SUCCESS
+}
+
+#[cfg(unix)]
+fn unix_pid_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: Signal 0 only probes process existence without sending a signal.
+    let rc = unsafe { kill(pid, 0) };
+    rc == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -537,5 +701,20 @@ mod tests {
 
         let start_code = run_daemon_command(&cfg, DaemonCommand::Start, Privilege::Root);
         assert_eq!(start_code, ExitCode::from(EXIT_NOPERM));
+
+        let restart_code = run_daemon_command(&cfg, DaemonCommand::Restart, Privilege::Root);
+        assert_eq!(restart_code, ExitCode::from(EXIT_NOPERM));
+        assert!(!dir.exists(), "root restart must not create any files");
+    }
+
+    #[test]
+    fn adr0174_i6_a3_daemon_restart_refuses_root() {
+        let dir =
+            std::env::temp_dir().join(format!("voxid-adr0174-root-unit-{}", std::process::id()));
+        let cfg = dir.join("config.toml");
+
+        let restart_code = run_daemon_command(&cfg, DaemonCommand::Restart, Privilege::Root);
+        assert_eq!(restart_code, ExitCode::from(EXIT_NOPERM));
+        assert!(!dir.exists(), "root restart must not create any files");
     }
 }

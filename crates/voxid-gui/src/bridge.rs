@@ -321,8 +321,210 @@ fn start_driver_with_fallback(
     outcome.unrecovered_graph
 }
 
+/// Metadata collected from a freshly restarted resident daemon's `Hello` handshake (ADR 0174).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonReconnectInfo {
+    pub pid: Option<u32>,
+    pub telemetry_shm_name: Option<String>,
+    pub config_revision: u64,
+}
+
+/// Terminal outcome of a non-blocking daemon restart attempt (ADR 0174).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonRestartOutcome {
+    Restarted(DaemonReconnectInfo),
+    ProtocolMismatch {
+        expected: u32,
+        actual: u32,
+        message: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// Abstract daemon restart runner so non-blocking lifecycle transitions can be
+/// tested deterministically without invoking real OS service managers (ADR 0174).
+pub trait DaemonRestartController: Send + 'static {
+    fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String>;
+}
+
+/// Default [`DaemonRestartController`] that invokes `voxid --config <path> daemon restart` (ADR 0174).
+#[cfg(all(unix, not(target_family = "wasm")))]
+#[derive(Debug, Default)]
+pub struct CliDaemonRestartController;
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+impl DaemonRestartController for CliDaemonRestartController {
+    fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            candidates.push(dir.join("voxid"));
+        }
+        candidates.push(PathBuf::from("voxid"));
+        let mut last_err = String::from("voxid binary not found");
+        for bin in candidates {
+            let output = std::process::Command::new(&bin)
+                .env("VOXID_RUNTIME_DIR", runtime_dir)
+                .arg("--config")
+                .arg(config_path)
+                .args(["daemon", "restart"])
+                .output();
+            match output {
+                Ok(out) if out.status.success() => return Ok(()),
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let detail = if stderr.is_empty() {
+                        format!("exit status {}", out.status)
+                    } else {
+                        stderr
+                    };
+                    return Err(detail);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    last_err = format!("{}: {err}", bin.display());
+                }
+                Err(err) => {
+                    return Err(format!("failed to execute {}: {err}", bin.display()));
+                }
+            }
+        }
+        Err(last_err)
+    }
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+struct DaemonRestartCompletion {
+    outcome: DaemonRestartOutcome,
+    client: Option<PersistentIpcClient>,
+    config: Option<VoxidConfig>,
+    status: Option<AudioEngineStatus>,
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn read_daemon_lock_pid(runtime_dir: &Path) -> Option<u32> {
+    std::fs::read_to_string(voxid::engine::lock_file_path(runtime_dir))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn run_daemon_restart_worker(
+    controller: &std::sync::Mutex<dyn DaemonRestartController>,
+    config_path: &Path,
+    runtime_dir: &Path,
+    socket_path: &Path,
+) -> DaemonRestartCompletion {
+    let restart_res = match controller.lock() {
+        Ok(guard) => guard.restart_and_wait(config_path, runtime_dir),
+        Err(_) => Err("daemon restart controller lock poisoned".to_string()),
+    };
+    if let Err(message) = restart_res {
+        return DaemonRestartCompletion {
+            outcome: DaemonRestartOutcome::Failed { message },
+            client: None,
+            config: None,
+            status: None,
+        };
+    }
+
+    let mut client = PersistentIpcClient::new(socket_path.to_path_buf());
+    let (telemetry_shm_name, hello_revision) = match client.connect_and_hello() {
+        Ok(IpcResponse::Hello {
+            protocol_version,
+            telemetry_shm_name,
+            config_revision,
+            ..
+        }) => {
+            if protocol_version != voxid::engine::IPC_PROTOCOL_VERSION {
+                return DaemonRestartCompletion {
+                    outcome: DaemonRestartOutcome::ProtocolMismatch {
+                        expected: voxid::engine::IPC_PROTOCOL_VERSION,
+                        actual: protocol_version,
+                        message: format!(
+                            "IPC protocol mismatch: client={}, daemon={protocol_version}",
+                            voxid::engine::IPC_PROTOCOL_VERSION
+                        ),
+                    },
+                    client: None,
+                    config: None,
+                    status: None,
+                };
+            }
+            (telemetry_shm_name, config_revision)
+        }
+        Err(EngineError::ProtocolMismatch {
+            expected,
+            actual,
+            message,
+        }) => {
+            return DaemonRestartCompletion {
+                outcome: DaemonRestartOutcome::ProtocolMismatch {
+                    expected,
+                    actual,
+                    message,
+                },
+                client: None,
+                config: None,
+                status: None,
+            };
+        }
+        Err(err) => {
+            return DaemonRestartCompletion {
+                outcome: DaemonRestartOutcome::Failed {
+                    message: err.to_string(),
+                },
+                client: None,
+                config: None,
+                status: None,
+            };
+        }
+        Ok(_) => {
+            return DaemonRestartCompletion {
+                outcome: DaemonRestartOutcome::Failed {
+                    message: "unexpected IPC response to Hello handshake after restart".to_string(),
+                },
+                client: None,
+                config: None,
+                status: None,
+            };
+        }
+    };
+
+    let config = match client.send(&IpcRequest::GetConfig) {
+        Ok(IpcResponse::Config(remote)) => Some(remote.normalized()),
+        _ => None,
+    };
+    let status = match client.send(&IpcRequest::Status) {
+        Ok(IpcResponse::Status(st)) => Some(st),
+        _ => None,
+    };
+    let config_revision = status
+        .as_ref()
+        .map_or(hello_revision, |st| st.config_revision);
+    let pid = read_daemon_lock_pid(runtime_dir);
+
+    DaemonRestartCompletion {
+        outcome: DaemonRestartOutcome::Restarted(DaemonReconnectInfo {
+            pid,
+            telemetry_shm_name,
+            config_revision,
+        }),
+        client: Some(client),
+        config,
+        status,
+    }
+}
+
 pub struct GuiEngineBridge {
     mode: RuntimeMode,
+    daemon_lifecycle_state: crate::tray::DaemonLifecycleState,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    daemon_restart_rx: Option<std::sync::mpsc::Receiver<DaemonRestartCompletion>>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    daemon_restart_controller: Arc<std::sync::Mutex<dyn DaemonRestartController>>,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     config_path: PathBuf,
     config: VoxidConfig,
@@ -846,8 +1048,13 @@ impl GuiEngineBridge {
             .telemetry_reader
             .as_ref()
             .map_or(0, voxid::engine::TelemetryShmReader::last_epoch);
+        let runtime_dir = socket_path.parent().unwrap_or_else(|| Path::new("."));
+        let initial_pid = read_daemon_lock_pid(runtime_dir);
         Self {
             mode: RuntimeMode::AttachedClient,
+            daemon_lifecycle_state: crate::tray::DaemonLifecycleState::Running { pid: initial_pid },
+            daemon_restart_rx: None,
+            daemon_restart_controller: Arc::new(std::sync::Mutex::new(CliDaemonRestartController)),
             config_path,
             config: info.config,
             pending_save: false,
@@ -1017,6 +1224,9 @@ impl GuiEngineBridge {
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
         let mut bridge = Self {
             mode: RuntimeMode::EmbeddedInGui,
+            daemon_lifecycle_state: crate::tray::DaemonLifecycleState::Embedded,
+            daemon_restart_rx: None,
+            daemon_restart_controller: Arc::new(std::sync::Mutex::new(CliDaemonRestartController)),
             config_path,
             config,
             pending_save: false,
@@ -1092,6 +1302,7 @@ impl GuiEngineBridge {
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
         let mut bridge = Self {
             mode: RuntimeMode::EmbeddedInGui,
+            daemon_lifecycle_state: crate::tray::DaemonLifecycleState::Embedded,
             config_path,
             config,
             pending_save: false,
@@ -1143,6 +1354,11 @@ impl GuiEngineBridge {
 
         Ok(Self {
             mode: RuntimeMode::WasmInProcess,
+            daemon_lifecycle_state: crate::tray::DaemonLifecycleState::Embedded,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            daemon_restart_rx: None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            daemon_restart_controller: Arc::new(std::sync::Mutex::new(CliDaemonRestartController)),
             config_path: PathBuf::from("config.toml"),
             config,
             pending_save: false,
@@ -1223,10 +1439,226 @@ impl GuiEngineBridge {
         self.mode
     }
 
-    /// Returns whether the bridge is still connected / has not been shut down (ADR 0164).
+    /// Returns whether the bridge is still connected / has not been shut down (ADR 0164, ADR 0174).
     #[must_use]
     pub const fn is_connected(&self) -> bool {
-        !self.shut_down
+        !self.shut_down && self.daemon_lifecycle_state.is_connected()
+    }
+
+    /// Returns the resident daemon lifecycle state tracked independently of engine status (ADR 0174).
+    #[must_use]
+    pub const fn daemon_lifecycle_state(&self) -> &crate::tray::DaemonLifecycleState {
+        &self.daemon_lifecycle_state
+    }
+
+    /// Overrides the [`DaemonRestartController`] used by [`Self::begin_daemon_restart`] (ADR 0174).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn set_daemon_restart_controller_for_test(
+        &mut self,
+        controller: impl DaemonRestartController,
+    ) {
+        self.daemon_restart_controller = Arc::new(std::sync::Mutex::new(controller));
+    }
+
+    /// Overrides the tracked daemon lifecycle state for deterministic tests (ADR 0174).
+    pub fn set_daemon_lifecycle_state_for_test(
+        &mut self,
+        state: crate::tray::DaemonLifecycleState,
+    ) {
+        self.daemon_lifecycle_state = state;
+    }
+
+    /// Returns `(epoch, last_seq)` of the attached telemetry cursor (ADR 0174).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[must_use]
+    pub fn attached_telemetry_cursor(&self) -> (u64, u64) {
+        if let Some(reader) = &self.telemetry_reader {
+            (reader.last_epoch(), reader.last_seq())
+        } else {
+            (self.attached_telemetry_epoch, self.attached_telemetry_seq)
+        }
+    }
+
+    /// Returns `(recording_active, recording_elapsed_ms)` using a live `IpcRequest::Status`
+    /// probe in `AttachedClient` mode (falling back to `cached` if unreachable), or the
+    /// in-process runtime status otherwise (ADR 0174, ADR 0175).
+    #[must_use]
+    pub fn is_recording_active_for_quit(&self, cached: &AudioEngineStatus) -> (bool, u64) {
+        if let Some(rt) = &self.runtime {
+            let st = rt.status();
+            return (st.recording_active, st.recording_elapsed_ms);
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        if self.mode == RuntimeMode::AttachedClient
+            && self.daemon_lifecycle_state.is_connected()
+            && let Ok(IpcResponse::Status(st)) = self.send_attached_request(&IpcRequest::Status)
+        {
+            return (st.recording_active, st.recording_elapsed_ms);
+        }
+        (cached.recording_active, cached.recording_elapsed_ms)
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn observe_ipc_error(&mut self, err: &EngineError) {
+        if self.mode != RuntimeMode::AttachedClient
+            || matches!(
+                self.daemon_lifecycle_state,
+                crate::tray::DaemonLifecycleState::Restarting
+            )
+        {
+            return;
+        }
+        match err {
+            EngineError::NotRunning => {
+                self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Disconnected;
+            }
+            EngineError::ProtocolMismatch { message, .. } => {
+                self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
+                    message: message.clone(),
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// Begins a non-blocking daemon restart in `AttachedClient` mode (ADR 0174).
+    ///
+    /// Flushes any pending `config.toml` save, closes the old `PersistentIpcClient`,
+    /// resets telemetry reader state, transitions to `Restarting`, and runs the
+    /// [`DaemonRestartController`] plus `Hello` / `GetConfig` / `Status` reconnect
+    /// probe on a background thread.
+    ///
+    /// Returns `Ok(true)` if a restart was started, or `Ok(false)` if not in
+    /// `AttachedClient` mode or if a restart is already in progress.
+    pub fn begin_daemon_restart(&mut self) -> Result<bool, EngineError> {
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            Ok(false)
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if self.mode != RuntimeMode::AttachedClient
+                || matches!(
+                    self.daemon_lifecycle_state,
+                    crate::tray::DaemonLifecycleState::Restarting
+                )
+            {
+                return Ok(false);
+            }
+            self.flush_pending_save()?;
+            if let Some(ref client) = self.attached_ipc_client
+                && let Ok(mut guard) = client.lock()
+            {
+                guard.close();
+            }
+            self.telemetry_reader = None;
+            self.attached_telemetry_epoch = 0;
+            self.attached_telemetry_seq = 0;
+            self.attached_telemetry_poll_enabled = false;
+            self.last_telemetry_poll_at = None;
+            self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Restarting;
+
+            let controller = Arc::clone(&self.daemon_restart_controller);
+            let config_path = self.config_path.clone();
+            let socket_path = self.socket_path.clone();
+            let runtime_dir = socket_path
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.daemon_restart_rx = Some(rx);
+
+            std::thread::Builder::new()
+                .name("voxid-daemon-restart".to_string())
+                .spawn(move || {
+                    let completion = run_daemon_restart_worker(
+                        &*controller,
+                        &config_path,
+                        &runtime_dir,
+                        &socket_path,
+                    );
+                    let _ = tx.send(completion);
+                })
+                .map_err(|err| {
+                    self.daemon_restart_rx = None;
+                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
+                        message: format!("failed to spawn restart worker: {err}"),
+                    };
+                    EngineError::Ipc(err.to_string())
+                })?;
+            Ok(true)
+        }
+    }
+
+    /// Polls for completion of an in-flight daemon restart without blocking (ADR 0174).
+    ///
+    /// On success, replaces `attached_ipc_client`, re-opens `TelemetryShmReader`
+    /// (resetting `last_seq` to `0` and tracking the new `epoch`), or enables
+    /// `PollTelemetry` fallback if SHM cannot be opened, syncs `config` /
+    /// `config_revision`, and transitions to `DaemonLifecycleState::Running`.
+    /// On `protocol_mismatch` or failure, transitions to `DaemonLifecycleState::Error`
+    /// without falling back to `RuntimeMode::EmbeddedInGui`.
+    pub fn poll_daemon_restart(
+        &mut self,
+    ) -> Option<(DaemonRestartOutcome, Option<AudioEngineStatus>)> {
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        {
+            None
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            let rx = self.daemon_restart_rx.as_ref()?;
+            let completion = match rx.try_recv() {
+                Ok(c) => c,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.daemon_restart_rx = None;
+                    let message = "daemon restart worker exited unexpectedly".to_string();
+                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
+                        message: message.clone(),
+                    };
+                    return Some((DaemonRestartOutcome::Failed { message }, None));
+                }
+            };
+            self.daemon_restart_rx = None;
+            match &completion.outcome {
+                DaemonRestartOutcome::Restarted(info) => {
+                    if let Some(client) = completion.client {
+                        self.attached_ipc_client = Some(std::sync::Mutex::new(client));
+                    }
+                    let reader = info.telemetry_shm_name.as_deref().and_then(|spec| {
+                        voxid::engine::TelemetryShmReader::open_from_spec(spec).ok()
+                    });
+                    if let Some(r) = reader {
+                        self.attached_telemetry_epoch = r.last_epoch();
+                        self.attached_telemetry_seq = 0;
+                        self.attached_telemetry_poll_enabled = false;
+                        self.telemetry_reader = Some(r);
+                    } else {
+                        self.telemetry_reader = None;
+                        self.attached_telemetry_epoch = 0;
+                        self.attached_telemetry_seq = 0;
+                        self.attached_telemetry_poll_enabled = true;
+                    }
+                    self.last_telemetry_poll_at = None;
+                    if let Some(cfg) = completion.config {
+                        self.config = cfg;
+                    }
+                    self.config_revision = completion
+                        .status
+                        .as_ref()
+                        .map_or(info.config_revision, |st| st.config_revision);
+                    self.daemon_lifecycle_state =
+                        crate::tray::DaemonLifecycleState::Running { pid: info.pid };
+                }
+                DaemonRestartOutcome::ProtocolMismatch { message, .. }
+                | DaemonRestartOutcome::Failed { message } => {
+                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
+                        message: message.clone(),
+                    };
+                }
+            }
+            Some((completion.outcome, completion.status))
+        }
     }
 
     #[must_use]
@@ -2728,9 +3160,13 @@ impl GuiEngineBridge {
         if self.mode != RuntimeMode::AttachedClient {
             return Ok(false);
         }
-        let status = match self.send_attached_request(&IpcRequest::Status)? {
-            IpcResponse::Status(st) => st,
-            _ => return Ok(false),
+        let status = match self.send_attached_request(&IpcRequest::Status) {
+            Ok(IpcResponse::Status(st)) => st,
+            Ok(_) => return Ok(false),
+            Err(err) => {
+                self.observe_ipc_error(&err);
+                return Err(err);
+            }
         };
         if status.config_revision == self.config_revision {
             return Ok(false);
@@ -2767,20 +3203,26 @@ impl GuiEngineBridge {
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(25));
                 if should_poll {
                     self.last_telemetry_poll_at = Some(Instant::now());
-                    if let Ok(IpcResponse::TelemetryBatch {
-                        epoch,
-                        latest_seq,
-                        buckets,
-                    }) = self.send_attached_request(&IpcRequest::PollTelemetry {
+                    match self.send_attached_request(&IpcRequest::PollTelemetry {
                         epoch: self.attached_telemetry_epoch,
                         since_seq: self.attached_telemetry_seq,
                         max_buckets: 512,
                     }) {
-                        self.attached_telemetry_epoch = epoch;
-                        self.attached_telemetry_seq = latest_seq;
-                        for b in buckets {
-                            f(b);
+                        Ok(IpcResponse::TelemetryBatch {
+                            epoch,
+                            latest_seq,
+                            buckets,
+                        }) => {
+                            self.attached_telemetry_epoch = epoch;
+                            self.attached_telemetry_seq = latest_seq;
+                            for b in buckets {
+                                f(b);
+                            }
                         }
+                        Err(err) => {
+                            self.observe_ipc_error(&err);
+                        }
+                        Ok(_) => {}
                     }
                 }
             }
@@ -2860,6 +3302,7 @@ impl GuiEngineBridge {
             RuntimeMode::HeadlessDaemon | RuntimeMode::WasmInProcess => {}
         }
         self.shut_down = true;
+        self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Stopped;
         Ok(())
     }
 

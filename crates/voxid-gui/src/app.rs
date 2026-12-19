@@ -1309,6 +1309,7 @@ pub struct VoxidApp {
     pub os_output_mute_supported: bool,
     os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
     pub window_visible: bool,
+    pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
 }
 
@@ -1760,6 +1761,7 @@ impl VoxidApp {
             os_output_mute_supported,
             os_output_mute_backend,
             window_visible: true,
+            restart_confirmation: None,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
@@ -1897,6 +1899,7 @@ impl VoxidApp {
     pub fn tick_ui(&mut self) -> bool {
         let mut dirty = self.tick_waveform();
         dirty |= self.tick_loading();
+        dirty |= self.poll_daemon_restart();
         if let Some(bridge) = &mut self.bridge {
             if let Some(status) = bridge.take_ipc_recording_update() {
                 if status.recording_active {
@@ -4813,16 +4816,25 @@ impl VoxidApp {
         });
     }
 
-    /// Builds [`crate::tray::TrayStatusInputs`] from the current `VoxidApp` state (ADR 0164).
+    /// Builds [`crate::tray::TrayStatusInputs`] from the current `VoxidApp` state (ADR 0164, ADR 0174).
     #[must_use]
     pub fn tray_status_inputs(&self) -> crate::tray::TrayStatusInputs<'_> {
-        let (daemon_connected, runtime_mode) = match &self.bridge {
-            Some(bridge) => (bridge.is_connected(), bridge.mode()),
-            None => (false, voxid::engine::RuntimeMode::EmbeddedInGui),
+        let (daemon_connected, runtime_mode, daemon_lifecycle) = match &self.bridge {
+            Some(bridge) => (
+                bridge.is_connected(),
+                bridge.mode(),
+                bridge.daemon_lifecycle_state(),
+            ),
+            None => (
+                false,
+                voxid::engine::RuntimeMode::EmbeddedInGui,
+                &crate::tray::DaemonLifecycleState::Disconnected,
+            ),
         };
         let (_, os_muted) = self.os_output_mute_presentation();
         crate::tray::TrayStatusInputs {
             daemon_connected,
+            daemon_lifecycle,
             degraded: self.is_top_bar_degraded(),
             master_bypass: self.state.master_bypass,
             os_muted,
@@ -4833,13 +4845,59 @@ impl VoxidApp {
         }
     }
 
-    /// Projects the current `VoxidApp` state into a [`crate::tray::TrayMenuSnapshot`] (ADR 0164).
+    /// Projects the current `VoxidApp` state into a [`crate::tray::TrayMenuSnapshot`] (ADR 0164, ADR 0174).
     #[must_use]
     pub fn tray_menu_snapshot(&self) -> crate::tray::TrayMenuSnapshot {
         crate::tray::build_tray_menu_snapshot(self.tray_status_inputs())
     }
 
-    /// Dispatches a [`crate::tray::TrayAction`] through the same state update paths as the GUI top bar (ADR 0164).
+    /// Polls for completion of an in-flight non-blocking daemon restart and synchronizes
+    /// shell state when finished (ADR 0174).
+    pub fn poll_daemon_restart(&mut self) -> bool {
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        let Some((outcome, status_opt)) = bridge.poll_daemon_restart() else {
+            return false;
+        };
+        if let Some(status) = status_opt {
+            self.state.audio_status = status;
+        }
+        if matches!(outcome, crate::bridge::DaemonRestartOutcome::Restarted(_)) {
+            self.sync_desired_from_bridge();
+        }
+        true
+    }
+
+    fn start_daemon_restart_now(&mut self) -> bool {
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        match bridge.begin_daemon_restart() {
+            Ok(started) => started,
+            Err(err) => {
+                bridge.set_daemon_lifecycle_state_for_test(
+                    crate::tray::DaemonLifecycleState::Error {
+                        message: err.to_string(),
+                    },
+                );
+                false
+            }
+        }
+    }
+
+    /// Confirms restarting the resident daemon while recording is active (ADR 0174).
+    pub fn confirm_restart_daemon(&mut self) -> bool {
+        self.restart_confirmation = None;
+        self.start_daemon_restart_now()
+    }
+
+    /// Dismisses the restart-while-recording confirmation prompt without restarting (ADR 0174).
+    pub fn cancel_restart_daemon(&mut self) {
+        self.restart_confirmation = None;
+    }
+
+    /// Dispatches a [`crate::tray::TrayAction`] through the same state update paths as the GUI top bar (ADR 0164, ADR 0174).
     pub fn dispatch_tray_action(
         &mut self,
         action: crate::tray::TrayAction,
@@ -4856,6 +4914,28 @@ impl VoxidApp {
             crate::tray::TrayAction::ToggleWindowVisibility => {
                 self.window_visible = !self.window_visible;
                 crate::tray::TrayDispatchOutcome::SetWindowVisible(self.window_visible)
+            }
+            crate::tray::TrayAction::RestartDaemon => {
+                let Some(bridge) = &self.bridge else {
+                    return crate::tray::TrayDispatchOutcome::None;
+                };
+                if !bridge.daemon_lifecycle_state().can_restart(bridge.mode()) {
+                    return crate::tray::TrayDispatchOutcome::None;
+                }
+                let (recording_active, recording_elapsed_ms) =
+                    bridge.is_recording_active_for_quit(&self.state.audio_status);
+                if recording_active {
+                    self.restart_confirmation = Some(crate::tray::RestartConfirmationState {
+                        recording_elapsed_ms,
+                    });
+                    self.window_visible = true;
+                    return crate::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording;
+                }
+                if self.start_daemon_restart_now() {
+                    crate::tray::TrayDispatchOutcome::RestartDaemonStarted
+                } else {
+                    crate::tray::TrayDispatchOutcome::None
+                }
             }
             crate::tray::TrayAction::QuitGuiKeepDaemon => {
                 let can_detach = self.bridge.as_ref().is_some_and(|b| {
@@ -4879,7 +4959,7 @@ impl VoxidApp {
         }
     }
 
-    /// Drains pending actions from `backend`, applies them to `VoxidApp`, and pushes the updated snapshot (ADR 0164).
+    /// Drains pending actions from `backend`, applies them to `VoxidApp`, and pushes the updated snapshot (ADR 0164, ADR 0174).
     pub fn poll_tray_backend<B: crate::tray::TrayBackend + ?Sized>(
         &mut self,
         backend: &mut B,
@@ -4888,6 +4968,7 @@ impl VoxidApp {
         while let Some(action) = backend.try_recv_action() {
             outcomes.push(self.dispatch_tray_action(action));
         }
+        let _ = self.poll_daemon_restart();
         backend.apply_snapshot(&self.tray_menu_snapshot());
         outcomes
     }
@@ -12581,6 +12662,10 @@ impl Render for VoxidApp {
             root = root.child(self.render_consent_modal(prompt, cx));
         }
 
+        if let Some(confirm) = self.restart_confirmation {
+            root = root.child(self.render_restart_confirmation_modal(confirm, cx));
+        }
+
         if let Some(tooltip_overlay) = self.render_tooltip_overlay(window) {
             root = root.child(tooltip_overlay);
         }
@@ -15582,6 +15667,78 @@ impl VoxidApp {
                                         cx.notify();
                                     },
                                 )),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_restart_confirmation_modal(
+        &self,
+        confirm: crate::tray::RestartConfirmationState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let elapsed_sec = confirm.recording_elapsed_ms / 1000;
+        let mins = elapsed_sec / 60;
+        let secs = elapsed_sec % 60;
+        div()
+            .id("restart-confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x090d16cc))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .id("restart-confirm-card")
+                    .w(px(380.0))
+                    .p_4()
+                    .rounded_md()
+                    .bg(rgb(BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(ACCENT_AMBER))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Restart Daemon While Recording?"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!(
+                                "Recording is currently active ({mins:02}:{secs:02}). Restarting the daemon will stop the active recording."
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                pill_button("restart-confirm-cancel-btn", "Cancel", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_restart_daemon();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("restart-confirm-proceed-btn", "Restart Daemon", true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let _ = this.confirm_restart_daemon();
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )
