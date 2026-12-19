@@ -6,9 +6,11 @@ use voxid::engine::RuntimeMode;
 use voxid::ui_state::AudioEngineStatus;
 
 pub const TRAY_MENU_ID_STATUS_HEADER: &str = "status_header";
+pub const TRAY_MENU_ID_DAEMON_STATUS_ROW: &str = "daemon_status_row";
 pub const TRAY_MENU_ID_TOGGLE_MASTER_BYPASS: &str = "toggle_master_bypass";
 pub const TRAY_MENU_ID_TOGGLE_WINDOW: &str = "toggle_window";
 pub const TRAY_MENU_ID_TOGGLE_OS_MUTE: &str = "toggle_os_mute";
+pub const TRAY_MENU_ID_RESTART_DAEMON: &str = "restart_daemon";
 pub const TRAY_MENU_ID_QUIT_GUI: &str = "quit_gui";
 pub const TRAY_MENU_ID_STOP_ENGINE_AND_QUIT: &str = "stop_engine_and_quit";
 
@@ -16,8 +18,89 @@ pub const TRAY_LABEL_MASTER_BYPASS: &str = "Master Bypass";
 pub const TRAY_LABEL_SHOW_WINDOW: &str = "Show Window";
 pub const TRAY_LABEL_HIDE_WINDOW: &str = "Hide Window";
 pub const TRAY_LABEL_OS_MUTE: &str = "OS Mute";
+pub const TRAY_LABEL_RESTART_DAEMON: &str = "Restart Daemon";
+pub const TRAY_LABEL_RESTARTING_DAEMON: &str = "Restarting Daemon...";
 pub const TRAY_LABEL_QUIT_GUI: &str = "Quit GUI";
 pub const TRAY_LABEL_STOP_ENGINE_AND_QUIT: &str = "Stop Engine & Quit";
+
+const DAEMON_ERROR_SUFFIX_MAX_CHARS: usize = 64;
+
+/// Lifecycle status of the resident audio daemon, displayed separately from
+/// the audio engine's [`TrayIconState`] (ADR 0174).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonLifecycleState {
+    Running { pid: Option<u32> },
+    Stopped,
+    Restarting,
+    Embedded,
+    Disconnected,
+    Error { message: String },
+}
+
+impl DaemonLifecycleState {
+    #[must_use]
+    pub const fn is_connected(&self) -> bool {
+        matches!(self, Self::Running { .. } | Self::Embedded)
+    }
+
+    #[must_use]
+    pub const fn can_restart(&self, runtime_mode: RuntimeMode) -> bool {
+        matches!(runtime_mode, RuntimeMode::AttachedClient) && !matches!(self, Self::Restarting)
+    }
+}
+
+/// Formats the single-line read-only daemon status row (max 64 chars for error suffix).
+#[must_use]
+pub fn format_daemon_status_row(state: &DaemonLifecycleState) -> String {
+    match state {
+        DaemonLifecycleState::Running { pid: Some(p) } => format!("Daemon: Running (PID {p})"),
+        DaemonLifecycleState::Running { pid: None } => "Daemon: Running".to_string(),
+        DaemonLifecycleState::Stopped => "Daemon: Stopped".to_string(),
+        DaemonLifecycleState::Restarting => "Daemon: Restarting...".to_string(),
+        DaemonLifecycleState::Embedded => "Daemon: Embedded".to_string(),
+        DaemonLifecycleState::Disconnected => "Daemon: Disconnected".to_string(),
+        DaemonLifecycleState::Error { message } => {
+            let single_line = sanitize_single_line(message);
+            if single_line.is_empty() {
+                "Daemon: Error".to_string()
+            } else {
+                let truncated =
+                    truncate_chars_with_ellipsis(&single_line, DAEMON_ERROR_SUFFIX_MAX_CHARS);
+                format!("Daemon: Error: {truncated}")
+            }
+        }
+    }
+}
+
+fn sanitize_single_line(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut last_was_newline = false;
+    for ch in input.chars() {
+        if ch == '\r' || ch == '\n' {
+            if !last_was_newline {
+                out.push(' ');
+                last_was_newline = true;
+            }
+        } else {
+            out.push(ch);
+            last_was_newline = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn truncate_chars_with_ellipsis(input: &str, max_chars: usize) -> String {
+    let count = input.chars().count();
+    if count <= max_chars {
+        return input.to_string();
+    }
+    if max_chars <= 3 {
+        return ".".repeat(max_chars);
+    }
+    let mut out: String = input.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
 
 /// Logical icon state for the OS menu bar / system tray (ADR 0164).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,6 +208,7 @@ impl TrayIconState {
 #[derive(Debug, Clone, Copy)]
 pub struct TrayStatusInputs<'a> {
     pub daemon_connected: bool,
+    pub daemon_lifecycle: &'a DaemonLifecycleState,
     pub degraded: bool,
     pub master_bypass: bool,
     pub os_muted: bool,
@@ -139,6 +223,7 @@ pub enum TrayAction {
     ToggleMasterBypass,
     ToggleWindowVisibility,
     ToggleOsMute,
+    RestartDaemon,
     QuitGuiKeepDaemon,
     StopEngineAndQuit,
 }
@@ -147,17 +232,29 @@ pub enum TrayAction {
 pub enum TrayDispatchOutcome {
     None,
     SetWindowVisible(bool),
+    ConfirmRestartWhileRecording,
+    RestartDaemonStarted,
+    ShowQuitConfirmation,
     QuitGuiKeepDaemon,
     StopEngineAndQuit,
+}
+
+/// Restart-specific confirmation prompt state, decoupled from ADR 0175's quit dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestartConfirmationState {
+    pub recording_elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuSnapshot {
     pub icon_state: TrayIconState,
     pub header_label: String,
+    pub daemon_status_label: String,
     pub master_bypass_checked: bool,
     pub os_mute_checked: bool,
     pub window_toggle_label: &'static str,
+    pub restart_daemon_label: &'static str,
+    pub restart_daemon_enabled: bool,
     pub quit_gui_enabled: bool,
 }
 
@@ -172,20 +269,32 @@ pub trait TrayBackend {
 pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapshot {
     let icon_state = TrayIconState::from_inputs(inputs);
     let header_label = format_tray_header(icon_state, inputs.status, inputs.cpu_usage_pct);
+    let daemon_status_label = format_daemon_status_row(inputs.daemon_lifecycle);
     let window_toggle_label = if inputs.window_visible {
         TRAY_LABEL_HIDE_WINDOW
     } else {
         TRAY_LABEL_SHOW_WINDOW
     };
-    let quit_gui_enabled =
-        inputs.daemon_connected && inputs.runtime_mode == RuntimeMode::AttachedClient;
+    let is_restarting = matches!(inputs.daemon_lifecycle, DaemonLifecycleState::Restarting);
+    let restart_daemon_label = if is_restarting {
+        TRAY_LABEL_RESTARTING_DAEMON
+    } else {
+        TRAY_LABEL_RESTART_DAEMON
+    };
+    let restart_daemon_enabled = inputs.daemon_lifecycle.can_restart(inputs.runtime_mode);
+    let quit_gui_enabled = inputs.daemon_connected
+        && inputs.runtime_mode == RuntimeMode::AttachedClient
+        && !is_restarting;
 
     TrayMenuSnapshot {
         icon_state,
         header_label,
+        daemon_status_label,
         master_bypass_checked: inputs.master_bypass,
         os_mute_checked: inputs.os_muted,
         window_toggle_label,
+        restart_daemon_label,
+        restart_daemon_enabled,
         quit_gui_enabled,
     }
 }
@@ -308,6 +417,7 @@ pub fn map_menu_id_to_action(id: &str) -> Option<TrayAction> {
         TRAY_MENU_ID_TOGGLE_MASTER_BYPASS => Some(TrayAction::ToggleMasterBypass),
         TRAY_MENU_ID_TOGGLE_WINDOW => Some(TrayAction::ToggleWindowVisibility),
         TRAY_MENU_ID_TOGGLE_OS_MUTE => Some(TrayAction::ToggleOsMute),
+        TRAY_MENU_ID_RESTART_DAEMON => Some(TrayAction::RestartDaemon),
         TRAY_MENU_ID_QUIT_GUI => Some(TrayAction::QuitGuiKeepDaemon),
         TRAY_MENU_ID_STOP_ENGINE_AND_QUIT => Some(TrayAction::StopEngineAndQuit),
         _ => None,
@@ -495,11 +605,16 @@ pub fn format_tray_snapshot_summary_table() -> String {
     let mut recording_status = base_status.clone();
     recording_status.recording_active = true;
 
+    let running_state = DaemonLifecycleState::Running { pid: Some(1234) };
+    let embedded_state = DaemonLifecycleState::Embedded;
+    let disconnected_state = DaemonLifecycleState::Disconnected;
+
     let cases: [(&str, TrayStatusInputs<'_>); 5] = [
         (
             "active",
             TrayStatusInputs {
                 daemon_connected: true,
+                daemon_lifecycle: &running_state,
                 degraded: false,
                 master_bypass: false,
                 os_muted: false,
@@ -513,6 +628,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
             "bypassed",
             TrayStatusInputs {
                 daemon_connected: true,
+                daemon_lifecycle: &running_state,
                 degraded: false,
                 master_bypass: true,
                 os_muted: false,
@@ -526,6 +642,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
             "recording",
             TrayStatusInputs {
                 daemon_connected: true,
+                daemon_lifecycle: &running_state,
                 degraded: false,
                 master_bypass: false,
                 os_muted: false,
@@ -539,6 +656,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
             "degraded",
             TrayStatusInputs {
                 daemon_connected: true,
+                daemon_lifecycle: &embedded_state,
                 degraded: true,
                 master_bypass: false,
                 os_muted: true,
@@ -552,6 +670,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
             "disconnected",
             TrayStatusInputs {
                 daemon_connected: false,
+                daemon_lifecycle: &disconnected_state,
                 degraded: false,
                 master_bypass: false,
                 os_muted: false,
@@ -567,12 +686,15 @@ pub fn format_tray_snapshot_summary_table() -> String {
     for (name, inputs) in cases {
         let snap = build_tray_menu_snapshot(inputs);
         out.push_str(&format!(
-            "[{name}] state={:?} header=\"{}\" bypass={} os_mute={} window=\"{}\" quit_gui_enabled={}\n",
+            "[{name}] state={:?} header=\"{}\" daemon=\"{}\" bypass={} os_mute={} window=\"{}\" restart=\"{}\" restart_enabled={} quit_gui_enabled={}\n",
             snap.icon_state,
             snap.header_label,
+            snap.daemon_status_label,
             snap.master_bypass_checked,
             snap.os_mute_checked,
             snap.window_toggle_label,
+            snap.restart_daemon_label,
+            snap.restart_daemon_enabled,
             snap.quit_gui_enabled,
         ));
     }

@@ -402,6 +402,14 @@ GUI の設定モーダルは `SettingsTab::Obs`（`OBS` タブ）で接続状態
 `StateAction::SetMasterBypass` を通じて `Master Bypass` と `OS Mute` は GUI トップバーと同一経路で双方向同期し、`Quit GUI` は `RuntimeMode::AttachedClient` かつ接続時のみ有効、`Stop Engine & Quit` は `restore_os_output_mute_on_exit` で OS ミュート状態を復元した上で `stop_engine_and_shutdown()` を呼ぶ。
 CI の `test-gui` はヘッドレス PNG スナップショット（`target/tray-snapshots/`）を `voxid-tray-snapshots` アーティファクトとしてアップロードし、`release-and-nightly.yml` は `--features native-window,system-tray` でビルドしてプレビューと初期化スモークログを保存する（実機上の明暗背景視認性とクリック操作確認は手動確認対象）。
 
+メニューバーとシステムトレイには、オーディオエンジン状態行 `status_header` の直下に読み取り専用の常駐デーモン状態行 `daemon_status_row`（`DaemonLifecycleState`: `Running { pid }`、`Stopped`、`Restarting`、`Embedded`、`Disconnected`、`Error { message }`。単一行正規化かつエラー付加文言は上限 64 文字、超過時は末尾 `...`）を追加し、セパレータ下部（`Quit GUI` の上）に `Restart Daemon`（再起動中は `Restarting Daemon...`）を配置する（[ADR 0174](adr/0174-tray-daemon-status-and-restart.md)）。
+`GuiEngineBridge::is_connected()` は `!self.shut_down && self.daemon_lifecycle_state.is_connected()` を返し、`restart_daemon_enabled` は `RuntimeMode::AttachedClient` かつ `Restarting` 以外のときのみ有効、`quit_gui_enabled` は `Restarting` 中に必ず無効とする。
+再起動の正本は共通 CLI サブコマンド `voxid daemon restart`（Unix では `Privilege::Root` を `EXIT_NOPERM` で拒否し、純粋関数 `plan_daemon_restart` の OS 別計画に従って `IpcRequest::Shutdown`、ロック／ソケット解放待機、サービスマネージャまたはデタッチ起動、`IPC_PROTOCOL_VERSION` を検証する `Hello` 待機を順に実行する）とし、GUI は `DaemonRestartController` を経由してバックグラウンドで非ブロッキング実行する。
+再起動開始前には `flush_pending_save()` で保留中の `config.toml` 保存をフラッシュして旧 `PersistentIpcClient` を閉じ、`os_output_mute_guard` を維持したまま、`Restarting` 中の二重実行を抑止する。
+再接続時は `Hello` 折衝後に `TelemetryShmReader` を再オープンして `last_seq` を `0` にリセット（開けない場合は `PollTelemetry` フォールバックへ切替）して `GetConfig` と `Status` を同期し、`protocol_mismatch` 発生時は `RuntimeMode::EmbeddedInGui` へフォールバックせず `DaemonLifecycleState::Error` へ遷移する。
+録音中の再起動要求（`bridge.is_recording_active_for_quit(&self.state.audio_status)` で `AttachedClient` のライブ `IpcRequest::Status` を優先参照）は即座に停止せず `TrayDispatchOutcome::ConfirmRestartWhileRecording` と専用の `RestartConfirmationState` 確認モーダルへ遷移し、明示確認時（`confirm_restart_daemon()`）にのみ再起動を実行する。
+CI の `windows-test` ジョブでは `cargo check -p voxid-gui --features system-tray` も検査する。
+
 複数の構成プロファイル管理は、再利用可能なオーディオ設定一式を `config-profiles/<id>.toml`（`ConfigProfile`）へ分離し、マシンローカル設定（`window_bounds`、`ui_layout`、`local_bridge`、`obs_websocket`、`recording`、`assets`、`monitor_device`、`active_config_profile`、および基底 `audio`）をルート `config.toml` に保持する（[ADR 0167](adr/0167-multiple-configuration-profiles.md)）。
 `VoxidConfig::active_config_profile`（既定 `None`）が `None` のときは従来のインライン構成として動作し、`Some(id)` のときは切替時に `merge_config_profile` でマシンローカル設定を維持した候補構成を構築する（`profile.audio` が `None` のときは基底 `audio` を継承する）。
 ID 検証は `is_valid_config_profile_id` と `entity_path` で空文字列、先頭 `.`、`..`、`/`、`\`、空白、および記号を拒否し、ファイル書き込みは `write_atomic` で原子的に行う。

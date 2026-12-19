@@ -11,9 +11,10 @@ use voxid::ui_state::AudioEngineStatus;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::state_actions::{StateAction, reduce};
 use voxid_gui::tray::{
-    TRAY_LABEL_HIDE_WINDOW, TRAY_LABEL_SHOW_WINDOW, TrayAction, TrayBackend, TrayDispatchOutcome,
-    TrayIconState, TrayMenuSnapshot, TrayStatusInputs, build_tray_menu_snapshot,
-    format_tray_header, rasterize_tray_icon_rgba, write_tray_snapshot_bundle,
+    DaemonLifecycleState, TRAY_LABEL_HIDE_WINDOW, TRAY_LABEL_SHOW_WINDOW, TrayAction, TrayBackend,
+    TrayDispatchOutcome, TrayIconState, TrayMenuSnapshot, TrayStatusInputs,
+    build_tray_menu_snapshot, format_tray_header, rasterize_tray_icon_rgba,
+    write_tray_snapshot_bundle,
 };
 
 fn base_status() -> AudioEngineStatus {
@@ -115,6 +116,9 @@ fn adr0164_i1_a1_tray_state_precedence() {
     let mut recording = base_status();
     recording.recording_active = true;
 
+    const RUNNING: DaemonLifecycleState = DaemonLifecycleState::Running { pid: Some(1234) };
+    const DISCONNECTED: DaemonLifecycleState = DaemonLifecycleState::Disconnected;
+
     fn make<'a>(
         daemon_connected: bool,
         status: Option<&'a AudioEngineStatus>,
@@ -123,6 +127,11 @@ fn adr0164_i1_a1_tray_state_precedence() {
     ) -> TrayStatusInputs<'a> {
         TrayStatusInputs {
             daemon_connected,
+            daemon_lifecycle: if daemon_connected {
+                &RUNNING
+            } else {
+                &DISCONNECTED
+            },
             degraded,
             master_bypass,
             os_muted: false,
@@ -387,6 +396,7 @@ fn adr0164_i5_a2_quit_modes_and_restore_os_mute(cx: &mut TestAppContext) {
     let st = base_status();
     let attached_snap = build_tray_menu_snapshot(TrayStatusInputs {
         daemon_connected: true,
+        daemon_lifecycle: &DaemonLifecycleState::Running { pid: Some(1234) },
         degraded: false,
         master_bypass: false,
         os_muted: false,
@@ -399,6 +409,7 @@ fn adr0164_i5_a2_quit_modes_and_restore_os_mute(cx: &mut TestAppContext) {
 
     let embedded_snap = build_tray_menu_snapshot(TrayStatusInputs {
         daemon_connected: true,
+        daemon_lifecycle: &DaemonLifecycleState::Embedded,
         degraded: false,
         master_bypass: false,
         os_muted: false,
@@ -411,6 +422,7 @@ fn adr0164_i5_a2_quit_modes_and_restore_os_mute(cx: &mut TestAppContext) {
 
     let disconnected_attached_snap = build_tray_menu_snapshot(TrayStatusInputs {
         daemon_connected: false,
+        daemon_lifecycle: &DaemonLifecycleState::Disconnected,
         degraded: false,
         master_bypass: false,
         os_muted: false,

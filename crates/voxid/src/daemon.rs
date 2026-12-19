@@ -345,6 +345,125 @@ pub fn render_service_definition(
     }
 }
 
+/// A single platform-independent step in a graceful daemon restart plan (ADR 0174).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonRestartStep {
+    /// Send `IpcRequest::Shutdown` if the daemon IPC endpoint is reachable.
+    SendIpcShutdown,
+    /// Wait for lock/socket release or old daemon PID exit.
+    WaitForExit,
+    /// Execute a user-level service manager command (with optional fallback command).
+    RunCommand {
+        program: String,
+        args: Vec<String>,
+        fallback_command: Option<(String, Vec<String>)>,
+    },
+    /// Spawn `voxid --config <path> run --foreground` detached from the terminal.
+    SpawnDetached {
+        voxid_bin: PathBuf,
+        config_path: PathBuf,
+    },
+    /// Wait for IPC `Hello` readiness and verify `IPC_PROTOCOL_VERSION`.
+    WaitForHello,
+}
+
+/// Builds the platform-specific graceful restart plan for `kind` using an explicit `uid` (ADR 0174).
+#[must_use]
+pub fn plan_daemon_restart_for_uid(
+    kind: DaemonServiceKind,
+    service_installed: bool,
+    service_path: &Path,
+    voxid_bin: &Path,
+    config_path: &Path,
+    uid: u32,
+) -> Vec<DaemonRestartStep> {
+    let mut steps = vec![
+        DaemonRestartStep::SendIpcShutdown,
+        DaemonRestartStep::WaitForExit,
+    ];
+    if service_installed {
+        match kind {
+            DaemonServiceKind::MacOsLaunchAgent => {
+                let domain = format!("gui/{uid}");
+                let target = format!("{domain}/{MACOS_LAUNCH_AGENT_LABEL}");
+                steps.push(DaemonRestartStep::RunCommand {
+                    program: "launchctl".to_string(),
+                    args: vec!["kickstart".to_string(), "-k".to_string(), target],
+                    fallback_command: Some((
+                        "launchctl".to_string(),
+                        vec![
+                            "bootstrap".to_string(),
+                            domain,
+                            service_path.display().to_string(),
+                        ],
+                    )),
+                });
+            }
+            DaemonServiceKind::LinuxSystemdUser => {
+                steps.push(DaemonRestartStep::RunCommand {
+                    program: "systemctl".to_string(),
+                    args: vec![
+                        "--user".to_string(),
+                        "restart".to_string(),
+                        LINUX_DAEMON_UNIT_FILENAME.to_string(),
+                    ],
+                    fallback_command: None,
+                });
+            }
+            DaemonServiceKind::WindowsUserTask => {
+                steps.push(DaemonRestartStep::RunCommand {
+                    program: "schtasks".to_string(),
+                    args: vec![
+                        "/End".to_string(),
+                        "/TN".to_string(),
+                        WINDOWS_TASK_NAME.to_string(),
+                    ],
+                    fallback_command: None,
+                });
+                steps.push(DaemonRestartStep::RunCommand {
+                    program: "schtasks".to_string(),
+                    args: vec![
+                        "/Run".to_string(),
+                        "/TN".to_string(),
+                        WINDOWS_TASK_NAME.to_string(),
+                    ],
+                    fallback_command: None,
+                });
+            }
+        }
+    } else {
+        steps.push(DaemonRestartStep::SpawnDetached {
+            voxid_bin: voxid_bin.to_path_buf(),
+            config_path: config_path.to_path_buf(),
+        });
+    }
+    steps.push(DaemonRestartStep::WaitForHello);
+    steps
+}
+
+/// Builds the platform-specific graceful restart plan for `kind` (ADR 0174).
+#[must_use]
+pub fn plan_daemon_restart(
+    kind: DaemonServiceKind,
+    service_installed: bool,
+    service_path: &Path,
+    voxid_bin: &Path,
+    config_path: &Path,
+) -> Vec<DaemonRestartStep> {
+    #[cfg(unix)]
+    let uid = crate::engine::current_euid();
+    #[cfg(not(unix))]
+    let uid = 0;
+    plan_daemon_restart_for_uid(
+        kind,
+        service_installed,
+        service_path,
+        voxid_bin,
+        config_path,
+        uid,
+    )
+}
+
 /// Formats a [`DaemonStatusReport`] as human-readable text.
 #[must_use]
 pub fn format_daemon_status_text(report: &DaemonStatusReport) -> String {

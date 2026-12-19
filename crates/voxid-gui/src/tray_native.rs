@@ -7,10 +7,11 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::tray::{
     TRAY_LABEL_MASTER_BYPASS, TRAY_LABEL_OS_MUTE, TRAY_LABEL_QUIT_GUI,
-    TRAY_LABEL_STOP_ENGINE_AND_QUIT, TRAY_MENU_ID_QUIT_GUI, TRAY_MENU_ID_STATUS_HEADER,
-    TRAY_MENU_ID_STOP_ENGINE_AND_QUIT, TRAY_MENU_ID_TOGGLE_MASTER_BYPASS,
-    TRAY_MENU_ID_TOGGLE_OS_MUTE, TRAY_MENU_ID_TOGGLE_WINDOW, TrayAction, TrayBackend,
-    TrayIconState, TrayMenuSnapshot, map_menu_id_to_action, rasterize_tray_icon_rgba,
+    TRAY_LABEL_STOP_ENGINE_AND_QUIT, TRAY_MENU_ID_DAEMON_STATUS_ROW, TRAY_MENU_ID_QUIT_GUI,
+    TRAY_MENU_ID_RESTART_DAEMON, TRAY_MENU_ID_STATUS_HEADER, TRAY_MENU_ID_STOP_ENGINE_AND_QUIT,
+    TRAY_MENU_ID_TOGGLE_MASTER_BYPASS, TRAY_MENU_ID_TOGGLE_OS_MUTE, TRAY_MENU_ID_TOGGLE_WINDOW,
+    TrayAction, TrayBackend, TrayIconState, TrayMenuSnapshot, map_menu_id_to_action,
+    rasterize_tray_icon_rgba,
 };
 
 const TRAY_ICON_SIZE_PX: u32 = 32;
@@ -19,9 +20,11 @@ const TRAY_ICON_SIZE_PX: u32 = 32;
 pub struct NativeTrayBackend {
     tray_icon: TrayIcon,
     status_header: MenuItem,
+    daemon_status_row: MenuItem,
     toggle_master_bypass: CheckMenuItem,
     toggle_window: MenuItem,
     toggle_os_mute: CheckMenuItem,
+    restart_daemon: MenuItem,
     quit_gui: MenuItem,
     _stop_engine_and_quit: MenuItem,
     last_snapshot: Option<TrayMenuSnapshot>,
@@ -37,6 +40,12 @@ impl NativeTrayBackend {
         let status_header = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_STATUS_HEADER),
             &initial.header_label,
+            false,
+            None,
+        );
+        let daemon_status_row = MenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_DAEMON_STATUS_ROW),
+            &initial.daemon_status_label,
             false,
             None,
         );
@@ -60,6 +69,12 @@ impl NativeTrayBackend {
             initial.os_mute_checked,
             None,
         );
+        let restart_daemon = MenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_RESTART_DAEMON),
+            initial.restart_daemon_label,
+            initial.restart_daemon_enabled,
+            None,
+        );
         let quit_gui = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_QUIT_GUI),
             TRAY_LABEL_QUIT_GUI,
@@ -78,6 +93,8 @@ impl NativeTrayBackend {
         let menu = Menu::new();
         menu.append(&status_header)
             .map_err(|err| format!("failed to append status header: {err}"))?;
+        menu.append(&daemon_status_row)
+            .map_err(|err| format!("failed to append daemon status row: {err}"))?;
         menu.append(&sep_top)
             .map_err(|err| format!("failed to append top separator: {err}"))?;
         menu.append(&toggle_master_bypass)
@@ -88,6 +105,8 @@ impl NativeTrayBackend {
             .map_err(|err| format!("failed to append OS mute item: {err}"))?;
         menu.append(&sep_bottom)
             .map_err(|err| format!("failed to append bottom separator: {err}"))?;
+        menu.append(&restart_daemon)
+            .map_err(|err| format!("failed to append restart daemon item: {err}"))?;
         menu.append(&quit_gui)
             .map_err(|err| format!("failed to append quit GUI item: {err}"))?;
         menu.append(&stop_engine_and_quit)
@@ -97,9 +116,15 @@ impl NativeTrayBackend {
         let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip(&initial.header_label);
+        #[cfg(target_os = "macos")]
         let builder = if template_alpha_only {
             builder.with_icon_templated(icon)
         } else {
+            builder.with_icon(icon)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let builder = {
+            let _ = template_alpha_only;
             builder.with_icon(icon)
         };
         let tray_icon = builder
@@ -109,9 +134,11 @@ impl NativeTrayBackend {
         Ok(Self {
             tray_icon,
             status_header,
+            daemon_status_row,
             toggle_master_bypass,
             toggle_window,
             toggle_os_mute,
+            restart_daemon,
             quit_gui,
             _stop_engine_and_quit: stop_engine_and_quit,
             last_snapshot: Some(initial.clone()),
@@ -129,15 +156,22 @@ impl TrayBackend for NativeTrayBackend {
         if prev.is_none_or(|p| p.icon_state != snapshot.icon_state)
             && let Ok(icon) = build_tray_icon(snapshot.icon_state, self.template_alpha_only)
         {
+            #[cfg(target_os = "macos")]
             if self.template_alpha_only {
                 let _ = self.tray_icon.set_icon_templated(Some(icon));
             } else {
                 let _ = self.tray_icon.set_icon(Some(icon));
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = self.tray_icon.set_icon(Some(icon));
         }
         if prev.is_none_or(|p| p.header_label != snapshot.header_label) {
             self.status_header.set_text(&snapshot.header_label);
             let _ = self.tray_icon.set_tooltip(Some(&snapshot.header_label));
+        }
+        if prev.is_none_or(|p| p.daemon_status_label != snapshot.daemon_status_label) {
+            self.daemon_status_row
+                .set_text(&snapshot.daemon_status_label);
         }
         if prev.is_none_or(|p| p.master_bypass_checked != snapshot.master_bypass_checked) {
             self.toggle_master_bypass
@@ -148,6 +182,13 @@ impl TrayBackend for NativeTrayBackend {
         }
         if prev.is_none_or(|p| p.os_mute_checked != snapshot.os_mute_checked) {
             self.toggle_os_mute.set_checked(snapshot.os_mute_checked);
+        }
+        if prev.is_none_or(|p| p.restart_daemon_label != snapshot.restart_daemon_label) {
+            self.restart_daemon.set_text(snapshot.restart_daemon_label);
+        }
+        if prev.is_none_or(|p| p.restart_daemon_enabled != snapshot.restart_daemon_enabled) {
+            self.restart_daemon
+                .set_enabled(snapshot.restart_daemon_enabled);
         }
         if prev.is_none_or(|p| p.quit_gui_enabled != snapshot.quit_gui_enabled) {
             self.quit_gui.set_enabled(snapshot.quit_gui_enabled);
