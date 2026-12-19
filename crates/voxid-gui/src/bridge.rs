@@ -5367,6 +5367,59 @@ impl GuiEngineBridge {
         Ok(profile)
     }
 
+    /// Saves the audio section of an arbitrary validated `candidate` configuration as
+    /// `config-profiles/<id>.toml` without copying machine-local settings (ADR 0167/0170).
+    pub fn save_config_profile_from_config(
+        &mut self,
+        id: &str,
+        name: &str,
+        description: Option<String>,
+        candidate: &VoxidConfig,
+        force: bool,
+    ) -> Result<ConfigProfile, EngineError> {
+        let profile = ConfigProfile::from_config(id, name, description, false, candidate);
+        profile
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(not(target_family = "wasm"))]
+        vfs::save_config_profile_with_overwrite(&self.config_path, &profile, force)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(target_family = "wasm")]
+        {
+            if !force && self.config_profiles.iter().any(|p| p.id == id) {
+                return Err(EngineError::InvalidConfig(format!(
+                    "configuration profile `{id}` already exists"
+                )));
+            }
+        }
+        if let Some(slot) = self.config_profiles.iter_mut().find(|p| p.id == id) {
+            *slot = profile.clone();
+        } else {
+            self.config_profiles.push(profile.clone());
+            self.config_profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        }
+        Ok(profile)
+    }
+
+    /// Saves an embedded voice profile only when no local profile with the same `id` exists (ADR 0170).
+    pub fn save_embedded_voice_profile_if_missing(
+        &mut self,
+        profile: &VoiceProfileConfig,
+    ) -> Result<bool, EngineError> {
+        if self.profiles.iter().any(|p| p.id == profile.id) {
+            return Ok(false);
+        }
+        profile
+            .validate()
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(not(target_family = "wasm"))]
+        vfs::save_profile(&self.config_path, profile)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.profiles.push(profile.clone());
+        self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(true)
+    }
+
     /// Switches to `config-profiles/<id>.toml` atomically via `EngineReconciler::diff_with_crossfade`
     /// while preserving machine-local settings. Rolls back completely on any failure (ADR 0167).
     pub fn switch_config_profile(

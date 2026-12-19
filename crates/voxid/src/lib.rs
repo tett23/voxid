@@ -13,6 +13,7 @@ pub mod asset_catalog;
 pub mod backend;
 pub mod capture;
 pub mod catalog;
+pub mod chain;
 pub mod config;
 pub mod daemon;
 pub mod driver;

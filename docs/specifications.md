@@ -410,6 +410,13 @@ GUI のトップバーは `Config: <name>`（未設定時は `Config: (inline)`�
 `RevisionMismatchResp` を受信した場合は `GetConfig` と `Status` で最新状態と `config_revision` を再同期した上で差分計算を 1 回だけやり直し、接続が EOF、`BrokenPipe`、`ConnectionReset`、またはタイムアウトで切断された場合は新規接続と `Hello` を再実行して最大 1 回だけ再送する。
 なお、フレーム長は `MAX_IPC_PAYLOAD_BYTES`（16 MiB）、コマンド数は `MAX_LIVE_COMMANDS`（4096）、ドライバトグル数は `MAX_DRIVER_TOGGLES`（1024）、EQ バンド数は `MAX_EQ_BANDS`（8）をバッファ確保前に検査して超過や途中 EOF を拒否する。
 
+ハードウェア非依存のポータブル DSP チェーンプリセット（`*.voxid-chain.toml`）は、`crates/voxid/src/chain.rs`（`PortableChainPreset`、`format_version = 1`）で抽象スロット、中間 DSP ノード（`GraphNodeKind::Reverb` を含む）、`node_groups`、エッジ、および任意の `master_eq`、`howling_guard`、`embedded_voice_profiles` を扱う（[ADR 0170](adr/0170-portable-dsp-chain-toml-import-export.md)）。
+エクスポート（`export_portable_chain`）は、`driver_device`、`audio_file`、`app_selector`、`assets`、`recording`、`local_bridge`、`auth_token`、`obs_websocket`、`password`、`password_env`、`network_audio`、`window_bounds`、`ui_layout`、`monitor_device`、および `active_config_profile`（ならびに `nodes[*].params` の `path` と `file`）を出力せず、スロットラベルとノードラベル内の機密値やパス区切りをサニタイズし、出力 TOML にインポート側と同一の自己検証を実行する。
+インポート（`parse_portable_chain`、`read_chain_str_from_reader`）は、入力サイズ `262_144` バイト（256 KiB、読み込み時は `take(MAX_CHAIN_BYTES + 1)` で制限）、ノード `128`、エッジ `512`、`node_groups` `32`、スロット片方向あたり `32`、`embedded_voice_profiles` `16`、およびメタデータ長を検査し、禁止キー、未知キー、未来または `0` の `format_version`、実行バイナリより新しい `min_voxid_version`、パラメータ範囲違反、端点ノード種別混入、DAG 循環、グループ制約違反を拒否して、`serde` 生エラー文面を含まない日本語および英語の平易なメッセージを返す。
+適用（`apply_portable_chain`）は全スロットのデバイス割り当てを検査し、`InsertIntoCurrent`（衝突時は `<prefix>-<id>` でリマップ）または `ReplaceGraph` で構築した候補へ `validate()` を通してから `EngineReconciler::diff` 経由で反映し、既存の `profiles/<id>.toml` と内容が異なる同梱ボイスプロファイルを暗黙に上書きせず、失敗時は設定とランタイム状態を変更しない。
+GUI はノードエディタツールバーおよび構成プロファイル管理モーダルに Export Shareable TOML / Import Shareable TOML の導線と、Preview & Slot Mapping ダイアログ（要約表示、単一一致時の自動選択、デバイス不在警告、現行設定への挿入または新規構成プロファイル保存）、ならびに 1 ステップ Undo 付きトースト（`undo_last_chain_import`）を提供する。
+CLI は `voxid chain`（`export`、`import <FILE|->`、`--map <SLOT=DEV_ID>`、`--dry-run`、`--as-config-profile <ID>`、`--mode <insert|replace>`）を提供する。
+
 ## 技術前提
 
 実装言語には Rust（edition 2024）を用いる。

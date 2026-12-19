@@ -3000,6 +3000,24 @@ impl VoxidApp {
                                 }
                             }),
                         ))
+                        .child(
+                            pill_button("chain-export-open", "Export", false)
+                                .px(px(6.0))
+                                .debug_selector(|| "chain-export-open".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_chain_export_modal();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button("chain-import-open", "Import", false)
+                                .px(px(6.0))
+                                .debug_selector(|| "chain-import-open".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_chain_import_modal();
+                                    cx.notify();
+                                })),
+                        )
                         .child(render_zoom_controls(
                             ZoomControlIds {
                                 zoom_out: "zoom-out",

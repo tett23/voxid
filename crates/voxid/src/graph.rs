@@ -172,7 +172,7 @@ pub struct GraphEdgeConfig {
     pub enabled: bool,
 }
 
-fn default_true() -> bool {
+pub(crate) fn default_true() -> bool {
     true
 }
 
@@ -923,7 +923,7 @@ fn validate_node_device_ref(
     Ok(())
 }
 
-fn validate_node_params(node: &GraphNodeConfig) -> Result<(), GraphValidationError> {
+pub(crate) fn validate_node_params(node: &GraphNodeConfig) -> Result<(), GraphValidationError> {
     for (key, val) in &node.params {
         if let Some(f) = param_as_f64(val)
             && !f.is_finite()
