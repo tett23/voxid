@@ -10,6 +10,7 @@
 struct GuiCliArgs {
     config_path: std::path::PathBuf,
     attach_policy: voxid_gui::bridge::DaemonAttachPolicy,
+    render_tray_preview_dir: Option<std::path::PathBuf>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -18,6 +19,7 @@ fn parse_cli_args() -> GuiCliArgs {
     let mut cli_arg = None;
     let mut embedded_flag = false;
     let mut allow_embedded_fallback = false;
+    let mut render_tray_preview_dir = None;
     while let Some(arg) = args.next() {
         if arg == "--config" || arg == "-c" {
             cli_arg = args.next().map(std::path::PathBuf::from);
@@ -29,6 +31,12 @@ fn parse_cli_args() -> GuiCliArgs {
             embedded_flag = true;
         } else if arg == "--allow-embedded-fallback" {
             allow_embedded_fallback = true;
+        } else if arg == "--render-tray-preview" {
+            render_tray_preview_dir = args.next().map(std::path::PathBuf::from);
+        } else if let Some(s) = arg.to_str()
+            && let Some(rest) = s.strip_prefix("--render-tray-preview=")
+        {
+            render_tray_preview_dir = Some(std::path::PathBuf::from(rest));
         }
     }
     let env_val = std::env::var("VOXID_CONFIG").ok();
@@ -40,7 +48,57 @@ fn parse_cli_args() -> GuiCliArgs {
             allow_embedded_fallback,
             env_embedded.as_deref(),
         ),
+        render_tray_preview_dir,
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn run_render_tray_preview(out_dir: &std::path::Path) -> Result<(), String> {
+    let written = voxid_gui::tray::write_tray_snapshot_bundle(out_dir)?;
+    let log_path = out_dir.join("tray-preview-log.txt");
+    let mut log = format!(
+        "voxid-gui {} tray preview\nfiles_written={}\n",
+        voxid::VERSION,
+        written.len()
+    );
+    #[cfg(feature = "system-tray")]
+    {
+        log.push_str("feature_system_tray=enabled\n");
+        let snapshot =
+            voxid_gui::tray::build_tray_menu_snapshot(voxid_gui::tray::TrayStatusInputs {
+                daemon_connected: false,
+                degraded: false,
+                master_bypass: false,
+                os_muted: false,
+                window_visible: true,
+                runtime_mode: voxid::engine::RuntimeMode::AttachedClient,
+                status: None,
+                cpu_usage_pct: None,
+            });
+        log.push_str(&format!("initial_header={}\n", snapshot.header_label));
+        // Native tray registration requires an active main-thread event loop on macOS
+        // and a D-Bus StatusNotifierWatcher / desktop session on Linux.
+        if cfg!(target_os = "macos") {
+            log.push_str("native_tray_smoke=deferred_to_event_loop\n");
+        } else {
+            match voxid_gui::tray_native::NativeTrayBackend::new(&snapshot) {
+                Ok(_backend) => {
+                    log.push_str("native_tray_smoke=ok\n");
+                }
+                Err(err) => {
+                    log.push_str(&format!("native_tray_smoke=unavailable:{err}\n"));
+                }
+            }
+        }
+    }
+    #[cfg(not(feature = "system-tray"))]
+    {
+        log.push_str("feature_system_tray=disabled\n");
+    }
+    std::fs::write(&log_path, &log)
+        .map_err(|err| format!("failed to write {}: {err}", log_path.display()))?;
+    print!("{log}");
+    Ok(())
 }
 
 #[cfg(target_family = "wasm")]
@@ -276,6 +334,13 @@ fn main() {
     use voxid_gui::app::VoxidApp;
 
     let cli_args = parse_cli_args();
+    if let Some(out_dir) = cli_args.render_tray_preview_dir {
+        if let Err(err) = run_render_tray_preview(&out_dir) {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let config_path = cli_args.config_path;
     let attach_policy = cli_args.attach_policy;
     application().run(move |cx| {
@@ -284,7 +349,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         set_macos_dock_icon();
         let placement = resolve_initial_window_bounds(&config_path, cx);
-        cx.open_window(
+        let window_handle = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(placement.bounds)),
                 display_id: placement.display_id,
@@ -294,19 +359,93 @@ fn main() {
                 let path = config_path.clone();
                 cx.new(|cx| VoxidApp::new_with_config_and_policy(cx, path, attach_policy))
             },
-        )
-        .detach();
+        );
         #[cfg(target_os = "macos")]
         if let Some((fx, fy, fw, fh)) = placement.macos_frame {
             apply_macos_window_frame(fx, fy, fw, fh);
         }
+        #[cfg(feature = "system-tray")]
+        start_system_tray_loop(window_handle, cx);
+        #[cfg(not(feature = "system-tray"))]
+        window_handle.detach();
     });
+}
+
+#[cfg(all(
+    not(target_family = "wasm"),
+    feature = "native-window",
+    feature = "system-tray"
+))]
+fn start_system_tray_loop(
+    window_handle: gpui::Task<gpui::Result<gpui::WindowHandle<voxid_gui::app::VoxidApp>>>,
+    cx: &mut gpui::App,
+) {
+    cx.spawn(async move |cx| {
+        let Ok(window) = window_handle.await else {
+            return;
+        };
+        let app_entity = cx.update(|cx| window.entity(cx)).ok();
+        let Some(app_entity) = app_entity else {
+            return;
+        };
+        let initial = cx.update(|cx| app_entity.read(cx).tray_menu_snapshot());
+        let mut tray_backend = match voxid_gui::tray_native::NativeTrayBackend::new(&initial) {
+            Ok(backend) => backend,
+            Err(err) => {
+                eprintln!("warning: system tray unavailable: {err}");
+                return;
+            }
+        };
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            let outcomes = app_entity.update(cx, |app, cx| {
+                let outcomes = app.poll_tray_backend(&mut tray_backend);
+                if !outcomes.is_empty() {
+                    cx.notify();
+                }
+                outcomes
+            });
+            let mut should_quit = false;
+            for outcome in outcomes {
+                match outcome {
+                    voxid_gui::tray::TrayDispatchOutcome::None => {}
+                    voxid_gui::tray::TrayDispatchOutcome::SetWindowVisible(visible) => {
+                        cx.update(|cx| {
+                            if visible {
+                                cx.activate(true);
+                            } else {
+                                cx.hide();
+                            }
+                        });
+                    }
+                    voxid_gui::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
+                    | voxid_gui::tray::TrayDispatchOutcome::StopEngineAndQuit => {
+                        should_quit = true;
+                    }
+                }
+            }
+            if should_quit {
+                cx.update(|cx| cx.quit());
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 #[cfg(all(not(target_family = "wasm"), not(feature = "native-window")))]
 fn main() {
     let _ = std::any::type_name::<voxid_gui::app::VoxidApp>();
-    let _ = parse_cli_args();
+    let cli_args = parse_cli_args();
+    if let Some(out_dir) = cli_args.render_tray_preview_dir {
+        if let Err(err) = run_render_tray_preview(&out_dir) {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     println!(
         "voxid-gui {} (build with `--features native-window` to launch OS window)",
         voxid::VERSION

@@ -143,6 +143,11 @@ jobs:
           pactl set-default-sink voxid_ci_sink || true
           pactl set-default-source voxid_ci_source || true
       - run: cargo test -p voxid-gui -- --test-threads=1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxid-tray-snapshots
+          path: target/tray-snapshots/
+          if-no-files-found: error
 
   wasm-web:
     needs: changes

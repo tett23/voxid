@@ -1,0 +1,172 @@
+//! OS-native menu bar / system tray adapter backed by `tray-icon` and `muda` (ADR 0164).
+//!
+//! Compiled only on non-wasm targets when the `system-tray` feature is enabled.
+
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+use crate::tray::{
+    TRAY_LABEL_MASTER_BYPASS, TRAY_LABEL_OS_MUTE, TRAY_LABEL_QUIT_GUI,
+    TRAY_LABEL_STOP_ENGINE_AND_QUIT, TRAY_MENU_ID_QUIT_GUI, TRAY_MENU_ID_STATUS_HEADER,
+    TRAY_MENU_ID_STOP_ENGINE_AND_QUIT, TRAY_MENU_ID_TOGGLE_MASTER_BYPASS,
+    TRAY_MENU_ID_TOGGLE_OS_MUTE, TRAY_MENU_ID_TOGGLE_WINDOW, TrayAction, TrayBackend,
+    TrayIconState, TrayMenuSnapshot, map_menu_id_to_action, rasterize_tray_icon_rgba,
+};
+
+const TRAY_ICON_SIZE_PX: u32 = 32;
+
+/// Native OS menu bar (macOS) / system tray (Windows, Linux `ksni`) backend.
+pub struct NativeTrayBackend {
+    tray_icon: TrayIcon,
+    status_header: MenuItem,
+    toggle_master_bypass: CheckMenuItem,
+    toggle_window: MenuItem,
+    toggle_os_mute: CheckMenuItem,
+    quit_gui: MenuItem,
+    _stop_engine_and_quit: MenuItem,
+    last_snapshot: Option<TrayMenuSnapshot>,
+    template_alpha_only: bool,
+}
+
+impl NativeTrayBackend {
+    /// Creates and registers the OS tray icon and context menu from an initial snapshot.
+    ///
+    /// On macOS this must be called on the main thread after the AppKit event loop starts.
+    pub fn new(initial: &TrayMenuSnapshot) -> Result<Self, String> {
+        let template_alpha_only = cfg!(target_os = "macos");
+        let status_header = MenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_STATUS_HEADER),
+            &initial.header_label,
+            false,
+            None,
+        );
+        let toggle_master_bypass = CheckMenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_TOGGLE_MASTER_BYPASS),
+            TRAY_LABEL_MASTER_BYPASS,
+            true,
+            initial.master_bypass_checked,
+            None,
+        );
+        let toggle_window = MenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_TOGGLE_WINDOW),
+            initial.window_toggle_label,
+            true,
+            None,
+        );
+        let toggle_os_mute = CheckMenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_TOGGLE_OS_MUTE),
+            TRAY_LABEL_OS_MUTE,
+            true,
+            initial.os_mute_checked,
+            None,
+        );
+        let quit_gui = MenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_QUIT_GUI),
+            TRAY_LABEL_QUIT_GUI,
+            initial.quit_gui_enabled,
+            None,
+        );
+        let stop_engine_and_quit = MenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_STOP_ENGINE_AND_QUIT),
+            TRAY_LABEL_STOP_ENGINE_AND_QUIT,
+            true,
+            None,
+        );
+        let sep_top = PredefinedMenuItem::separator();
+        let sep_bottom = PredefinedMenuItem::separator();
+
+        let menu = Menu::new();
+        menu.append(&status_header)
+            .map_err(|err| format!("failed to append status header: {err}"))?;
+        menu.append(&sep_top)
+            .map_err(|err| format!("failed to append top separator: {err}"))?;
+        menu.append(&toggle_master_bypass)
+            .map_err(|err| format!("failed to append master bypass item: {err}"))?;
+        menu.append(&toggle_window)
+            .map_err(|err| format!("failed to append window toggle item: {err}"))?;
+        menu.append(&toggle_os_mute)
+            .map_err(|err| format!("failed to append OS mute item: {err}"))?;
+        menu.append(&sep_bottom)
+            .map_err(|err| format!("failed to append bottom separator: {err}"))?;
+        menu.append(&quit_gui)
+            .map_err(|err| format!("failed to append quit GUI item: {err}"))?;
+        menu.append(&stop_engine_and_quit)
+            .map_err(|err| format!("failed to append stop engine item: {err}"))?;
+
+        let icon = build_tray_icon(initial.icon_state, template_alpha_only)?;
+        let builder = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip(&initial.header_label);
+        let builder = if template_alpha_only {
+            builder.with_icon_templated(icon)
+        } else {
+            builder.with_icon(icon)
+        };
+        let tray_icon = builder
+            .build()
+            .map_err(|err| format!("failed to build system tray icon: {err}"))?;
+
+        Ok(Self {
+            tray_icon,
+            status_header,
+            toggle_master_bypass,
+            toggle_window,
+            toggle_os_mute,
+            quit_gui,
+            _stop_engine_and_quit: stop_engine_and_quit,
+            last_snapshot: Some(initial.clone()),
+            template_alpha_only,
+        })
+    }
+}
+
+impl TrayBackend for NativeTrayBackend {
+    fn apply_snapshot(&mut self, snapshot: &TrayMenuSnapshot) {
+        if self.last_snapshot.as_ref() == Some(snapshot) {
+            return;
+        }
+        let prev = self.last_snapshot.as_ref();
+        if prev.is_none_or(|p| p.icon_state != snapshot.icon_state)
+            && let Ok(icon) = build_tray_icon(snapshot.icon_state, self.template_alpha_only)
+        {
+            if self.template_alpha_only {
+                let _ = self.tray_icon.set_icon_templated(Some(icon));
+            } else {
+                let _ = self.tray_icon.set_icon(Some(icon));
+            }
+        }
+        if prev.is_none_or(|p| p.header_label != snapshot.header_label) {
+            self.status_header.set_text(&snapshot.header_label);
+            let _ = self.tray_icon.set_tooltip(Some(&snapshot.header_label));
+        }
+        if prev.is_none_or(|p| p.master_bypass_checked != snapshot.master_bypass_checked) {
+            self.toggle_master_bypass
+                .set_checked(snapshot.master_bypass_checked);
+        }
+        if prev.is_none_or(|p| p.window_toggle_label != snapshot.window_toggle_label) {
+            self.toggle_window.set_text(snapshot.window_toggle_label);
+        }
+        if prev.is_none_or(|p| p.os_mute_checked != snapshot.os_mute_checked) {
+            self.toggle_os_mute.set_checked(snapshot.os_mute_checked);
+        }
+        if prev.is_none_or(|p| p.quit_gui_enabled != snapshot.quit_gui_enabled) {
+            self.quit_gui.set_enabled(snapshot.quit_gui_enabled);
+        }
+        self.last_snapshot = Some(snapshot.clone());
+    }
+
+    fn try_recv_action(&mut self) -> Option<TrayAction> {
+        while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if let Some(action) = map_menu_id_to_action(event.id.as_ref()) {
+                return Some(action);
+            }
+        }
+        None
+    }
+}
+
+fn build_tray_icon(state: TrayIconState, template_alpha_only: bool) -> Result<Icon, String> {
+    let rgba = rasterize_tray_icon_rgba(state, TRAY_ICON_SIZE_PX, template_alpha_only)?;
+    Icon::from_rgba(rgba, TRAY_ICON_SIZE_PX, TRAY_ICON_SIZE_PX)
+        .map_err(|err| format!("failed to construct tray Icon: {err}"))
+}

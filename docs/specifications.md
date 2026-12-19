@@ -390,6 +390,11 @@ OBS WebSocket v5 連携によるシーン連動プリセット切替は、`[obs_
 シーン変更（初期 `GetCurrentProgramScene` 応答および `CurrentProgramSceneChanged` イベント）は `EngineReconciler::diff_with_crossfade` と `commit_config_on_runtime_with_crossfade` を経由し、`EngineCommand::SetSmoothingMs` で `crossfade_ms`（`0.0..=500.0` ms）の線形ランプ長を適用して `SwapCompiledGraph` を伴わず切り替える。
 GUI の設定モーダルは `SettingsTab::Obs`（`OBS` タブ）で接続状態、マスク済みパスワード、非ループバック警告、切断時ポリシー、および `scene_bindings` 編集を提供し、CLI は `voxid obs`（`status`、`set`、`bind`、`unbind`、`list-bindings`、`--password` 引数なし）を提供する。
 
+デスクトップ常駐時のメニューバー（macOS）とシステムトレイ（Windows、Linux `ksni`）は、`voxid-gui` の任意 feature `system-tray` 配下（`tray_native.rs`）に分離し、`wasm32` および既定ビルドへ OS トレイ依存（`tray-icon`、`muda`）を含めない（[ADR 0164](adr/0164-system-tray-menubar-status-and-bypass.md)）。
+純粋ロジック（`crates/voxid-gui/src/tray.rs`）は `TrayIconState`（優先順位: `Disconnected` > `Degraded` > `Recording` > `MasterBypassed` > `Active`）、単行ステータスヘッダ整形（例: `ACTIVE | 48 kHz | 64f | 3.2 ms | CPU 2.5%`）、`assets/icons/tray-*.svg` の 5 種単色ベクター SVG 埋め込み、`resvg` と `tiny-skia` によるテンプレート／カラー RGBA8 ラスタライズ、および決定論的 PNG コンタクトシート出力（`--render-tray-preview <dir>`）を提供する。
+`StateAction::SetMasterBypass` を通じて `Master Bypass` と `OS Mute` は GUI トップバーと同一経路で双方向同期し、`Quit GUI` は `RuntimeMode::AttachedClient` かつ接続時のみ有効、`Stop Engine & Quit` は `restore_os_output_mute_on_exit` で OS ミュート状態を復元した上で `stop_engine_and_shutdown()` を呼ぶ。
+CI の `test-gui` はヘッドレス PNG スナップショット（`target/tray-snapshots/`）を `voxid-tray-snapshots` アーティファクトとしてアップロードし、`release-and-nightly.yml` は `--features native-window,system-tray` でビルドしてプレビューと初期化スモークログを保存する（実機上の明暗背景視認性とクリック操作確認は手動確認対象）。
+
 ## 技術前提
 
 実装言語には Rust（edition 2024）を用いる。

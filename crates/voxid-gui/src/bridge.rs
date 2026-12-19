@@ -1223,6 +1223,12 @@ impl GuiEngineBridge {
         self.mode
     }
 
+    /// Returns whether the bridge is still connected / has not been shut down (ADR 0164).
+    #[must_use]
+    pub const fn is_connected(&self) -> bool {
+        !self.shut_down
+    }
+
     #[must_use]
     pub const fn config(&self) -> &VoxidConfig {
         &self.config

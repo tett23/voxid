@@ -1,0 +1,615 @@
+//! Pure model, menu header formatting, SVG rasterization, and snapshot helpers
+//! for the cross-platform OS menu bar / system tray (ADR 0164).
+
+use crate::app::{ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, TEXT_MUTED};
+use voxid::engine::RuntimeMode;
+use voxid::ui_state::AudioEngineStatus;
+
+pub const TRAY_MENU_ID_STATUS_HEADER: &str = "status_header";
+pub const TRAY_MENU_ID_TOGGLE_MASTER_BYPASS: &str = "toggle_master_bypass";
+pub const TRAY_MENU_ID_TOGGLE_WINDOW: &str = "toggle_window";
+pub const TRAY_MENU_ID_TOGGLE_OS_MUTE: &str = "toggle_os_mute";
+pub const TRAY_MENU_ID_QUIT_GUI: &str = "quit_gui";
+pub const TRAY_MENU_ID_STOP_ENGINE_AND_QUIT: &str = "stop_engine_and_quit";
+
+pub const TRAY_LABEL_MASTER_BYPASS: &str = "Master Bypass";
+pub const TRAY_LABEL_SHOW_WINDOW: &str = "Show Window";
+pub const TRAY_LABEL_HIDE_WINDOW: &str = "Hide Window";
+pub const TRAY_LABEL_OS_MUTE: &str = "OS Mute";
+pub const TRAY_LABEL_QUIT_GUI: &str = "Quit GUI";
+pub const TRAY_LABEL_STOP_ENGINE_AND_QUIT: &str = "Stop Engine & Quit";
+
+/// Logical icon state for the OS menu bar / system tray (ADR 0164).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrayIconState {
+    Active,
+    MasterBypassed,
+    Recording,
+    Degraded,
+    Disconnected,
+}
+
+impl TrayIconState {
+    pub const ALL: [Self; 5] = [
+        Self::Active,
+        Self::MasterBypassed,
+        Self::Recording,
+        Self::Degraded,
+        Self::Disconnected,
+    ];
+
+    /// Resolves icon state with strict precedence:
+    /// Disconnected > Degraded > Recording > MasterBypassed > Active.
+    #[must_use]
+    pub const fn from_inputs(inputs: TrayStatusInputs<'_>) -> Self {
+        if !inputs.daemon_connected {
+            return Self::Disconnected;
+        }
+        let Some(status) = inputs.status else {
+            return Self::Disconnected;
+        };
+        if !status.running {
+            return Self::Disconnected;
+        }
+        if inputs.degraded {
+            return Self::Degraded;
+        }
+        if status.recording_active {
+            return Self::Recording;
+        }
+        if inputs.master_bypass {
+            return Self::MasterBypassed;
+        }
+        Self::Active
+    }
+
+    #[must_use]
+    pub const fn asset_rel_path(self) -> &'static str {
+        match self {
+            Self::Active => "assets/icons/tray-active.svg",
+            Self::MasterBypassed => "assets/icons/tray-bypassed.svg",
+            Self::Recording => "assets/icons/tray-recording.svg",
+            Self::Degraded => "assets/icons/tray-degraded.svg",
+            Self::Disconnected => "assets/icons/tray-disconnected.svg",
+        }
+    }
+
+    #[must_use]
+    pub const fn svg_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Active => include_bytes!("../../../assets/icons/tray-active.svg"),
+            Self::MasterBypassed => include_bytes!("../../../assets/icons/tray-bypassed.svg"),
+            Self::Recording => include_bytes!("../../../assets/icons/tray-recording.svg"),
+            Self::Degraded => include_bytes!("../../../assets/icons/tray-degraded.svg"),
+            Self::Disconnected => include_bytes!("../../../assets/icons/tray-disconnected.svg"),
+        }
+    }
+
+    /// Short lowercase identifier suitable for snapshot filenames.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::MasterBypassed => "bypassed",
+            Self::Recording => "recording",
+            Self::Degraded => "degraded",
+            Self::Disconnected => "disconnected",
+        }
+    }
+
+    /// Uppercase leading word rendered in the status header row.
+    #[must_use]
+    pub const fn status_word(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::MasterBypassed => "BYPASSED",
+            Self::Recording => "RECORDING",
+            Self::Degraded => "DEGRADED",
+            Self::Disconnected => "DISCONNECTED",
+        }
+    }
+
+    /// Palette color token used on Windows and Linux RGBA rasterization.
+    #[must_use]
+    pub const fn tint_color_rgb(self) -> u32 {
+        match self {
+            Self::Active => ACCENT_GREEN,
+            Self::MasterBypassed => ACCENT_AMBER,
+            Self::Recording => ACCENT_RED,
+            Self::Degraded => ACCENT_AMBER,
+            Self::Disconnected => TEXT_MUTED,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TrayStatusInputs<'a> {
+    pub daemon_connected: bool,
+    pub degraded: bool,
+    pub master_bypass: bool,
+    pub os_muted: bool,
+    pub window_visible: bool,
+    pub runtime_mode: RuntimeMode,
+    pub status: Option<&'a AudioEngineStatus>,
+    pub cpu_usage_pct: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    ToggleMasterBypass,
+    ToggleWindowVisibility,
+    ToggleOsMute,
+    QuitGuiKeepDaemon,
+    StopEngineAndQuit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayDispatchOutcome {
+    None,
+    SetWindowVisible(bool),
+    QuitGuiKeepDaemon,
+    StopEngineAndQuit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayMenuSnapshot {
+    pub icon_state: TrayIconState,
+    pub header_label: String,
+    pub master_bypass_checked: bool,
+    pub os_mute_checked: bool,
+    pub window_toggle_label: &'static str,
+    pub quit_gui_enabled: bool,
+}
+
+/// Abstract OS tray backend so bidirectional sync can be tested without an OS tray (ADR 0164).
+pub trait TrayBackend {
+    fn apply_snapshot(&mut self, snapshot: &TrayMenuSnapshot);
+    fn try_recv_action(&mut self) -> Option<TrayAction>;
+}
+
+/// Pure projection from engine/UI state to the tray menu snapshot.
+#[must_use]
+pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapshot {
+    let icon_state = TrayIconState::from_inputs(inputs);
+    let header_label = format_tray_header(icon_state, inputs.status, inputs.cpu_usage_pct);
+    let window_toggle_label = if inputs.window_visible {
+        TRAY_LABEL_HIDE_WINDOW
+    } else {
+        TRAY_LABEL_SHOW_WINDOW
+    };
+    let quit_gui_enabled =
+        inputs.daemon_connected && inputs.runtime_mode == RuntimeMode::AttachedClient;
+
+    TrayMenuSnapshot {
+        icon_state,
+        header_label,
+        master_bypass_checked: inputs.master_bypass,
+        os_mute_checked: inputs.os_muted,
+        window_toggle_label,
+        quit_gui_enabled,
+    }
+}
+
+/// Formats the single-line menu header (e.g. `ACTIVE | 48 kHz | 64f | 3.2 ms | CPU 2.5%`).
+#[must_use]
+pub fn format_tray_header(
+    icon_state: TrayIconState,
+    status: Option<&AudioEngineStatus>,
+    cpu_usage_pct: Option<f32>,
+) -> String {
+    let word = icon_state.status_word();
+    let base = match status {
+        None => format!("{word} | -- kHz | --f | -- ms"),
+        Some(st) => {
+            let sr = format_sample_rate_khz(st.sample_rate_hz);
+            let latency = if st.estimated_latency_ms.is_finite() {
+                format!("{:.1} ms", st.estimated_latency_ms)
+            } else {
+                "-- ms".to_string()
+            };
+            format!("{word} | {sr} | {}f | {latency}", st.block_size_frames)
+        }
+    };
+    match cpu_usage_pct.filter(|pct| pct.is_finite()) {
+        Some(pct) => format!("{base} | CPU {pct:.1}%"),
+        None => base,
+    }
+}
+
+fn format_sample_rate_khz(sample_rate_hz: u32) -> String {
+    if sample_rate_hz == 0 {
+        "-- kHz".to_string()
+    } else if sample_rate_hz.is_multiple_of(1_000) {
+        format!("{} kHz", sample_rate_hz / 1_000)
+    } else {
+        format!("{:.1} kHz", f64::from(sample_rate_hz) / 1_000.0)
+    }
+}
+
+/// Rasterizes a tray icon SVG to straight RGBA8 bytes.
+/// When `template_alpha_only` is true (macOS), RGB channels are zeroed (black)
+/// and state distinction relies solely on the alpha silhouette.
+#[cfg(not(target_family = "wasm"))]
+pub fn rasterize_tray_icon_rgba(
+    state: TrayIconState,
+    size_px: u32,
+    template_alpha_only: bool,
+) -> Result<Vec<u8>, String> {
+    use resvg::tiny_skia::{Pixmap, Transform};
+    use resvg::usvg::{Options, Tree};
+
+    if size_px == 0 {
+        return Err("tray icon size_px must be > 0".to_string());
+    }
+    let options = Options::default();
+    let tree = Tree::from_data(state.svg_bytes(), &options)
+        .map_err(|err| format!("failed to parse {}: {err}", state.asset_rel_path()))?;
+    let svg_size = tree.size();
+    let w = svg_size.width();
+    let h = svg_size.height();
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Err(format!("invalid SVG size in {}", state.asset_rel_path()));
+    }
+    let mut pixmap = Pixmap::new(size_px, size_px)
+        .ok_or_else(|| format!("failed to allocate {size_px}x{size_px} pixmap"))?;
+    let sx = size_px as f32 / w;
+    let sy = size_px as f32 / h;
+    let scale = sx.min(sy);
+    let tx = (size_px as f32 - w * scale) * 0.5;
+    let ty = (size_px as f32 - h * scale) * 0.5;
+    let transform = Transform::from_scale(scale, scale).post_translate(tx, ty);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    let rgb = state.tint_color_rgb();
+    let tr = ((rgb >> 16) & 0xff) as u8;
+    let tg = ((rgb >> 8) & 0xff) as u8;
+    let tb = (rgb & 0xff) as u8;
+
+    let src = pixmap.data();
+    let mut out = vec![0_u8; src.len()];
+    for (dst_px, src_px) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        let a = src_px[3];
+        if a == 0 {
+            continue;
+        }
+        if template_alpha_only {
+            dst_px[0] = 0;
+            dst_px[1] = 0;
+            dst_px[2] = 0;
+            dst_px[3] = a;
+        } else {
+            dst_px[0] = tr;
+            dst_px[1] = tg;
+            dst_px[2] = tb;
+            dst_px[3] = a;
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(target_family = "wasm")]
+pub fn rasterize_tray_icon_rgba(
+    _state: TrayIconState,
+    _size_px: u32,
+    _template_alpha_only: bool,
+) -> Result<Vec<u8>, String> {
+    Err("SVG tray rasterization is not supported on wasm32".to_string())
+}
+
+/// Maps a native menu item ID string to a [`TrayAction`].
+#[must_use]
+pub fn map_menu_id_to_action(id: &str) -> Option<TrayAction> {
+    match id {
+        TRAY_MENU_ID_TOGGLE_MASTER_BYPASS => Some(TrayAction::ToggleMasterBypass),
+        TRAY_MENU_ID_TOGGLE_WINDOW => Some(TrayAction::ToggleWindowVisibility),
+        TRAY_MENU_ID_TOGGLE_OS_MUTE => Some(TrayAction::ToggleOsMute),
+        TRAY_MENU_ID_QUIT_GUI => Some(TrayAction::QuitGuiKeepDaemon),
+        TRAY_MENU_ID_STOP_ENGINE_AND_QUIT => Some(TrayAction::StopEngineAndQuit),
+        _ => None,
+    }
+}
+
+/// Composites a straight RGBA8 icon over a solid RGB background color,
+/// rendering template icons as black on light backgrounds and white on dark backgrounds.
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub fn composite_rgba_on_bg(
+    icon_rgba: &[u8],
+    bg_rgb: u32,
+    template_override_rgb: Option<u32>,
+) -> Vec<u8> {
+    let bg_r = f32::from(((bg_rgb >> 16) & 0xff) as u8);
+    let bg_g = f32::from(((bg_rgb >> 8) & 0xff) as u8);
+    let bg_b = f32::from((bg_rgb & 0xff) as u8);
+    let mut out = vec![0_u8; icon_rgba.len()];
+    for (dst, src) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(icon_rgba.as_chunks::<4>().0)
+    {
+        let a = f32::from(src[3]) / 255.0;
+        let (sr, sg, sb) = match template_override_rgb {
+            Some(rgb) => (
+                f32::from(((rgb >> 16) & 0xff) as u8),
+                f32::from(((rgb >> 8) & 0xff) as u8),
+                f32::from((rgb & 0xff) as u8),
+            ),
+            None => (f32::from(src[0]), f32::from(src[1]), f32::from(src[2])),
+        };
+        dst[0] = (sr * a + bg_r * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+        dst[1] = (sg * a + bg_g * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+        dst[2] = (sb * a + bg_b * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+        dst[3] = 255;
+    }
+    out
+}
+
+/// Encodes straight RGBA8 pixels to PNG bytes.
+#[cfg(not(target_family = "wasm"))]
+pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let expected = width as usize * height as usize * 4;
+    if rgba.len() != expected {
+        return Err(format!(
+            "RGBA buffer length mismatch: got {}, expected {expected}",
+            rgba.len()
+        ));
+    }
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|err| format!("PNG header encode error: {err}"))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|err| format!("PNG data encode error: {err}"))?;
+    }
+    Ok(buf)
+}
+
+/// Renders a deterministic PNG contact sheet containing all 5 tray states in:
+/// - Row 0: macOS template mode on light background (`#f5f7fa`, black silhouette)
+/// - Row 1: macOS template mode on dark background (`#181c24`, white silhouette)
+/// - Row 2: Windows/Linux tinted RGBA mode 32x32 on dark background (`#181c24`)
+/// - Row 3: Windows/Linux tinted RGBA mode 24x24 on light background (`#f5f7fa`)
+/// - Row 4: Windows/Linux tinted RGBA mode 16x16 on dark background (`#181c24`)
+#[cfg(not(target_family = "wasm"))]
+pub fn render_tray_contact_sheet_png() -> Result<(u32, u32, Vec<u8>), String> {
+    const CELL: u32 = 64;
+    const PAD: u32 = 8;
+    const COLS: u32 = 5;
+    const ROWS: u32 = 5;
+    const LIGHT_BG: u32 = 0xf5f7fa;
+    const DARK_BG: u32 = 0x181c24;
+    const SHEET_BG: u32 = 0x0f172a;
+    const BORDER_LIGHT: u32 = 0xcbd5e1;
+    const BORDER_DARK: u32 = 0x334155;
+
+    let width = PAD + COLS * (CELL + PAD);
+    let height = PAD + ROWS * (CELL + PAD);
+    let mut canvas = vec![0_u8; width as usize * height as usize * 4];
+    fill_rect(&mut canvas, width, 0, 0, width, height, SHEET_BG);
+
+    let row_specs: [(u32, u32, bool, Option<u32>, u32); 5] = [
+        (32, LIGHT_BG, true, Some(0x111827), BORDER_LIGHT),
+        (32, DARK_BG, true, Some(0xf8fafc), BORDER_DARK),
+        (32, DARK_BG, false, None, BORDER_DARK),
+        (24, LIGHT_BG, false, None, BORDER_LIGHT),
+        (16, DARK_BG, false, None, BORDER_DARK),
+    ];
+
+    for (row_idx, (size_px, bg, template_only, fg_override, border)) in
+        row_specs.into_iter().enumerate()
+    {
+        let cy = PAD + row_idx as u32 * (CELL + PAD);
+        for (col_idx, state) in TrayIconState::ALL.into_iter().enumerate() {
+            let cx = PAD + col_idx as u32 * (CELL + PAD);
+            fill_rect(&mut canvas, width, cx, cy, CELL, CELL, border);
+            fill_rect(&mut canvas, width, cx + 1, cy + 1, CELL - 2, CELL - 2, bg);
+            let raw = rasterize_tray_icon_rgba(state, size_px, template_only)?;
+            let comp = composite_rgba_on_bg(&raw, bg, fg_override);
+            let ox = cx + (CELL - size_px) / 2;
+            let oy = cy + (CELL - size_px) / 2;
+            blit_rgba(&mut canvas, width, ox, oy, size_px, size_px, &comp);
+        }
+    }
+
+    let png_bytes = encode_rgba_png(width, height, &canvas)?;
+    Ok((width, height, png_bytes))
+}
+
+/// Writes deterministic tray snapshot artifacts (contact sheet PNG, per-state PNGs,
+/// and menu layout text table) to `out_dir`.
+#[cfg(not(target_family = "wasm"))]
+pub fn write_tray_snapshot_bundle(
+    out_dir: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    std::fs::create_dir_all(out_dir)
+        .map_err(|err| format!("failed to create {}: {err}", out_dir.display()))?;
+    let mut written = Vec::new();
+
+    let (_, _, sheet_png) = render_tray_contact_sheet_png()?;
+    let sheet_path = out_dir.join("tray-contact-sheet.png");
+    std::fs::write(&sheet_path, sheet_png)
+        .map_err(|err| format!("failed to write {}: {err}", sheet_path.display()))?;
+    written.push(sheet_path);
+
+    for state in TrayIconState::ALL {
+        for size_px in [16_u32, 24_u32, 32_u32] {
+            let rgba = rasterize_tray_icon_rgba(state, size_px, false)?;
+            let png_bytes = encode_rgba_png(size_px, size_px, &rgba)?;
+            let path = out_dir.join(format!("tray-{}-{size_px}px.png", state.slug()));
+            std::fs::write(&path, png_bytes)
+                .map_err(|err| format!("failed to write {}: {err}", path.display()))?;
+            written.push(path);
+        }
+        let tpl = rasterize_tray_icon_rgba(state, 32, true)?;
+        let light = composite_rgba_on_bg(&tpl, 0xf5f7fa, Some(0x111827));
+        let dark = composite_rgba_on_bg(&tpl, 0x181c24, Some(0xf8fafc));
+        for (variant, buf) in [("template-light", light), ("template-dark", dark)] {
+            let png_bytes = encode_rgba_png(32, 32, &buf)?;
+            let path = out_dir.join(format!("tray-{}-{variant}.png", state.slug()));
+            std::fs::write(&path, png_bytes)
+                .map_err(|err| format!("failed to write {}: {err}", path.display()))?;
+            written.push(path);
+        }
+    }
+
+    let summary_text = format_tray_snapshot_summary_table();
+    let summary_path = out_dir.join("tray-menu-snapshots.txt");
+    std::fs::write(&summary_path, summary_text)
+        .map_err(|err| format!("failed to write {}: {err}", summary_path.display()))?;
+    written.push(summary_path);
+
+    Ok(written)
+}
+
+/// Formats a deterministic text table describing the menu layout for all 5 tray states.
+#[must_use]
+pub fn format_tray_snapshot_summary_table() -> String {
+    let base_status = AudioEngineStatus {
+        running: true,
+        sample_rate_hz: 48_000,
+        block_size_frames: 64,
+        estimated_latency_ms: 3.2,
+        latency_metrics: voxid::ui_state::DeviceLatencyMetrics::default(),
+        clock_mode: voxid::ui_state::IoClockMode::default(),
+        howling_mode: voxid::config::HowlingProtectionMode::default(),
+        howling_tripped: false,
+        current_attenuation_db: 0.0,
+        recording_active: false,
+        recording_elapsed_ms: 0,
+        recording_dropped_frames: 0,
+        recording_output_path: None,
+        config_revision: 0,
+    };
+
+    let mut recording_status = base_status.clone();
+    recording_status.recording_active = true;
+
+    let cases: [(&str, TrayStatusInputs<'_>); 5] = [
+        (
+            "active",
+            TrayStatusInputs {
+                daemon_connected: true,
+                degraded: false,
+                master_bypass: false,
+                os_muted: false,
+                window_visible: true,
+                runtime_mode: RuntimeMode::AttachedClient,
+                status: Some(&base_status),
+                cpu_usage_pct: Some(2.5),
+            },
+        ),
+        (
+            "bypassed",
+            TrayStatusInputs {
+                daemon_connected: true,
+                degraded: false,
+                master_bypass: true,
+                os_muted: false,
+                window_visible: false,
+                runtime_mode: RuntimeMode::AttachedClient,
+                status: Some(&base_status),
+                cpu_usage_pct: Some(2.5),
+            },
+        ),
+        (
+            "recording",
+            TrayStatusInputs {
+                daemon_connected: true,
+                degraded: false,
+                master_bypass: false,
+                os_muted: false,
+                window_visible: true,
+                runtime_mode: RuntimeMode::AttachedClient,
+                status: Some(&recording_status),
+                cpu_usage_pct: Some(4.1),
+            },
+        ),
+        (
+            "degraded",
+            TrayStatusInputs {
+                daemon_connected: true,
+                degraded: true,
+                master_bypass: false,
+                os_muted: true,
+                window_visible: true,
+                runtime_mode: RuntimeMode::EmbeddedInGui,
+                status: Some(&base_status),
+                cpu_usage_pct: Some(6.0),
+            },
+        ),
+        (
+            "disconnected",
+            TrayStatusInputs {
+                daemon_connected: false,
+                degraded: false,
+                master_bypass: false,
+                os_muted: false,
+                window_visible: false,
+                runtime_mode: RuntimeMode::AttachedClient,
+                status: None,
+                cpu_usage_pct: None,
+            },
+        ),
+    ];
+
+    let mut out = String::new();
+    for (name, inputs) in cases {
+        let snap = build_tray_menu_snapshot(inputs);
+        out.push_str(&format!(
+            "[{name}] state={:?} header=\"{}\" bypass={} os_mute={} window=\"{}\" quit_gui_enabled={}\n",
+            snap.icon_state,
+            snap.header_label,
+            snap.master_bypass_checked,
+            snap.os_mute_checked,
+            snap.window_toggle_label,
+            snap.quit_gui_enabled,
+        ));
+    }
+    out
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn fill_rect(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32, w: u32, h: u32, rgb: u32) {
+    let r = ((rgb >> 16) & 0xff) as u8;
+    let g = ((rgb >> 8) & 0xff) as u8;
+    let b = (rgb & 0xff) as u8;
+    for dy in 0..h {
+        for dx in 0..w {
+            let idx = ((y + dy) as usize * canvas_w as usize + (x + dx) as usize) * 4;
+            canvas[idx] = r;
+            canvas[idx + 1] = g;
+            canvas[idx + 2] = b;
+            canvas[idx + 3] = 255;
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn blit_rgba(
+    canvas: &mut [u8],
+    canvas_w: u32,
+    ox: u32,
+    oy: u32,
+    src_w: u32,
+    src_h: u32,
+    src: &[u8],
+) {
+    for y in 0..src_h {
+        for x in 0..src_w {
+            let s_idx = (y as usize * src_w as usize + x as usize) * 4;
+            let d_idx = ((oy + y) as usize * canvas_w as usize + (ox + x) as usize) * 4;
+            canvas[d_idx..d_idx + 4].copy_from_slice(&src[s_idx..s_idx + 4]);
+        }
+    }
+}
