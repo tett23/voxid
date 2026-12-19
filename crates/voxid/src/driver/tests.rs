@@ -896,7 +896,7 @@ fn adr0186_i4_a2_tcc_block_copy_dispose_balances_arc_refcount() {
     assert!(weak2.upgrade().is_none());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn adr0189_i1_app_bundle_paths_resolve_from_arbitrary_location_and_symlink() {
     use super::inspect::resolve_driver_bundle_path;
