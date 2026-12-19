@@ -591,7 +591,7 @@ impl GuiEngineBridge {
             {
                 config = remote_cfg.normalized();
             }
-            let (wf_tx, wf_rx) = WaveformRing::new(4096);
+            let (wf_tx, wf_rx) = WaveformRing::new(voxid::ui_state::WAVEFORM_RING_CAPACITY);
             let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
             return Ok(Self {
                 mode: RuntimeMode::AttachedClient,

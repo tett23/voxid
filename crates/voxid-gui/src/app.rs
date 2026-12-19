@@ -28,8 +28,9 @@ use voxid::config::{
     EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
     GraphNodeKind, GraphPortRef, INSPECTOR_HEIGHT_MIN_PX, InputChannelMode, InputSourceKind,
     MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
-    UiLayoutConfig, VoxidConfig, WAVEFORM_ZOOM_DEFAULT, eligible_recording_targets,
-    is_recording_target_active, normalize_eq_slope, resolve_effective_recording_target,
+    UiLayoutConfig, VoxidConfig, WAVEFORM_TIME_ZOOM_DEFAULT, WAVEFORM_ZOOM_DEFAULT,
+    eligible_recording_targets, is_recording_target_active, normalize_eq_slope,
+    resolve_effective_recording_target,
 };
 use voxid::driver::{
     Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
@@ -41,10 +42,11 @@ use voxid::io::{OsOutputMuteBackend, OsOutputMuteGuard, default_os_output_mute_b
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
     ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
-    MAX_GAIN_DB, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode, ReorderPlacement,
-    SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId, Timebase,
-    TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket, WaveformConsumer,
-    WaveformEmptyState, WaveformProducer, WaveformRing, WaveformScope, picker_category_state,
+    MAX_GAIN_DB, MAX_HISTORY_BUCKETS, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode,
+    ReorderPlacement, SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId,
+    Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WAVEFORM_RING_CAPACITY,
+    WaveformBucket, WaveformConsumer, WaveformEmptyState, WaveformProducer, WaveformRing,
+    WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -966,6 +968,8 @@ pub fn recording_target_summary(target: &RecordingTarget) -> String {
 }
 pub(crate) const WAVE_PEAK_L: u32 = 0x38bdf8;
 pub(crate) const WAVE_PEAK_R: u32 = 0x34d399;
+pub(crate) const WAVE_RMS_L: u32 = 0x0284c7;
+pub(crate) const WAVE_RMS_R: u32 = 0x059669;
 
 /// アセット一覧からドラッグ＆ドロップで受け渡すアセット情報 (ADR 0019)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1135,6 +1139,7 @@ pub struct VoxidApp {
     pub graph_pan: (f32, f32),
     pub graph_zoom: f32,
     pub waveform_zoom: f32,
+    pub waveform_time_zoom: f32,
     pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
     pub(crate) canvas_bounds: Rc<Cell<(f32, f32)>>,
     pub(crate) dragging_endpoint: Option<(crate::node_editor::EndpointDragTarget, f32, f32)>,
@@ -1342,7 +1347,7 @@ impl VoxidApp {
         );
 
         let mut output_monitor_enabled = HashMap::new();
-        let (producer, consumer) = WaveformRing::new(4096);
+        let (producer, consumer) = WaveformRing::new(WAVEFORM_RING_CAPACITY);
 
         // Periodic 33 ms (~30 fps) frame tick to feed demo telemetry, poll IPC/saves,
         // and drain the SPSC ring. Only notifies GPUI when UI-visible state changed.
@@ -1526,6 +1531,7 @@ impl VoxidApp {
             graph_pan: (ui_layout.graph_pan_x, ui_layout.graph_pan_y),
             graph_zoom: ui_layout.graph_zoom,
             waveform_zoom: ui_layout.waveform_zoom,
+            waveform_time_zoom: ui_layout.waveform_time_zoom,
             graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             canvas_bounds: Rc::new(Cell::new((0.0, 0.0))),
             dragging_endpoint: None,
@@ -1692,6 +1698,7 @@ impl VoxidApp {
         self.graph_zoom = clamped.graph_zoom;
         self.graph_pan = (clamped.graph_pan_x, clamped.graph_pan_y);
         self.waveform_zoom = clamped.waveform_zoom;
+        self.waveform_time_zoom = clamped.waveform_time_zoom;
     }
 
     /// Polls `GuiEngineBridge::poll_config_watch()` and applies any external reload outcome.
@@ -9916,6 +9923,7 @@ impl VoxidApp {
             graph_pan_x: self.graph_pan.0,
             graph_pan_y: self.graph_pan.1,
             waveform_zoom: self.waveform_zoom,
+            waveform_time_zoom: self.waveform_time_zoom,
         };
         if let Some(bridge) = &mut self.bridge {
             bridge.set_ui_layout(layout);
@@ -9983,6 +9991,7 @@ impl VoxidApp {
         let scope = self.state.waveform_scope;
         let timebase = self.state.timebase;
         let waveform_zoom = UiLayoutConfig::clamp_waveform_zoom(self.waveform_zoom);
+        let waveform_time_zoom = UiLayoutConfig::clamp_waveform_time_zoom(self.waveform_time_zoom);
         let frozen = self.state.frozen;
         let visible_channels = self.state.visible_waveform_channels();
 
@@ -9996,9 +10005,18 @@ impl VoxidApp {
             .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
                 if ev.modifiers.platform || ev.modifiers.control {
                     let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
-                    if let Some(new_zoom) = scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
+                    if ev.modifiers.shift {
+                        if let Some(new_zoom) =
+                            scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
+                        {
+                            this.waveform_zoom = new_zoom;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        }
+                    } else if let Some(new_time_zoom) =
+                        scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
                     {
-                        this.waveform_zoom = new_zoom;
+                        this.waveform_time_zoom = new_time_zoom;
                         this.persist_ui_layout();
                         cx.notify();
                     }
@@ -10007,10 +10025,17 @@ impl VoxidApp {
             }));
         match self.state.waveform_empty_state() {
             WaveformEmptyState::None => {
+                let visible_track_count = visible_channels.len();
                 for ch in visible_channels {
                     let cid = ch.id;
                     let history = self.state.histories.get(&cid).cloned();
-                    tracks = tracks.child(self.render_waveform_track(ch, history, timebase, cx));
+                    tracks = tracks.child(self.render_waveform_track(
+                        ch,
+                        history,
+                        timebase,
+                        visible_track_count,
+                        cx,
+                    ));
                 }
             }
             WaveformEmptyState::NoDevicesConfigured => {
@@ -10159,7 +10184,8 @@ impl VoxidApp {
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap_x_2()
+            .gap_y_1()
             .child(
                 div()
                     .max_w_full()
@@ -10212,59 +10238,136 @@ impl VoxidApp {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
+                    .child(
+                        pill_button("tb-100ms", "100 ms", timebase == Timebase::Ms100)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-100ms".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Ms100;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("tb-250ms", "250 ms", timebase == Timebase::Ms250)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-250ms".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Ms250;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-500ms".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Ms500;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-2s".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Sec2;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
+                            .flex_shrink_0()
+                            .debug_selector(|| "tb-10s".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.timebase = Timebase::Sec10;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button(
+                            "freeze-toggle",
+                            if frozen { "FROZEN" } else { "Freeze" },
+                            frozen,
+                        )
+                        .flex_shrink_0()
+                        .debug_selector(|| "freeze-toggle".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.toggle_freeze();
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
                     .child(
                         div()
-                            .max_w_full()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
-                                    .flex_shrink_0()
-                                    .debug_selector(|| "tb-500ms".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.timebase = Timebase::Ms500;
-                                        this.persist_ui_layout();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
-                                    .flex_shrink_0()
-                                    .debug_selector(|| "tb-2s".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.timebase = Timebase::Sec2;
-                                        this.persist_ui_layout();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
-                                    .flex_shrink_0()
-                                    .debug_selector(|| "tb-10s".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.timebase = Timebase::Sec10;
-                                        this.persist_ui_layout();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                pill_button(
-                                    "freeze-toggle",
-                                    if frozen { "FROZEN" } else { "Freeze" },
-                                    frozen,
-                                )
-                                .flex_shrink_0()
-                                .debug_selector(|| "freeze-toggle".to_string())
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.state.toggle_freeze();
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("T:"),
+                    )
+                    .child(render_zoom_controls(
+                        ZoomControlIds {
+                            zoom_out: "waveform-time-zoom-out",
+                            label: "waveform-time-zoom-label",
+                            zoom_in: "waveform-time-zoom-in",
+                            reset: "waveform-time-zoom-reset",
+                        },
+                        waveform_time_zoom,
+                        cx,
+                        |this, _, cx| {
+                            this.waveform_time_zoom =
+                                step_waveform_time_zoom(this.waveform_time_zoom, -1.0);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                        |this, _, cx| {
+                            this.waveform_time_zoom =
+                                step_waveform_time_zoom(this.waveform_time_zoom, 1.0);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                        |this, _, cx| {
+                            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id("waveform-time-window-readout")
+                            .debug_selector(|| "waveform-time-window-readout".to_string())
+                            .flex_shrink_0()
+                            .font_family("Menlo")
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format_waveform_time_window(timebase, waveform_time_zoom)),
+                    ),
+            )
+            .child(
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("V:"),
                     )
                     .child(render_zoom_controls(
                         ZoomControlIds {
@@ -10290,56 +10393,56 @@ impl VoxidApp {
                             this.persist_ui_layout();
                             cx.notify();
                         },
-                    ))
-                    .when(!is_browser_demo, |group| {
-                        let mut selector = div()
-                            .id("waveform-buffer-presets")
-                            .debug_selector(|| "waveform-buffer-presets".to_string())
-                            .max_w_full()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child("Buf:"),
-                            );
-                        let switching = self.is_buffer_switch_in_progress();
-                        for preset in voxid::config::BUFFER_FRAME_PRESETS {
-                            let active = current_frames == preset;
-                            if switching {
-                                selector = selector.child(
-                                    pill_button_disabled(
-                                        format!("buffer-preset-{preset}"),
-                                        format!("{preset}"),
-                                    )
-                                    .flex_shrink_0()
-                                    .debug_selector(move || format!("buffer-preset-{preset}")),
-                                );
-                            } else {
-                                selector = selector.child(
-                                    pill_button(
-                                        format!("buffer-preset-{preset}"),
-                                        format!("{preset}"),
-                                        active,
-                                    )
-                                    .flex_shrink_0()
-                                    .debug_selector(move || format!("buffer-preset-{preset}"))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.apply_buffer_frames(preset);
-                                            cx.notify();
-                                        },
-                                    )),
-                                );
-                            }
-                        }
-                        group.child(selector)
-                    }),
-            );
+                    )),
+            )
+            .when(!is_browser_demo, |group| {
+                let mut selector = div()
+                    .id("waveform-buffer-presets")
+                    .debug_selector(|| "waveform-buffer-presets".to_string())
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Buf:"),
+                    );
+                let switching = self.is_buffer_switch_in_progress();
+                for preset in voxid::config::BUFFER_FRAME_PRESETS {
+                    let active = current_frames == preset;
+                    if switching {
+                        selector = selector.child(
+                            pill_button_disabled(
+                                format!("buffer-preset-{preset}"),
+                                format!("{preset}"),
+                            )
+                            .flex_shrink_0()
+                            .debug_selector(move || format!("buffer-preset-{preset}")),
+                        );
+                    } else {
+                        selector = selector.child(
+                            pill_button(
+                                format!("buffer-preset-{preset}"),
+                                format!("{preset}"),
+                                active,
+                            )
+                            .flex_shrink_0()
+                            .debug_selector(move || format!("buffer-preset-{preset}"))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.apply_buffer_frames(preset);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                }
+                group.child(selector)
+            });
 
         let body = match mode {
             CenterPaneMode::Waveform2D => div()
@@ -10454,15 +10557,17 @@ impl VoxidApp {
         ch: &ChannelMixerState,
         history: Option<TrackWaveformHistory>,
         timebase: Timebase,
+        visible_tracks: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_WAVEFORM);
         let cid = ch.id;
         let waveform_zoom = self.waveform_zoom;
+        let waveform_time_zoom = self.waveform_time_zoom;
         let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history.as_ref());
         let (true_peak, lufs, clip_latched, buckets) = match history {
             Some(h) => {
-                let count = timebase.visible_bucket_count();
+                let count = effective_waveform_bucket_count(timebase, waveform_time_zoom);
                 let skip = h.buckets.len().saturating_sub(count);
                 let visible: Vec<WaveformBucket> = h.buckets.iter().skip(skip).copied().collect();
                 (
@@ -10544,10 +10649,18 @@ impl VoxidApp {
                             .debug_selector(move || format!("waveform-canvas-{}", cid.0))
                             .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
                                 let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
-                                if let Some(new_zoom) =
-                                    scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
+                                if ev.modifiers.shift {
+                                    if let Some(new_zoom) =
+                                        scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
+                                    {
+                                        this.waveform_zoom = new_zoom;
+                                        this.persist_ui_layout();
+                                        cx.notify();
+                                    }
+                                } else if let Some(new_time_zoom) =
+                                    scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
                                 {
-                                    this.waveform_zoom = new_zoom;
+                                    this.waveform_time_zoom = new_time_zoom;
                                     this.persist_ui_layout();
                                     cx.notify();
                                 }
@@ -10565,6 +10678,8 @@ impl VoxidApp {
                                             &buckets,
                                             timebase,
                                             waveform_zoom,
+                                            waveform_time_zoom,
+                                            visible_tracks,
                                             window,
                                         );
                                     },
@@ -14624,8 +14739,131 @@ impl TrackMeterLevels {
     }
 }
 
-/// Default horizontal column step in pixels for waveform decimation (ADR 0035).
-pub const WAVEFORM_COLUMN_STEP_PX: f32 = 4.0;
+/// Detail horizontal column step in pixels for HiDPI or zoomed waveforms (ADR 0165).
+pub const WAVEFORM_COLUMN_STEP_DETAIL_PX: f32 = 1.0;
+/// Default horizontal column step in pixels for waveform decimation (ADR 0165).
+pub const WAVEFORM_COLUMN_STEP_DEFAULT_PX: f32 = 2.0;
+/// Coarse fallback horizontal column step in pixels under heavy track load (ADR 0165).
+pub const WAVEFORM_COLUMN_STEP_COARSE_PX: f32 = 4.0;
+/// Default horizontal column step in pixels for waveform decimation (ADR 0035, ADR 0165).
+pub const WAVEFORM_COLUMN_STEP_PX: f32 = WAVEFORM_COLUMN_STEP_DEFAULT_PX;
+/// Maximum number of rendered columns per track (ADR 0165).
+pub const WAVEFORM_MAX_COLUMNS_PER_TRACK: usize = 768;
+/// Total per-frame waveform quad budget across all visible tracks (`768 * 6`, ADR 0165).
+pub const WAVEFORM_FRAME_QUAD_BUDGET: usize = 4_608;
+
+/// Adaptive waveform rendering plan returned by [`plan_waveform_render_budget`] (ADR 0165).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaveformRenderPlan {
+    pub step_px: f32,
+    pub max_cols: usize,
+    pub quads_per_col: usize,
+    pub interpolate_envelope: bool,
+}
+
+/// Computes `(step_px, max_cols, quads_per_col, interpolate_envelope)` within [`WAVEFORM_FRAME_QUAD_BUDGET`] (ADR 0165).
+#[must_use]
+pub fn plan_waveform_render_budget(
+    width_px: f32,
+    display_scale: f32,
+    visible_tracks: usize,
+    visible_buckets: usize,
+    time_zoom: f32,
+) -> WaveformRenderPlan {
+    if !width_px.is_finite() || width_px <= 1.0 || visible_tracks == 0 {
+        return WaveformRenderPlan {
+            step_px: WAVEFORM_COLUMN_STEP_DEFAULT_PX,
+            max_cols: 0,
+            quads_per_col: 2,
+            interpolate_envelope: false,
+        };
+    }
+    let scale = if display_scale.is_finite() && display_scale > 0.0 {
+        display_scale
+    } else {
+        1.0
+    };
+    let zoom = UiLayoutConfig::clamp_waveform_time_zoom(time_zoom);
+    let mut step_px = if scale >= 2.0 || zoom >= 2.0 {
+        WAVEFORM_COLUMN_STEP_DETAIL_PX
+    } else {
+        WAVEFORM_COLUMN_STEP_DEFAULT_PX
+    };
+    let px_per_bucket = width_px / visible_buckets.max(1) as f32;
+    let want_detail_quads = px_per_bucket > 2.0;
+    let mut quads_per_col = if want_detail_quads { 6 } else { 4 };
+    let mut max_cols = waveform_max_columns(width_px, step_px).min(WAVEFORM_MAX_COLUMNS_PER_TRACK);
+
+    let within_budget = |cols: usize, qpc: usize| -> bool {
+        visible_tracks.saturating_mul(cols).saturating_mul(qpc) <= WAVEFORM_FRAME_QUAD_BUDGET
+    };
+
+    if !within_budget(max_cols, quads_per_col) && quads_per_col > 4 {
+        quads_per_col = 4;
+    }
+    if !within_budget(max_cols, quads_per_col) && step_px < WAVEFORM_COLUMN_STEP_DEFAULT_PX {
+        step_px = WAVEFORM_COLUMN_STEP_DEFAULT_PX;
+        max_cols = waveform_max_columns(width_px, step_px).min(WAVEFORM_MAX_COLUMNS_PER_TRACK);
+    }
+    if !within_budget(max_cols, quads_per_col) && quads_per_col > 2 {
+        quads_per_col = 2;
+    }
+    if !within_budget(max_cols, quads_per_col) && step_px < WAVEFORM_COLUMN_STEP_COARSE_PX {
+        step_px = WAVEFORM_COLUMN_STEP_COARSE_PX;
+        max_cols = waveform_max_columns(width_px, step_px).min(WAVEFORM_MAX_COLUMNS_PER_TRACK);
+    }
+    if !within_budget(max_cols, quads_per_col) {
+        max_cols = (WAVEFORM_FRAME_QUAD_BUDGET / visible_tracks.saturating_mul(2)).max(1);
+    }
+
+    WaveformRenderPlan {
+        step_px,
+        max_cols,
+        quads_per_col,
+        interpolate_envelope: want_detail_quads && quads_per_col == 6,
+    }
+}
+
+/// Computes the number of visible 2 ms sub-buckets after applying horizontal `time_zoom` (ADR 0165).
+#[must_use]
+pub fn effective_waveform_bucket_count(timebase: Timebase, time_zoom: f32) -> usize {
+    let base = timebase.visible_bucket_count().max(1) as f32;
+    let zoom = UiLayoutConfig::clamp_waveform_time_zoom(time_zoom);
+    ((base / zoom).round() as usize).clamp(1, MAX_HISTORY_BUCKETS)
+}
+
+/// Formats the effective horizontal waveform time window for `waveform-time-window-readout` (ADR 0165).
+#[must_use]
+pub fn format_waveform_time_window(timebase: Timebase, time_zoom: f32) -> String {
+    let buckets = effective_waveform_bucket_count(timebase, time_zoom);
+    let ms = buckets as f32 * 2.0;
+    if ms < 1_000.0 {
+        format!("{ms:.0} ms")
+    } else {
+        format!("{:.1} s", ms / 1_000.0)
+    }
+}
+
+/// Clamps RMS core quad height so `0.0 <= rms_h <= peak_h <= lane_h` (ADR 0165 I4).
+#[inline]
+pub(crate) fn clamp_waveform_rms_height(rms_h: f32, peak_h: f32, lane_h: f32) -> f32 {
+    let safe_lane = if lane_h.is_finite() && lane_h > 0.0 {
+        lane_h
+    } else {
+        0.0
+    };
+    let safe_peak = if peak_h.is_finite() {
+        peak_h.clamp(0.0, safe_lane)
+    } else {
+        0.0
+    };
+    let safe_rms = if rms_h.is_finite() {
+        rms_h.max(0.0)
+    } else {
+        0.0
+    };
+    safe_rms.min(safe_peak)
+}
 
 /// Aggregated waveform column bin produced by [`decimate_waveform_buckets`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14892,6 +15130,23 @@ pub(crate) fn step_waveform_zoom(current: f32, delta: f32) -> f32 {
     UiLayoutConfig::clamp_waveform_zoom(UiLayoutConfig::clamp_waveform_zoom(current) + delta)
 }
 
+pub(crate) fn step_waveform_time_zoom(current: f32, direction: f32) -> f32 {
+    let cur = UiLayoutConfig::clamp_waveform_time_zoom(current);
+    let step = if cur >= 2.0 { 0.5 } else { 0.25 };
+    let delta = if direction >= 0.0 { step } else { -step };
+    UiLayoutConfig::clamp_waveform_time_zoom(cur + delta)
+}
+
+pub(crate) fn scroll_waveform_time_zoom(current: f32, delta_y: f32) -> Option<f32> {
+    if !delta_y.is_finite() || delta_y.abs() < 0.01 {
+        return None;
+    }
+    let factor = if delta_y > 0.0 { 1.1 } else { 1.0 / 1.1 };
+    let old_zoom = UiLayoutConfig::clamp_waveform_time_zoom(current);
+    let new_zoom = UiLayoutConfig::clamp_waveform_time_zoom(old_zoom * factor);
+    ((new_zoom - old_zoom).abs() >= 1e-4).then_some(new_zoom)
+}
+
 pub(crate) fn scroll_waveform_zoom(
     current: f32,
     delta_y: f32,
@@ -14911,6 +15166,8 @@ fn paint_waveform_canvas(
     buckets: &[WaveformBucket],
     timebase: Timebase,
     waveform_zoom: f32,
+    waveform_time_zoom: f32,
+    visible_tracks: usize,
     window: &mut Window,
 ) {
     let w: f32 = bounds.size.width.into();
@@ -14959,32 +15216,45 @@ fn paint_waveform_canvas(
         return;
     }
 
-    let max_cols = waveform_max_columns(w, WAVEFORM_COLUMN_STEP_PX);
-    let cols = decimate_waveform_buckets(buckets, max_cols);
-    if cols.is_empty() {
+    let total = effective_waveform_bucket_count(timebase, waveform_time_zoom).max(1);
+    let display_scale = window.scale_factor();
+    let plan = plan_waveform_render_budget(
+        w,
+        display_scale,
+        visible_tracks.max(1),
+        total,
+        waveform_time_zoom,
+    );
+    if plan.max_cols == 0 {
         return;
     }
 
-    let total = timebase.visible_bucket_count().max(1);
     let step_w = w / total as f32;
     let start_idx = total.saturating_sub(buckets.len());
 
-    for col in &cols {
-        let bx = x0 + (start_idx + col.start_bucket) as f32 * step_w;
-        let bar_w = ((col.end_bucket - col.start_bucket) as f32 * step_w).max(1.0);
-        let peak_l = waveform_amplitude_ratio(col.peak_l_linear, waveform_zoom) * lane_h;
-        let peak_r = waveform_amplitude_ratio(col.peak_r_linear, waveform_zoom) * lane_h;
+    let paint_col = |window: &mut Window,
+                     bx: f32,
+                     bar_w: f32,
+                     peak_l_lin: f32,
+                     rms_l_lin: f32,
+                     peak_r_lin: f32,
+                     rms_r_lin: f32| {
+        let peak_l =
+            (waveform_amplitude_ratio(peak_l_lin, waveform_zoom) * lane_h).clamp(0.0, lane_h);
+        let peak_r =
+            (waveform_amplitude_ratio(peak_r_lin, waveform_zoom) * lane_h).clamp(0.0, lane_h);
+        let draw_peak_l = peak_l.max(1.0);
+        let draw_peak_r = peak_r.max(1.0);
+        let top_l = mid_y - draw_peak_l;
 
-        let top_l = mid_y - peak_l;
-
-        // 1 quad per L/R channel per column to minimize GPUI BoundsTree::insert overhead.
+        // Peak envelope layer (all modes) via paint_quad only (ADR 0034 I3, ADR 0165 I4).
         window.paint_quad(quad(
             Bounds {
                 origin: point(px(bx), px(top_l)),
-                size: size(px(bar_w), px(peak_l.max(1.0))),
+                size: size(px(bar_w), px(draw_peak_l)),
             },
             gpui::Corners::default(),
-            rgba((WAVE_PEAK_L << 8) | 0xc8),
+            rgba((WAVE_PEAK_L << 8) | 0x70),
             gpui::Edges::default(),
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,
@@ -14992,14 +15262,129 @@ fn paint_waveform_canvas(
         window.paint_quad(quad(
             Bounds {
                 origin: point(px(bx), px(mid_y + 1.0)),
-                size: size(px(bar_w), px(peak_r.max(1.0))),
+                size: size(px(bar_w), px(draw_peak_r)),
             },
             gpui::Corners::default(),
-            rgba((WAVE_PEAK_R << 8) | 0xc8),
+            rgba((WAVE_PEAK_R << 8) | 0x70),
             gpui::Edges::default(),
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,
         ));
+
+        // RMS core layer (quads_per_col >= 4), strictly clamped to peak height (ADR 0165 I4).
+        if plan.quads_per_col >= 4 {
+            let rms_l = clamp_waveform_rms_height(
+                waveform_amplitude_ratio(rms_l_lin, waveform_zoom) * lane_h,
+                peak_l,
+                lane_h,
+            );
+            let rms_r = clamp_waveform_rms_height(
+                waveform_amplitude_ratio(rms_r_lin, waveform_zoom) * lane_h,
+                peak_r,
+                lane_h,
+            );
+            if rms_l > 0.0 {
+                let draw_rms_l = rms_l.max(1.0).min(draw_peak_l);
+                window.paint_quad(quad(
+                    Bounds {
+                        origin: point(px(bx), px(mid_y - draw_rms_l)),
+                        size: size(px(bar_w), px(draw_rms_l)),
+                    },
+                    gpui::Corners::default(),
+                    rgba((WAVE_RMS_L << 8) | 0xe0),
+                    gpui::Edges::default(),
+                    gpui::transparent_black(),
+                    gpui::BorderStyle::Solid,
+                ));
+            }
+            if rms_r > 0.0 {
+                let draw_rms_r = rms_r.max(1.0).min(draw_peak_r);
+                window.paint_quad(quad(
+                    Bounds {
+                        origin: point(px(bx), px(mid_y + 1.0)),
+                        size: size(px(bar_w), px(draw_rms_r)),
+                    },
+                    gpui::Corners::default(),
+                    rgba((WAVE_RMS_R << 8) | 0xe0),
+                    gpui::Edges::default(),
+                    gpui::transparent_black(),
+                    gpui::BorderStyle::Solid,
+                ));
+            }
+        }
+
+        // Peak cap layer in detail zoom mode (quads_per_col == 6).
+        if plan.quads_per_col == 6 {
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(px(bx), px(top_l)),
+                    size: size(px(bar_w), px(1.0)),
+                },
+                gpui::Corners::default(),
+                rgba((WAVE_PEAK_L << 8) | 0xf0),
+                gpui::Edges::default(),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            ));
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(px(bx), px(mid_y + 1.0 + (draw_peak_r - 1.0).max(0.0))),
+                    size: size(px(bar_w), px(1.0)),
+                },
+                gpui::Corners::default(),
+                rgba((WAVE_PEAK_R << 8) | 0xf0),
+                gpui::Edges::default(),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            ));
+        }
+    };
+
+    if plan.interpolate_envelope && buckets.len() >= 2 && buckets.len() < plan.max_cols {
+        let n = buckets.len();
+        let x_start = x0 + start_idx as f32 * step_w;
+        let span_w = n as f32 * step_w;
+        let sub_cols =
+            ((span_w / WAVEFORM_COLUMN_STEP_DETAIL_PX).ceil() as usize).clamp(1, plan.max_cols);
+        let col_step = span_w / sub_cols as f32;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        for i in 0..sub_cols {
+            let t_pos = if sub_cols <= 1 {
+                0.0
+            } else {
+                i as f32 / (sub_cols - 1) as f32 * (n - 1) as f32
+            };
+            let idx0 = (t_pos.floor() as usize).min(n - 1);
+            let idx1 = (idx0 + 1).min(n - 1);
+            let frac = (t_pos - idx0 as f32).clamp(0.0, 1.0);
+            let a = &buckets[idx0];
+            let b = &buckets[idx1];
+            paint_col(
+                window,
+                x_start + i as f32 * col_step,
+                col_step.max(1.0),
+                lerp(a.peak_l_linear.max(0.0), b.peak_l_linear.max(0.0), frac),
+                lerp(a.rms_l_linear.max(0.0), b.rms_l_linear.max(0.0), frac),
+                lerp(a.peak_r_linear.max(0.0), b.peak_r_linear.max(0.0), frac),
+                lerp(a.rms_r_linear.max(0.0), b.rms_r_linear.max(0.0), frac),
+            );
+        }
+        return;
+    }
+
+    let cols = decimate_waveform_buckets(buckets, plan.max_cols);
+    for col in &cols {
+        let bx = x0 + (start_idx + col.start_bucket) as f32 * step_w;
+        let bar_w = ((col.end_bucket - col.start_bucket) as f32 * step_w).max(1.0);
+        paint_col(
+            window,
+            bx,
+            bar_w,
+            col.peak_l_linear,
+            col.rms_l_linear,
+            col.peak_r_linear,
+            col.rms_r_linear,
+        );
     }
 }
 
@@ -16143,19 +16528,148 @@ mod tests {
     fn adr0153_i4_a2_waveform_zoom_preserves_timebase_visible_bucket_count() {
         use voxid::ui_state::{MAX_HISTORY_BUCKETS, Timebase};
 
-        let app_rs = include_str!("app.rs");
-        let prod_code = &app_rs[..app_rs.find("#[cfg(test)]").unwrap_or(app_rs.len())];
-        assert!(
-            !prod_code.contains("effective_waveform_bucket_count"),
-            "effective_waveform_bucket_count must be removed (ADR 0153 I4, A2)"
-        );
-
-        assert_eq!(Timebase::Ms500.visible_bucket_count(), 50);
-        assert_eq!(Timebase::Sec2.visible_bucket_count(), 200);
-        assert_eq!(Timebase::Sec10.visible_bucket_count(), 1000);
-        for tb in [Timebase::Ms500, Timebase::Sec2, Timebase::Sec10] {
+        assert_eq!(Timebase::Ms100.visible_bucket_count(), 50);
+        assert_eq!(Timebase::Ms250.visible_bucket_count(), 125);
+        assert_eq!(Timebase::Ms500.visible_bucket_count(), 250);
+        assert_eq!(Timebase::Sec2.visible_bucket_count(), 1_000);
+        assert_eq!(Timebase::Sec10.visible_bucket_count(), 5_000);
+        for tb in [
+            Timebase::Ms100,
+            Timebase::Ms250,
+            Timebase::Ms500,
+            Timebase::Sec2,
+            Timebase::Sec10,
+        ] {
             assert!((1..=MAX_HISTORY_BUCKETS).contains(&tb.visible_bucket_count()));
         }
+    }
+
+    #[test]
+    fn adr0165_i2_effective_waveform_bucket_count_with_time_zoom() {
+        use super::effective_waveform_bucket_count;
+        use voxid::ui_state::{MAX_HISTORY_BUCKETS, Timebase};
+
+        assert_eq!(effective_waveform_bucket_count(Timebase::Ms100, 1.0), 50);
+        assert_eq!(effective_waveform_bucket_count(Timebase::Ms100, 8.0), 6);
+        assert_eq!(
+            effective_waveform_bucket_count(Timebase::Sec10, 0.25),
+            5_000
+        );
+        assert_eq!(
+            effective_waveform_bucket_count(Timebase::Sec2, f32::NAN),
+            Timebase::Sec2.visible_bucket_count()
+        );
+        assert_eq!(
+            effective_waveform_bucket_count(Timebase::Sec2, f32::INFINITY),
+            Timebase::Sec2.visible_bucket_count()
+        );
+
+        for tb in [
+            Timebase::Ms100,
+            Timebase::Ms250,
+            Timebase::Ms500,
+            Timebase::Sec2,
+            Timebase::Sec10,
+        ] {
+            assert_eq!(
+                effective_waveform_bucket_count(tb, 1.0),
+                tb.visible_bucket_count()
+            );
+            for zoom in [0.25_f32, 0.5, 1.0, 2.0, 4.0, 8.0, f32::NAN, f32::INFINITY] {
+                let count = effective_waveform_bucket_count(tb, zoom);
+                assert!(
+                    (1..=MAX_HISTORY_BUCKETS).contains(&count),
+                    "count={count} out of range for tb={tb:?}, zoom={zoom}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adr0165_i3_a2_plan_waveform_render_budget_caps_quads() {
+        use super::{
+            WAVEFORM_FRAME_QUAD_BUDGET, WAVEFORM_MAX_COLUMNS_PER_TRACK, plan_waveform_render_budget,
+        };
+
+        let zero = plan_waveform_render_budget(0.0, 2.0, 1, 200, 1.0);
+        assert_eq!(zero.max_cols, 0);
+
+        let p_std = plan_waveform_render_budget(750.0, 1.0, 1, 1_000, 1.0);
+        assert_eq!(p_std.step_px, 2.0);
+        assert_eq!(p_std.max_cols, 375);
+        assert_eq!(p_std.quads_per_col, 4);
+        assert!(!p_std.interpolate_envelope);
+
+        let p_detail = plan_waveform_render_budget(750.0, 2.0, 1, 125, 2.0);
+        assert_eq!(p_detail.step_px, 1.0);
+        assert_eq!(p_detail.max_cols, 750);
+        assert_eq!(p_detail.quads_per_col, 6);
+        assert!(p_detail.interpolate_envelope);
+        assert!(p_detail.max_cols * p_detail.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET);
+
+        let p_4 = plan_waveform_render_budget(750.0, 1.0, 4, 1_000, 1.0);
+        assert_eq!(p_4.step_px, 2.0);
+        assert_eq!(p_4.max_cols, 375);
+        assert_eq!(p_4.quads_per_col, 2);
+        assert!(4 * p_4.max_cols * p_4.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET);
+
+        let p_8 = plan_waveform_render_budget(750.0, 1.0, 8, 1_000, 1.0);
+        assert_eq!(p_8.step_px, 4.0);
+        assert_eq!(p_8.max_cols, 188);
+        assert_eq!(p_8.quads_per_col, 2);
+        assert!(8 * p_8.max_cols * p_8.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET);
+
+        let p_wide = plan_waveform_render_budget(2_000.0, 2.0, 1, 5_000, 1.0);
+        assert!(p_wide.max_cols <= WAVEFORM_MAX_COLUMNS_PER_TRACK);
+        assert!(p_wide.max_cols * p_wide.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET);
+
+        for width in [750.0_f32, 2_000.0] {
+            for scale in [1.0_f32, 2.0] {
+                for tracks in [1_usize, 2, 4, 8, 16, 30, 2_304] {
+                    let plan = plan_waveform_render_budget(width, scale, tracks, 1_000, 2.0);
+                    assert!(plan.max_cols <= WAVEFORM_MAX_COLUMNS_PER_TRACK);
+                    assert!(matches!(plan.quads_per_col, 2 | 4 | 6));
+                    assert!(
+                        tracks * plan.max_cols * plan.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET,
+                        "budget exceeded for width={width}, scale={scale}, tracks={tracks}, plan={plan:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adr0165_i4_a2_rms_core_and_quad_only_rendering() {
+        use super::{WAVE_RMS_L, WAVE_RMS_R, clamp_waveform_rms_height};
+
+        let app_rs = include_str!("app.rs");
+        let start = app_rs
+            .find("fn paint_waveform_canvas(")
+            .expect("paint_waveform_canvas must exist");
+        let end = app_rs[start..]
+            .find("\n}\n")
+            .expect("paint_waveform_canvas closing brace");
+        let body = &app_rs[start..start + end];
+
+        assert!(body.contains("window.paint_quad("));
+        assert!(!body.contains("PathBuilder"));
+        assert!(!body.contains("paint_path"));
+        assert!(body.contains("WAVE_RMS_L"));
+        assert!(body.contains("WAVE_RMS_R"));
+        assert_eq!(WAVE_RMS_L, 0x0284c7);
+        assert_eq!(WAVE_RMS_R, 0x059669);
+
+        // Abnormal input: rms_h > peak_h must be clamped to peak_h <= lane_h.
+        let lane_h = 39.0;
+        let peak_h = 0.5 * lane_h;
+        let rms_h = 0.8 * lane_h;
+        let clamped = clamp_waveform_rms_height(rms_h, peak_h, lane_h);
+        assert!((0.0..=peak_h).contains(&clamped));
+        assert!((clamped - peak_h).abs() < 1e-6);
+
+        assert_eq!(clamp_waveform_rms_height(f32::NAN, peak_h, lane_h), 0.0);
+        assert_eq!(clamp_waveform_rms_height(-5.0, peak_h, lane_h), 0.0);
+        assert_eq!(clamp_waveform_rms_height(100.0, 100.0, lane_h), lane_h);
     }
 
     #[test]

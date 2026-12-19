@@ -1,6 +1,6 @@
 # ADR 0035: 波形の列間引き描画と True Peak FIR しきい値ゲート
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"I1","by":["docs/adr/0165-high-resolution-waveform-zoom-and-detail.md"],"kind":"replace"}]
 
 ## 文脈
 

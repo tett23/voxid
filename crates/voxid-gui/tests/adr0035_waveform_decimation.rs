@@ -58,7 +58,8 @@ fn adr0035_i1_a1_column_decimation_bounds_and_peak_preservation() {
 
     // 2. Single bucket on valid width yields 1 column matching the input bucket.
     let max_cols = waveform_max_columns(750.0, WAVEFORM_COLUMN_STEP_PX);
-    assert_eq!(max_cols, 188);
+    assert_eq!(WAVEFORM_COLUMN_STEP_PX, 2.0);
+    assert_eq!(max_cols, 375);
     let cols_single = decimate_waveform_buckets(&single, max_cols);
     assert_eq!(cols_single.len(), 1);
     assert!((cols_single[0].peak_l_linear - 0.42).abs() < f32::EPSILON);
@@ -66,7 +67,7 @@ fn adr0035_i1_a1_column_decimation_bounds_and_peak_preservation() {
     assert!((cols_single[0].rms_l_linear - 0.21).abs() < f32::EPSILON);
     assert!((cols_single[0].rms_r_linear - 0.15).abs() < f32::EPSILON);
 
-    // 3. Dense 3000-bucket input on width 750.0 (10x oversampled) caps at <= 300 columns
+    // 3. Dense 3000-bucket input on width 750.0 caps at 375 columns (step_px = 2.0, ADR 0165)
     //    and preserves the global maximum peak_l_linear and peak_r_linear.
     let mut dense: Vec<WaveformBucket> = (0..3000)
         .map(|i| make_bucket(i as u64, 0.1, 0.08, 0.05, 0.04))
@@ -80,7 +81,7 @@ fn adr0035_i1_a1_column_decimation_bounds_and_peak_preservation() {
         "column count {} exceeded max_cols {max_cols}",
         cols_dense.len()
     );
-    assert_eq!(cols_dense.len(), 188);
+    assert_eq!(cols_dense.len(), 375);
 
     let max_l = cols_dense
         .iter()

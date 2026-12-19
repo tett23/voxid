@@ -265,12 +265,12 @@ fn adr0004_i5_clip_latch_and_manual_reset() {
 fn adr0004_i6_history_capacity_and_lockfree_feed() {
     let mut state = sample_shell_state();
     state.add_channel(sample_channel(1, "Mic", IoDirection::Input, None));
-    let (mut tx, mut rx) = WaveformRing::new(1024);
+    let (mut tx, mut rx) = WaveformRing::new(voxid::ui_state::WAVEFORM_RING_CAPACITY);
 
     reset_thread_counters();
     set_thread_counting(true);
 
-    for seq in 1..=1001_u64 {
+    for seq in 1..=5001_u64 {
         let bucket = make_bucket(ChannelId(1), seq, 0.3, false);
         assert!(tx.push(bucket));
     }
@@ -289,12 +289,14 @@ fn adr0004_i6_history_capacity_and_lockfree_feed() {
 
     state.drain_waveform_ring(&mut rx);
     let hist = &state.histories[&ChannelId(1)];
-    assert_eq!(hist.buckets.len(), 1000);
+    assert_eq!(hist.buckets.len(), 5_000);
     assert_eq!(hist.buckets.front().unwrap().seq, 2);
-    assert_eq!(hist.buckets.back().unwrap().seq, 1001);
-    assert_eq!(Timebase::Ms500.visible_bucket_count(), 50);
-    assert_eq!(Timebase::Sec2.visible_bucket_count(), 200);
-    assert_eq!(Timebase::Sec10.visible_bucket_count(), 1000);
+    assert_eq!(hist.buckets.back().unwrap().seq, 5001);
+    assert_eq!(Timebase::Ms100.visible_bucket_count(), 50);
+    assert_eq!(Timebase::Ms250.visible_bucket_count(), 125);
+    assert_eq!(Timebase::Ms500.visible_bucket_count(), 250);
+    assert_eq!(Timebase::Sec2.visible_bucket_count(), 1_000);
+    assert_eq!(Timebase::Sec10.visible_bucket_count(), 5_000);
 }
 
 #[test]

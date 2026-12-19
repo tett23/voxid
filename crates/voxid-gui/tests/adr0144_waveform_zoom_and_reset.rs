@@ -228,39 +228,41 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
         "unmodified scroll outside canvas must scroll waveform-scroll vertically (A2)"
     );
 
-    // Cmd/Ctrl + scroll: updates waveform_zoom and stops propagation to waveform-scroll (A2).
-    let cmd_mod = Modifiers {
+    // Cmd/Ctrl + Shift + scroll: updates vertical amplitude zoom (waveform_zoom) and stops propagation (ADR 0165).
+    let cmd_shift_mod = Modifiers {
         platform: true,
+        shift: true,
         ..Default::default()
     };
-    simulate_scroll_y(&mut vcx, non_canvas_pos, 24.0, cmd_mod);
+    simulate_scroll_y(&mut vcx, non_canvas_pos, 24.0, cmd_shift_mod);
     let (zoom_after_cmd, offset_after_cmd) = app.read_with(cx, |this, _| {
         (this.waveform_zoom, this.waveform_scroll_handle.offset())
     });
     assert!(
         zoom_after_cmd > zoom_after_unmod,
-        "Cmd + positive scroll must zoom in (A2)"
+        "Cmd + Shift + positive scroll must zoom amplitude in (A2)"
     );
     assert_eq!(
         offset_after_cmd, offset_after_unmod,
-        "Cmd + scroll must not change vertical scroll offset (A2)"
+        "Cmd + Shift + scroll must not change vertical scroll offset (A2)"
     );
 
-    let ctrl_mod = Modifiers {
+    let ctrl_shift_mod = Modifiers {
         control: true,
+        shift: true,
         ..Default::default()
     };
-    simulate_scroll_y(&mut vcx, non_canvas_pos, -24.0, ctrl_mod);
+    simulate_scroll_y(&mut vcx, non_canvas_pos, -24.0, ctrl_shift_mod);
     let (zoom_after_ctrl, offset_after_ctrl) = app.read_with(cx, |this, _| {
         (this.waveform_zoom, this.waveform_scroll_handle.offset())
     });
     assert!(
         zoom_after_ctrl < zoom_after_cmd,
-        "Ctrl + negative scroll must zoom out (A2)"
+        "Ctrl + Shift + negative scroll must zoom amplitude out (A2)"
     );
     assert_eq!(
         offset_after_ctrl, offset_after_cmd,
-        "Ctrl + scroll must not change vertical scroll offset (A2)"
+        "Ctrl + Shift + scroll must not change vertical scroll offset (A2)"
     );
 
     app.update(cx, |this, _| {
@@ -293,6 +295,7 @@ async fn adr0149_i1_a1_waveform_canvas_scroll_zooms_without_modifier(
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = mode;
             this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+            this.waveform_time_zoom = voxid::config::WAVEFORM_TIME_ZOOM_DEFAULT;
             cx.notify();
         });
         vcx.run_until_parked();
@@ -311,21 +314,24 @@ async fn adr0149_i1_a1_waveform_canvas_scroll_zooms_without_modifier(
             "waveform scroll must overflow vertically in {mode:?}"
         );
 
-        // Unmodified positive scroll on waveform canvas zooms in without vertical scroll (I1, A1).
+        // Unmodified positive scroll on waveform canvas zooms time zoom in without vertical scroll (ADR 0165).
         simulate_scroll_y(&mut vcx, canvas_bounds.center(), 24.0, Modifiers::default());
         let (zoom_after_in, offset_after_in) = app.read_with(cx, |this, _| {
-            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+            (
+                this.waveform_time_zoom,
+                this.waveform_scroll_handle.offset(),
+            )
         });
         assert!(
             zoom_after_in > zoom_before,
-            "unmodified positive scroll on canvas must zoom in in {mode:?} (I1, A1)"
+            "unmodified positive scroll on canvas must zoom time in in {mode:?} (I1, A1, ADR 0165)"
         );
         assert_eq!(
             offset_after_in, offset_before,
             "unmodified scroll on canvas must stop propagation to vertical scroll in {mode:?} (I1, A1)"
         );
 
-        // Unmodified negative scroll on waveform canvas zooms out without vertical scroll (I1, A1).
+        // Unmodified negative scroll on waveform canvas zooms time zoom out without vertical scroll (ADR 0165).
         simulate_scroll_y(
             &mut vcx,
             canvas_bounds.center(),
@@ -333,30 +339,36 @@ async fn adr0149_i1_a1_waveform_canvas_scroll_zooms_without_modifier(
             Modifiers::default(),
         );
         let (zoom_after_out, offset_after_out) = app.read_with(cx, |this, _| {
-            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+            (
+                this.waveform_time_zoom,
+                this.waveform_scroll_handle.offset(),
+            )
         });
         assert!(
             zoom_after_out < zoom_after_in,
-            "unmodified negative scroll on canvas must zoom out in {mode:?} (I1, A1)"
+            "unmodified negative scroll on canvas must zoom time out in {mode:?} (I1, A1, ADR 0165)"
         );
         assert_eq!(
             offset_after_out, offset_after_in,
             "unmodified negative scroll on canvas must not scroll vertically in {mode:?} (I1, A1)"
         );
 
-        // At max zoom (4.0), positive scroll still stops propagation (I1).
+        // At max time zoom (8.0), positive scroll still stops propagation (I1, ADR 0165).
         app.update(cx, |this, cx| {
-            this.waveform_zoom = voxid::config::WAVEFORM_ZOOM_MAX;
+            this.waveform_time_zoom = voxid::config::WAVEFORM_TIME_ZOOM_MAX;
             cx.notify();
         });
         vcx.run_until_parked();
         simulate_scroll_y(&mut vcx, canvas_bounds.center(), 24.0, Modifiers::default());
         let (zoom_at_max, offset_at_max) = app.read_with(cx, |this, _| {
-            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+            (
+                this.waveform_time_zoom,
+                this.waveform_scroll_handle.offset(),
+            )
         });
         assert!(
-            (zoom_at_max - voxid::config::WAVEFORM_ZOOM_MAX).abs() < 1e-4,
-            "zoom must remain clamped at max in {mode:?} (I1)"
+            (zoom_at_max - voxid::config::WAVEFORM_TIME_ZOOM_MAX).abs() < 1e-4,
+            "time zoom must remain clamped at max in {mode:?} (I1, ADR 0165)"
         );
         assert_eq!(
             offset_at_max, offset_after_out,
@@ -421,22 +433,23 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
             "unmodified scroll outside canvas must scroll vertically in {mode:?} (I2, A2)"
         );
 
-        // Cmd + scroll outside canvas: zooms without vertical scroll (I2, A2).
-        let cmd_mod = Modifiers {
+        // Cmd + Shift + scroll outside canvas: zooms amplitude without vertical scroll (ADR 0165).
+        let cmd_shift_mod = Modifiers {
             platform: true,
+            shift: true,
             ..Default::default()
         };
-        simulate_scroll_y(&mut vcx, header_pos, 24.0, cmd_mod);
+        simulate_scroll_y(&mut vcx, header_pos, 24.0, cmd_shift_mod);
         let (zoom_after_cmd, offset_after_cmd) = app.read_with(cx, |this, _| {
             (this.waveform_zoom, this.waveform_scroll_handle.offset())
         });
         assert!(
             zoom_after_cmd > zoom_after_unmod,
-            "Cmd + scroll outside canvas must zoom in in {mode:?} (I2, A2)"
+            "Cmd + Shift + scroll outside canvas must zoom amplitude in in {mode:?} (I2, A2)"
         );
         assert_eq!(
             offset_after_cmd, offset_after_unmod,
-            "Cmd + scroll outside canvas must not scroll vertically in {mode:?} (I2, A2)"
+            "Cmd + Shift + scroll outside canvas must not scroll vertically in {mode:?} (I2, A2)"
         );
     }
 
@@ -490,6 +503,7 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = mode;
             this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+            this.waveform_time_zoom = voxid::config::WAVEFORM_TIME_ZOOM_DEFAULT;
             cx.notify();
         });
         vcx.run_until_parked();
@@ -532,8 +546,8 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
 fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
     cx: &mut gpui::TestAppContext,
 ) {
-    // Structural check (A1, A2): vertical scaling via waveform_amplitude_ratio and
-    // horizontal bucket count directly from timebase.visible_bucket_count().
+    // Structural check (ADR 0153 + ADR 0165): vertical scaling via waveform_amplitude_ratio and
+    // horizontal bucket count via effective_waveform_bucket_count(timebase, waveform_time_zoom).
     let app_rs = include_str!("../src/app.rs");
     let paint_start = app_rs
         .find("fn paint_waveform_canvas(")
@@ -543,21 +557,16 @@ fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
         .expect("paint_waveform_canvas closing brace");
     let paint_body = &app_rs[paint_start..paint_start + paint_end];
     assert!(
-        paint_body.contains("waveform_amplitude_ratio(col.peak_l_linear, waveform_zoom) * lane_h"),
+        paint_body.contains("waveform_amplitude_ratio(peak_l_lin, waveform_zoom) * lane_h"),
         "paint_waveform_canvas must scale peak_l via waveform_amplitude_ratio (A1)"
     );
     assert!(
-        paint_body.contains("waveform_amplitude_ratio(col.peak_r_linear, waveform_zoom) * lane_h"),
+        paint_body.contains("waveform_amplitude_ratio(peak_r_lin, waveform_zoom) * lane_h"),
         "paint_waveform_canvas must scale peak_r via waveform_amplitude_ratio (A1)"
     );
     assert!(
-        paint_body.contains("timebase.visible_bucket_count().max(1)"),
-        "paint_waveform_canvas must use timebase.visible_bucket_count() for total (A2)"
-    );
-    let prod_code = &app_rs[..app_rs.find("#[cfg(test)]").unwrap_or(app_rs.len())];
-    assert!(
-        !prod_code.contains("effective_waveform_bucket_count"),
-        "effective_waveform_bucket_count must be removed (A2)"
+        paint_body.contains("effective_waveform_bucket_count(timebase, waveform_time_zoom)"),
+        "paint_waveform_canvas must use effective_waveform_bucket_count for total (ADR 0165)"
     );
 
     let dir = temp_dir("vz");
@@ -599,7 +608,7 @@ fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
     click_selector(&mut vcx, "waveform-zoom-in");
     app.read_with(cx, |this, _| {
         assert!((this.waveform_zoom - 1.25).abs() < 1e-4);
-        assert_eq!(this.state.timebase.visible_bucket_count(), 200);
+        assert_eq!(this.state.timebase.visible_bucket_count(), 1_000);
     });
     assert!(
         debug_bounds_dyn(&mut vcx, format!("waveform-canvas-{}", first_cid.0)).is_some(),
@@ -609,7 +618,7 @@ fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
     click_selector(&mut vcx, "waveform-zoom-reset");
     app.read_with(cx, |this, _| {
         assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
-        assert_eq!(this.state.timebase.visible_bucket_count(), 200);
+        assert_eq!(this.state.timebase.visible_bucket_count(), 1_000);
     });
 
     let _ = fs::remove_dir_all(&dir);

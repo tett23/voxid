@@ -1,6 +1,6 @@
 # ADR 0165: 高解像度波形サブバケット描画と水平時間ズームおよび垂直振幅ズームの分離
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

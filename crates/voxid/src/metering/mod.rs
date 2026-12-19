@@ -11,6 +11,8 @@ use crate::ui_state::{ChannelId, WaveformBucket};
 pub const METER_SAMPLE_RATE_HZ: u32 = 48_000;
 /// Number of frames per 10 ms metering bucket at 48 kHz.
 pub const BUCKET_FRAMES: usize = 480;
+/// Number of frames per 2 ms high-resolution waveform sub-bucket at 48 kHz (ADR 0165).
+pub const SUB_BUCKET_FRAMES: usize = 96;
 /// Number of 10 ms buckets in the Momentary loudness window (400 ms).
 pub const MOMENTARY_BUCKETS: usize = 40;
 /// Number of 10 ms buckets in the Short-term loudness window (3 s).
@@ -234,6 +236,8 @@ struct ChannelMeterState {
     bucket_peak: f32,
     bucket_sum_squares: f64,
     bucket_k_energy: f64,
+    sub_peak: f32,
+    sub_sum_squares: f64,
 }
 
 impl ChannelMeterState {
@@ -245,6 +249,8 @@ impl ChannelMeterState {
             bucket_peak: 0.0,
             bucket_sum_squares: 0.0,
             bucket_k_energy: 0.0,
+            sub_peak: 0.0,
+            sub_sum_squares: 0.0,
         }
     }
 
@@ -255,6 +261,8 @@ impl ChannelMeterState {
         self.bucket_peak = 0.0;
         self.bucket_sum_squares = 0.0;
         self.bucket_k_energy = 0.0;
+        self.sub_peak = 0.0;
+        self.sub_sum_squares = 0.0;
     }
 
     #[inline]
@@ -265,12 +273,21 @@ impl ChannelMeterState {
     }
 
     #[inline]
-    fn process_sample<const RUN_TRUE_PEAK: bool>(&mut self, sample: f32) {
+    fn process_sample<const RUN_TRUE_PEAK: bool, const TRACK_SUB_BUCKETS: bool>(
+        &mut self,
+        sample: f32,
+    ) {
         let abs = sample.abs();
         self.bucket_peak = self.bucket_peak.max(abs);
 
         let x = f64::from(sample);
-        self.bucket_sum_squares += x * x;
+        let sq = x * x;
+        self.bucket_sum_squares += sq;
+
+        if TRACK_SUB_BUCKETS {
+            self.sub_peak = self.sub_peak.max(abs);
+            self.sub_sum_squares += sq;
+        }
 
         let k1 = self.k_stage1.process(x);
         let k2 = self.k_stage2.process(k1);
@@ -279,6 +296,14 @@ impl ChannelMeterState {
         if RUN_TRUE_PEAK {
             self.true_peak.process_sample(sample);
         }
+    }
+
+    fn finish_sub_bucket(&mut self) -> (f32, f32) {
+        let peak = self.sub_peak;
+        let rms = (self.sub_sum_squares / SUB_BUCKET_FRAMES as f64).sqrt() as f32;
+        self.sub_peak = 0.0;
+        self.sub_sum_squares = 0.0;
+        (peak, rms)
     }
 
     fn finish_bucket(&mut self) -> (f32, f32, f32, f64) {
@@ -299,12 +324,28 @@ impl ChannelMeterState {
 pub struct LevelMeter {
     channels: [ChannelMeterState; 2],
     frames_in_bucket: usize,
+    frames_in_sub_bucket: usize,
     momentary_energies: [f64; MOMENTARY_BUCKETS],
     short_term_energies: [f64; SHORT_TERM_BUCKETS],
     buckets_written: u64,
     next_seq: u64,
+    next_sub_seq: u64,
     clip_in_bucket: bool,
+    clip_in_sub_bucket: bool,
     clip_latched: bool,
+}
+
+/// High-resolution 2 ms (96-frame) waveform sub-bucket emitted at 48 kHz (ADR 0165).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaveformSubBucket {
+    /// Monotonically increasing sequence number per meter; preserved across `reset`.
+    pub seq: u64,
+    /// L and R sample peaks within the 2 ms sub-bucket (linear, >= 0.0).
+    pub peak_linear: [f32; 2],
+    /// L and R unweighted RMS within the 2 ms sub-bucket (linear, >= 0.0).
+    pub rms_linear: [f32; 2],
+    /// Whether sample clipping or non-finite input occurred in this sub-bucket.
+    pub clipped: bool,
 }
 
 /// Measurement result for a single 10 ms (480-frame) bucket.
@@ -370,13 +411,57 @@ impl LevelMeter {
         Ok(Self {
             channels: [ChannelMeterState::new(); 2],
             frames_in_bucket: 0,
+            frames_in_sub_bucket: 0,
             momentary_energies: [0.0; MOMENTARY_BUCKETS],
             short_term_energies: [0.0; SHORT_TERM_BUCKETS],
             buckets_written: 0,
             next_seq: 0,
+            next_sub_seq: 0,
             clip_in_bucket: false,
+            clip_in_sub_bucket: false,
             clip_latched: false,
         })
+    }
+
+    /// Processes stereo frames, invoking `emit_sub` every 96 frames (2 ms)
+    /// and `emit_loudness` every 480 frames (10 ms) with zero heap allocations (ADR 0165).
+    pub fn process_frames_with_sub_buckets<FS, FL>(
+        &mut self,
+        frames: &[StereoFrame],
+        mut emit_sub: FS,
+        mut emit_loudness: FL,
+    ) where
+        FS: FnMut(WaveformSubBucket),
+        FL: FnMut(&LevelFrame),
+    {
+        if frames.is_empty() {
+            return;
+        }
+        if self.channels[0].is_settled()
+            && self.channels[1].is_settled()
+            && Self::is_frames_silent(frames)
+        {
+            self.skip_silent_frames_with_sub(frames.len(), &mut emit_sub, &mut emit_loudness);
+            return;
+        }
+        if Self::block_max_abs(frames) < TRUE_PEAK_GATE_LINEAR {
+            for &frame in frames {
+                self.push_frame_with_sub::<_, _, false>(frame, &mut emit_sub, &mut emit_loudness);
+            }
+            let tail_start = frames.len().saturating_sub(12);
+            for &[l, r] in &frames[tail_start..] {
+                self.channels[0]
+                    .true_peak
+                    .push_history_only(if l.is_finite() { l } else { 0.0 });
+                self.channels[1]
+                    .true_peak
+                    .push_history_only(if r.is_finite() { r } else { 0.0 });
+            }
+        } else {
+            for &frame in frames {
+                self.push_frame_with_sub::<_, _, true>(frame, &mut emit_sub, &mut emit_loudness);
+            }
+        }
     }
 
     /// Processes stereo frames and invokes `emit` whenever a 480-frame bucket completes.
@@ -451,6 +536,33 @@ impl LevelMeter {
         })
     }
 
+    fn skip_silent_frames_with_sub<FS, FL>(
+        &mut self,
+        mut remaining: usize,
+        emit_sub: &mut FS,
+        emit_loudness: &mut FL,
+    ) where
+        FS: FnMut(WaveformSubBucket),
+        FL: FnMut(&LevelFrame),
+    {
+        while remaining > 0 {
+            let needed_sub = SUB_BUCKET_FRAMES - self.frames_in_sub_bucket;
+            let needed_bucket = BUCKET_FRAMES - self.frames_in_bucket;
+            let step = remaining.min(needed_sub).min(needed_bucket);
+            self.frames_in_sub_bucket += step;
+            self.frames_in_bucket += step;
+            remaining -= step;
+            if self.frames_in_bucket == BUCKET_FRAMES {
+                let level_frame = self.finish_bucket();
+                emit_loudness(&level_frame);
+            }
+            if self.frames_in_sub_bucket == SUB_BUCKET_FRAMES {
+                let sub = self.finish_sub_bucket();
+                emit_sub(sub);
+            }
+        }
+    }
+
     fn skip_silent_frames<F: FnMut(&LevelFrame)>(&mut self, mut remaining: usize, emit: &mut F) {
         let mut needed = BUCKET_FRAMES - self.frames_in_bucket;
         while remaining >= needed {
@@ -480,11 +592,65 @@ impl LevelMeter {
         self.channels[0].reset();
         self.channels[1].reset();
         self.frames_in_bucket = 0;
+        self.frames_in_sub_bucket = 0;
         self.momentary_energies = [0.0; MOMENTARY_BUCKETS];
         self.short_term_energies = [0.0; SHORT_TERM_BUCKETS];
         self.buckets_written = 0;
         self.clip_in_bucket = false;
+        self.clip_in_sub_bucket = false;
         self.clip_latched = false;
+    }
+
+    #[inline]
+    fn push_frame_with_sub<FS, FL, const RUN_TRUE_PEAK: bool>(
+        &mut self,
+        frame: StereoFrame,
+        emit_sub: &mut FS,
+        emit_loudness: &mut FL,
+    ) where
+        FS: FnMut(WaveformSubBucket),
+        FL: FnMut(&LevelFrame),
+    {
+        let mut clean = [0.0_f32; 2];
+        for (c, &sample) in frame.iter().enumerate() {
+            if !sample.is_finite() || sample.abs() >= CLIP_THRESHOLD_LINEAR {
+                self.clip_in_bucket = true;
+                self.clip_in_sub_bucket = true;
+                self.clip_latched = true;
+            }
+            clean[c] = if sample.is_finite() { sample } else { 0.0 };
+        }
+
+        self.channels[0].process_sample::<RUN_TRUE_PEAK, true>(clean[0]);
+        self.channels[1].process_sample::<RUN_TRUE_PEAK, true>(clean[1]);
+        self.frames_in_bucket += 1;
+        self.frames_in_sub_bucket += 1;
+
+        if self.frames_in_bucket == BUCKET_FRAMES {
+            let level_frame = self.finish_bucket();
+            emit_loudness(&level_frame);
+        }
+        if self.frames_in_sub_bucket == SUB_BUCKET_FRAMES {
+            let sub = self.finish_sub_bucket();
+            emit_sub(sub);
+        }
+    }
+
+    fn finish_sub_bucket(&mut self) -> WaveformSubBucket {
+        let (peak_l, rms_l) = self.channels[0].finish_sub_bucket();
+        let (peak_r, rms_r) = self.channels[1].finish_sub_bucket();
+        let seq = self.next_sub_seq;
+        self.next_sub_seq += 1;
+        self.frames_in_sub_bucket = 0;
+        let clipped = self.clip_in_sub_bucket;
+        self.clip_in_sub_bucket = false;
+
+        WaveformSubBucket {
+            seq,
+            peak_linear: [peak_l, peak_r],
+            rms_linear: [rms_l, rms_r],
+            clipped,
+        }
     }
 
     #[inline]
@@ -502,8 +668,8 @@ impl LevelMeter {
             clean[c] = if sample.is_finite() { sample } else { 0.0 };
         }
 
-        self.channels[0].process_sample::<RUN_TRUE_PEAK>(clean[0]);
-        self.channels[1].process_sample::<RUN_TRUE_PEAK>(clean[1]);
+        self.channels[0].process_sample::<RUN_TRUE_PEAK, false>(clean[0]);
+        self.channels[1].process_sample::<RUN_TRUE_PEAK, false>(clean[1]);
         self.frames_in_bucket += 1;
 
         if self.frames_in_bucket == BUCKET_FRAMES {
