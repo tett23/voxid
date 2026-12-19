@@ -7,6 +7,22 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 #[cfg(not(target_family = "wasm"))]
+const CLI_HELP_TEXT: &str = "Usage: voxid-gui [OPTIONS]
+
+Options:
+  -c, --config <PATH>            Path to config.toml (overrides VOXID_CONFIG)
+      --embedded                 Run embedded audio engine inside the GUI process
+      --allow-embedded-fallback  Fall back to embedded mode if daemon connection fails
+      --render-tray-preview <DIR> Render tray icon snapshots into <DIR> and exit
+      --catalog                  Launch standalone UI component catalog window
+                                 (requires `--features native-window`; exclusive with
+                                 --config/-c, --embedded, --allow-embedded-fallback,
+                                 and --render-tray-preview)
+  -h, --help                     Print this help message and exit
+";
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
 struct GuiCliArgs {
     config_path: std::path::PathBuf,
@@ -15,41 +31,119 @@ struct GuiCliArgs {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn parse_cli_args() -> GuiCliArgs {
-    let mut args = std::env::args_os().skip(1);
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliOutcome {
+    Help(&'static str),
+    Catalog,
+    Run(GuiCliArgs),
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn parse_cli_args_from<I>(
+    args: I,
+    env_config: Option<&str>,
+    env_embedded: Option<&str>,
+    native_window_enabled: bool,
+) -> Result<CliOutcome, String>
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    let mut args = args.into_iter();
     let mut cli_arg = None;
+    let mut saw_config_flag = false;
     let mut embedded_flag = false;
     let mut allow_embedded_fallback = false;
     let mut render_tray_preview_dir = None;
+    let mut saw_render_tray_preview_flag = false;
+    let mut catalog_flag = false;
+    let mut help_flag = false;
+
     while let Some(arg) = args.next() {
-        if arg == "--config" || arg == "-c" {
+        if arg == "--help" || arg == "-h" {
+            help_flag = true;
+        } else if arg == "--catalog" {
+            catalog_flag = true;
+        } else if arg == "--config" || arg == "-c" {
+            saw_config_flag = true;
             cli_arg = args.next().map(std::path::PathBuf::from);
         } else if let Some(s) = arg.to_str()
             && let Some(rest) = s.strip_prefix("--config=")
         {
+            saw_config_flag = true;
             cli_arg = Some(std::path::PathBuf::from(rest));
         } else if arg == "--embedded" {
             embedded_flag = true;
         } else if arg == "--allow-embedded-fallback" {
             allow_embedded_fallback = true;
         } else if arg == "--render-tray-preview" {
+            saw_render_tray_preview_flag = true;
             render_tray_preview_dir = args.next().map(std::path::PathBuf::from);
         } else if let Some(s) = arg.to_str()
             && let Some(rest) = s.strip_prefix("--render-tray-preview=")
         {
+            saw_render_tray_preview_flag = true;
             render_tray_preview_dir = Some(std::path::PathBuf::from(rest));
         }
     }
-    let env_val = std::env::var("VOXID_CONFIG").ok();
-    let env_embedded = std::env::var("VOXID_EMBEDDED").ok();
-    GuiCliArgs {
-        config_path: voxid_gui::bridge::resolve_config_path(cli_arg.as_deref(), env_val.as_deref()),
+
+    if help_flag {
+        return Ok(CliOutcome::Help(CLI_HELP_TEXT));
+    }
+
+    if catalog_flag {
+        let mut conflicts = Vec::new();
+        if saw_config_flag {
+            conflicts.push("--config/-c");
+        }
+        if embedded_flag {
+            conflicts.push("--embedded");
+        }
+        if allow_embedded_fallback {
+            conflicts.push("--allow-embedded-fallback");
+        }
+        if saw_render_tray_preview_flag {
+            conflicts.push("--render-tray-preview");
+        }
+        if !conflicts.is_empty() {
+            return Err(format!(
+                "--catalog cannot be combined with {}",
+                conflicts.join(", ")
+            ));
+        }
+        if !native_window_enabled {
+            return Err(
+                "--catalog requires building voxid-gui with `--features native-window`".to_string(),
+            );
+        }
+        return Ok(CliOutcome::Catalog);
+    }
+
+    Ok(CliOutcome::Run(GuiCliArgs {
+        config_path: voxid_gui::bridge::resolve_config_path(cli_arg.as_deref(), env_config),
         attach_policy: voxid_gui::bridge::resolve_daemon_attach_policy(
             embedded_flag,
             allow_embedded_fallback,
-            env_embedded.as_deref(),
+            env_embedded,
         ),
         render_tray_preview_dir,
+    }))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn parse_cli_args() -> CliOutcome {
+    let env_val = std::env::var("VOXID_CONFIG").ok();
+    let env_embedded = std::env::var("VOXID_EMBEDDED").ok();
+    match parse_cli_args_from(
+        std::env::args_os().skip(1),
+        env_val.as_deref(),
+        env_embedded.as_deref(),
+        cfg!(feature = "native-window"),
+    ) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -339,7 +433,39 @@ fn main() {
     use gpui_platform::application;
     use voxid_gui::app::VoxidApp;
 
-    let cli_args = parse_cli_args();
+    let cli_args = match parse_cli_args() {
+        CliOutcome::Help(text) => {
+            print!("{text}");
+            return;
+        }
+        CliOutcome::Catalog => {
+            let app = application();
+            app.run(|cx| {
+                voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
+                cx.activate(true);
+                #[cfg(target_os = "macos")]
+                {
+                    voxid_gui::platform::macos_dock::set_macos_dock_icon();
+                    cx.bind_keys([gpui::KeyBinding::new("cmd-q", QuitVoxid, None)]);
+                    cx.set_menus([gpui::Menu::new("voxid")
+                        .items([gpui::MenuItem::action("Quit voxid", QuitVoxid)])]);
+                    cx.on_action(|_: &QuitVoxid, cx| cx.quit());
+                }
+                let bounds =
+                    gpui::Bounds::centered(None, gpui::size(gpui::px(1360.0), gpui::px(860.0)), cx);
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| voxid_gui::ui::catalog::UiCatalogView::new()),
+                )
+                .detach();
+            });
+            return;
+        }
+        CliOutcome::Run(args) => args,
+    };
     if let Some(out_dir) = cli_args.render_tray_preview_dir {
         if let Err(err) = run_render_tray_preview(&out_dir) {
             eprintln!("error: {err}");
@@ -520,7 +646,19 @@ fn start_system_tray_loop(
 #[cfg(all(not(target_family = "wasm"), not(feature = "native-window")))]
 fn main() {
     let _ = std::any::type_name::<voxid_gui::app::VoxidApp>();
-    let cli_args = parse_cli_args();
+    let cli_args = match parse_cli_args() {
+        CliOutcome::Help(text) => {
+            print!("{text}");
+            return;
+        }
+        CliOutcome::Catalog => {
+            eprintln!(
+                "error: --catalog requires building voxid-gui with `--features native-window`"
+            );
+            std::process::exit(1);
+        }
+        CliOutcome::Run(args) => args,
+    };
     if let Some(out_dir) = cli_args.render_tray_preview_dir {
         if let Err(err) = run_render_tray_preview(&out_dir) {
             eprintln!("error: {err}");
@@ -532,4 +670,68 @@ fn main() {
         "voxid-gui {} (build with `--features native-window` to launch OS window)",
         voxid::VERSION
     );
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    fn os_args(items: &[&str]) -> Vec<std::ffi::OsString> {
+        items.iter().map(std::ffi::OsString::from).collect()
+    }
+
+    #[test]
+    fn cli_help_flags_return_help_text_and_exclusivity_rules() {
+        for flag in ["--help", "-h"] {
+            let outcome = parse_cli_args_from(os_args(&[flag]), None, None, false).unwrap();
+            let CliOutcome::Help(text) = outcome else {
+                panic!("expected Help for {flag}");
+            };
+            assert!(text.contains("--catalog"));
+            assert!(text.contains("--config"));
+            assert!(text.contains("--embedded"));
+            assert!(text.contains("--allow-embedded-fallback"));
+            assert!(text.contains("--render-tray-preview"));
+            assert!(text.contains("--help"));
+            assert!(text.contains("exclusive"));
+        }
+    }
+
+    #[test]
+    fn cli_catalog_requires_native_window_and_rejects_conflicting_flags() {
+        assert_eq!(
+            parse_cli_args_from(os_args(&["--catalog"]), None, None, true),
+            Ok(CliOutcome::Catalog)
+        );
+        let err = parse_cli_args_from(os_args(&["--catalog"]), None, None, false).unwrap_err();
+        assert!(err.contains("native-window"));
+
+        for conflict in [
+            &["--catalog", "--config", "a.toml"][..],
+            &["--catalog", "-c", "a.toml"][..],
+            &["--catalog", "--config=a.toml"][..],
+            &["--catalog", "--embedded"][..],
+            &["--catalog", "--allow-embedded-fallback"][..],
+            &["--catalog", "--render-tray-preview", "/tmp/tray"][..],
+            &["--catalog", "--render-tray-preview=/tmp/tray"][..],
+        ] {
+            let err = parse_cli_args_from(os_args(conflict), None, None, true).unwrap_err();
+            assert!(
+                err.contains("--catalog"),
+                "missing --catalog for {conflict:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_help_overrides_conflicting_flags() {
+        let outcome = parse_cli_args_from(
+            os_args(&["--catalog", "--embedded", "--help"]),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(matches!(outcome, CliOutcome::Help(_)));
+    }
 }

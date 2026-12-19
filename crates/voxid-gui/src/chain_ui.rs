@@ -15,11 +15,11 @@ use voxid::chain::{
     summarize_preset,
 };
 
-use crate::app::{
-    ACCENT_BLUE, ACCENT_RED, BG_CARD, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, VoxidApp,
-    pill_button, pill_button_disabled,
-};
+use crate::ui::controls::{pill_button, pill_button_disabled};
 use crate::ui::overlay::{ModalFrame, ModalFrameSpec, ToastBanner};
+use crate::ui::tokens::{
+    ACCENT_BLUE, ACCENT_RED, BG_CARD, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+};
 
 /// State for the Export Shareable TOML dialog (ADR 0170).
 #[derive(Debug, Clone)]
@@ -99,7 +99,7 @@ pub struct ChainToastState {
     pub can_undo: bool,
 }
 
-impl VoxidApp {
+impl crate::app::VoxidApp {
     pub fn open_chain_export_modal(&mut self) {
         self.config_profile_menu_open = false;
         self.chain_export.open = true;

@@ -18,8 +18,38 @@ fn non_test_source(src: &str) -> &str {
 
 #[test]
 fn adr0075_i1_a1_no_text_fallback_icons_in_gui_sources() {
-    let app_src = non_test_source(include_str!("../src/app.rs"));
-    let node_src = non_test_source(include_str!("../src/node_editor.rs"));
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src_dir = manifest_dir.join("src");
+    let mut sources: Vec<(String, String)> = vec![
+        (
+            "app.rs".to_string(),
+            include_str!("../src/app.rs").to_string(),
+        ),
+        (
+            "node_editor.rs".to_string(),
+            include_str!("../src/node_editor.rs").to_string(),
+        ),
+        (
+            "chain_ui.rs".to_string(),
+            include_str!("../src/chain_ui.rs").to_string(),
+        ),
+        (
+            "foley_editor.rs".to_string(),
+            include_str!("../src/foley_editor.rs").to_string(),
+        ),
+    ];
+    let mut ui_paths: Vec<_> = fs::read_dir(src_dir.join("ui"))
+        .expect("read src/ui")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("rs"))
+        .collect();
+    ui_paths.sort();
+    assert!(!ui_paths.is_empty(), "src/ui must contain source files");
+    for path in ui_paths {
+        let name = format!("ui/{}", path.file_name().unwrap().to_string_lossy());
+        let text = fs::read_to_string(&path).expect("read ui source");
+        sources.push((name, text));
+    }
 
     let forbidden_literals = [
         "\"x\"",
@@ -45,7 +75,8 @@ fn adr0075_i1_a1_no_text_fallback_icons_in_gui_sources() {
         "\"+ {}\"",
     ];
 
-    for (name, src) in [("app.rs", app_src), ("node_editor.rs", node_src)] {
+    for (name, full_src) in &sources {
+        let src = non_test_source(full_src);
         for pat in forbidden_literals {
             assert!(
                 !src.contains(pat),
@@ -53,6 +84,9 @@ fn adr0075_i1_a1_no_text_fallback_icons_in_gui_sources() {
             );
         }
     }
+
+    let app_src = non_test_source(&sources[0].1);
+    let node_src = non_test_source(&sources[1].1);
 
     // Zoom buttons and asset-add buttons must not use "-" or "+" text labels.
     assert!(
@@ -72,7 +106,8 @@ fn adr0075_i1_a1_no_text_fallback_icons_in_gui_sources() {
     let forbidden_unicode = [
         '×', '●', '■', '▶', '◀', '▼', '▲', '▾', '▸', '⚙', '🔍', '📌', '📁', '✓', '✕',
     ];
-    for (name, src) in [("app.rs", app_src), ("node_editor.rs", node_src)] {
+    for (name, full_src) in &sources {
+        let src = non_test_source(full_src);
         for (line_idx, line) in src.lines().enumerate() {
             let code_part = line.split("//").next().unwrap_or("");
             for ch in forbidden_unicode {

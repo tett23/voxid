@@ -548,6 +548,161 @@ pub fn status_badge(
         .child(label.into())
 }
 
+/// Thin public alias for [`apply_button_feedback`] matching existing feature call sites (ADR 0179).
+pub fn apply_disabled_feedback(el: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    el.cursor_default().opacity(0.5)
+}
+
+/// Thin public alias for [`apply_button_feedback`] matching existing feature call sites (ADR 0179).
+pub fn apply_interactive_feedback(
+    el: gpui::Stateful<gpui::Div>,
+    palette: ControlVisualPalette,
+) -> gpui::Stateful<gpui::Div> {
+    apply_button_feedback(el, palette)
+}
+
+/// Builds a pill button styled as [`ButtonVariant::Primary`] when `active`, else [`ButtonVariant::Secondary`].
+pub fn pill_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    pill_button_scaled(id, label, active, 1.0)
+}
+
+/// Builds a zoom-scaled pill button styled as `Primary` when `active`, else `Secondary`.
+pub fn pill_button_scaled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let variant = if active {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    };
+    button_scaled(id, label, variant, scale)
+}
+
+/// Builds a danger-styled pill button.
+pub fn pill_button_danger(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    button(id, label, ButtonVariant::Danger)
+}
+
+/// Builds a ghost-styled context menu item pill button.
+pub fn pill_button_menu_item(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    button(id, label, ButtonVariant::Ghost)
+}
+
+/// Builds a pill button with a leading icon and text label.
+pub fn pill_button_with_icon(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let variant = if active {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    };
+    button_with_icon(id, icon, label, variant)
+}
+
+/// Builds a disabled pill button with frozen ADR 0179 feedback.
+pub fn pill_button_disabled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    button_disabled(id, label)
+}
+
+/// Builds a compact icon-only toggle button meeting ADR 0056 minimum target dimensions.
+pub fn small_icon_toggle(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let variant = if active {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    };
+    icon_button(id, icon, variant)
+}
+
+/// Builds a small toggle button at default scale (`1.0`).
+pub fn small_toggle(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    toggle_button(id, label, active, 1.0)
+}
+
+/// Builds a zoom-scaled small toggle button.
+pub fn small_toggle_scaled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    toggle_button(id, label, active, scale)
+}
+
+/// Builds a small toggle button with a leading icon and text label.
+pub fn small_toggle_with_icon(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let m = scaled_button_metrics(InteractiveButtonKind::SmallToggle, 1.0);
+    let palette = control_visual_palette(ControlVisualKind::SmallToggle { active });
+    apply_button_feedback(
+        div()
+            .id(id.into())
+            .min_w(px(m.min_width_px))
+            .min_h(px(m.min_height_px))
+            .px(px(m.pad_x_px))
+            .py(px(m.pad_y_px))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+            .bg(rgb(palette.default.bg_color))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(m.gap_px))
+            .text_size(px(m.font_size_px))
+            .text_color(rgb(palette.default.text_color)),
+        palette,
+    )
+    .child(icon)
+    .child(label.into())
+}
+
+/// Builds a binary `"ON"` / `"OFF"` toggle button at default scale (`1.0`).
+pub fn on_off_toggle(id: impl Into<SharedString>, enabled: bool) -> gpui::Stateful<gpui::Div> {
+    on_off_toggle_button(id, enabled, 1.0)
+}
+
+/// Builds a zoom-scaled binary `"ON"` / `"OFF"` toggle button.
+pub fn on_off_toggle_scaled(
+    id: impl Into<SharedString>,
+    enabled: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    on_off_toggle_button(id, enabled, scale)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

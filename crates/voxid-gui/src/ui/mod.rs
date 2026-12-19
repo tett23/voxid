@@ -1,7 +1,8 @@
-//! Shared UI foundation: design tokens, accessibility helpers, icons, primitives, controls, and
-//! overlays (root ADR 0178).
+//! Shared UI foundation: design tokens, accessibility helpers, icons, primitives, controls,
+//! overlays, and interactive component catalog (root ADR 0178).
 
 pub mod accessibility;
+pub mod catalog;
 pub mod controls;
 pub mod icons;
 pub mod overlay;
@@ -13,12 +14,19 @@ pub use accessibility::{
     meets_wcag_aa, normalize_layout_scale, scaled_button_metrics, wcag_contrast_ratio,
     wcag_relative_luminance,
 };
+pub use catalog::{
+    ALL_CATALOG_STATES, CatalogEntry, CatalogLayer, CatalogOverlayPreview, ContrastPair,
+    DEFAULT_CATALOG_ENTRIES, UiCatalog, UiCatalogView,
+};
 pub use controls::{
     ButtonVariant, ControlVisualKind, ControlVisualPalette, ControlVisualStyle,
-    OnOffTogglePresentation, ZoomControlIds, apply_button_feedback, audio_status_pill_palette,
-    button, button_disabled, button_scaled, button_shell, button_with_icon, control_visual_palette,
-    icon_button, on_off_toggle_button, on_off_toggle_label, on_off_toggle_presentation,
-    pill_button_colors, status_badge, toggle_button,
+    OnOffTogglePresentation, ZoomControlIds, apply_button_feedback, apply_disabled_feedback,
+    apply_interactive_feedback, audio_status_pill_palette, button, button_disabled, button_scaled,
+    button_shell, button_with_icon, control_visual_palette, icon_button, on_off_toggle,
+    on_off_toggle_button, on_off_toggle_label, on_off_toggle_presentation, on_off_toggle_scaled,
+    pill_button, pill_button_colors, pill_button_danger, pill_button_disabled,
+    pill_button_menu_item, pill_button_scaled, pill_button_with_icon, small_icon_toggle,
+    small_toggle, small_toggle_scaled, small_toggle_with_icon, status_badge, toggle_button,
 };
 pub use icons::{
     ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_chevron_icon,
