@@ -487,7 +487,7 @@ fn adr0178_i4_a3_no_direct_desired_config_assignment() {
         "app/actions.rs must route SetMasterBypass via reduce_with_session instead of a special-case branch"
     );
 
-    let app_src = fs::read_to_string(src_dir.join("app.rs")).unwrap();
+    let app_src = fs::read_to_string(src_dir.join("node_editor/render.rs")).unwrap();
     assert!(
         !app_src.contains("let _ = this.handle_endpoint_drag_mouse_move("),
         "app.rs must handle the return value of handle_endpoint_drag_mouse_move cleanly"

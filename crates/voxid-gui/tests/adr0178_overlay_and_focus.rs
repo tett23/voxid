@@ -608,7 +608,25 @@ fn adr0178_i7_unified_quit_controller_and_no_duplicate_branches(cx: &mut gpui::T
     let _ = QuitExecutionAction::EnterTrayResident;
 
     // Static check: no duplicate resolve_quit_execution_action branches remain outside quit_controller.rs.
-    let app_src = include_str!("../src/app.rs");
+    let app_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
+    fn read_app_tree(dir: &std::path::Path, out: &mut String) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                read_app_tree(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                && !matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some("tests.rs" | "quit_controller.rs" | "lifecycle.rs")
+                )
+            {
+                out.push_str(&std::fs::read_to_string(&path).unwrap());
+                out.push('\n');
+            }
+        }
+    }
+    let mut app_src = String::new();
+    read_app_tree(&app_dir, &mut app_src);
     let main_src = include_str!("../src/main.rs");
     assert!(
         !app_src.contains("resolve_quit_execution_action("),

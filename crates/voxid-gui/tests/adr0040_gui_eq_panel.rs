@@ -52,8 +52,8 @@ fn extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
 #[gpui::test]
 fn adr0040_i3_a3_gui_device_master_eq_switch_and_pipeline_reorder(cx: &mut gpui::TestAppContext) {
     // 1. Structural check (I3, A3): EQ curve painter uses window.paint_quad only (no PathBuilder/paint_path).
-    let app_rs = include_str!("../src/app.rs");
-    let eq_paint_fn = extract_fn_body(app_rs, "fn paint_eq_curve_canvas(");
+    let app_rs = include_str!("../src/app/views/eq.rs");
+    let eq_paint_fn = extract_fn_body(app_rs, "pub(in crate::app) fn paint_eq_curve_canvas(");
     assert!(
         eq_paint_fn.contains("window.paint_quad("),
         "paint_eq_curve_canvas must render using window.paint_quad"

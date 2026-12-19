@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::ui::accessibility::{InteractiveButtonKind, button_target_spec, scaled_button_metrics};
+use crate::ui::icons::{ICON_SIZE_MD_PX, IconKind, render_svg_icon};
 use crate::ui::primitives::{BadgeTone, badge_colors};
 use crate::ui::tokens::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_CONTROL_ACTIVE,
@@ -701,6 +702,120 @@ pub fn on_off_toggle_scaled(
     scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
     on_off_toggle_button(id, enabled, scale)
+}
+
+/// Builds a pill-sized icon-only button matching the standardized button feedback palette.
+pub fn pill_icon_button(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let kind = if active {
+        ControlVisualKind::Selected
+    } else {
+        ControlVisualKind::Secondary
+    };
+    let palette = control_visual_palette(kind);
+    apply_button_feedback(
+        button_shell(
+            id,
+            palette.default.border_color.unwrap_or(BORDER_SUBTLE),
+            palette.default.bg_color,
+            palette.default.text_color,
+            1.0,
+        )
+        .px_2()
+        .flex_shrink_0(),
+        palette,
+    )
+    .child(icon)
+}
+
+/// Builds a disabled compact toggle button with frozen ADR 0179 feedback.
+pub fn small_toggle_disabled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    apply_disabled_feedback(
+        div()
+            .id(id.into())
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_CARD))
+            .text_xs()
+            .text_color(rgb(TEXT_MUTED)),
+    )
+    .child(label.into())
+}
+
+/// Renders the unified zoom control cluster (`-`, percentage readout, `+`, `100%`) (ADR 0144, ADR 0151).
+pub fn render_zoom_controls<V: 'static>(
+    ids: ZoomControlIds,
+    zoom: f32,
+    cx: &mut gpui::Context<V>,
+    on_zoom_out: impl Fn(&mut V, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
+    on_zoom_in: impl Fn(&mut V, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
+    on_reset: impl Fn(&mut V, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
+) -> gpui::Div {
+    div()
+        .max_w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(
+            pill_icon_button(
+                ids.zoom_out,
+                render_svg_icon(IconKind::ZoomOut, ICON_SIZE_MD_PX, TEXT_PRIMARY),
+                false,
+            )
+            .flex_shrink_0()
+            .cursor_pointer()
+            .debug_selector(move || ids.zoom_out.to_string())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_zoom_out(this, window, cx);
+                cx.stop_propagation();
+            })),
+        )
+        .child(
+            div()
+                .id(ids.label)
+                .debug_selector(move || ids.label.to_string())
+                .flex_shrink_0()
+                .min_w(px(36.0))
+                .font_family("Menlo")
+                .text_xs()
+                .text_center()
+                .text_color(rgb(TEXT_MUTED))
+                .child(format!("{:.0}%", zoom * 100.0)),
+        )
+        .child(
+            pill_icon_button(
+                ids.zoom_in,
+                render_svg_icon(IconKind::ZoomIn, ICON_SIZE_MD_PX, TEXT_PRIMARY),
+                false,
+            )
+            .flex_shrink_0()
+            .cursor_pointer()
+            .debug_selector(move || ids.zoom_in.to_string())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_zoom_in(this, window, cx);
+                cx.stop_propagation();
+            })),
+        )
+        .child(
+            pill_button(ids.reset, "100%", false)
+                .flex_shrink_0()
+                .cursor_pointer()
+                .debug_selector(move || ids.reset.to_string())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    on_reset(this, window, cx);
+                    cx.stop_propagation();
+                })),
+        )
 }
 
 #[cfg(test)]

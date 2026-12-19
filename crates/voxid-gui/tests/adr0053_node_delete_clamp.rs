@@ -263,7 +263,7 @@ fn adr0053_i2_clamp_context_menu_keeps_menu_inside_canvas() {
 #[gpui::test]
 fn adr0053_i3_selected_edge_hides_floating_delete_button(cx: &mut gpui::TestAppContext) {
     // Code inspection: selected-edge-delete-btn must not exist in node_editor.rs.
-    let node_editor_src = include_str!("../src/node_editor.rs");
+    let node_editor_src = include_str!("../src/node_editor/render.rs");
     assert!(
         !node_editor_src.contains("selected-edge-delete-btn"),
         "selected-edge-delete-btn must be removed from node_editor.rs"

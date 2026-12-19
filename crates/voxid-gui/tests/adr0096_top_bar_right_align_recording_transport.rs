@@ -48,8 +48,8 @@ fn extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
 
 #[test]
 fn adr0096_i1_a1_structural_top_bar_controls_justify_between() {
-    let app_rs = include_str!("../src/app.rs");
-    let top_bar_fn = extract_fn_body(app_rs, "fn render_top_bar(");
+    let app_rs = include_str!("../src/app/views/top_bar.rs");
+    let top_bar_fn = extract_fn_body(app_rs, "pub(in crate::app) fn render_top_bar(");
 
     let controls_pos = top_bar_fn
         .find("top-bar-controls")

@@ -64,7 +64,7 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
 #[gpui::test]
 async fn adr0047_i1_a1_recorded_category_labels_unified(cx: &mut gpui::TestAppContext) {
     // Structural check (I1, A1): both asset-cat-rec and manual-cat-rec use "Recorded", never "REC" or "Rec'd".
-    let app_rs = include_str!("../src/app.rs");
+    let app_rs = include_str!("../src/app/views/assets_sidebar.rs");
     assert!(
         !app_rs.contains("\"Rec'd\""),
         "app.rs must not use abbreviated \"Rec'd\" label"

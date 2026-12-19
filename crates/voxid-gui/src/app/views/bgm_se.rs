@@ -1,0 +1,1421 @@
+//! `views/bgm_se` submodule of `VoxidApp` (root ADR 0178).
+
+use crate::app::*;
+
+/// Polling interval for cached SE queue status snapshots in `tick_ui` (ADR 0181).
+pub const SE_QUEUE_POLL_INTERVAL_MS: u64 = 250;
+
+/// Threshold of SE buttons above which the SE pad switches to compact list / paged mode (ADR 0041).
+pub const SE_COMPACT_LIST_THRESHOLD: usize = 32;
+
+/// Maximum number of SE buttons rendered per page in compact/paged mode (ADR 0041).
+pub const SE_PAGE_SIZE: usize = 24;
+
+/// Pure layout plan for the bottom SE deck header (ADR 0056).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeHeaderLayoutPlan {
+    pub left_region_wraps: bool,
+    pub right_region_flex_shrink_zero: bool,
+    pub se_search_box_min_width_px: f32,
+    pub se_search_box_flex_shrink_zero: bool,
+    pub splits_into_two_rows: bool,
+    pub search_box_rendered_width_px: f32,
+}
+
+/// Minimum viewport width (px) required to render `bottom-bgm-se-deck` in 2 columns (ADR 0086).
+pub const DECK_TWO_COLUMN_MIN_WIDTH_PX: f32 = 920.0;
+
+pub const DECK_OUTER_PADDING_X_PX: f32 = 12.0;
+
+pub const DECK_OUTER_PADDING_Y_PX: f32 = 8.0;
+
+pub const DECK_COLUMN_GAP_PX: f32 = 12.0;
+
+pub const DECK_LEFT_COLUMN_WEIGHT: f32 = 1.05;
+
+pub const DECK_RIGHT_COLUMN_WEIGHT: f32 = 1.65;
+
+/// Pure layout plan for the two-column / single-column bottom BGM & SE deck (ADR 0086).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BottomDeckLayoutPlan {
+    pub two_columns: bool,
+    pub left_card_width_px: f32,
+    pub right_card_width_px: f32,
+    pub scrolls_outer_cards: bool,
+}
+
+/// Pure presentation model for the Stream Deck Bridge status badge in `se-queues-header` (ADR 0086).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamDeckBridgePresentation {
+    pub is_active: bool,
+    pub badge_label: String,
+    pub endpoint_label: Option<String>,
+}
+
+/// Computes the two-column vs. single-column layout plan for `bottom-bgm-se-deck` (ADR 0086).
+#[must_use]
+pub fn plan_bottom_deck_layout(available_width_px: f32) -> BottomDeckLayoutPlan {
+    if available_width_px.is_finite() && available_width_px >= DECK_TWO_COLUMN_MIN_WIDTH_PX {
+        let content_w =
+            (available_width_px - 2.0 * DECK_OUTER_PADDING_X_PX - DECK_COLUMN_GAP_PX).max(0.0);
+        let total_weight = DECK_LEFT_COLUMN_WEIGHT + DECK_RIGHT_COLUMN_WEIGHT;
+        let left_card_width_px = content_w * (DECK_LEFT_COLUMN_WEIGHT / total_weight);
+        let right_card_width_px = content_w * (DECK_RIGHT_COLUMN_WEIGHT / total_weight);
+        BottomDeckLayoutPlan {
+            two_columns: true,
+            left_card_width_px,
+            right_card_width_px,
+            scrolls_outer_cards: false,
+        }
+    } else {
+        BottomDeckLayoutPlan {
+            two_columns: false,
+            left_card_width_px: 0.0,
+            right_card_width_px: 0.0,
+            scrolls_outer_cards: true,
+        }
+    }
+}
+
+/// Builds the display model for the Stream Deck Bridge status badge in `se-queues-header` (ADR 0086).
+#[must_use]
+pub fn stream_deck_bridge_presentation(
+    enabled: bool,
+    port: u16,
+    bound_addr: Option<std::net::SocketAddr>,
+) -> StreamDeckBridgePresentation {
+    if let Some(addr) = bound_addr {
+        StreamDeckBridgePresentation {
+            is_active: true,
+            badge_label: "Stream Deck Bridge: ON".to_string(),
+            endpoint_label: Some(addr.to_string()),
+        }
+    } else if enabled {
+        StreamDeckBridgePresentation {
+            is_active: false,
+            badge_label: "Stream Deck Bridge: Inactive".to_string(),
+            endpoint_label: Some(format!("127.0.0.1:{port}")),
+        }
+    } else {
+        StreamDeckBridgePresentation {
+            is_active: false,
+            badge_label: "Stream Deck Bridge: OFF".to_string(),
+            endpoint_label: None,
+        }
+    }
+}
+
+/// Computes the SE header layout plan for a given viewport width, queue count, and compact mode (ADR 0056, ADR 0086).
+pub fn plan_se_header_layout(
+    viewport_width_px: f32,
+    queue_count: usize,
+    compact_mode: bool,
+) -> SeHeaderLayoutPlan {
+    let deck_plan = plan_bottom_deck_layout(viewport_width_px);
+    let available_toolbar_width_px = if deck_plan.two_columns {
+        (deck_plan.right_card_width_px - 20.0).max(0.0)
+    } else {
+        (viewport_width_px - 2.0 * DECK_OUTER_PADDING_X_PX - 20.0).max(0.0)
+    };
+    let left_estimated_px = 180.0 + (queue_count as f32) * 145.0;
+    let right_estimated_px = if compact_mode {
+        SE_SEARCH_BOX_MIN_WIDTH_PX + 190.0
+    } else {
+        SE_SEARCH_BOX_MIN_WIDTH_PX
+    };
+    let splits_into_two_rows = viewport_width_px < 800.0
+        || (left_estimated_px + right_estimated_px > available_toolbar_width_px);
+    SeHeaderLayoutPlan {
+        left_region_wraps: true,
+        right_region_flex_shrink_zero: true,
+        se_search_box_min_width_px: SE_SEARCH_BOX_MIN_WIDTH_PX,
+        se_search_box_flex_shrink_zero: true,
+        splits_into_two_rows,
+        search_box_rendered_width_px: SE_SEARCH_BOX_MIN_WIDTH_PX,
+    }
+}
+
+/// Content state of the bottom SE deck pad area (ADR 0076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeDeckContentState {
+    NoQueues,
+    NoSeButtons,
+    NoFilterMatches,
+    ButtonsVisible,
+}
+
+impl VoxidApp {
+    /// Returns `true` when at least one enabled `LoopAudio` input is configured (ADR 0058).
+    #[must_use]
+    pub fn is_bgm_deck_enabled(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().has_enabled_loop_audio_input())
+    }
+
+    /// Returns the reason the BGM deck is disabled, or `None` when enabled (ADR 0058).
+    #[must_use]
+    pub fn bgm_deck_disabled_reason(&self) -> Option<&'static str> {
+        (!self.is_bgm_deck_enabled()).then_some("Add a Loop Audio input to enable BGM Deck")
+    }
+
+    /// Returns `true` when at least one enabled `SeQueue` input is configured (ADR 0058).
+    #[must_use]
+    pub fn is_se_deck_enabled(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().has_enabled_se_queue_input())
+    }
+
+    /// Returns `true` when `queue_id` has a matching enabled `SeQueue` input (ADR 0058).
+    #[must_use]
+    pub fn is_se_queue_enabled(&self, queue_id: &str) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().is_se_queue_input_enabled(queue_id))
+    }
+
+    /// Returns the reason the SE pads are disabled, or `None` when enabled (ADR 0058).
+    #[must_use]
+    pub fn se_deck_disabled_reason(&self) -> Option<&'static str> {
+        (!self.is_se_deck_enabled()).then_some("Add an SE Queue input to enable SE Pads")
+    }
+
+    /// Returns configured `LoopAudio` tracks as `(id, display_name)` pairs (ADR 0041).
+    #[must_use]
+    pub fn bgm_tracks(&self) -> Vec<(String, String)> {
+        self.bridge
+            .as_ref()
+            .map(|b| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .filter(|d| d.source_kind == InputSourceKind::LoopAudio)
+                    .map(|d| (d.id.clone(), d.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Starts or resumes the bottom BGM deck playback (ADR 0041, ADR 0058).
+    pub fn bgm_play(&mut self) {
+        if !self.is_bgm_deck_enabled() {
+            return;
+        }
+        let track_id = self.bgm_selected_track_id.clone();
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_play(track_id.as_deref(), mode, fade))
+        {
+            match res {
+                Ok(()) => {
+                    self.bgm_playing = true;
+                    self.sync_desired_from_bridge();
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Stops the bottom BGM deck using the active transition mode and fade duration (ADR 0041, ADR 0058).
+    pub fn bgm_stop(&mut self) {
+        if !self.is_bgm_deck_enabled() {
+            return;
+        }
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_stop(mode, fade))
+        {
+            match res {
+                Ok(()) => {
+                    self.bgm_playing = false;
+                    self.sync_desired_from_bridge();
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Switches the active BGM track on the bottom BGM deck (ADR 0041, ADR 0058).
+    pub fn bgm_switch_track(&mut self, track_id: &str) {
+        if !self
+            .bridge
+            .as_ref()
+            .is_some_and(|b| b.config().is_loop_audio_input_enabled(track_id))
+        {
+            return;
+        }
+        self.bgm_selected_track_id = Some(track_id.to_string());
+        let mode = Some(self.bgm_transition_mode);
+        let fade = Some(self.bgm_fade_seconds);
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_switch(track_id, mode, fade))
+        {
+            match res {
+                Ok(()) => {
+                    self.bgm_playing = true;
+                    self.sync_desired_from_bridge();
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Sets the BGM deck transition mode (`Instant` or `Fade`) (ADR 0041, ADR 0058).
+    pub fn bgm_set_transition_mode(&mut self, mode: voxid::config::BgmTransitionMode) {
+        if !self.is_bgm_deck_enabled() {
+            return;
+        }
+        self.bgm_transition_mode = mode;
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_set_transition_mode(mode))
+        {
+            match res {
+                Ok(()) => {
+                    self.sync_desired_from_bridge();
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Sets the BGM deck fade duration in seconds (clamped to `0.1..=10.0`) (ADR 0041, ADR 0058).
+    pub fn bgm_set_fade_seconds(&mut self, seconds: f32) {
+        if !self.is_bgm_deck_enabled() {
+            return;
+        }
+        let clamped = voxid::config::BgmDeckConfig::clamp_fade_seconds(seconds);
+        self.bgm_fade_seconds = clamped;
+        if let Some(res) = self
+            .bridge
+            .as_mut()
+            .map(|bridge| bridge.bgm_set_fade(clamped))
+        {
+            match res {
+                Ok(()) => {
+                    self.sync_desired_from_bridge();
+                    self.last_error = None;
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Triggers an SE pad button by `button_id` and enqueues it on its target FIFO queue (ADR 0041, ADR 0058).
+    pub fn trigger_se_button(&mut self, button_id: &str) -> bool {
+        let Some(btn) = self.bridge.as_ref().and_then(|b| {
+            b.config()
+                .se_buttons
+                .iter()
+                .find(|entry| entry.id == button_id)
+                .cloned()
+        }) else {
+            return false;
+        };
+        if !self.is_se_queue_enabled(&btn.queue_id) {
+            return false;
+        }
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.se_enqueue(&btn.queue_id, &btn.id) {
+                Ok(()) => {
+                    self.last_error = None;
+                    let _ = self.refresh_se_queue_statuses();
+                    return true;
+                }
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    /// Clears queued waiting items in the given SE queue (ADR 0041, ADR 0058).
+    pub fn clear_se_queue(&mut self, queue_id: &str) {
+        if !self.is_se_queue_enabled(queue_id) {
+            return;
+        }
+        if let Some(ref mut bridge) = self.bridge {
+            match bridge.se_clear_queue(queue_id) {
+                Ok(()) => {
+                    self.last_error = None;
+                    let _ = self.refresh_se_queue_statuses();
+                }
+                Err(err) => self.last_error = Some(err.to_string()),
+            }
+        }
+    }
+
+    /// Refreshes `cached_se_queue_statuses` from live `se_queue_statuses()`, returning `true` when changed (ADR 0181).
+    pub(crate) fn refresh_se_queue_statuses(&mut self) -> bool {
+        let next = self.se_queue_statuses();
+        if next == self.cached_se_queue_statuses {
+            return false;
+        }
+        self.cached_se_queue_statuses = next;
+        true
+    }
+
+    /// Throttled SE queue status polling for `tick_ui` (ADR 0181).
+    pub(crate) fn poll_se_queue_statuses(&mut self, now_ms: u64) -> bool {
+        if let Some(last_ms) = self.last_se_queue_poll_ms
+            && now_ms.saturating_sub(last_ms) < SE_QUEUE_POLL_INTERVAL_MS
+        {
+            return false;
+        }
+        self.last_se_queue_poll_ms = Some(now_ms);
+        self.se_queue_poll_count_for_test = self.se_queue_poll_count_for_test.saturating_add(1);
+        self.refresh_se_queue_statuses()
+    }
+
+    /// Returns live SE queue status entries (ADR 0041).
+    #[must_use]
+    pub fn se_queue_statuses(&self) -> Vec<voxid::engine::SeQueueStatusEntry> {
+        self.bridge
+            .as_ref()
+            .and_then(|b| b.se_queue_status(None).ok())
+            .unwrap_or_default()
+    }
+
+    /// Returns the content state of the bottom SE deck pad area (ADR 0076).
+    #[must_use]
+    pub fn se_deck_empty_state(&self) -> SeDeckContentState {
+        let queues = self.se_queue_statuses();
+        if queues.is_empty() {
+            return SeDeckContentState::NoQueues;
+        }
+        let total_se_count = self
+            .bridge
+            .as_ref()
+            .map_or(0, |b| b.config().se_buttons.len());
+        if total_se_count == 0 {
+            return SeDeckContentState::NoSeButtons;
+        }
+        let (visible_buttons, _, _) = self.visible_se_buttons();
+        if visible_buttons.is_empty() {
+            SeDeckContentState::NoFilterMatches
+        } else {
+            SeDeckContentState::ButtonsVisible
+        }
+    }
+
+    /// Returns configured `OneShotAudio` inputs as `(id, name, path)` tuples (ADR 0076).
+    #[must_use]
+    pub fn oneshot_inputs(&self) -> Vec<(String, String, Option<String>)> {
+        self.bridge
+            .as_ref()
+            .map(|b| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .filter(|d| d.source_kind == InputSourceKind::OneShotAudio)
+                    .map(|d| {
+                        (
+                            d.id.clone(),
+                            d.name.clone(),
+                            d.audio_file.as_ref().map(|f| f.path.clone()),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Handles a global keyboard shortcut matching `SeButtonConfig.shortcut` (ADR 0041, ADR 0058).
+    pub fn handle_se_shortcut(&mut self, key: &str) -> bool {
+        let normalized = key.trim();
+        if normalized.is_empty() {
+            return false;
+        }
+        let matched_id = self.bridge.as_ref().and_then(|b| {
+            let cfg = b.config();
+            cfg.se_buttons
+                .iter()
+                .find(|btn| {
+                    btn.shortcut
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(normalized))
+                        && cfg.is_se_queue_input_enabled(&btn.queue_id)
+                })
+                .map(|btn| btn.id.clone())
+        });
+        if let Some(btn_id) = matched_id {
+            return self.trigger_se_button(&btn_id);
+        }
+        false
+    }
+
+    /// Returns `true` when registered SE buttons exceed `SE_COMPACT_LIST_THRESHOLD` (32) (ADR 0041).
+    #[must_use]
+    pub fn is_se_compact_mode(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().se_buttons.len() > SE_COMPACT_LIST_THRESHOLD)
+    }
+
+    /// Returns filtered SE buttons bounded to at most `SE_PAGE_SIZE` when in compact/paged mode (ADR 0041).
+    #[must_use]
+    pub fn visible_se_buttons(&self) -> (Vec<voxid::config::SeButtonConfig>, usize, usize) {
+        let Some(ref bridge) = self.bridge else {
+            return (Vec::new(), 0, 1);
+        };
+        let query = self.se_search_query.trim().to_ascii_lowercase();
+        let filtered: Vec<voxid::config::SeButtonConfig> = bridge
+            .config()
+            .se_buttons
+            .iter()
+            .filter(|b| {
+                self.se_selected_queue_id
+                    .as_deref()
+                    .is_none_or(|qid| b.queue_id == qid)
+            })
+            .filter(|b| {
+                query.is_empty()
+                    || b.label.to_ascii_lowercase().contains(&query)
+                    || b.id.to_ascii_lowercase().contains(&query)
+                    || b.queue_id.to_ascii_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+
+        let total = filtered.len();
+        if !self.is_se_compact_mode() && total <= SE_COMPACT_LIST_THRESHOLD {
+            return (filtered, 0, 1);
+        }
+        let total_pages = total.div_ceil(SE_PAGE_SIZE).max(1);
+        let page = self.se_page_index.min(total_pages - 1);
+        let start = page * SE_PAGE_SIZE;
+        let end = (start + SE_PAGE_SIZE).min(total);
+        (filtered[start..end].to_vec(), page, total_pages)
+    }
+
+    pub(in crate::app) fn deck_card_container(id: &'static str) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .rounded_md()
+            .px(px(10.0))
+            .py(px(7.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+    }
+
+    pub(in crate::app) fn render_bgm_deck_card(
+        &self,
+        two_columns: bool,
+        left_card_width_px: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let bgm_enabled = self.is_bgm_deck_enabled();
+        let bgm_disabled_reason = self.bgm_deck_disabled_reason();
+        let tracks = self.bgm_tracks();
+        let active_track = self.bgm_selected_track_id.clone();
+        let active_track_name = active_track
+            .as_deref()
+            .and_then(|aid| tracks.iter().find(|(tid, _)| tid == aid))
+            .map(|(_, name)| name.clone());
+        let is_playing = self.bgm_playing;
+        let mode = self.bgm_transition_mode;
+        let fade_sec = self.bgm_fade_seconds;
+
+        let mut track_row = div().w_full().flex().flex_wrap().items_center().gap_1();
+        for (tid, tname) in tracks {
+            let track_enabled = self
+                .bridge
+                .as_ref()
+                .is_some_and(|b| b.config().is_loop_audio_input_enabled(&tid));
+            if bgm_enabled && track_enabled {
+                let selected = active_track.as_deref() == Some(tid.as_str());
+                let tid_click = tid.clone();
+                let tid_dbg = tid.clone();
+                track_row = track_row.child(
+                    small_toggle(format!("bgm-track-{tid}"), tname, selected)
+                        .debug_selector(move || format!("bgm-track-{tid_dbg}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.bgm_switch_track(&tid_click);
+                            cx.notify();
+                        })),
+                );
+            } else {
+                let tid_dbg = tid.clone();
+                track_row = track_row.child(
+                    small_toggle_disabled(format!("bgm-track-{tid}"), tname)
+                        .debug_selector(move || format!("bgm-track-{tid_dbg}")),
+                );
+            }
+        }
+
+        let header_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if bgm_enabled {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child("BGM Deck"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if is_playing && bgm_enabled {
+                        ACCENT_BLUE
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child(if is_playing && bgm_enabled {
+                        "PLAYING"
+                    } else {
+                        "STOPPED"
+                    }),
+            );
+
+        let bgm_controls = if bgm_enabled {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    small_toggle(
+                        "bgm-deck-play",
+                        if is_playing { "Stop" } else { "Play" },
+                        is_playing,
+                    )
+                    .debug_selector(|| "bgm-deck-play".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.bgm_playing {
+                            this.bgm_stop();
+                        } else {
+                            this.bgm_play();
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle(
+                        "bgm-mode-instant",
+                        "Instant",
+                        mode == voxid::config::BgmTransitionMode::Instant,
+                    )
+                    .debug_selector(|| "bgm-mode-instant".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Instant);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle(
+                        "bgm-mode-fade",
+                        "Fade",
+                        mode == voxid::config::BgmTransitionMode::Fade,
+                    )
+                    .debug_selector(|| "bgm-mode-fade".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Fade);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle("bgm-fade-dec", "-0.5s", false)
+                        .debug_selector(|| "bgm-fade-dec".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(format!("{fade_sec:.1}s")),
+                )
+                .child(
+                    small_toggle("bgm-fade-inc", "+0.5s", false)
+                        .debug_selector(|| "bgm-fade-inc".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
+                            cx.notify();
+                        })),
+                )
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    small_toggle_disabled("bgm-deck-play", "Play")
+                        .debug_selector(|| "bgm-deck-play".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-mode-instant", "Instant")
+                        .debug_selector(|| "bgm-mode-instant".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-mode-fade", "Fade")
+                        .debug_selector(|| "bgm-mode-fade".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-fade-dec", "-0.5s")
+                        .debug_selector(|| "bgm-fade-dec".to_string()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(format!("{fade_sec:.1}s")),
+                )
+                .child(
+                    small_toggle_disabled("bgm-fade-inc", "+0.5s")
+                        .debug_selector(|| "bgm-fade-inc".to_string()),
+                )
+        };
+
+        let status_row = if let Some(reason) = bgm_disabled_reason {
+            div()
+                .id("bgm-deck-disabled-reason")
+                .debug_selector(|| "bgm-deck-disabled-reason".to_string())
+                .w_full()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(reason)
+        } else {
+            let track_summary = match active_track_name {
+                Some(name) => format!("Active: {name} (Loop)"),
+                None => "No track selected".to_string(),
+            };
+            div()
+                .id("bgm-deck-track-summary")
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(track_summary),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(48.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .overflow_hidden()
+                        .child(div().h_full().w_full().bg(rgb(if is_playing {
+                            ACCENT_GREEN
+                        } else {
+                            BORDER_SUBTLE
+                        }))),
+                )
+        };
+
+        let card = Self::deck_card_container("bgm-deck-card")
+            .overflow_y_scroll()
+            .child(header_row)
+            .child(track_row)
+            .child(bgm_controls)
+            .child(status_row);
+
+        if two_columns {
+            card.w(px(left_card_width_px)).flex_shrink_0()
+        } else {
+            card.w_full().flex_shrink_0()
+        }
+    }
+
+    pub(in crate::app) fn render_se_queues_card(
+        &mut self,
+        two_columns: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let se_any_enabled = self.is_se_deck_enabled();
+        let se_disabled_reason = self.se_deck_disabled_reason();
+        let queues = &self.cached_se_queue_statuses;
+        let total_se_count = self
+            .bridge
+            .as_ref()
+            .map_or(0, |b| b.config().se_buttons.len());
+        let compact_mode = self.is_se_compact_mode();
+        let (visible_buttons, page, total_pages) = self.visible_se_buttons();
+        let (bridge_enabled, bridge_port, bridge_addr) = self.bridge.as_ref().map_or_else(
+            || (false, voxid::config::DEFAULT_LOCAL_BRIDGE_PORT, None),
+            |b| {
+                let cfg = &b.config().local_bridge;
+                (cfg.enabled, cfg.port, b.local_bridge_addr())
+            },
+        );
+        let bridge_pres = stream_deck_bridge_presentation(bridge_enabled, bridge_port, bridge_addr);
+
+        let mut bridge_status = div()
+            .id("se-bridge-status")
+            .debug_selector(|| "se-bridge-status".to_string())
+            .flex()
+            .items_center()
+            .gap_2();
+        if let Some(endpoint) = bridge_pres.endpoint_label {
+            bridge_status =
+                bridge_status.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(endpoint));
+        }
+        bridge_status = bridge_status.child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if bridge_pres.is_active {
+                    ACCENT_GREEN
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .bg(rgb(BG_TRACK))
+                .text_xs()
+                .text_color(rgb(if bridge_pres.is_active {
+                    ACCENT_GREEN
+                } else {
+                    TEXT_MUTED
+                }))
+                .child(bridge_pres.badge_label),
+        );
+
+        let se_queues_header = div()
+            .id("se-queues-header")
+            .debug_selector(|| "se-queues-header".to_string())
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if se_any_enabled {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child(format!("SE Queues ({total_se_count})")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(bridge_status)
+                    .child(
+                        small_toggle(
+                            "se-panel-collapse",
+                            if self.se_panel_collapsed {
+                                "Expand"
+                            } else {
+                                "Collapse"
+                            },
+                            self.se_panel_collapsed,
+                        )
+                        .debug_selector(|| "se-panel-collapse".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.se_panel_collapsed = !this.se_panel_collapsed;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        })),
+                    ),
+            );
+
+        let mut card = Self::deck_card_container("se-queues-card").child(se_queues_header);
+        if let Some(reason) = se_disabled_reason {
+            card = card.child(
+                div()
+                    .id("se-deck-disabled-reason")
+                    .debug_selector(|| "se-deck-disabled-reason".to_string())
+                    .w_full()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(reason),
+            );
+        }
+
+        if !self.se_panel_collapsed {
+            if !queues.is_empty() {
+                let mut status_row = div()
+                    .id("se-queues-status-row")
+                    .debug_selector(|| "se-queues-status-row".to_string())
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.0));
+                for q in queues {
+                    let qid_clr = q.queue_id.clone();
+                    let qid_dbg = q.queue_id.clone();
+                    let qid_pill_dbg = q.queue_id.clone();
+                    let q_enabled = self.is_se_queue_enabled(&q.queue_id);
+                    let clr_btn = if q_enabled {
+                        small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false)
+                            .debug_selector(move || format!("se-clr-{qid_dbg}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.clear_se_queue(&qid_clr);
+                                cx.notify();
+                            }))
+                    } else {
+                        small_toggle_disabled(format!("se-clr-{}", q.queue_id), "Clear")
+                            .debug_selector(move || format!("se-clr-{qid_dbg}"))
+                    };
+                    let pill = div()
+                        .id(format!("se-queue-pill-{}", q.queue_id))
+                        .debug_selector(move || format!("se-queue-pill-{qid_pill_dbg}"))
+                        .min_w(px(140.0))
+                        .flex_1()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(if q.active > 0 {
+                            ACCENT_GREEN
+                        } else {
+                            BORDER_SUBTLE
+                        }))
+                        .rounded_sm()
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(q.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child(format!("Q:{}", q.queued)),
+                                        )
+                                        .child(clr_btn),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if q.active > 0 {
+                                    ACCENT_GREEN
+                                } else {
+                                    TEXT_MUTED
+                                }))
+                                .child(if q.active > 0 {
+                                    format!("Playing: {}", q.active)
+                                } else {
+                                    "Idle".to_string()
+                                }),
+                        );
+                    status_row = status_row.child(pill);
+                }
+                card = card.child(status_row);
+            }
+
+            let mut left_toolbar = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    small_toggle(
+                        "se-filter-all",
+                        format!("All ({total_se_count})"),
+                        self.se_selected_queue_id.is_none(),
+                    )
+                    .debug_selector(|| "se-filter-all".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.se_selected_queue_id = None;
+                        this.se_page_index = 0;
+                        this.persist_ui_layout();
+                        cx.notify();
+                    })),
+                );
+            for q in queues {
+                let qid_sel = q.queue_id.clone();
+                let qid_dbg = q.queue_id.clone();
+                let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
+                left_toolbar = left_toolbar.child(
+                    small_toggle(format!("se-q-{}", q.queue_id), q.name.clone(), is_sel)
+                        .debug_selector(move || format!("se-q-{qid_dbg}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.se_selected_queue_id = Some(qid_sel.clone());
+                            this.se_page_index = 0;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        })),
+                );
+            }
+            left_toolbar = left_toolbar.child(
+                small_toggle("se-deck-add-queue", "+ Add SE Queue", false)
+                    .debug_selector(|| "se-deck-add-queue".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.add_se_queue_from_deck();
+                        cx.notify();
+                    })),
+            );
+
+            let search_label = if self.se_search_query.is_empty() {
+                "Filter SE...".to_string()
+            } else {
+                format!("Filter: {}", self.se_search_query)
+            };
+            let mut right_toolbar = div().flex().items_center().gap_2().flex_shrink_0().child(
+                small_toggle_with_icon(
+                    "se-search-box",
+                    render_svg_icon(
+                        IconKind::Search,
+                        ICON_SIZE_SM_PX,
+                        if self.se_search_focused {
+                            TEXT_ON_ACCENT
+                        } else {
+                            TEXT_MUTED
+                        },
+                    ),
+                    search_label,
+                    self.se_search_focused,
+                )
+                .debug_selector(|| "se-search-box".to_string())
+                .min_w(px(SE_SEARCH_BOX_MIN_WIDTH_PX))
+                .flex_shrink_0()
+                .justify_start()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.se_search_focused = !this.se_search_focused;
+                    cx.notify();
+                })),
+            );
+            if !self.se_search_query.is_empty() {
+                right_toolbar = right_toolbar.child(
+                    small_icon_toggle("se-search-clear", render_close_icon(TEXT_MUTED), false)
+                        .debug_selector(|| "se-search-clear".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.se_search_query.clear();
+                            this.se_page_index = 0;
+                            cx.notify();
+                        })),
+                );
+            }
+            if compact_mode {
+                right_toolbar = right_toolbar
+                    .child(
+                        small_icon_toggle(
+                            "se-page-prev",
+                            render_svg_icon(IconKind::ChevronLeft, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            false,
+                        )
+                        .debug_selector(|| "se-page-prev".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.se_page_index = this.se_page_index.saturating_sub(1);
+                            cx.notify();
+                        })),
+                    )
+                    .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child(format!(
+                        "{}/{}",
+                        page + 1,
+                        total_pages
+                    )))
+                    .child(
+                        small_icon_toggle(
+                            "se-page-next",
+                            render_svg_icon(IconKind::ChevronRight, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            false,
+                        )
+                        .debug_selector(|| "se-page-next".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.se_page_index + 1 < total_pages {
+                                this.se_page_index += 1;
+                            }
+                            cx.notify();
+                        })),
+                    );
+            }
+
+            let se_pads_toolbar = div()
+                .id("se-pads-toolbar")
+                .debug_selector(|| "se-pads-toolbar".to_string())
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(left_toolbar)
+                .child(right_toolbar);
+            card = card.child(se_pads_toolbar);
+
+            let content_state = if queues.is_empty() {
+                SeDeckContentState::NoQueues
+            } else if total_se_count == 0 {
+                SeDeckContentState::NoSeButtons
+            } else if visible_buttons.is_empty() {
+                SeDeckContentState::NoFilterMatches
+            } else {
+                SeDeckContentState::ButtonsVisible
+            };
+            let oneshots = self.oneshot_inputs();
+
+            match content_state {
+                SeDeckContentState::NoQueues => {
+                    card = card.child(
+                        div()
+                            .id("se-deck-empty-no-queue")
+                            .debug_selector(|| "se-deck-empty-no-queue".to_string())
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                "No SE queues yet. Add an SE Queue to trigger soundboard pads.",
+                            ))
+                            .child(
+                                small_toggle("se-empty-add-queue", "+ Add SE Queue", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.add_se_queue_from_deck();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                small_toggle("se-empty-open-assets", "Open Assets", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sidebar_tab = SidebarTab::Assets;
+                                        this.persist_ui_layout();
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+                SeDeckContentState::NoSeButtons => {
+                    card = card.child(
+                        div()
+                            .id("se-deck-empty-no-pads")
+                            .debug_selector(|| "se-deck-empty-no-pads".to_string())
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("No SE pads yet. Click + SE on SFX or Recorded items in the Assets tab."),
+                            )
+                            .child(
+                                small_toggle("se-empty-open-assets", "Open Assets", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.sidebar_tab = SidebarTab::Assets;
+                                        this.persist_ui_layout();
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    );
+                }
+                SeDeckContentState::NoFilterMatches => {
+                    card = card.child(
+                        div()
+                            .id("se-deck-empty-no-matches")
+                            .debug_selector(|| "se-deck-empty-no-matches".to_string())
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("No matching SE buttons."),
+                            )
+                            .child(
+                                small_toggle("se-filter-reset", "Reset Filter", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.se_selected_queue_id = None;
+                                        this.se_search_query.clear();
+                                        this.se_page_index = 0;
+                                        this.persist_ui_layout();
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    );
+                }
+                SeDeckContentState::ButtonsVisible => {
+                    let mut pad_list = div()
+                        .id("se-pad-list")
+                        .debug_selector(|| "se-pad-list".to_string())
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(5.0));
+                    for btn in visible_buttons {
+                        let bid = btn.id.clone();
+                        let bid_dbg = btn.id.clone();
+                        let enabled = self.is_se_queue_enabled(&btn.queue_id);
+                        if compact_mode {
+                            let label = match btn.shortcut {
+                                Some(ref k) => format!("[{k}] {}", btn.label),
+                                None => btn.label.clone(),
+                            };
+                            let pad = if enabled {
+                                small_toggle(format!("se-pad-{}", btn.id), label, false)
+                                    .debug_selector(move || format!("se-pad-{bid_dbg}"))
+                                    .min_w(px(145.0))
+                                    .justify_start()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.trigger_se_button(&bid);
+                                        cx.notify();
+                                    }))
+                            } else {
+                                small_toggle_disabled(format!("se-pad-{}", btn.id), label)
+                                    .debug_selector(move || format!("se-pad-{bid_dbg}"))
+                                    .min_w(px(145.0))
+                                    .min_h(px(WCAG_TARGET_MIN_PX))
+                            };
+                            pad_list = pad_list.child(pad);
+                        } else {
+                            let queue_name = queues
+                                .iter()
+                                .find(|q| q.queue_id == btn.queue_id)
+                                .map_or_else(|| btn.queue_id.clone(), |q| q.name.clone());
+                            let title = match btn.shortcut {
+                                Some(ref k) => format!("[{k}] {}", btn.label),
+                                None => btn.label.clone(),
+                            };
+                            let base = div()
+                                .id(format!("se-pad-{}", btn.id))
+                                .debug_selector(move || format!("se-pad-{bid_dbg}"))
+                                .min_w(px(116.0))
+                                .min_h(px(WCAG_TARGET_MIN_PX))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(BORDER_SUBTLE))
+                                .bg(rgb(BG_TRACK))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if enabled {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_MUTED
+                                        }))
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(queue_name),
+                                );
+                            let pad = if enabled {
+                                let pad_palette =
+                                    control_visual_palette(ControlVisualKind::MenuItem);
+                                apply_interactive_feedback(base, pad_palette).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.trigger_se_button(&bid);
+                                        cx.notify();
+                                    },
+                                ))
+                            } else {
+                                apply_disabled_feedback(base)
+                            };
+                            pad_list = pad_list.child(pad);
+                        }
+                    }
+                    card = card.child(pad_list);
+                }
+            }
+
+            if !oneshots.is_empty() {
+                let mut strip = div()
+                    .id("se-oneshot-strip")
+                    .debug_selector(|| "se-oneshot-strip".to_string())
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Foley / One-Shot:"),
+                    );
+                for (id, name, _) in oneshots {
+                    let trig_id = id.clone();
+                    let trig_dbg = id.clone();
+                    let pad_id = id.clone();
+                    strip = strip.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                small_toggle(format!("se-oneshot-trig-{id}"), name, false)
+                                    .debug_selector(move || format!("se-oneshot-trig-{trig_dbg}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.trigger_one_shot_by_id(&trig_id);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                small_toggle(format!("se-oneshot-to-pad-{id}"), "+ Pad", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.add_oneshot_input_as_se_button(&pad_id);
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+                card = card.child(strip);
+            }
+        }
+
+        if two_columns {
+            card.flex_1().min_w(px(0.0))
+        } else {
+            card.w_full().flex_shrink_0()
+        }
+    }
+
+    pub(in crate::app) fn render_bottom_bgm_se_deck(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_BGM_SE_DECK);
+        let available_width_px = {
+            let vp_w = f32::from(window.viewport_size().width);
+            if vp_w.is_finite() && vp_w > 0.0 {
+                vp_w
+            } else {
+                match *self.window_root_bounds.borrow() {
+                    Some(b) => f32::from(b.size.width),
+                    None => 1280.0,
+                }
+            }
+        };
+        let deck_layout = plan_bottom_deck_layout(available_width_px);
+
+        let desired_h = clamp_deck_height(self.deck_height_px);
+        let effective_h = match *self.window_root_bounds.borrow() {
+            Some(b) => effective_panel_height(
+                desired_h,
+                DECK_HEIGHT_MIN_PX,
+                (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0),
+                MAIN_PANE_MIN_HEIGHT_PX,
+            ),
+            None => desired_h,
+        };
+
+        let bgm_card =
+            self.render_bgm_deck_card(deck_layout.two_columns, deck_layout.left_card_width_px, cx);
+        let se_card = self.render_se_queues_card(deck_layout.two_columns, cx);
+
+        let cards_grid = if deck_layout.two_columns {
+            div()
+                .id("deck-cards-grid")
+                .debug_selector(|| "deck-cards-grid".to_string())
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(DECK_COLUMN_GAP_PX))
+                .flex_1()
+                .min_h(px(0.0))
+                .child(bgm_card)
+                .child(se_card)
+        } else {
+            div()
+                .id("deck-cards-grid")
+                .debug_selector(|| "deck-cards-grid".to_string())
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .child(bgm_card)
+                .child(se_card)
+        };
+
+        div()
+            .id("bottom-bgm-se-deck")
+            .debug_selector(|| "bottom-bgm-se-deck".to_string())
+            .w_full()
+            .h(px(effective_h))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .bg(rgb(BG_PANEL))
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .px(px(DECK_OUTER_PADDING_X_PX))
+            .py(px(DECK_OUTER_PADDING_Y_PX))
+            .flex()
+            .flex_col()
+            .child(cards_grid)
+    }
+}

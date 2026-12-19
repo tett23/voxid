@@ -336,12 +336,18 @@ fn adr0178_i7_windows_typed_adapters_replace_wasm_noop_placeholders() {
     }
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bridge_rs =
-        fs::read_to_string(root.join("crates/voxid-gui/src/bridge.rs")).expect("read bridge.rs");
-    assert!(
-        !bridge_rs.contains("WasmNoop"),
-        "WasmNoop* placeholders must live only in bridge/platform/wasm.rs, not bridge.rs"
-    );
+    let bridge_dir = root.join("crates/voxid-gui/src/bridge");
+    for entry in fs::read_dir(&bridge_dir).expect("read bridge dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            let content = fs::read_to_string(&path).expect("read bridge module");
+            assert!(
+                !content.contains("WasmNoop"),
+                "WasmNoop* placeholders must live only in bridge/platform/wasm.rs, not {}",
+                path.display()
+            );
+        }
+    }
     let win_rs = fs::read_to_string(root.join("crates/voxid-gui/src/bridge/platform/windows.rs"))
         .expect("read bridge/platform/windows.rs");
     assert!(

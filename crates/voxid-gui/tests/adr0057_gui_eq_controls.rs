@@ -115,8 +115,8 @@ fn adr0057_i2_hpf_lpf_drag_maps_vertical_to_q_and_preserves_gain() {
 #[gpui::test]
 fn adr0057_i2_a3_gui_direct_type_slope_preset_and_ui_structure(cx: &mut gpui::TestAppContext) {
     // 1. Structural verification of render_eq_panel controls.
-    let app_rs = include_str!("../src/app.rs");
-    let panel_fn = extract_fn_body(app_rs, "fn render_eq_panel(");
+    let app_rs = include_str!("../src/app/views/eq.rs");
+    let panel_fn = extract_fn_body(app_rs, "pub(in crate::app) fn render_eq_panel(");
     for expected_id in [
         "eq-type-hpf",
         "eq-type-low",

@@ -43,7 +43,7 @@ fn make_bucket(seq: u64, peak_l: f32, peak_r: f32, rms_l: f32, rms_r: f32) -> Wa
 #[test]
 fn adr0035_i1_a1_column_decimation_bounds_and_peak_preservation() {
     // Structural check: paint_waveform_canvas must use decimate_waveform_buckets.
-    let app_rs = include_str!("../src/app.rs");
+    let app_rs = include_str!("../src/app/views/waveform.rs");
     assert!(
         app_rs.contains("decimate_waveform_buckets("),
         "paint_waveform_canvas must call decimate_waveform_buckets"

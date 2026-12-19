@@ -58,9 +58,10 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
 
 #[test]
 fn adr0071_i1_i2_structural_toolbar_and_sidebar_separation() {
-    let app_rs = include_str!("../src/app.rs");
-    let sidebar_fn = extract_fn_body(app_rs, "fn render_sidebar(");
-    let center_fn = extract_fn_body(app_rs, "fn render_center_pane(");
+    let sidebar_rs = include_str!("../src/app/views/sidebar.rs");
+    let waveform_rs = include_str!("../src/app/views/waveform.rs");
+    let sidebar_fn = extract_fn_body(sidebar_rs, "pub(in crate::app) fn render_sidebar(");
+    let center_fn = extract_fn_body(waveform_rs, "pub(in crate::app) fn render_center_pane(");
 
     assert!(
         !sidebar_fn.contains("filter-enabled"),

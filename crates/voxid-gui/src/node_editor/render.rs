@@ -1,0 +1,1383 @@
+//! `render` `impl VoxidApp` methods for the node editor (root ADR 0178).
+
+use super::*;
+
+impl crate::app::VoxidApp {
+    pub(super) fn render_graph_port_chip(
+        direction: PortChipDirection,
+        port_ref: GraphPortRef,
+        label: &str,
+        debug_id: String,
+        is_highlighted: bool,
+        zoom: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let layout = EndpointZoomLayout::from_zoom(zoom);
+        let palette = if is_highlighted {
+            let highlight_bg = match direction {
+                PortChipDirection::Input => ACCENT_GREEN,
+                PortChipDirection::Output => ACCENT_AMBER,
+            };
+            ControlVisualPalette {
+                default: ControlVisualStyle {
+                    bg_color: highlight_bg,
+                    border_color: Some(BORDER_SUBTLE),
+                    text_color: TEXT_PRIMARY,
+                },
+                hover: ControlVisualStyle {
+                    bg_color: highlight_bg,
+                    border_color: Some(TEXT_ON_ACCENT),
+                    text_color: TEXT_PRIMARY,
+                },
+                active: ControlVisualStyle {
+                    bg_color: highlight_bg,
+                    border_color: Some(ACCENT_BLUE),
+                    text_color: TEXT_PRIMARY,
+                },
+                is_disabled: false,
+            }
+        } else {
+            control_visual_palette(ControlVisualKind::MenuItem)
+        };
+        let dbg = debug_id.clone();
+        let chip = apply_interactive_feedback(
+            div()
+                .id(debug_id)
+                .debug_selector(move || dbg.clone())
+                .min_h(px(layout.port_chip_min_h))
+                .px(px(layout.port_chip_pad_x))
+                .py(px(layout.port_chip_pad_y))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+                .bg(rgb(palette.default.bg_color))
+                .flex()
+                .items_center()
+                .gap(px(layout.port_chip_gap))
+                .text_size(px(layout.port_chip_font_size))
+                .text_color(rgb(palette.default.text_color))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                }),
+            palette,
+        );
+        match direction {
+            PortChipDirection::Input => chip
+                .child(render_svg_icon(
+                    IconKind::PortPin,
+                    layout.port_chip_icon_size,
+                    TEXT_PRIMARY,
+                ))
+                .child(label.to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.complete_wire_to(port_ref.clone());
+                    cx.notify();
+                })),
+            PortChipDirection::Output => chip
+                .child(label.to_string())
+                .child(render_svg_icon(
+                    IconKind::PortPin,
+                    layout.port_chip_icon_size,
+                    TEXT_PRIMARY,
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pending_wire_from = Some(port_ref.clone());
+                    cx.notify();
+                })),
+        }
+    }
+
+    pub(super) fn render_endpoint_header(
+        &self,
+        target: EndpointDragTarget,
+        title: String,
+        enabled: bool,
+        bypass: bool,
+        show_bypass: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let layout = EndpointZoomLayout::from_zoom(self.graph_zoom);
+        let is_group = matches!(target, EndpointDragTarget::Group(_));
+        let (id, title_id, en_id, byp_id) = match target {
+            EndpointDragTarget::Node(id) => (
+                id.clone(),
+                format!("card-title-{id}"),
+                format!("card-en-{id}"),
+                format!("card-byp-{id}"),
+            ),
+            EndpointDragTarget::Group(id) => (
+                id.clone(),
+                format!("group-title-{id}"),
+                format!("group-en-{id}"),
+                format!("group-byp-{id}"),
+            ),
+        };
+        let en_label = on_off_toggle_label(enabled);
+        let id_en = id.clone();
+
+        let en_btn = on_off_toggle_scaled(en_id.clone(), enabled, layout.scale)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_group {
+                    this.set_node_group_enabled_with_undo(&id_en, !enabled);
+                } else {
+                    this.set_graph_node_enabled_with_undo(&id_en, !enabled);
+                }
+                cx.notify();
+            }));
+
+        let mut controls = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(layout.header_gap))
+            .child(crate::app::with_abbreviated_tooltip(
+                en_btn, en_id, en_label, cx,
+            ));
+
+        if show_bypass {
+            let id_byp = id.clone();
+            let byp_dbg = byp_id.clone();
+            let byp_btn = small_toggle_scaled(byp_id.clone(), "BYP", bypass, layout.scale)
+                .debug_selector(move || byp_dbg.clone())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if is_group {
+                        this.set_node_group_bypass_with_undo(&id_byp, !bypass);
+                    } else {
+                        this.set_graph_node_bypass_with_undo(&id_byp, !bypass);
+                    }
+                    cx.notify();
+                }));
+            controls = controls.child(crate::app::with_abbreviated_tooltip(
+                byp_btn, byp_id, "BYP", cx,
+            ));
+        }
+
+        if is_group {
+            let id_ungroup = id.clone();
+            let ungroup_dbg = format!("group-ungroup-{id}");
+            controls = controls.child(
+                pill_button_scaled(
+                    format!("group-ungroup-{id}"),
+                    "Ungroup",
+                    false,
+                    layout.scale,
+                )
+                .debug_selector(move || ungroup_dbg.clone())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ungroup_node_group_with_undo(&id_ungroup);
+                    cx.notify();
+                })),
+            );
+        }
+
+        let mut header = div()
+            .px(px(layout.header_pad_x))
+            .py(px(layout.header_pad_y));
+        if !is_group {
+            header = header.border_b_1().border_color(rgb(BORDER_SUBTLE));
+        }
+        let title_dbg = title_id.clone();
+        let title_el = if is_group
+            && let Some((ren_id, buf, focus_handle)) = &self.group_rename_input
+            && ren_id == &id
+        {
+            div()
+                .id(SharedString::from(title_id.clone()))
+                .debug_selector(move || title_dbg.clone())
+                .flex_1()
+                .min_w(px(0.0))
+                .px_1()
+                .rounded_sm()
+                .bg(rgb(BG_TRACK))
+                .border_1()
+                .border_color(rgb(ACCENT_BLUE))
+                .text_size(px(layout.title_font_size))
+                .text_color(rgb(TEXT_PRIMARY))
+                .track_focus(focus_handle)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    this.handle_group_rename_key_down(event, cx);
+                }))
+                .child(format!("{buf}|"))
+        } else {
+            let mut title_div = div()
+                .id(SharedString::from(title_id.clone()))
+                .debug_selector(move || title_dbg.clone())
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(layout.title_font_size))
+                .text_color(rgb(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
+                .child(div().truncate().child(title.clone()));
+            if is_group {
+                let id_title = id.clone();
+                title_div = title_div.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        if ev.click_count >= 2 {
+                            cx.stop_propagation();
+                            this.dismiss_tooltip();
+                            this.node_context_menu = None;
+                            this.edge_context_menu = None;
+                            this.group_context_menu = None;
+                            this.select_graph_group_on_left_click(&id_title);
+                            this.begin_group_rename(&id_title, window, cx);
+                            cx.notify();
+                        }
+                    }),
+                );
+            }
+            crate::app::with_truncated_tooltip(
+                title_div,
+                title_id,
+                title,
+                layout.title_font_size,
+                Rc::clone(&self.tooltip_text_bounds_map),
+                cx,
+            )
+        };
+        header
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(layout.header_gap))
+            .child(title_el)
+            .child(controls)
+    }
+
+    pub(crate) fn render_node_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_NODE_EDITOR);
+        let graph: AudioGraphConfig = self
+            .drag_preview_graph
+            .clone()
+            .or_else(|| self.bridge.as_ref().and_then(|b| b.config().graph.clone()))
+            .unwrap_or_default();
+
+        let zoom = self.graph_zoom;
+        let pan = self.graph_pan;
+        let selected = self.state.graph_selection.clone();
+        let pending_from = self.pending_wire_from.clone();
+
+        // Build toolbar for adding intermediate nodes, zoom/pan, and deleting selection.
+        let mut add_bar = div().flex().items_center().gap_1().flex_wrap();
+        for kind in [
+            GraphNodeKind::GainPan,
+            GraphNodeKind::Delay,
+            GraphNodeKind::NoiseGate,
+            GraphNodeKind::NoiseSuppressor,
+            GraphNodeKind::Equalizer,
+            GraphNodeKind::Compressor,
+            GraphNodeKind::Limiter,
+            GraphNodeKind::VoiceConversion,
+            GraphNodeKind::VoiceProfile,
+            GraphNodeKind::BinauralPanner,
+            GraphNodeKind::Reverb,
+            GraphNodeKind::VoiceIsolation,
+            GraphNodeKind::Splitter,
+            GraphNodeKind::Mixer,
+        ] {
+            let btn_id = format!("add-node-{}", kind_slug(kind));
+            let dbg_id = btn_id.clone();
+            add_bar = add_bar.child(
+                pill_button_with_icon(
+                    btn_id,
+                    render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                    kind.display_name(),
+                    false,
+                )
+                .debug_selector(move || dbg_id.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_intermediate_node(kind);
+                    cx.notify();
+                })),
+            );
+        }
+
+        add_bar = add_bar.child(
+            pill_button_with_icon(
+                "add-empty-group",
+                render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                "Group",
+                false,
+            )
+            .debug_selector(|| "add-empty-group".to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.add_empty_group();
+                cx.notify();
+            })),
+        );
+
+        let has_graph_sel = matches!(
+            selected,
+            Some(GraphSelectionTarget::GraphNode(_)) | Some(GraphSelectionTarget::GraphEdge { .. })
+        ) || self.selected_graph_group.is_some();
+        let selected_count = self.selected_graph_nodes.len();
+
+        let sub_toolbar =
+            div()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_PANEL))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(add_bar)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(pending_from.is_some(), |d| {
+                            d.child(pill_button("cancel-wire", "Cancel Wire", true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pending_wire_from = None;
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .when(selected_count > 0, |d| {
+                            d.child(
+                                pill_button(
+                                    "group-selected-nodes",
+                                    format!("Group ({selected_count})"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.create_node_group_from_selection(None);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        })
+                        .when(has_graph_sel, |d| {
+                            d.child(pill_button("delete-graph-sel", "Delete", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.delete_selected_graph_target();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(
+                            pill_button("graph-undo", "Undo", !self.undo_stack.is_empty())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.undo_graph() {
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            pill_button("graph-redo", "Redo", !self.redo_stack.is_empty())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.redo_graph() {
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(pill_button("auto-align", "Auto Align", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if this.auto_align_graph() {
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(
+                            pill_button("chain-export-open", "Export", false)
+                                .px(px(6.0))
+                                .debug_selector(|| "chain-export-open".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_chain_export_modal();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button("chain-import-open", "Import", false)
+                                .px(px(6.0))
+                                .debug_selector(|| "chain-import-open".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_chain_import_modal();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(crate::app::render_zoom_controls(
+                            ZoomControlIds {
+                                zoom_out: "zoom-out",
+                                label: "zoom-level-label",
+                                zoom_in: "zoom-in",
+                                reset: "zoom-reset",
+                            },
+                            zoom,
+                            cx,
+                            |this, _, cx| {
+                                this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                            |this, _, cx| {
+                                this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                            |this, _, cx| {
+                                this.graph_zoom = 1.0;
+                                this.graph_pan = (0.0, 0.0);
+                                this.persist_ui_layout();
+                                cx.notify();
+                            },
+                        )),
+                );
+
+        // Reuse cached node screen rects, obstacles, exclusions, and routed edges (ADR 0181).
+        let render_cache = self.get_or_build_graph_render_cache(&graph, pan, zoom);
+        let edges_shared: Rc<Vec<GraphEdgeConfig>> = Rc::new(graph.edges.clone());
+        let edges_for_canvas = Rc::clone(&edges_shared);
+        let render_cache_for_canvas = Rc::clone(&render_cache);
+        let selected_for_canvas = selected.clone();
+        let canvas_origin_cell = self.graph_canvas_origin.clone();
+        let canvas_bounds_cell = self.canvas_bounds.clone();
+        let snap_guides = self.active_snap_guides;
+        let marquee_for_canvas = self.marquee_select;
+
+        let bg_and_edges_canvas = canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _, window, _cx| {
+                // Record canvas screen origin for accurate drag-and-drop coordinates.
+                let ox: f32 = bounds.origin.x.into();
+                let oy: f32 = bounds.origin.y.into();
+                canvas_origin_cell.set((ox, oy));
+                // Draw subtle grid dots/lines capped per axis (ADR 0181).
+                let bw: f32 = bounds.size.width.into();
+                let bh: f32 = bounds.size.height.into();
+                canvas_bounds_cell.set((bw, bh));
+                let step = compute_canvas_grid_step(bw, bh, zoom);
+                let mut gx = ox;
+                let mut gx_count = 0_usize;
+                while gx < ox + bw && gx_count < CANVAS_GRID_MAX_LINES_PER_AXIS {
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(px(gx), bounds.origin.y),
+                            size: size(px(1.0), bounds.size.height),
+                        },
+                        px(0.0),
+                        rgb(0x1a1e27),
+                        px(0.0),
+                        rgb(0x1a1e27),
+                        gpui::BorderStyle::Solid,
+                    ));
+                    gx += step;
+                    gx_count += 1;
+                }
+                let mut gy = oy;
+                let mut gy_count = 0_usize;
+                while gy < oy + bh && gy_count < CANVAS_GRID_MAX_LINES_PER_AXIS {
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(bounds.origin.x, px(gy)),
+                            size: size(bounds.size.width, px(1.0)),
+                        },
+                        px(0.0),
+                        rgb(0x1a1e27),
+                        px(0.0),
+                        rgb(0x1a1e27),
+                        gpui::BorderStyle::Solid,
+                    ));
+                    gy += step;
+                    gy_count += 1;
+                }
+
+                // Draw alignment snap guide lines when dragging a node
+                if let Some(gx_world) = snap_guides.0 {
+                    let gx_screen = ox + (gx_world + pan.0) * zoom;
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(px(gx_screen), bounds.origin.y),
+                            size: size(px(1.0), bounds.size.height),
+                        },
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+                if let Some(gy_world) = snap_guides.1 {
+                    let gy_screen = oy + (gy_world + pan.1) * zoom;
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(bounds.origin.x, px(gy_screen)),
+                            size: size(bounds.size.width, px(1.0)),
+                        },
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        px(0.0),
+                        rgb(ACCENT_AMBER),
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+
+                // Draw directed edges from cached bezier segments (ADR 0181).
+                for edge in edges_for_canvas.iter() {
+                    let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
+                    let Some(segments) = render_cache_for_canvas.routed_edges.get(&key) else {
+                        continue;
+                    };
+                    let Some(first_seg) = segments.first() else {
+                        continue;
+                    };
+
+                    let is_sel = matches!(
+                        &selected_for_canvas,
+                        Some(GraphSelectionTarget::GraphEdge { from, to })
+                            if from == &edge.from && to == &edge.to
+                    );
+                    let color = if is_sel {
+                        ACCENT_AMBER
+                    } else if edge.enabled {
+                        ACCENT_BLUE
+                    } else {
+                        TEXT_MUTED
+                    };
+
+                    let mut pb = PathBuilder::stroke(px(if is_sel { 3.0 } else { 2.0 }));
+                    pb.move_to(point(
+                        bounds.origin.x + px(first_seg.0.0),
+                        bounds.origin.y + px(first_seg.0.1),
+                    ));
+                    for &(_, p1, p2, p3) in segments {
+                        let ctrl1 = point(bounds.origin.x + px(p1.0), bounds.origin.y + px(p1.1));
+                        let ctrl2 = point(bounds.origin.x + px(p2.0), bounds.origin.y + px(p2.1));
+                        let end = point(bounds.origin.x + px(p3.0), bounds.origin.y + px(p3.1));
+                        pb.cubic_bezier_to(end, ctrl1, ctrl2);
+                    }
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, rgb(color));
+                    }
+                }
+
+                if let Some(((sx, sy), (cx_pos, cy_pos))) = marquee_for_canvas {
+                    let rx = sx.min(cx_pos);
+                    let ry = sy.min(cy_pos);
+                    let rw = (cx_pos - sx).abs().max(1.0);
+                    let rh = (cy_pos - sy).abs().max(1.0);
+                    window.paint_quad(quad(
+                        gpui::Bounds {
+                            origin: point(bounds.origin.x + px(rx), bounds.origin.y + px(ry)),
+                            size: size(px(rw), px(rh)),
+                        },
+                        px(2.0),
+                        gpui::rgba(0x4a9eff22),
+                        px(1.0),
+                        rgb(ACCENT_BLUE),
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+            },
+        )
+        .size_full();
+
+        let edges_for_left_hit = Rc::clone(&edges_shared);
+        let render_cache_for_left_hit = Rc::clone(&render_cache);
+        let edges_for_right_hit = edges_shared;
+        let render_cache_for_right_hit = render_cache;
+
+        let mut canvas_area = div()
+            .id("node-editor-canvas")
+            .debug_selector(|| "node-editor-canvas".to_string())
+            .relative()
+            .flex_1()
+            .overflow_hidden()
+            .bg(rgb(BG_WINDOW))
+            .drag_over::<DraggedChannel>(|style, _, _, _| {
+                style.border_1().border_color(rgb(ACCENT_BLUE))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedChannel, window, cx| {
+                let pos = this.canvas_drop_position(window);
+                this.drop_channel_on_node_editor(dragged.channel_id, pos);
+                cx.notify();
+            }))
+            .drag_over::<DraggedAsset>(|style, _, _, _| {
+                style.border_1().border_color(rgb(ACCENT_GREEN))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedAsset, window, cx| {
+                let pos = this.canvas_drop_position(window);
+                this.drop_asset_on_node_editor(dragged, pos);
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.node_context_menu = None;
+                    this.edge_context_menu = None;
+                    this.group_context_menu = None;
+                    if this.dragging_endpoint.is_none() {
+                        let px_x: f32 = ev.position.x.into();
+                        let px_y: f32 = ev.position.y.into();
+                        let (ox, oy) = this.graph_canvas_origin.get();
+                        if let Some((edge, _)) = hit_test_edge_with_cache(
+                            (px_x - ox, px_y - oy),
+                            &edges_for_left_hit,
+                            &render_cache_for_left_hit,
+                        ) {
+                            this.selected_graph_group = None;
+                            this.selected_graph_nodes.clear();
+                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                                from: edge.from,
+                                to: edge.to,
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        if ev.modifiers.shift {
+                            let lx = px_x - ox;
+                            let ly = px_y - oy;
+                            this.marquee_select = Some(((lx, ly), (lx, ly)));
+                        } else {
+                            this.panning_canvas = Some((px_x, px_y));
+                            this.pan_start_pos = Some((px_x, px_y));
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.node_context_menu = None;
+                    this.edge_context_menu = None;
+                    this.group_context_menu = None;
+                    let px_x: f32 = ev.position.x.into();
+                    let px_y: f32 = ev.position.y.into();
+                    let (ox, oy) = this.graph_canvas_origin.get();
+                    let lx = px_x - ox;
+                    let ly = px_y - oy;
+                    if let Some((edge, _)) = hit_test_edge_with_cache(
+                        (lx, ly),
+                        &edges_for_right_hit,
+                        &render_cache_for_right_hit,
+                    ) {
+                        this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                            from: edge.from.clone(),
+                            to: edge.to.clone(),
+                        });
+                        let (cw, ch) = this.canvas_bounds.get();
+                        let (cx_pos, cy_pos) = clamp_context_menu_position(
+                            lx,
+                            ly,
+                            cw,
+                            ch,
+                            EDGE_CONTEXT_MENU_WIDTH,
+                            EDGE_CONTEXT_MENU_HEIGHT,
+                        );
+                        let _ = this.open_edge_context_menu(edge.from, edge.to, cx_pos, cy_pos);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    let px_x: f32 = ev.position.x.into();
+                    let px_y: f32 = ev.position.y.into();
+                    this.panning_canvas = Some((px_x, px_y));
+                    cx.notify();
+                }),
+            )
+            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+                if delta_y.abs() < 0.01 {
+                    return;
+                }
+                let old_zoom = this.graph_zoom;
+                let factor = if delta_y > 0.0 { 1.08 } else { 1.0 / 1.08 };
+                let new_zoom = (old_zoom * factor).clamp(0.5, 2.0);
+                if (new_zoom - old_zoom).abs() < 1e-4 {
+                    return;
+                }
+                let (ox, oy) = this.graph_canvas_origin.get();
+                let cursor_x: f32 = ev.position.x.into();
+                let cursor_y: f32 = ev.position.y.into();
+                let world_x = (cursor_x - ox) / old_zoom - this.graph_pan.0;
+                let world_y = (cursor_y - oy) / old_zoom - this.graph_pan.1;
+                this.graph_zoom = new_zoom;
+                this.graph_pan = (
+                    (cursor_x - ox) / new_zoom - world_x,
+                    (cursor_y - oy) / new_zoom - world_y,
+                );
+                this.persist_ui_layout();
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.pane_height_drag.is_some() || this.dragging_dsp_param.is_some() {
+                    return;
+                }
+                let cur_x: f32 = ev.position.x.into();
+                let cur_y: f32 = ev.position.y.into();
+                if this.dragging_endpoint.is_some() {
+                    // Handled at root level so drags continue even if the canvas hitbox lags or exits bounds.
+                } else if let Some((start, _)) = this.marquee_select {
+                    let (ox, oy) = this.graph_canvas_origin.get();
+                    this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
+                    cx.notify();
+                } else if let Some((last_x, last_y)) = this.panning_canvas {
+                    this.graph_pan.0 += (cur_x - last_x) / this.graph_zoom;
+                    this.graph_pan.1 += (cur_y - last_y) / this.graph_zoom;
+                    this.panning_canvas = Some((cur_x, cur_y));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                    this.handle_node_canvas_mouse_up(ev, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                    this.handle_node_canvas_mouse_up(ev, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.panning_canvas = None;
+                    cx.notify();
+                }),
+            )
+            .child(bg_and_edges_canvas);
+
+        // Render group frames behind node cards
+        let endpoint_layout = EndpointZoomLayout::from_zoom(zoom);
+        let drop_target_eval = match &self.dragging_endpoint {
+            Some((EndpointDragTarget::Node(nid), cur_x, cur_y)) => {
+                let pointer_world = screen_to_world_point(
+                    (*cur_x, *cur_y),
+                    self.graph_canvas_origin.get(),
+                    pan,
+                    zoom,
+                );
+                evaluate_drop_target_group_at(
+                    &graph,
+                    self.drag_start_config_snapshot
+                        .as_ref()
+                        .and_then(|c| c.graph.as_ref()),
+                    nid,
+                    Some(pointer_world),
+                    zoom,
+                )
+            }
+            _ => None,
+        };
+        let dragging_node_id = match &self.dragging_endpoint {
+            Some((EndpointDragTarget::Node(nid), _, _)) => Some(nid.as_str()),
+            _ => None,
+        };
+        for group in &graph.node_groups {
+            let Some((gx_w, gy_w, gw_w, gh_w)) = rendered_group_bounds(
+                group,
+                &graph,
+                self.drag_start_config_snapshot
+                    .as_ref()
+                    .and_then(|c| c.graph.as_ref()),
+                dragging_node_id,
+            ) else {
+                continue;
+            };
+            let gx = (gx_w + pan.0) * zoom;
+            let gy = (gy_w + pan.1) * zoom;
+            let gw = gw_w * zoom;
+            let gh = gh_w * zoom;
+            let is_group_selected = self.selected_graph_group.as_deref() == Some(group.id.as_str());
+            let border_color =
+                group_frame_border_color(drop_target_eval.as_ref(), is_group_selected, group);
+            let group_kind = derive_group_kind(group, &graph.nodes);
+            let (group_in_ports, group_out_ports) = group_kind.ports();
+            let show_group_in = !group_in_ports.is_empty();
+            let show_group_out = !group_out_ports.is_empty();
+            let gid_sel = group.id.clone();
+            let gid_ctx = group.id.clone();
+            let g_enabled = group.enabled;
+            let g_bypass = group.bypass;
+            let group_in_ref = GraphPortRef {
+                node_id: group.id.clone(),
+                port: "in".to_string(),
+            };
+            let group_out_ref = GraphPortRef {
+                node_id: group.id.clone(),
+                port: "out".to_string(),
+            };
+            let is_group_out_pending = pending_from.as_ref() == Some(&group_out_ref);
+            let port_in_dbg = format!("port-group-in-{}", group.id);
+            let port_out_dbg = format!("port-group-out-{}", group.id);
+            let frame_dbg = format!("node-group-frame-{}", group.id);
+
+            canvas_area = canvas_area.child(
+                div()
+                    .id(frame_dbg.clone())
+                    .debug_selector(move || frame_dbg.clone())
+                    .absolute()
+                    .left(px(gx))
+                    .top(px(gy))
+                    .w(px(gw))
+                    .h(px(gh))
+                    .overflow_hidden()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(border_color))
+                    .bg(gpui::rgba(0x1f263344))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                            if this.pane_height_drag.is_some() {
+                                return;
+                            }
+                            cx.stop_propagation();
+                            this.dismiss_tooltip();
+                            this.node_context_menu = None;
+                            this.edge_context_menu = None;
+                            this.group_context_menu = None;
+                            if ev.click_count >= 2 {
+                                this.select_graph_group_on_left_click(&gid_sel);
+                                this.begin_group_rename(&gid_sel, window, cx);
+                                cx.notify();
+                                return;
+                            }
+                            let px_x: f32 = ev.position.x.into();
+                            let px_y: f32 = ev.position.y.into();
+                            this.drag_preview_graph = None;
+                            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+                            let target = EndpointDragTarget::Group(gid_sel.clone());
+                            this.dragging_endpoint_raw = this
+                                .desired_config
+                                .graph
+                                .as_ref()
+                                .and_then(|g| endpoint_position(g, &target));
+                            this.dragging_endpoint = Some((target, px_x, px_y));
+                            this.select_graph_group_on_left_click(&gid_sel);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.dismiss_tooltip();
+                            this.node_context_menu = None;
+                            this.edge_context_menu = None;
+                            this.select_graph_group_on_left_click(&gid_ctx);
+                            let (ox, oy) = this.graph_canvas_origin.get();
+                            let mx: f32 = ev.position.x.into();
+                            let my: f32 = ev.position.y.into();
+                            let (cw, ch) = this.canvas_bounds.get();
+                            let (cx_pos, cy_pos) = clamp_context_menu_position(
+                                mx - ox,
+                                my - oy,
+                                cw,
+                                ch,
+                                GROUP_CONTEXT_MENU_WIDTH,
+                                GROUP_CONTEXT_MENU_HEIGHT,
+                            );
+                            let _ = this.open_group_context_menu(gid_ctx.clone(), cx_pos, cy_pos);
+                            cx.notify();
+                        }),
+                    )
+                    .child(self.render_endpoint_header(
+                        EndpointDragTarget::Group(group.id.clone()),
+                        group.name.clone(),
+                        g_enabled,
+                        g_bypass,
+                        false,
+                        cx,
+                    ))
+                    .when(show_group_in, |el| {
+                        el.child(
+                            Self::render_graph_port_chip(
+                                PortChipDirection::Input,
+                                group_in_ref,
+                                "in",
+                                port_in_dbg,
+                                pending_from.is_some(),
+                                zoom,
+                                cx,
+                            )
+                            .absolute()
+                            .left(px(endpoint_layout.group_port_offset_x))
+                            .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom)),
+                        )
+                    })
+                    .when(show_group_out, |el| {
+                        el.child(
+                            Self::render_graph_port_chip(
+                                PortChipDirection::Output,
+                                group_out_ref,
+                                "out",
+                                port_out_dbg,
+                                is_group_out_pending,
+                                zoom,
+                                cx,
+                            )
+                            .absolute()
+                            .right(px(endpoint_layout.group_port_offset_x))
+                            .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom)),
+                        )
+                    }),
+            );
+        }
+
+        // Render interactive node cards on top of the canvas
+        for node in &graph.nodes {
+            let nx = (node.position.x + pan.0) * zoom;
+            let ny = (node.position.y + pan.1) * zoom;
+            let is_selected = matches!(
+                &selected,
+                Some(GraphSelectionTarget::GraphNode(id)) if id == &node.id
+            ) || self.selected_graph_nodes.contains(&node.id);
+            let (in_ports, out_ports) = node.kind.ports();
+            let in_group = is_node_in_any_group(&node.id, &graph.node_groups);
+            let node_id = node.id.clone();
+            let node_id_drag = node.id.clone();
+            let node_id_ctx = node.id.clone();
+            let title = node
+                .label
+                .clone()
+                .unwrap_or_else(|| node.kind.display_name().to_string());
+
+            let ports_row = (!in_group).then(|| {
+                let mut ports_row = div()
+                    .flex()
+                    .justify_between()
+                    .p(px(endpoint_layout.ports_row_pad))
+                    .gap(px(endpoint_layout.ports_row_gap));
+
+                let mut in_col = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(endpoint_layout.ports_row_gap));
+                for &port_name in in_ports {
+                    let target_ref = GraphPortRef {
+                        node_id: node.id.clone(),
+                        port: port_name.to_string(),
+                    };
+                    let port_id = format!("port-in-{}-{port_name}", node.id);
+                    let can_connect = pending_from.is_some();
+                    in_col = in_col.child(Self::render_graph_port_chip(
+                        PortChipDirection::Input,
+                        target_ref,
+                        port_name,
+                        port_id,
+                        can_connect,
+                        zoom,
+                        cx,
+                    ));
+                }
+
+                let mut out_col = div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(endpoint_layout.ports_row_gap));
+                for &port_name in out_ports {
+                    let src_ref = GraphPortRef {
+                        node_id: node.id.clone(),
+                        port: port_name.to_string(),
+                    };
+                    let port_id = format!("port-out-{}-{port_name}", node.id);
+                    let is_pending = pending_from.as_ref() == Some(&src_ref);
+                    out_col = out_col.child(Self::render_graph_port_chip(
+                        PortChipDirection::Output,
+                        src_ref,
+                        port_name,
+                        port_id,
+                        is_pending,
+                        zoom,
+                        cx,
+                    ));
+                }
+
+                ports_row = ports_row.child(in_col).child(out_col);
+                ports_row
+            });
+
+            let param_badge = dsp_node_param_summary_for_graph(node, &graph);
+            let card_debug_id = format!("graph-node-{}", node.id);
+            let badge_debug_id = format!("node-param-badge-{}", node.id);
+            let card = div()
+                .id(card_debug_id.clone())
+                .debug_selector(move || card_debug_id.clone())
+                .absolute()
+                .left(px(nx))
+                .top(px(ny))
+                .w(px(NODE_WIDTH * zoom))
+                .overflow_hidden()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if is_selected {
+                    ACCENT_BLUE
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .bg(rgb(BG_CARD))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.dismiss_tooltip();
+                        if this.pane_height_drag.is_some() {
+                            return;
+                        }
+                        this.node_context_menu = None;
+                        this.edge_context_menu = None;
+                        this.group_context_menu = None;
+                        let px_x: f32 = ev.position.x.into();
+                        let px_y: f32 = ev.position.y.into();
+                        this.drag_preview_graph = None;
+                        this.drag_start_config_snapshot = Some(this.desired_config.clone());
+                        let target = EndpointDragTarget::Node(node_id_drag.clone());
+                        this.dragging_endpoint_raw = this
+                            .desired_config
+                            .graph
+                            .as_ref()
+                            .and_then(|g| endpoint_position(g, &target));
+                        this.dragging_endpoint = Some((target, px_x, px_y));
+                        this.select_graph_node_on_left_click(&node_id, ev.modifiers.shift);
+                        if ev.click_count >= 2 {
+                            this.state.right_pane_collapsed = false;
+                            this.persist_ui_layout();
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.dismiss_tooltip();
+                        this.edge_context_menu = None;
+                        this.group_context_menu = None;
+                        let (ox, oy) = this.graph_canvas_origin.get();
+                        let mx: f32 = ev.position.x.into();
+                        let my: f32 = ev.position.y.into();
+                        this.select_graph_node_on_right_click(&node_id_ctx);
+                        let (cw, ch) = this.canvas_bounds.get();
+                        let (cx_pos, cy_pos) = clamp_context_menu_position(
+                            mx - ox,
+                            my - oy,
+                            cw,
+                            ch,
+                            NODE_CONTEXT_MENU_WIDTH,
+                            NODE_CONTEXT_MENU_HEIGHT,
+                        );
+                        let _ = this.open_node_context_menu(node_id_ctx.clone(), cx_pos, cy_pos);
+                        cx.notify();
+                    }),
+                )
+                .child(self.render_endpoint_header(
+                    EndpointDragTarget::Node(node.id.clone()),
+                    title,
+                    node.enabled,
+                    node.bypass,
+                    !in_group,
+                    cx,
+                ))
+                .when_some(param_badge, |d, badge| {
+                    let badge_id = badge_debug_id.clone();
+                    d.child(
+                        div()
+                            .id(badge_id.clone())
+                            .debug_selector(move || badge_id.clone())
+                            .px(px(endpoint_layout.badge_pad_x))
+                            .pb(px(endpoint_layout.badge_pad_bottom))
+                            .truncate()
+                            .text_size(px(endpoint_layout.badge_font_size))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(badge),
+                    )
+                })
+                .when_some(ports_row, |d, row| d.child(row));
+
+            canvas_area = canvas_area.child(card);
+        }
+
+        if let Some(GraphSelectionTarget::GraphNode(selected_id)) = &selected
+            && let Some(panel) = self.render_inline_graph_param_panel(selected_id, cx)
+        {
+            canvas_area = canvas_area.child(panel);
+        }
+
+        if let Some((ctx_from, ctx_to, mx, my)) = self.active_edge_context_menu() {
+            let from_del = ctx_from.clone();
+            let to_del = ctx_to.clone();
+            let mut insert_list = div()
+                .id("ctx-edge-insert-list")
+                .max_h(px(220.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_1();
+            for kind in INSERTABLE_EDGE_NODE_KINDS {
+                let from_ins = ctx_from.clone();
+                let to_ins = ctx_to.clone();
+                insert_list = insert_list.child(
+                    pill_button(
+                        format!("ctx-edge-insert-{}", kind_slug(kind)),
+                        kind.display_name(),
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.insert_node_on_edge(&from_ins, &to_ins, kind);
+                        this.edge_context_menu = None;
+                        cx.notify();
+                    })),
+                );
+            }
+            canvas_area = canvas_area.child(
+                ContextMenuFrame::new("edge-context-menu", mx, my)
+                    .width_px(EDGE_CONTEXT_MENU_WIDTH.max(180.0))
+                    .child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Insert Node"),
+                    )
+                    .child(insert_list)
+                    .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
+                    .child(
+                        pill_button_danger("ctx-edge-delete", "Delete Edge").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.state.graph_selection =
+                                    Some(GraphSelectionTarget::GraphEdge {
+                                        from: from_del.clone(),
+                                        to: to_del.clone(),
+                                    });
+                                this.delete_selected_graph_target();
+                                this.edge_context_menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+
+        if let Some((ctx_node_id, mx, my)) = self.active_node_context_menu() {
+            let cur_bypass = graph
+                .nodes
+                .iter()
+                .find(|n| n.id == ctx_node_id)
+                .is_some_and(|n| n.bypass);
+            let cur_enabled = graph
+                .nodes
+                .iter()
+                .find(|n| n.id == ctx_node_id)
+                .is_none_or(|n| n.enabled);
+            let id_del = ctx_node_id.clone();
+            let id_byp = ctx_node_id.clone();
+            let id_en = ctx_node_id.clone();
+            let id_edit = ctx_node_id.clone();
+            let member_group_id = graph
+                .node_groups
+                .iter()
+                .find(|g| g.node_ids.contains(&ctx_node_id))
+                .map(|g| g.id.clone());
+            let id_rm_grp = ctx_node_id.clone();
+            let can_group_sel = !self.selected_graph_nodes.is_empty();
+            let mut menu = ContextMenuFrame::new("node-context-menu", mx, my)
+                .width_px(NODE_CONTEXT_MENU_WIDTH)
+                .child(
+                    pill_button_menu_item("ctx-node-edit-params", "Edit Parameters")
+                        .debug_selector(|| "ctx-node-edit-params".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.graph_selection =
+                                Some(GraphSelectionTarget::GraphNode(id_edit.clone()));
+                            this.state.right_pane_collapsed = false;
+                            this.node_context_menu = None;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    pill_button_menu_item(
+                        "ctx-node-enable",
+                        if cur_enabled {
+                            "Disable Node"
+                        } else {
+                            "Enable Node"
+                        },
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_graph_node_enabled_with_undo(&id_en, !cur_enabled);
+                        this.node_context_menu = None;
+                        cx.notify();
+                    })),
+                );
+            if member_group_id.is_none() {
+                menu = menu.child(
+                    pill_button_menu_item(
+                        "ctx-node-bypass",
+                        if cur_bypass {
+                            "Unbypass Node"
+                        } else {
+                            "Bypass Node"
+                        },
+                    )
+                    .debug_selector(|| "ctx-node-bypass".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_graph_node_bypass_with_undo(&id_byp, !cur_bypass);
+                        this.node_context_menu = None;
+                        cx.notify();
+                    })),
+                );
+            }
+            if can_group_sel {
+                menu = menu.child(
+                    pill_button("ctx-node-group-sel", "Group Selected", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.create_node_group_from_selection(None);
+                            this.node_context_menu = None;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            if let Some(gid) = member_group_id {
+                menu = menu.child(
+                    pill_button("ctx-node-ungroup-member", "Remove from Group", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.remove_node_from_group_with_undo(&gid, &id_rm_grp);
+                            this.node_context_menu = None;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            menu = menu.child(
+                pill_button_danger("ctx-node-delete", "Delete Node").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.state.graph_selection =
+                            Some(GraphSelectionTarget::GraphNode(id_del.clone()));
+                        this.delete_selected_graph_target();
+                        this.node_context_menu = None;
+                        cx.notify();
+                    },
+                )),
+            );
+            canvas_area = canvas_area.child(menu);
+        }
+
+        if let Some((ctx_group_id, mx, my)) = self.active_group_context_menu()
+            && let Some(group) = graph.node_groups.iter().find(|g| g.id == ctx_group_id)
+        {
+            let cur_enabled = group.enabled;
+            let id_edit = ctx_group_id.clone();
+            let id_rename = ctx_group_id.clone();
+            let id_en = ctx_group_id.clone();
+            let id_ungroup = ctx_group_id;
+            canvas_area = canvas_area.child(
+                ContextMenuFrame::new("group-context-menu", mx, my)
+                    .width_px(GROUP_CONTEXT_MENU_WIDTH)
+                    .child(
+                        pill_button_menu_item("ctx-group-edit", "Edit Group")
+                            .debug_selector(|| "ctx-group-edit".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_graph_group_on_left_click(&id_edit);
+                                this.state.right_pane_collapsed = false;
+                                this.group_context_menu = None;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button_menu_item("ctx-group-rename", "Rename Group")
+                            .debug_selector(|| "ctx-group-rename".to_string())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.group_context_menu = None;
+                                this.begin_group_rename(&id_rename, window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button_menu_item(
+                            "ctx-group-enable",
+                            if cur_enabled {
+                                "Disable Group"
+                            } else {
+                                "Enable Group"
+                            },
+                        )
+                        .debug_selector(|| "ctx-group-enable".to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_node_group_enabled_with_undo(&id_en, !cur_enabled);
+                            this.group_context_menu = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        pill_button_danger("ctx-group-ungroup", "Ungroup")
+                            .debug_selector(|| "ctx-group-ungroup".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ungroup_node_group_with_undo(&id_ungroup);
+                                this.group_context_menu = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
+        if node_editor_empty_state(&graph) == NodeEditorEmptyState::NoNodes {
+            canvas_area = canvas_area.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(
+                        empty_state_card(
+                            "No nodes in audio graph",
+                            "Add an input or output device, or insert an intermediate processing node from the bar above.",
+                        )
+                        .child(self.render_io_picker_buttons("ne-empty", cx)),
+                    ),
+            );
+        }
+
+        let _ = PORT_ROW_HEIGHT;
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(sub_toolbar)
+            .child(canvas_area)
+            .when_some(self.state.graph_selection.as_ref(), |col, graph_target| {
+                col.child(
+                    div()
+                        .id("node-inline-inspector")
+                        .debug_selector(|| "node-inline-inspector".to_string())
+                        .max_h(px(220.0))
+                        .p_2()
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .bg(rgb(BG_CARD))
+                        .overflow_y_scroll()
+                        .child(self.render_graph_inspector(graph_target, cx)),
+                )
+            })
+    }
+}

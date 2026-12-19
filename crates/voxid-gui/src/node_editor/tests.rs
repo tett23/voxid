@@ -1,0 +1,3636 @@
+use super::*;
+
+fn test_node(id: &str, x: f32, y: f32) -> GraphNodeConfig {
+    GraphNodeConfig {
+        id: id.to_string(),
+        kind: GraphNodeKind::GainPan,
+        label: None,
+        device_id: None,
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x, y },
+        params: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn snap_node_position_aligns_to_existing_nodes_and_grid() {
+    let graph = AudioGraphConfig {
+        nodes: vec![test_node("a", 105.0, 203.0), test_node("b", 300.0, 400.0)],
+        edges: Vec::new(),
+        node_groups: Vec::new(),
+    };
+
+    // Near node "a" X and Y -> snaps to (105.0, 203.0) with guides
+    let (snapped, gx, gy) =
+        snap_endpoint_position(NodePosition { x: 112.0, y: 196.0 }, Some("b"), &graph);
+    assert_eq!(snapped.x, 105.0);
+    assert_eq!(snapped.y, 203.0);
+    assert_eq!(gx, Some(105.0));
+    assert_eq!(gy, Some(203.0));
+
+    // Far from other nodes -> snaps to 16px grid without guides
+    let (grid_snapped, gx2, gy2) =
+        snap_endpoint_position(NodePosition { x: 53.0, y: 74.0 }, Some("b"), &graph);
+    assert_eq!(grid_snapped.x, 48.0);
+    assert_eq!(grid_snapped.y, 80.0);
+    assert_eq!(gx2, None);
+    assert_eq!(gy2, None);
+}
+
+fn test_node_with_kind(id: &str, kind: GraphNodeKind, x: f32, y: f32) -> GraphNodeConfig {
+    GraphNodeConfig {
+        id: id.to_string(),
+        kind,
+        label: None,
+        device_id: None,
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x, y },
+        params: BTreeMap::new(),
+    }
+}
+
+fn test_edge(from_id: &str, from_port: &str, to_id: &str, to_port: &str) -> GraphEdgeConfig {
+    GraphEdgeConfig {
+        from: GraphPortRef {
+            node_id: from_id.to_string(),
+            port: from_port.to_string(),
+        },
+        to: GraphPortRef {
+            node_id: to_id.to_string(),
+            port: to_port.to_string(),
+        },
+        enabled: true,
+    }
+}
+
+#[test]
+fn adr0065_i1_auto_align_preserves_one_grid_vertical_gap() {
+    let empty = AudioGraphConfig::default();
+    assert!(compute_auto_align_positions(&empty).is_empty());
+
+    let gain = test_node_with_kind("gain", GraphNodeKind::GainPan, 0.0, 10.0);
+    let comp = test_node_with_kind("comp", GraphNodeKind::Compressor, 0.0, 20.0);
+    let vc = test_node_with_kind("vc", GraphNodeKind::VoiceConversion, 0.0, 30.0);
+    let split = test_node_with_kind("split", GraphNodeKind::Splitter, 0.0, 40.0);
+    let mix = test_node_with_kind("mix", GraphNodeKind::Mixer, 0.0, 50.0);
+
+    assert_eq!(node_card_height(&gain), 76.0);
+    assert_eq!(node_card_height(&comp), 96.0);
+    assert_eq!(node_card_height(&vc), 96.0);
+    assert_eq!(node_card_height(&split), 132.0);
+    assert_eq!(node_card_height(&mix), 132.0);
+
+    let graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("in", GraphNodeKind::Input, 0.0, 0.0),
+            gain,
+            comp,
+            vc,
+            split,
+            mix,
+            test_node_with_kind("out", GraphNodeKind::Output, 500.0, 0.0),
+        ],
+        edges: vec![
+            test_edge("in", "out", "gain", "in"),
+            test_edge("gain", "out", "out", "in"),
+            test_edge("in", "out", "comp", "in"),
+            test_edge("comp", "out", "out", "in"),
+            test_edge("in", "out", "vc", "in"),
+            test_edge("vc", "out", "out", "in"),
+            test_edge("in", "out", "split", "in"),
+            test_edge("split", "out1", "out", "in"),
+            test_edge("in", "out", "mix", "in1"),
+            test_edge("mix", "out", "out", "in"),
+        ],
+        node_groups: Vec::new(),
+    };
+
+    let aligned = compute_auto_align_positions(&graph);
+    let mut col1: Vec<(&GraphNodeConfig, f32)> = graph
+        .nodes
+        .iter()
+        .filter(|n| !matches!(n.kind, GraphNodeKind::Input | GraphNodeKind::Output))
+        .map(|n| (n, aligned[&n.id].y))
+        .collect();
+    col1.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    for pair in col1.windows(2) {
+        let (u_node, y_u) = pair[0];
+        let (_v_node, y_v) = pair[1];
+        let gap = y_v - (y_u + node_card_height(u_node));
+        assert!(
+            gap >= AUTO_ALIGN_MIN_VERTICAL_GAP_PX,
+            "gap after {} too small: {gap}",
+            u_node.id
+        );
+        assert!(gap >= NODE_GRID_SNAP_PX);
+    }
+}
+
+#[test]
+fn adr0065_i2_auto_align_coordinates_are_grid_snapped() {
+    let single = AudioGraphConfig {
+        nodes: vec![test_node_with_kind(
+            "g1",
+            GraphNodeKind::GainPan,
+            13.0,
+            17.0,
+        )],
+        edges: Vec::new(),
+        node_groups: Vec::new(),
+    };
+    let single_aligned = compute_auto_align_positions(&single);
+    assert_eq!(single_aligned["g1"], NodePosition { x: 272.0, y: 32.0 });
+
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("in", GraphNodeKind::Input, 5.0, 9.0),
+            test_node_with_kind("gain", GraphNodeKind::GainPan, 11.0, 15.0),
+            test_node_with_kind("comp", GraphNodeKind::Compressor, 13.0, 25.0),
+            test_node_with_kind("split", GraphNodeKind::Splitter, 17.0, 35.0),
+            test_node_with_kind("out", GraphNodeKind::Output, 503.0, 19.0),
+        ],
+        edges: vec![
+            test_edge("in", "out", "gain", "in"),
+            test_edge("gain", "out", "out", "in"),
+            test_edge("in", "out", "comp", "in"),
+            test_edge("comp", "out", "out", "in"),
+            test_edge("in", "out", "split", "in"),
+            test_edge("split", "out1", "out", "in"),
+        ],
+        node_groups: Vec::new(),
+    };
+
+    let aligned = compute_auto_align_positions(&graph);
+    for (id, pos) in &aligned {
+        assert_eq!(pos.x % NODE_GRID_SNAP_PX, 0.0, "x not snapped for {id}");
+        assert_eq!(pos.y % NODE_GRID_SNAP_PX, 0.0, "y not snapped for {id}");
+    }
+
+    for node in &mut graph.nodes {
+        node.position = aligned[&node.id];
+    }
+    for node in &graph.nodes {
+        let (snapped, _, _) = snap_endpoint_position(node.position, Some(&node.id), &graph);
+        assert_eq!(
+            snapped, node.position,
+            "snap_endpoint_position changed aligned coordinate for {}",
+            node.id
+        );
+    }
+}
+
+#[test]
+fn adr0065_i3_auto_align_keeps_horizontal_layer_pitch() {
+    let serial = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("in", GraphNodeKind::Input, 0.0, 0.0),
+            test_node_with_kind("a", GraphNodeKind::GainPan, 0.0, 0.0),
+            test_node_with_kind("b", GraphNodeKind::Compressor, 0.0, 0.0),
+            test_node_with_kind("out", GraphNodeKind::Output, 0.0, 0.0),
+        ],
+        edges: vec![
+            test_edge("in", "out", "a", "in"),
+            test_edge("a", "out", "b", "in"),
+            test_edge("b", "out", "out", "in"),
+        ],
+        node_groups: Vec::new(),
+    };
+
+    let aligned = compute_auto_align_positions(&serial);
+    assert_eq!(aligned["in"].x, AUTO_ALIGN_START_X);
+    assert_eq!(aligned["a"].x - aligned["in"].x, 240.0);
+    assert_eq!(aligned["b"].x - aligned["a"].x, 240.0);
+    assert_eq!(aligned["out"].x - aligned["b"].x, 240.0);
+}
+
+#[test]
+fn adr0120_i1_i2_auto_align_groups_prevent_overlap_and_align_members() {
+    let mut empty = AudioGraphConfig::default();
+    assert!(!apply_auto_align_layout(&mut empty));
+    assert!(compute_auto_align_positions(&empty).is_empty());
+
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("in", GraphNodeKind::Input, 500.0, 200.0),
+            test_node_with_kind("g1", GraphNodeKind::GainPan, 900.0, 600.0),
+            test_node_with_kind("g2", GraphNodeKind::Equalizer, 50.0, 700.0),
+            test_node_with_kind("comp", GraphNodeKind::Compressor, 120.0, 150.0),
+            test_node_with_kind("out", GraphNodeKind::Output, 10.0, 10.0),
+        ],
+        edges: vec![
+            test_edge("in", "out", "grp-1", "in"),
+            test_edge("grp-1", "out", "out", "in"),
+            test_edge("in", "out", "comp", "in"),
+            test_edge("comp", "out", "out", "in"),
+        ],
+        node_groups: vec![NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["g1".to_string(), "g2".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        }],
+    };
+
+    let computed = compute_auto_align_positions(&graph);
+    assert!(apply_auto_align_layout(&mut graph));
+
+    for node in &graph.nodes {
+        assert_eq!(computed.get(&node.id), Some(&node.position));
+    }
+    for group in &graph.node_groups {
+        assert_eq!(computed.get(&group.id), Some(&group.position));
+    }
+
+    let mut endpoint_bounds: Vec<(String, (f32, f32, f32, f32))> = Vec::new();
+    for node in &graph.nodes {
+        if !is_node_in_any_group(&node.id, &graph.node_groups) {
+            endpoint_bounds.push((
+                node.id.clone(),
+                endpoint_bounds_world(&graph, &node.id).expect("standalone node bounds"),
+            ));
+        }
+    }
+    for group in &graph.node_groups {
+        endpoint_bounds.push((
+            group.id.clone(),
+            endpoint_bounds_world(&graph, &group.id).expect("group bounds"),
+        ));
+    }
+    for i in 0..endpoint_bounds.len() {
+        for j in (i + 1)..endpoint_bounds.len() {
+            assert!(
+                !rects_intersect(endpoint_bounds[i].1, endpoint_bounds[j].1),
+                "endpoints {} and {} intersect: {:?} vs {:?}",
+                endpoint_bounds[i].0,
+                endpoint_bounds[j].0,
+                endpoint_bounds[i].1,
+                endpoint_bounds[j].1
+            );
+        }
+    }
+
+    let group = &graph.node_groups[0];
+    let (gx, gy, gw, gh) = compute_group_bounds(group, &graph.nodes).expect("group bounds");
+    assert_eq!(group.position.x, 272.0);
+    for nid in &group.node_ids {
+        let member = graph.nodes.iter().find(|n| &n.id == nid).expect("member");
+        let nh = node_card_height_for_group_state(member, true);
+        assert!(
+            member.position.x >= gx
+                && member.position.y >= gy
+                && member.position.x + NODE_WIDTH <= gx + gw
+                && member.position.y + nh <= gy + gh,
+            "member {nid} outside group bounds: {:?} not in {:?}",
+            (member.position.x, member.position.y, NODE_WIDTH, nh),
+            (gx, gy, gw, gh)
+        );
+    }
+}
+
+#[test]
+fn adr0120_i3_i4_auto_align_expands_column_pitch_for_wide_groups_and_snaps() {
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("in", GraphNodeKind::Input, 0.0, 0.0),
+            test_node_with_kind("g1", GraphNodeKind::GainPan, 0.0, 0.0),
+            test_node_with_kind("g2", GraphNodeKind::GainPan, 0.0, 0.0),
+            test_node_with_kind("comp", GraphNodeKind::Compressor, 0.0, 120.0),
+            test_node_with_kind("out", GraphNodeKind::Output, 0.0, 0.0),
+        ],
+        edges: vec![
+            test_edge("in", "out", "grp-1", "in"),
+            test_edge("grp-1", "out", "out", "in"),
+            test_edge("in", "out", "comp", "in"),
+            test_edge("comp", "out", "out", "in"),
+        ],
+        node_groups: vec![NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["g1".to_string(), "g2".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 0.0, y: 40.0 },
+        }],
+    };
+
+    assert!(apply_auto_align_layout(&mut graph));
+
+    let in_pos = graph.nodes.iter().find(|n| n.id == "in").unwrap().position;
+    let comp_pos = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == "comp")
+        .unwrap()
+        .position;
+    let out_pos = graph.nodes.iter().find(|n| n.id == "out").unwrap().position;
+    let grp = &graph.node_groups[0];
+    let (_, grp_y, grp_w, grp_h) = compute_group_bounds(grp, &graph.nodes).unwrap();
+
+    assert_eq!(in_pos.x, AUTO_ALIGN_START_X);
+    assert_eq!(grp.position.x, 272.0);
+    assert_eq!(comp_pos.x, 272.0);
+    assert_eq!(grp_w, GROUP_MIN_WIDTH);
+    assert_eq!(out_pos.x - grp.position.x, 336.0);
+    assert_eq!(out_pos.x, 608.0);
+
+    for node in &graph.nodes {
+        if !is_node_in_any_group(&node.id, &graph.node_groups) {
+            assert_eq!(node.position.x % NODE_GRID_SNAP_PX, 0.0);
+            assert_eq!(node.position.y % NODE_GRID_SNAP_PX, 0.0);
+        }
+    }
+    for group in &graph.node_groups {
+        assert_eq!(group.position.x % NODE_GRID_SNAP_PX, 0.0);
+        assert_eq!(group.position.y % NODE_GRID_SNAP_PX, 0.0);
+    }
+
+    let vertical_gap = comp_pos.y - (grp_y + grp_h);
+    assert!(
+        vertical_gap >= AUTO_ALIGN_MIN_VERTICAL_GAP_PX,
+        "vertical gap {vertical_gap} < {AUTO_ALIGN_MIN_VERTICAL_GAP_PX}"
+    );
+
+    let snapshot = graph.clone();
+    assert!(!apply_auto_align_layout(&mut graph));
+    assert_eq!(graph, snapshot);
+}
+
+#[test]
+fn hit_test_edge_detects_click_near_cubic_bezier() {
+    let mut node_positions = BTreeMap::new();
+    node_positions.insert("in-1".to_string(), (0.0, 0.0, 0, 1));
+    node_positions.insert("out-1".to_string(), (400.0, 100.0, 1, 0));
+
+    let edge = GraphEdgeConfig {
+        from: GraphPortRef {
+            node_id: "in-1".to_string(),
+            port: "out".to_string(),
+        },
+        to: GraphPortRef {
+            node_id: "out-1".to_string(),
+            port: "in".to_string(),
+        },
+        enabled: true,
+    };
+
+    let (p0, p1, p2, p3) = edge_bezier_geometry((0.0, 0.0), (400.0, 100.0), 1.0);
+    let mid = eval_cubic_bezier(p0, p1, p2, p3, 0.5);
+
+    let hit = hit_test_edge(
+        (mid.0, mid.1 + 3.0),
+        std::slice::from_ref(&edge),
+        &node_positions,
+        1.0,
+    );
+    assert!(hit.is_some());
+
+    let miss = hit_test_edge((mid.0, mid.1 + 60.0), &[edge], &node_positions, 1.0);
+    assert!(miss.is_none());
+}
+
+#[test]
+fn adr0127_i1_i2_edge_routed_segments_keeps_single_bezier_without_obstacles() {
+    let from = (32.0, 32.0);
+    let from_w = NODE_WIDTH;
+    let to = (500.0, 32.0);
+    let zoom = 1.0;
+    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+
+    let empty_res = edge_routed_segments(from, from_w, to, zoom, &[], &[]);
+    assert_eq!(empty_res, vec![default_quad]);
+
+    let far_obstacle = EdgeObstacleRect {
+        id: "far-node".to_string(),
+        rect: (260.0, 260.0, 176.0, 96.0),
+    };
+    let far_res = edge_routed_segments(from, from_w, to, zoom, &[far_obstacle], &[]);
+    assert_eq!(far_res, vec![default_quad]);
+    assert_eq!(far_res[0].0, default_quad.0);
+    assert_eq!(far_res[0].3, default_quad.3);
+}
+
+#[test]
+fn adr0127_i3_edge_routed_segments_excludes_endpoints_and_group_members() {
+    let from = (32.0, 32.0);
+    let from_w = 260.0;
+    let to = (560.0, 32.0);
+    let zoom = 1.0;
+    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+
+    let obstacles = vec![
+        EdgeObstacleRect {
+            id: "grp-from".to_string(),
+            rect: (32.0, 32.0, 260.0, 180.0),
+        },
+        EdgeObstacleRect {
+            id: "member-1".to_string(),
+            rect: (240.0, 48.0, 176.0, 80.0),
+        },
+        EdgeObstacleRect {
+            id: "node-to".to_string(),
+            rect: (560.0, 32.0, 176.0, 80.0),
+        },
+    ];
+    let res = edge_routed_segments(
+        from,
+        from_w,
+        to,
+        zoom,
+        &obstacles,
+        &["grp-from", "member-1", "node-to"],
+    );
+    assert_eq!(res, vec![default_quad]);
+}
+
+#[test]
+fn adr0127_i4_edge_routed_segments_avoids_intermediate_obstacle_and_breaks_ties() {
+    let from = (32.0, 160.0);
+    let from_w = NODE_WIDTH;
+    let to = (700.0, 160.0);
+    let zoom = 1.0;
+    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+    let port_y = default_quad.0.1; // 160 + 40 = 200.0
+
+    // Obstacle centered slightly below port_y -> above_y is shorter
+    let obs_rect_above = (300.0, 170.0, 220.0, 120.0); // min_y=170 -> above_y=154 (dist 92), max_y=290 -> below_y=306 (dist 212)
+    let res_above = edge_routed_segments(
+        from,
+        from_w,
+        to,
+        zoom,
+        &[EdgeObstacleRect {
+            id: "grp-1".to_string(),
+            rect: obs_rect_above,
+        }],
+        &[],
+    );
+    assert!((2..=3).contains(&res_above.len()));
+    assert_eq!(res_above[0].0, default_quad.0);
+    assert_eq!(res_above.last().unwrap().3, default_quad.3);
+    for w in res_above.windows(2) {
+        assert_eq!(w[0].3, w[1].0);
+    }
+    let expected_above_y = obs_rect_above.1 - EDGE_AVOID_MARGIN_PX;
+    assert!((res_above[0].3.1 - expected_above_y).abs() < 1e-3);
+    for &(p0, p1, p2, p3) in &res_above {
+        for step in 0..=24 {
+            let pt = eval_cubic_bezier(p0, p1, p2, p3, step as f32 / 24.0);
+            let inside = pt.0 > obs_rect_above.0
+                && pt.0 < obs_rect_above.0 + obs_rect_above.2
+                && pt.1 > obs_rect_above.1
+                && pt.1 < obs_rect_above.1 + obs_rect_above.3;
+            assert!(
+                !inside,
+                "sample point {pt:?} inside obstacle {obs_rect_above:?}"
+            );
+        }
+    }
+
+    // Tie-break with above_y >= 4.0 -> prefers above_y
+    // port_y = 160 + 30 + 12 = 202.0, obs height = 120.0, centered at 202 -> min_y = 142.0, max_y = 262.0
+    // above_y = 126.0, below_y = 278.0 (both 76px from 202.0)
+    let obs_tie_above = EdgeObstacleRect {
+        id: "tie-above".to_string(),
+        rect: (300.0, port_y - 60.0, 220.0, 120.0),
+    };
+    let res_tie_above = edge_routed_segments(from, from_w, to, zoom, &[obs_tie_above], &[]);
+    assert!((res_tie_above[0].3.1 - (port_y - 60.0 - EDGE_AVOID_MARGIN_PX)).abs() < 1e-3);
+
+    // Tie-break with above_y < 4.0 -> prefers below_y
+    let from_top = (32.0, 20.0);
+    let to_top = (700.0, 20.0);
+    let top_port_y = from_top.1 + NODE_HEADER_HEIGHT + 12.0; // 62.0
+    // obs min_y = 18.0 -> above_y = 2.0 (< 4.0), max_y = 106.0 -> below_y = 122.0 (both 60px from 62.0)
+    let obs_tie_below = EdgeObstacleRect {
+        id: "tie-below".to_string(),
+        rect: (300.0, top_port_y - 44.0, 220.0, 88.0),
+    };
+    let res_tie_below = edge_routed_segments(from_top, from_w, to_top, zoom, &[obs_tie_below], &[]);
+    assert!((res_tie_below[0].3.1 - (top_port_y + 44.0 + EDGE_AVOID_MARGIN_PX)).abs() < 1e-3);
+}
+
+#[test]
+fn adr0127_i5_hit_test_edge_with_obstacles_matches_detour_curve() {
+    let mut rects = BTreeMap::new();
+    rects.insert("in-1".to_string(), (32.0, 160.0, NODE_WIDTH));
+    rects.insert("out-1".to_string(), (700.0, 160.0, NODE_WIDTH));
+    let obs_rect = (300.0, 170.0, 220.0, 120.0);
+    let obstacles = vec![EdgeObstacleRect {
+        id: "grp-1".to_string(),
+        rect: obs_rect,
+    }];
+    let edge = test_edge("in-1", "out", "out-1", "in");
+    let segments = edge_routed_segments(
+        (32.0, 160.0),
+        NODE_WIDTH,
+        (700.0, 160.0),
+        1.0,
+        &obstacles,
+        &["in-1", "out-1"],
+    );
+    assert_eq!(segments.len(), 3);
+    let detour_mid = eval_cubic_bezier(
+        segments[1].0,
+        segments[1].1,
+        segments[1].2,
+        segments[1].3,
+        0.5,
+    );
+
+    let mut excluded = BTreeMap::new();
+    excluded.insert(
+        ("in-1".to_string(), "out-1".to_string()),
+        vec!["in-1".to_string(), "out-1".to_string()],
+    );
+    let hit = hit_test_edge_with_obstacles(
+        detour_mid,
+        std::slice::from_ref(&edge),
+        &rects,
+        &obstacles,
+        &excluded,
+        1.0,
+    );
+    assert!(hit.is_some(), "detour midpoint should hit");
+    let (_, hit_mid) = hit.unwrap();
+    assert!((hit_mid.0 - detour_mid.0).abs() < 1e-3);
+    assert!((hit_mid.1 - detour_mid.1).abs() < 1e-3);
+
+    // Center of the avoided obstacle should miss
+    let obs_center = (obs_rect.0 + obs_rect.2 * 0.5, obs_rect.1 + obs_rect.3 * 0.5);
+    let miss = hit_test_edge_with_obstacles(
+        obs_center,
+        std::slice::from_ref(&edge),
+        &rects,
+        &obstacles,
+        &excluded,
+        1.0,
+    );
+    assert!(miss.is_none(), "obstacle center should miss");
+}
+
+#[test]
+fn adr0127_i6_i7_auto_align_avoids_skip_layer_piercing_and_is_idempotent() {
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("steinberg", GraphNodeKind::Input, 32.0, 32.0),
+            test_node_with_kind("sys-audio", GraphNodeKind::Input, 32.0, 160.0),
+            test_node_with_kind("g1", GraphNodeKind::GainPan, 272.0, 32.0),
+            test_node_with_kind("g2", GraphNodeKind::Equalizer, 272.0, 160.0),
+            test_node_with_kind("splitter-1", GraphNodeKind::Splitter, 608.0, 32.0),
+        ],
+        edges: vec![
+            test_edge("steinberg", "out", "grp-1", "in"),
+            test_edge("grp-1", "out", "splitter-1", "in"),
+            test_edge("sys-audio", "out", "splitter-1", "in"),
+        ],
+        node_groups: vec![NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["g1".to_string(), "g2".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 272.0, y: 32.0 },
+        }],
+    };
+
+    assert!(apply_auto_align_layout(&mut graph));
+
+    let sys = graph.nodes.iter().find(|n| n.id == "sys-audio").unwrap();
+    let steinberg = graph.nodes.iter().find(|n| n.id == "steinberg").unwrap();
+    let splitter = graph.nodes.iter().find(|n| n.id == "splitter-1").unwrap();
+    let grp = &graph.node_groups[0];
+    let (_, grp_y, _, grp_h) = compute_group_bounds(grp, &graph.nodes).unwrap();
+
+    let port_offset = NODE_HEADER_HEIGHT + 12.0;
+    let band_min = (sys.position.y + port_offset).min(splitter.position.y + port_offset)
+        - EDGE_AVOID_MARGIN_PX;
+    let band_max = (sys.position.y + port_offset).max(splitter.position.y + port_offset)
+        + EDGE_AVOID_MARGIN_PX;
+    let overlaps_group = band_min < grp_y + grp_h && band_max > grp_y;
+    assert!(
+        !overlaps_group,
+        "skip-layer band [{band_min}, {band_max}] overlaps Group 1 [{grp_y}, {}]",
+        grp_y + grp_h
+    );
+    assert!(
+        sys.position.y < steinberg.position.y,
+        "sys-audio ({}) should align above steinberg ({})",
+        sys.position.y,
+        steinberg.position.y
+    );
+
+    // ADR 0120 grid snap and non-overlap
+    for node in &graph.nodes {
+        if !is_node_in_any_group(&node.id, &graph.node_groups) {
+            assert_eq!(node.position.x % NODE_GRID_SNAP_PX, 0.0);
+            assert_eq!(node.position.y % NODE_GRID_SNAP_PX, 0.0);
+        }
+    }
+    assert_eq!(grp.position.x % NODE_GRID_SNAP_PX, 0.0);
+    assert_eq!(grp.position.y % NODE_GRID_SNAP_PX, 0.0);
+    let col0_gap = steinberg.position.y - (sys.position.y + node_card_height(sys));
+    assert!(
+        col0_gap >= AUTO_ALIGN_MIN_VERTICAL_GAP_PX,
+        "col0 gap {col0_gap} < {AUTO_ALIGN_MIN_VERTICAL_GAP_PX}"
+    );
+
+    // Idempotency
+    let snapshot = graph.clone();
+    assert!(!apply_auto_align_layout(&mut graph));
+    assert_eq!(graph, snapshot);
+}
+
+#[test]
+fn adr0066_i1_param_range_and_clamp_boundaries() {
+    let cases = [
+        (GraphNodeKind::GainPan, "gain_db", -120.0, 24.0),
+        (GraphNodeKind::GainPan, "pan", -1.0, 1.0),
+        (GraphNodeKind::Delay, "delay_ms", 0.0, 500.0),
+        (GraphNodeKind::Compressor, "threshold_db", -60.0, 0.0),
+        (GraphNodeKind::Compressor, "ratio", 1.0, 20.0),
+        (GraphNodeKind::Compressor, "attack_ms", 0.1, 200.0),
+        (GraphNodeKind::Compressor, "release_ms", 5.0, 1000.0),
+        (GraphNodeKind::Compressor, "makeup_db", -12.0, 24.0),
+        (GraphNodeKind::Limiter, "ceiling_db", -24.0, 0.0),
+        (GraphNodeKind::Limiter, "release_ms", 5.0, 500.0),
+        (GraphNodeKind::NoiseGate, "threshold_db", -90.0, 0.0),
+        (GraphNodeKind::NoiseGate, "attack_ms", 0.1, 100.0),
+        (GraphNodeKind::NoiseGate, "release_ms", 5.0, 1000.0),
+        (GraphNodeKind::Equalizer, "low_gain_db", -18.0, 18.0),
+        (GraphNodeKind::Equalizer, "mid_gain_db", -18.0, 18.0),
+        (GraphNodeKind::Equalizer, "high_gain_db", -18.0, 18.0),
+        (GraphNodeKind::NoiseSuppressor, "strength", 0.0, 1.0),
+        (GraphNodeKind::NoiseSuppressor, "threshold_db", -90.0, 0.0),
+        (
+            GraphNodeKind::VoiceConversion,
+            "pitch_semitones",
+            -12.0,
+            12.0,
+        ),
+        (
+            GraphNodeKind::VoiceConversion,
+            "formant_shift_st",
+            -12.0,
+            12.0,
+        ),
+        (
+            GraphNodeKind::VoiceConversion,
+            "stereo_width_pct",
+            0.0,
+            200.0,
+        ),
+        (GraphNodeKind::VoiceConversion, "mix_pct", 0.0, 100.0),
+        (GraphNodeKind::BinauralPanner, "azimuth_deg", -180.0, 180.0),
+        (GraphNodeKind::BinauralPanner, "elevation_deg", -90.0, 90.0),
+        (GraphNodeKind::BinauralPanner, "distance_m", 0.2, 20.0),
+        (
+            GraphNodeKind::BinauralPanner,
+            "reference_yaw_deg",
+            -180.0,
+            180.0,
+        ),
+    ];
+
+    for (kind, key, exp_min, exp_max) in cases {
+        let (min, max) = dsp_node_param_range(kind, key);
+        assert!(
+            min.is_finite() && max.is_finite() && min < max,
+            "{kind:?}.{key}"
+        );
+        assert!((min - exp_min).abs() < 1e-9, "{kind:?}.{key} min");
+        assert!((max - exp_max).abs() < 1e-9, "{kind:?}.{key} max");
+
+        for raw in [
+            min - 100.0,
+            max + 100.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            let clamped = clamp_dsp_node_param(kind, key, raw);
+            assert!(
+                clamped.is_finite() && clamped >= min && clamped <= max,
+                "{kind:?}.{key} raw={raw} -> {clamped}"
+            );
+        }
+    }
+
+    assert_eq!(
+        dsp_node_param_range(GraphNodeKind::Compressor, "unknown"),
+        (0.0, 1.0)
+    );
+    assert_eq!(
+        clamp_dsp_node_param(GraphNodeKind::Compressor, "unknown", 42.5),
+        42.5
+    );
+}
+
+#[test]
+fn adr0066_i2_ratio_roundtrip_and_step_snapping() {
+    assert_eq!(param_value_to_ratio(f64::NAN, 0.0, 1.0), 0.0);
+    assert_eq!(param_value_to_ratio(0.5, 1.0, 1.0), 0.0);
+    assert_eq!(param_value_to_ratio(0.5, 2.0, 1.0), 0.0);
+    assert_eq!(param_value_to_ratio(-5.0, 0.0, 10.0), 0.0);
+    assert_eq!(param_value_to_ratio(15.0, 0.0, 10.0), 1.0);
+
+    assert_eq!(ratio_to_param_value(0.5, f64::NAN, 1.0, 0.1), 0.0);
+    assert_eq!(ratio_to_param_value(f64::NAN, -10.0, 10.0, 0.1), -10.0);
+    assert_eq!(ratio_to_param_value(0.5, 5.0, 5.0, 0.1), 5.0);
+    assert_eq!(ratio_to_param_value(-0.5, -10.0, 10.0, 0.1), -10.0);
+    assert_eq!(ratio_to_param_value(1.5, -10.0, 10.0, 0.1), 10.0);
+
+    for (min, max) in [(-60.0, 0.0), (-12.0, 12.0), (0.1, 200.0), (0.2, 20.0)] {
+        for r in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let v = ratio_to_param_value(r, min, max, 0.0);
+            let rt = ratio_to_param_value(param_value_to_ratio(v, min, max), min, max, 0.0);
+            assert!((v - rt).abs() < 1e-9, "roundtrip {v} vs {rt}");
+        }
+    }
+
+    // Step snapping
+    let snapped = ratio_to_param_value(0.333, -60.0, 0.0, 1.0);
+    assert!((snapped - (-40.0)).abs() < 1e-9, "got {snapped}");
+
+    for step in [0.01, 0.1, 0.5, 1.0] {
+        let v = ratio_to_param_value(0.5, -10.0, 10.0, step);
+        assert!(
+            v.is_finite() && !v.is_sign_negative(),
+            "expected +0.0, got {v}"
+        );
+        assert!((v - 0.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn adr0066_i3_slider_target_height_meets_wcag_minimum() {
+    const {
+        assert!(DSP_SLIDER_HEIGHT_PX >= WCAG_TARGET_MIN_PX);
+        assert!(DSP_SLIDER_HEIGHT_PX >= 24.0);
+        assert!(DSP_SLIDER_TRACK_HEIGHT_PX <= DSP_SLIDER_HEIGHT_PX);
+        assert!(DSP_SLIDER_THUMB_HEIGHT_PX <= DSP_SLIDER_HEIGHT_PX);
+    }
+}
+
+fn adr0093_test_app_config() -> voxid::config::VoxidConfig {
+    let mut cfg = voxid::config::VoxidConfig::default();
+    cfg.inputs
+        .push(voxid::config::InputDevice::new("in-1", "Mic 1"));
+    cfg.outputs
+        .push(voxid::config::OutputDevice::new("out-1", "Stream"));
+    cfg.graph = Some(AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-in", GraphNodeKind::Input, 40.0, 40.0),
+            test_node_with_kind("n-gain", GraphNodeKind::GainPan, 260.0, 40.0),
+            test_node_with_kind("n-out", GraphNodeKind::Output, 480.0, 40.0),
+        ],
+        edges: vec![test_edge("n-in", "out", "n-gain", "in")],
+        node_groups: Vec::new(),
+    });
+    cfg.normalized()
+}
+
+fn adr0093_temp_dir(label: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("voxid-adr0093-{label}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn adr0093_i1_canvas_empty_click_threshold_boundaries() {
+    assert!(is_canvas_empty_click((100.0, 200.0), (100.0, 200.0)));
+    assert!(is_canvas_empty_click((100.0, 200.0), (104.0, 200.0)));
+    assert!(!is_canvas_empty_click((100.0, 200.0), (104.1, 200.0)));
+    assert!(!is_canvas_empty_click((100.0, 200.0), (103.0, 204.0)));
+    assert!(!is_canvas_empty_click((f32::NAN, 200.0), (100.0, 200.0)));
+    assert!(!is_canvas_empty_click((100.0, 200.0), (100.0, f32::NAN)));
+}
+
+#[gpui::test]
+fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppContext) {
+    let dir = adr0093_temp_dir("i2-clear");
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, _| {
+            this.state.graph_selection =
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+            this.selected_graph_nodes.insert("n-gain".to_string());
+            this.selected_graph_group = Some("grp-1".to_string());
+            this.pending_wire_from = Some(GraphPortRef {
+                node_id: "n-in".to_string(),
+                port: "out".to_string(),
+            });
+            this.node_context_menu = Some(("n-gain".to_string(), 10.0, 20.0));
+            this.edge_context_menu = Some((
+                GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                },
+                GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "in".to_string(),
+                },
+                30.0,
+                40.0,
+            ));
+
+            this.clear_graph_selection();
+
+            assert!(this.state.graph_selection.is_none());
+            assert!(this.selected_graph_nodes.is_empty());
+            assert!(this.selected_graph_group.is_none());
+            assert!(this.pending_wire_from.is_none());
+            assert!(this.node_context_menu.is_none());
+            assert!(this.edge_context_menu.is_none());
+
+            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                from: GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "in".to_string(),
+                },
+            });
+            this.clear_graph_selection();
+            assert!(this.state.graph_selection.is_none());
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0093_temp_dir("i3-click-pan");
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.state.graph_selection =
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+            this.selected_graph_nodes.insert("n-gain".to_string());
+            this.pending_wire_from = Some(GraphPortRef {
+                node_id: "n-in".to_string(),
+                port: "out".to_string(),
+            });
+            this.panning_canvas = Some((120.0, 120.0));
+            this.pan_start_pos = Some((100.0, 100.0));
+
+            let drag_ev = gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(120.0), px(120.0)),
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+            };
+            this.handle_node_canvas_mouse_up(&drag_ev, cx);
+
+            assert_eq!(
+                this.state.graph_selection,
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+            );
+            assert!(this.selected_graph_nodes.contains("n-gain"));
+            assert!(this.pending_wire_from.is_some());
+            assert!(this.pan_start_pos.is_none());
+
+            this.panning_canvas = Some((100.0, 100.0));
+            this.pan_start_pos = Some((100.0, 100.0));
+            let click_ev = gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(103.0), px(102.0)),
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+            };
+            this.handle_node_canvas_mouse_up(&click_ev, cx);
+
+            assert!(this.state.graph_selection.is_none());
+            assert!(this.selected_graph_nodes.is_empty());
+            assert!(this.pending_wire_from.is_none());
+            assert!(this.pan_start_pos.is_none());
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::TestAppContext) {
+    let dir = adr0093_temp_dir("i4-marquee");
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            // Case 1: Empty marquee hit without Shift -> clears everything.
+            this.state.graph_selection =
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+            this.selected_graph_nodes.insert("n-gain".to_string());
+            this.pending_wire_from = Some(GraphPortRef {
+                node_id: "n-in".to_string(),
+                port: "out".to_string(),
+            });
+            this.marquee_select = Some(((900.0, 900.0), (950.0, 950.0)));
+            let ev_no_shift = gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(950.0), px(950.0)),
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+            };
+            this.handle_node_canvas_mouse_up(&ev_no_shift, cx);
+            assert!(this.state.graph_selection.is_none());
+            assert!(this.selected_graph_nodes.is_empty());
+            assert!(this.pending_wire_from.is_none());
+
+            // Case 2: Empty marquee hit WITH Shift -> preserves existing selection.
+            this.state.graph_selection =
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+            this.selected_graph_nodes.insert("n-gain".to_string());
+            this.pending_wire_from = Some(GraphPortRef {
+                node_id: "n-in".to_string(),
+                port: "out".to_string(),
+            });
+            this.marquee_select = Some(((900.0, 900.0), (950.0, 950.0)));
+            let ev_shift = gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(950.0), px(950.0)),
+                modifiers: gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                click_count: 1,
+            };
+            this.handle_node_canvas_mouse_up(&ev_shift, cx);
+            assert_eq!(
+                this.state.graph_selection,
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+            );
+            assert!(this.selected_graph_nodes.contains("n-gain"));
+            assert!(this.pending_wire_from.is_some());
+
+            // Case 3: Marquee hits node "n-in" -> preserves selection.
+            this.marquee_select = Some(((20.0, 20.0), (220.0, 220.0)));
+            this.handle_node_canvas_mouse_up(&ev_no_shift, cx);
+            assert!(this.selected_graph_nodes.contains("n-in"));
+            assert!(this.state.graph_selection.is_some());
+            assert!(this.pending_wire_from.is_some());
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0092_i1_grouped_node_hides_ports() {
+    let groups = vec![NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    }];
+    assert!(is_node_in_any_group("n-gain", &groups));
+    assert!(is_node_in_any_group("n-comp", &groups));
+    assert!(!is_node_in_any_group("n-in", &groups));
+    assert!(!is_node_in_any_group("n-out", &groups));
+    assert!(!is_node_in_any_group("n-gain", &[]));
+}
+
+#[test]
+fn adr0092_i2_ungrouped_node_restores_ports() {
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-gain", GraphNodeKind::GainPan, 120.0, 140.0),
+            test_node_with_kind("n-comp", GraphNodeKind::Compressor, 120.0, 220.0),
+        ],
+        edges: Vec::new(),
+        node_groups: vec![NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        }],
+    };
+
+    assert!(is_node_in_any_group("n-gain", &graph.node_groups));
+    assert!(is_node_in_any_group("n-comp", &graph.node_groups));
+
+    // Simulate Remove from Group for n-gain
+    graph.node_groups[0].node_ids.retain(|id| id != "n-gain");
+    assert!(!is_node_in_any_group("n-gain", &graph.node_groups));
+    assert!(is_node_in_any_group("n-comp", &graph.node_groups));
+
+    // Simulate Ungroup
+    graph.node_groups.clear();
+    assert!(!is_node_in_any_group("n-comp", &graph.node_groups));
+}
+
+#[test]
+fn adr0092_i4_card_height_omits_ports_when_grouped() {
+    let gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 0.0, 0.0);
+    let comp = test_node_with_kind("n-comp", GraphNodeKind::Compressor, 0.0, 0.0);
+
+    assert_eq!(
+        node_card_height_for_group_state(&gain, false),
+        node_card_height(&gain)
+    );
+    assert_eq!(
+        node_card_height_for_group_state(&comp, false),
+        node_card_height(&comp)
+    );
+
+    let expected_ports_h = NODE_PORTS_PADDING_Y + WCAG_TARGET_MIN_PX;
+    assert_eq!(
+        node_card_height_for_group_state(&gain, true),
+        node_card_height(&gain) - expected_ports_h
+    );
+    assert_eq!(
+        node_card_height_for_group_state(&comp, true),
+        node_card_height(&comp) - expected_ports_h
+    );
+
+    let group = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let mut nodes = vec![gain.clone(), comp.clone()];
+    layout_group_members(&group, &mut nodes);
+    let bounds = compute_group_bounds(&group, &nodes).unwrap();
+    let expected_h = GROUP_PAD_TOP
+        + node_card_height_for_group_state(&gain, true)
+        + GROUP_STACK_GAP_Y
+        + node_card_height_for_group_state(&comp, true)
+        + GROUP_PAD_BOTTOM;
+    assert!((bounds.3 - expected_h).abs() < 0.01);
+}
+
+#[test]
+fn adr0098_i1_group_drag_moves_group_and_all_members() {
+    let dir = std::env::temp_dir().join(format!("voxid-adr0098-i1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.toml");
+
+    let mut cfg = voxid::config::VoxidConfig::default();
+    cfg.inputs
+        .push(voxid::config::InputDevice::new("in-1", "Mic 1"));
+    cfg.outputs
+        .push(voxid::config::OutputDevice::new("out-1", "Stream"));
+    let mut gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 278.0, 186.0);
+    gain.id = "n-gain".to_string();
+    let mut comp = test_node_with_kind("n-comp", GraphNodeKind::Compressor, 278.0, 260.0);
+    comp.id = "n-comp".to_string();
+    let other = test_node_with_kind("n-other", GraphNodeKind::Delay, 400.0, 200.0);
+    let group = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 260.0, y: 120.0 },
+    };
+    let other_group = NodeGroupConfig {
+        id: "grp-2".to_string(),
+        name: "Group 2".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 640.0, y: 300.0 },
+    };
+    cfg.graph = Some(AudioGraphConfig {
+        nodes: vec![gain, comp, other],
+        edges: Vec::new(),
+        node_groups: vec![group, other_group],
+    });
+    let cfg = cfg.normalized();
+    voxid::fs::save_config(&cfg_path, &cfg).unwrap();
+
+    let graph = cfg.graph.as_ref().unwrap();
+
+    // 1. Negative coordinates clamp to >= 0.0
+    let (clamped, _, _) =
+        snap_endpoint_position(NodePosition { x: -50.0, y: -30.0 }, Some("grp-1"), graph);
+    assert_eq!(clamped, NodePosition { x: 0.0, y: 0.0 });
+
+    // 2. Grid snap (16px) when far from alignment guides
+    let (grid_snapped, gx, gy) =
+        snap_endpoint_position(NodePosition { x: 323.0, y: 181.0 }, Some("grp-1"), graph);
+    assert_eq!(grid_snapped, NodePosition { x: 320.0, y: 176.0 });
+    assert!(gx.is_none() && gy.is_none());
+
+    // 3. Alignment snap to another node (within 10px) and another group
+    let (aligned_node, gx_n, gy_n) =
+        snap_endpoint_position(NodePosition { x: 405.0, y: 204.0 }, Some("grp-1"), graph);
+    assert_eq!(aligned_node, NodePosition { x: 400.0, y: 200.0 });
+    assert_eq!(gx_n, Some(400.0));
+    assert_eq!(gy_n, Some(200.0));
+
+    let (aligned_grp, gx_g, gy_g) =
+        snap_endpoint_position(NodePosition { x: 635.0, y: 295.0 }, Some("grp-1"), graph);
+    assert_eq!(aligned_grp, NodePosition { x: 640.0, y: 300.0 });
+    assert_eq!(gx_g, Some(640.0));
+    assert_eq!(gy_g, Some(300.0));
+
+    // 4. move_node_group updates group.position and moves all member nodes without stopping audio
+    let mut bridge = GuiEngineBridge::startup(cfg_path, dir.clone()).unwrap();
+    bridge
+        .move_node_group("grp-1", NodePosition { x: 320.0, y: 176.0 })
+        .unwrap();
+    let updated = bridge.config().graph.as_ref().unwrap();
+    let moved_grp = updated
+        .node_groups
+        .iter()
+        .find(|g| g.id == "grp-1")
+        .unwrap();
+    assert_eq!(moved_grp.position, NodePosition { x: 320.0, y: 176.0 });
+
+    let n_gain = updated.nodes.iter().find(|n| n.id == "n-gain").unwrap();
+    let n_comp = updated.nodes.iter().find(|n| n.id == "n-comp").unwrap();
+    assert!((n_gain.position.x - (320.0 + GROUP_PAD_X)).abs() < 0.01);
+    assert!((n_gain.position.y - (176.0 + GROUP_PAD_TOP)).abs() < 0.01);
+    assert!((n_comp.position.x - (320.0 + GROUP_PAD_X)).abs() < 0.01);
+    assert!(n_comp.position.y > n_gain.position.y);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn adr0105_temp_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("voxid-adr0105-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn adr0105_base_config(
+    nodes: Vec<GraphNodeConfig>,
+    edges: Vec<GraphEdgeConfig>,
+    node_groups: Vec<NodeGroupConfig>,
+) -> voxid::config::VoxidConfig {
+    let mut cfg = voxid::config::VoxidConfig::default();
+    cfg.inputs
+        .push(voxid::config::InputDevice::new("in-1", "Mic 1"));
+    cfg.outputs
+        .push(voxid::config::OutputDevice::new("out-1", "Stream"));
+    cfg.graph = Some(AudioGraphConfig {
+        nodes,
+        edges,
+        node_groups,
+    });
+    cfg.normalized()
+}
+
+fn adr0105_mouse_up() -> gpui::MouseUpEvent {
+    gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: point(px(0.0), px(0.0)),
+        modifiers: gpui::Modifiers::default(),
+        click_count: 1,
+    }
+}
+
+#[gpui::test]
+fn adr0105_i1_a1_drag_grouped_node_outside_detaches_and_keeps_empty_group(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0105_temp_dir("i1");
+    let cfg_path = dir.join("config.toml");
+    let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let group = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_gain], Vec::new(), vec![group]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint =
+                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            let target_pos = NodePosition { x: 800.0, y: 400.0 };
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node("n-gain", target_pos)
+                .unwrap();
+
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+            let graph = this.current_graph_snapshot().unwrap();
+            let grp = graph
+                .node_groups
+                .iter()
+                .find(|g| g.id == "grp-1")
+                .expect("empty group must be retained");
+            assert!(grp.node_ids.is_empty());
+            let gain = graph.nodes.iter().find(|n| n.id == "n-gain").unwrap();
+            assert_eq!(gain.position, target_pos);
+            assert!(this.last_error.is_none());
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0105_i2_a1_drag_grouped_node_inside_reorders_by_y(cx: &mut gpui::TestAppContext) {
+    let dir = adr0105_temp_dir("i2");
+    let cfg_path = dir.join("config.toml");
+    let mut n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let mut n_comp = test_node_with_kind("n-comp", GraphNodeKind::Compressor, 118.0, 260.0);
+    let mut group = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string(), "n-comp".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let mut nodes = vec![n_gain.clone(), n_comp.clone()];
+    layout_group_members(&group, &mut nodes);
+    n_gain = nodes[0].clone();
+    n_comp = nodes[1].clone();
+    group.node_ids = vec![n_gain.id.clone(), n_comp.id.clone()];
+
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(
+            vec![n_gain.clone(), n_comp.clone()],
+            Vec::new(),
+            vec![group],
+        ),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint = Some((
+                EndpointDragTarget::Node("n-gain".to_string()),
+                n_gain.position.x,
+                n_gain.position.y,
+            ));
+            // Move n-gain below n-comp while still intersecting original group bounds
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node(
+                    "n-gain",
+                    NodePosition {
+                        x: n_gain.position.x,
+                        y: n_comp.position.y + 40.0,
+                    },
+                )
+                .unwrap();
+
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+            let graph = this.current_graph_snapshot().unwrap();
+            let grp = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert_eq!(
+                grp.node_ids,
+                vec!["n-comp".to_string(), "n-gain".to_string()]
+            );
+            let updated_comp = graph.nodes.iter().find(|n| n.id == "n-comp").unwrap();
+            let updated_gain = graph.nodes.iter().find(|n| n.id == "n-gain").unwrap();
+            assert!(updated_comp.position.y < updated_gain.position.y);
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0105_i3_a1_drag_grouped_node_into_other_group_moves_membership(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0105_temp_dir("i3");
+    let cfg_path = dir.join("config.toml");
+    let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let n_eq = test_node_with_kind("n-eq", GraphNodeKind::Equalizer, 618.0, 166.0);
+    let grp_a = NodeGroupConfig {
+        id: "grp-a".to_string(),
+        name: "Group A".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let grp_b = NodeGroupConfig {
+        id: "grp-b".to_string(),
+        name: "Group B".to_string(),
+        node_ids: vec!["n-eq".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 600.0, y: 100.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_gain, n_eq], Vec::new(), vec![grp_a, grp_b]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint =
+                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            // Move n-gain outside grp-a and intersecting grp-b above n-eq
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node("n-gain", NodePosition { x: 610.0, y: 120.0 })
+                .unwrap();
+
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+            let graph = this.current_graph_snapshot().unwrap();
+            let a = graph.node_groups.iter().find(|g| g.id == "grp-a").unwrap();
+            let b = graph.node_groups.iter().find(|g| g.id == "grp-b").unwrap();
+            assert!(a.node_ids.is_empty());
+            assert_eq!(b.node_ids, vec!["n-gain".to_string(), "n-eq".to_string()]);
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0105_i4_a1_drop_ungrouped_node_intersects_empty_and_nonempty_groups(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0105_temp_dir("i4");
+    let cfg_path = dir.join("config.toml");
+    let n_gain_empty = test_node_with_kind("n-gain-empty", GraphNodeKind::GainPan, 20.0, 20.0);
+    let n_gain_nonempty =
+        test_node_with_kind("n-gain-nonempty", GraphNodeKind::GainPan, 20.0, 200.0);
+    let n_eq = test_node_with_kind("n-eq", GraphNodeKind::Equalizer, 618.0, 466.0);
+    let n_split = test_node_with_kind("n-split", GraphNodeKind::Splitter, 20.0, 400.0);
+    let n_in = test_node_with_kind("n-in", GraphNodeKind::Input, 20.0, 520.0);
+
+    let grp_empty = NodeGroupConfig {
+        id: "grp-empty".to_string(),
+        name: "Empty".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 400.0, y: 100.0 },
+    };
+    let grp_nonempty = NodeGroupConfig {
+        id: "grp-nonempty".to_string(),
+        name: "NonEmpty".to_string(),
+        node_ids: vec!["n-eq".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 600.0, y: 400.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(
+            vec![n_gain_empty, n_gain_nonempty, n_eq, n_split, n_in],
+            Vec::new(),
+            vec![grp_empty, grp_nonempty],
+        ),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            // 1. Edge-intersect empty group (node center is outside grp-empty x=400, but rect right edge x=410 >= 400)
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint = Some((
+                EndpointDragTarget::Node("n-gain-empty".to_string()),
+                20.0,
+                20.0,
+            ));
+            let edge_x = 400.0 - NODE_WIDTH + 10.0;
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node(
+                    "n-gain-empty",
+                    NodePosition {
+                        x: edge_x,
+                        y: 110.0,
+                    },
+                )
+                .unwrap();
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+            // 2. Intersect nonempty group above n-eq
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint = Some((
+                EndpointDragTarget::Node("n-gain-nonempty".to_string()),
+                20.0,
+                200.0,
+            ));
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node("n-gain-nonempty", NodePosition { x: 610.0, y: 410.0 })
+                .unwrap();
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+            // 3. Incompatible nodes (Splitter, Input) must not be inserted
+            for (nid, target_pos) in [
+                ("n-split", NodePosition { x: 410.0, y: 110.0 }),
+                ("n-in", NodePosition { x: 610.0, y: 420.0 }),
+            ] {
+                this.drag_start_config_snapshot = Some(this.desired_config.clone());
+                this.dragging_endpoint =
+                    Some((EndpointDragTarget::Node(nid.to_string()), 20.0, 400.0));
+                this.bridge
+                    .as_mut()
+                    .unwrap()
+                    .move_graph_node(nid, target_pos)
+                    .unwrap();
+                this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+            }
+
+            let graph = this.current_graph_snapshot().unwrap();
+            let ge = graph
+                .node_groups
+                .iter()
+                .find(|g| g.id == "grp-empty")
+                .unwrap();
+            let gn = graph
+                .node_groups
+                .iter()
+                .find(|g| g.id == "grp-nonempty")
+                .unwrap();
+            assert_eq!(ge.node_ids, vec!["n-gain-empty".to_string()]);
+            assert_eq!(
+                gn.node_ids,
+                vec!["n-gain-nonempty".to_string(), "n-eq".to_string()]
+            );
+            assert!(!is_node_in_any_group("n-split", &graph.node_groups));
+            assert!(!is_node_in_any_group("n-in", &graph.node_groups));
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0105_i5_a1_undo_restores_group_membership_in_one_step(cx: &mut gpui::TestAppContext) {
+    let dir = adr0105_temp_dir("i5");
+    let cfg_path = dir.join("config.toml");
+    let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let grp_a = NodeGroupConfig {
+        id: "grp-a".to_string(),
+        name: "Group A".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let grp_b = NodeGroupConfig {
+        id: "grp-b".to_string(),
+        name: "Group B".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 600.0, y: 100.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_gain], Vec::new(), vec![grp_a, grp_b]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            // 1. Detach from grp-a, then Undo in 1 step
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint =
+                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node("n-gain", NodePosition { x: 900.0, y: 500.0 })
+                .unwrap();
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+            assert!(
+                this.current_graph_snapshot()
+                    .unwrap()
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-a")
+                    .unwrap()
+                    .node_ids
+                    .is_empty()
+            );
+
+            assert!(this.undo_graph());
+            let restored_detach = this.current_graph_snapshot().unwrap();
+            assert_eq!(
+                restored_detach
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-a")
+                    .unwrap()
+                    .node_ids,
+                vec!["n-gain".to_string()]
+            );
+            assert_eq!(
+                restored_detach
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == "n-gain")
+                    .unwrap()
+                    .position,
+                NodePosition { x: 118.0, y: 166.0 }
+            );
+
+            // 2. Move from grp-a to grp-b, then Undo in 1 step
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint =
+                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node("n-gain", NodePosition { x: 610.0, y: 120.0 })
+                .unwrap();
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+            assert_eq!(
+                this.current_graph_snapshot()
+                    .unwrap()
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-b")
+                    .unwrap()
+                    .node_ids,
+                vec!["n-gain".to_string()]
+            );
+
+            assert!(this.undo_graph());
+            let restored_move = this.current_graph_snapshot().unwrap();
+            assert_eq!(
+                restored_move
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-a")
+                    .unwrap()
+                    .node_ids,
+                vec!["n-gain".to_string()]
+            );
+            assert!(
+                restored_move
+                    .node_groups
+                    .iter()
+                    .find(|g| g.id == "grp-b")
+                    .unwrap()
+                    .node_ids
+                    .is_empty()
+            );
+            assert_eq!(
+                restored_move
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == "n-gain")
+                    .unwrap()
+                    .position,
+                NodePosition { x: 118.0, y: 166.0 }
+            );
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0105_i6_a1_find_drop_target_group_id_highlights_compatible_target() {
+    let grp_a = NodeGroupConfig {
+        id: "grp-a".to_string(),
+        name: "Group A".to_string(),
+        node_ids: vec!["n-grouped".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let grp_b = NodeGroupConfig {
+        id: "grp-b".to_string(),
+        name: "Group B".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 600.0, y: 100.0 },
+    };
+    let prev = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-grouped", GraphNodeKind::GainPan, 118.0, 166.0),
+            test_node_with_kind("n-free", GraphNodeKind::Compressor, 20.0, 20.0),
+            test_node_with_kind("n-split", GraphNodeKind::Splitter, 610.0, 120.0),
+        ],
+        edges: Vec::new(),
+        node_groups: vec![grp_a.clone(), grp_b.clone()],
+    };
+
+    // 1. Grouped node still inside prev bounds -> None
+    assert_eq!(
+        find_drop_target_group_id(&prev, Some(&prev), "n-grouped"),
+        None
+    );
+
+    // 2. Grouped node dragged outside grp-a and intersecting grp-b -> Some("grp-b")
+    let mut curr_moved = prev.clone();
+    curr_moved.nodes[0].position = NodePosition { x: 610.0, y: 120.0 };
+    assert_eq!(
+        find_drop_target_group_id(&curr_moved, Some(&prev), "n-grouped"),
+        Some("grp-b".to_string())
+    );
+    assert_eq!(
+        group_frame_border_color(
+            Some(&DropTargetEvaluation::Compatible(grp_b.id.clone())),
+            false,
+            &grp_b,
+        ),
+        ACCENT_GREEN
+    );
+
+    // 3. Ungrouped compatible node intersecting grp-b -> Some("grp-b")
+    curr_moved.nodes[1].position = NodePosition { x: 610.0, y: 120.0 };
+    assert_eq!(
+        find_drop_target_group_id(&curr_moved, Some(&prev), "n-free"),
+        Some("grp-b".to_string())
+    );
+
+    // 4. Incompatible node (Splitter) intersecting grp-b -> None
+    assert_eq!(
+        find_drop_target_group_id(&curr_moved, Some(&prev), "n-split"),
+        None
+    );
+
+    // 5. Multiple intersecting groups: picks closest center, tie-breaks by array order
+    let grp_1 = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let grp_2 = NodeGroupConfig {
+        id: "grp-2".to_string(),
+        name: "Group 2".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 200.0, y: 100.0 },
+    };
+    let mut multi = AudioGraphConfig {
+        nodes: vec![test_node_with_kind(
+            "n-free",
+            GraphNodeKind::GainPan,
+            330.0 - NODE_WIDTH * 0.5,
+            110.0,
+        )],
+        edges: Vec::new(),
+        node_groups: vec![grp_1, grp_2],
+    };
+    assert_eq!(
+        find_drop_target_group_id(&multi, None, "n-free"),
+        Some("grp-2".to_string())
+    );
+    // Equal distance to grp-1 (center x=230) and grp-2 (center x=330) when node center x=280
+    multi.nodes[0].position.x = 280.0 - NODE_WIDTH * 0.5;
+    assert_eq!(
+        find_drop_target_group_id(&multi, None, "n-free"),
+        Some("grp-1".to_string())
+    );
+}
+
+#[gpui::test]
+fn adr0114_i1_a1_node_click_clears_selected_group(cx: &mut gpui::TestAppContext) {
+    let dir = adr0105_temp_dir("adr0114-i1");
+    let cfg_path = dir.join("config.toml");
+    let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let group = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_gain], Vec::new(), vec![group]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, _| {
+            this.selected_graph_group = Some("grp-1".to_string());
+            this.select_graph_node_on_left_click("n-gain", false);
+            assert!(this.selected_graph_group.is_none());
+            assert!(this.selected_graph_nodes.contains("n-gain"));
+            assert_eq!(
+                this.state.graph_selection,
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+            );
+
+            // Shift+left click adds node and clears group selection
+            this.selected_graph_nodes.clear();
+            this.selected_graph_group = Some("grp-1".to_string());
+            this.select_graph_node_on_left_click("n-gain", true);
+            assert!(this.selected_graph_group.is_none());
+            assert!(this.selected_graph_nodes.contains("n-gain"));
+            assert_eq!(
+                this.state.graph_selection,
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+            );
+
+            // Shift+left click removing the sole selected node clears graph_selection
+            this.select_graph_node_on_left_click("n-gain", true);
+            assert!(this.selected_graph_nodes.is_empty());
+            assert_eq!(this.state.graph_selection, None);
+
+            // Right click clears group selection
+            this.selected_graph_group = Some("grp-1".to_string());
+            this.select_graph_node_on_right_click("n-gain");
+            assert!(this.selected_graph_group.is_none());
+            assert_eq!(
+                this.state.graph_selection,
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+            );
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0114_i2_a1_marquee_select_node_inside_group_does_not_select_group(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0105_temp_dir("adr0114-i2");
+    let cfg_path = dir.join("config.toml");
+    let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let group = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_gain], Vec::new(), vec![group]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.graph_zoom = 1.0;
+            this.graph_pan = (0.0, 0.0);
+            // Marquee covering the node inside the single-member group
+            this.marquee_select = Some(((110.0, 160.0), (350.0, 260.0)));
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+            assert!(this.selected_graph_nodes.contains("n-gain"));
+            assert!(this.selected_graph_group.is_none());
+            assert_eq!(
+                this.state.graph_selection,
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
+            );
+
+            // Marquee covering only the group header/padding without touching the node
+            this.marquee_select = Some(((105.0, 105.0), (200.0, 120.0)));
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+            assert!(this.selected_graph_nodes.is_empty());
+            assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+            assert_eq!(this.state.graph_selection, None);
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0114_i3_a1_group_click_clears_selected_nodes(cx: &mut gpui::TestAppContext) {
+    let dir = adr0105_temp_dir("adr0114-i3");
+    let cfg_path = dir.join("config.toml");
+    let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let group = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_gain], Vec::new(), vec![group]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, _| {
+            this.selected_graph_nodes.insert("n-gain".to_string());
+            this.state.graph_selection =
+                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+
+            this.select_graph_group_on_left_click("grp-1");
+
+            assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+            assert!(this.selected_graph_nodes.is_empty());
+            assert_eq!(this.state.graph_selection, None);
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0114_i4_a1_drag_single_member_node_to_adjacent_group_moves_it(cx: &mut gpui::TestAppContext) {
+    let dir = adr0105_temp_dir("adr0114-i4");
+    let cfg_path = dir.join("config.toml");
+    let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let grp1 = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    // Adjacent group slightly overlapping grp-1's right edge (grp-1 spans x=100..360)
+    let grp2 = NodeGroupConfig {
+        id: "grp-2".to_string(),
+        name: "Group 2".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 340.0, y: 100.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_gain], Vec::new(), vec![grp1, grp2]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            let prev = this.current_graph_snapshot().unwrap();
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint =
+                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            // Node left=355 still overlaps grp-1 (right=360), while center=355+112=467 is inside grp-2 (340..600)
+            let target_pos = NodePosition { x: 355.0, y: 166.0 };
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node("n-gain", target_pos)
+                .unwrap();
+            let curr = this.current_graph_snapshot().unwrap();
+            assert_eq!(
+                find_drop_target_group_id(&curr, Some(&prev), "n-gain"),
+                Some("grp-2".to_string())
+            );
+
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+            let graph = this.current_graph_snapshot().unwrap();
+            let g1 = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            let g2 = graph.node_groups.iter().find(|g| g.id == "grp-2").unwrap();
+            assert!(g1.node_ids.is_empty());
+            assert_eq!(g2.node_ids, vec!["n-gain".to_string()]);
+            assert!(this.last_error.is_none());
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0114_i5_a1_drop_connected_node_into_single_member_group_avoids_self_loop(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0105_temp_dir("adr0114-i5");
+    let cfg_path = dir.join("config.toml");
+
+    // Case 1: n-free -> grp-1:in, plus external n-in -> n-free:in
+    let n_in = test_node_with_kind("n-in", GraphNodeKind::Input, 20.0, 20.0);
+    let n_free = test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0);
+    let n_member = test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0);
+    let grp1 = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-member".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let edges = vec![
+        GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: "n-in".to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: "n-free".to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        },
+        GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: "n-free".to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: "grp-1".to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        },
+    ];
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_in, n_free, n_member], edges, vec![grp1]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint =
+                Some((EndpointDragTarget::Node("n-free".to_string()), 118.0, 250.0));
+            this.bridge
+                .as_mut()
+                .unwrap()
+                .move_graph_node("n-free", NodePosition { x: 118.0, y: 180.0 })
+                .unwrap();
+
+            this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
+
+            assert!(
+                this.last_error.is_none(),
+                "unexpected error: {:?}",
+                this.last_error
+            );
+            let graph = this.current_graph_snapshot().unwrap();
+            let g1 = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert!(g1.node_ids.contains(&"n-free".to_string()));
+            assert!(
+                !graph
+                    .edges
+                    .iter()
+                    .any(|e| e.from.node_id == "grp-1" && e.to.node_id == "grp-1"),
+                "self-loop edge must not exist"
+            );
+            assert!(
+                !graph
+                    .edges
+                    .iter()
+                    .any(|e| e.from.node_id == "n-free" && e.to.node_id == "grp-1"),
+                "absorbed edge n-free -> grp-1 must be removed"
+            );
+            assert!(
+                graph
+                    .edges
+                    .iter()
+                    .any(|e| e.from.node_id == "n-in" && e.to.node_id == "grp-1"),
+                "external input must rewire to grp-1:in"
+            );
+        })
+        .unwrap();
+
+    // Case 2: conflicting external inputs (a -> grp-1:in and b -> n-free:in) roll back with reason
+    let mut conflict_graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+            test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+            test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 180.0),
+            test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+        ],
+        edges: vec![
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "a".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "grp-1".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "b".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-free".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+        ],
+        node_groups: vec![NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-member".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        }],
+    };
+    let err = insert_node_into_group(&mut conflict_graph, "grp-1", "n-free").unwrap_err();
+    assert!(
+        err.contains("external input"),
+        "unexpected conflict error: {err}"
+    );
+
+    // Case 3: grp-1:out -> n-free:in avoids self-loop and absorbs edge
+    let mut out_connected_graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+            test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+            test_node_with_kind("n-out", GraphNodeKind::Output, 450.0, 166.0),
+        ],
+        edges: vec![
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "grp-1".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-free".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "n-free".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-out".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+        ],
+        node_groups: vec![NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-member".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        }],
+    };
+    insert_node_into_group(&mut out_connected_graph, "grp-1", "n-free").unwrap();
+    assert!(
+        !out_connected_graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "grp-1" && e.to.node_id == "grp-1"),
+        "self-loop edge must not exist"
+    );
+    assert!(
+        out_connected_graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "grp-1" && e.to.node_id == "n-out")
+    );
+
+    // Case 4: shared external input source (a -> grp-1:in and a -> n-free:in) deduplicates to 1 edge
+    let mut dedup_graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+            test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+            test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+        ],
+        edges: vec![
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "a".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "grp-1".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "a".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-free".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+        ],
+        node_groups: vec![NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-member".to_string()],
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 100.0, y: 100.0 },
+        }],
+    };
+    insert_node_into_group(&mut dedup_graph, "grp-1", "n-free").unwrap();
+    assert_eq!(dedup_graph.edges.len(), 1);
+    assert_eq!(dedup_graph.edges[0].from.node_id, "a");
+    assert_eq!(dedup_graph.edges[0].to.node_id, "grp-1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0114_i6_a1_drag_single_member_group_keeps_prev_frame_bounds() {
+    let group = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let prev = AudioGraphConfig {
+        nodes: vec![test_node_with_kind(
+            "n-gain",
+            GraphNodeKind::GainPan,
+            118.0,
+            166.0,
+        )],
+        edges: Vec::new(),
+        node_groups: vec![group.clone()],
+    };
+    let mut curr = prev.clone();
+    curr.nodes[0].position = NodePosition { x: 500.0, y: 300.0 };
+
+    let expected_prev_bounds = compute_group_bounds(&group, &prev.nodes);
+    let actual_bounds = rendered_group_bounds(&group, &curr, Some(&prev), Some("n-gain"));
+    assert_eq!(actual_bounds, expected_prev_bounds);
+}
+
+#[test]
+fn adr0116_i1_a1_screen_to_world_point_inverts_canvas_transform() {
+    let (wx, wy) = screen_to_world_point((300.0, 200.0), (100.0, 50.0), (20.0, 10.0), 0.5);
+    assert!((wx - 380.0).abs() < 1e-4, "wx={wx}");
+    assert!((wy - 290.0).abs() < 1e-4, "wy={wy}");
+
+    for zoom in [0.5_f32, 1.0, 1.5] {
+        let origin = (140.0, 44.0);
+        let pan = (-35.0, 18.0);
+        let world = (420.0, 310.0);
+        let screen = (
+            (world.0 + pan.0) * zoom + origin.0,
+            (world.1 + pan.1) * zoom + origin.1,
+        );
+        let recovered = screen_to_world_point(screen, origin, pan, zoom);
+        assert!(
+            (recovered.0 - world.0).abs() < 1e-4 && (recovered.1 - world.1).abs() < 1e-4,
+            "zoom={zoom} recovered={recovered:?} expected={world:?}"
+        );
+    }
+}
+
+#[test]
+fn adr0116_i2_a1_pointer_edge_contact_selects_drop_target_group() {
+    let grp_a = NodeGroupConfig {
+        id: "grp-a".to_string(),
+        name: "Group A".to_string(),
+        node_ids: vec!["n-grouped".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let grp_b = NodeGroupConfig {
+        id: "grp-b".to_string(),
+        name: "Group B".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 600.0, y: 100.0 },
+    };
+    let graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-grouped", GraphNodeKind::GainPan, 118.0, 166.0),
+            test_node_with_kind("n-free", GraphNodeKind::Compressor, 20.0, 500.0),
+            test_node_with_kind("n-split", GraphNodeKind::Splitter, 20.0, 620.0),
+        ],
+        edges: Vec::new(),
+        node_groups: vec![grp_a.clone(), grp_b.clone()],
+    };
+    let (gx, gy, gw, gh) = compute_group_bounds(&grp_b, &graph.nodes).unwrap();
+    let zoom = 0.5_f32;
+    let tol = GROUP_DROP_EDGE_TOLERANCE_PX / zoom;
+
+    // Node rect is far away at (20, 500), but pointer touches right edge tolerance of grp-b
+    assert_eq!(
+        find_drop_target_group_id_at(
+            &graph,
+            None,
+            "n-free",
+            Some((gx + gw + tol - 0.5, gy + gh * 0.5)),
+            zoom
+        ),
+        Some("grp-b".to_string())
+    );
+    // Just outside tolerance -> None
+    assert_eq!(
+        find_drop_target_group_id_at(
+            &graph,
+            None,
+            "n-free",
+            Some((gx + gw + tol + 0.5, gy + gh * 0.5)),
+            zoom
+        ),
+        None
+    );
+    // Grouped node whose center stays in grp-a, while pointer contacts grp-b -> Some("grp-b")
+    assert_eq!(
+        find_drop_target_group_id_at(
+            &graph,
+            Some(&graph),
+            "n-grouped",
+            Some((gx - tol + 0.5, gy + 20.0)),
+            zoom
+        ),
+        Some("grp-b".to_string())
+    );
+    // Incompatible node -> None even when pointer is inside grp-b
+    assert_eq!(
+        find_drop_target_group_id_at(
+            &graph,
+            None,
+            "n-split",
+            Some((gx + gw * 0.5, gy + gh * 0.5)),
+            zoom
+        ),
+        None
+    );
+}
+
+#[gpui::test]
+fn adr0116_i2_a1_mouse_up_drops_into_pointer_contacted_group(cx: &mut gpui::TestAppContext) {
+    let dir = adr0105_temp_dir("adr0116-i2");
+    let cfg_path = dir.join("config.toml");
+    let n_gain = test_node_with_kind("n-gain", GraphNodeKind::GainPan, 118.0, 166.0);
+    let n_free = test_node_with_kind("n-free", GraphNodeKind::Compressor, 20.0, 20.0);
+    let grp_1 = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: vec!["n-gain".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let grp_2 = NodeGroupConfig {
+        id: "grp-2".to_string(),
+        name: "Group 2".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 600.0, y: 100.0 },
+    };
+    voxid::fs::save_config(
+        &cfg_path,
+        &adr0105_base_config(vec![n_gain, n_free], Vec::new(), vec![grp_1, grp_2]),
+    )
+    .unwrap();
+
+    let window = cx.add_window(|_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.graph_canvas_origin.set((200.0, 40.0));
+            this.canvas_bounds.set((1200.0, 800.0));
+            this.graph_pan = (0.0, 0.0);
+            this.graph_zoom = 1.0;
+
+            // 1. Ungrouped node rect stays outside grp-2, pointer touches grp-2 left edge (-2px)
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint =
+                Some((EndpointDragTarget::Node("n-free".to_string()), 220.0, 60.0));
+            let ev_insert = gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(200.0 + 600.0 - 2.0), px(40.0 + 120.0)),
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+            };
+            this.handle_node_canvas_mouse_up(&ev_insert, cx);
+
+            let g_after_insert = this.current_graph_snapshot().unwrap();
+            let g2 = g_after_insert
+                .node_groups
+                .iter()
+                .find(|g| g.id == "grp-2")
+                .unwrap();
+            assert!(g2.node_ids.contains(&"n-free".to_string()));
+
+            // 2. Grouped node n-gain stays in grp-1 rect, pointer touches inside grp-2
+            this.drag_start_config_snapshot = Some(this.desired_config.clone());
+            this.dragging_endpoint =
+                Some((EndpointDragTarget::Node("n-gain".to_string()), 318.0, 206.0));
+            let ev_move = gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(200.0 + 640.0), px(40.0 + 140.0)),
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+            };
+            this.handle_node_canvas_mouse_up(&ev_move, cx);
+
+            let g_after_move = this.current_graph_snapshot().unwrap();
+            let g1 = g_after_move
+                .node_groups
+                .iter()
+                .find(|g| g.id == "grp-1")
+                .unwrap();
+            let g2 = g_after_move
+                .node_groups
+                .iter()
+                .find(|g| g.id == "grp-2")
+                .unwrap();
+            assert!(g1.node_ids.is_empty());
+            assert!(g2.node_ids.contains(&"n-gain".to_string()));
+            assert!(this.last_error.is_none());
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0116_i3_a1_pointer_overlapping_groups_prefers_nearest_center() {
+    let grp_1 = NodeGroupConfig {
+        id: "grp-1".to_string(),
+        name: "Group 1".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let grp_2 = NodeGroupConfig {
+        id: "grp-2".to_string(),
+        name: "Group 2".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 200.0, y: 100.0 },
+    };
+    let graph = AudioGraphConfig {
+        nodes: vec![test_node_with_kind(
+            "n-free",
+            GraphNodeKind::GainPan,
+            20.0,
+            20.0,
+        )],
+        edges: Vec::new(),
+        node_groups: vec![grp_1, grp_2],
+    };
+    // grp-1 center x=230, grp-2 center x=330; pointer at x=300 is closer to grp-2
+    assert_eq!(
+        find_drop_target_group_id_at(&graph, None, "n-free", Some((300.0, 150.0)), 1.0),
+        Some("grp-2".to_string())
+    );
+    // Equidistant pointer at x=280 tie-breaks to array order (grp-1)
+    assert_eq!(
+        find_drop_target_group_id_at(&graph, None, "n-free", Some((280.0, 150.0)), 1.0),
+        Some("grp-1".to_string())
+    );
+}
+
+#[test]
+fn adr0116_i4_a1_none_pointer_falls_back_to_rect_intersection() {
+    let grp_a = NodeGroupConfig {
+        id: "grp-a".to_string(),
+        name: "Group A".to_string(),
+        node_ids: vec!["n-grouped".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let grp_b = NodeGroupConfig {
+        id: "grp-b".to_string(),
+        name: "Group B".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 600.0, y: 100.0 },
+    };
+    let prev = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-grouped", GraphNodeKind::GainPan, 118.0, 166.0),
+            test_node_with_kind("n-free", GraphNodeKind::Compressor, 610.0, 120.0),
+        ],
+        edges: Vec::new(),
+        node_groups: vec![grp_a, grp_b],
+    };
+    assert_eq!(
+        find_drop_target_group_id_at(&prev, Some(&prev), "n-free", None, 0.5),
+        find_drop_target_group_id(&prev, Some(&prev), "n-free")
+    );
+    assert_eq!(
+        find_drop_target_group_id_at(&prev, Some(&prev), "n-grouped", None, 0.5),
+        find_drop_target_group_id(&prev, Some(&prev), "n-grouped")
+    );
+}
+
+#[test]
+fn adr0116_i5_i6_a1_zoom_out_scales_interior_layout_and_preserves_wcag_at_1x() {
+    let layout_half = EndpointZoomLayout::from_zoom(0.5);
+    assert!((layout_half.scale - 0.5).abs() < 1e-6);
+    assert!((layout_half.header_pad_x - 4.0).abs() < 1e-6);
+    assert!((layout_half.header_pad_y - 2.0).abs() < 1e-6);
+    assert!((layout_half.title_font_size - 7.0).abs() < 1e-6);
+    assert!((layout_half.badge_font_size - 6.0).abs() < 1e-6);
+    assert!((layout_half.port_chip_min_h - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+    assert!((layout_half.port_chip_icon_size - ICON_SIZE_XS_PX * 0.5).abs() < 1e-6);
+    assert!((layout_half.group_port_offset_x - 2.0).abs() < 1e-6);
+
+    let toggle_half = crate::ui::accessibility::scaled_button_metrics(
+        crate::ui::accessibility::InteractiveButtonKind::SmallToggle,
+        0.5,
+    );
+    assert!((toggle_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+    assert!((toggle_half.min_height_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+    assert!((toggle_half.font_size_px - 7.0).abs() < 1e-6);
+
+    let pill_half = crate::ui::accessibility::scaled_button_metrics(
+        crate::ui::accessibility::InteractiveButtonKind::PillButton,
+        0.5,
+    );
+    assert!((pill_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+    assert!(pill_half.min_height_px >= WCAG_TARGET_MIN_PX * 0.5);
+
+    for zoom in [1.0_f32, 1.5] {
+        let layout = EndpointZoomLayout::from_zoom(zoom);
+        assert!((layout.scale - 1.0).abs() < 1e-6);
+        assert!(layout.port_chip_min_h >= WCAG_TARGET_MIN_PX);
+        let toggle = crate::ui::accessibility::scaled_button_metrics(
+            crate::ui::accessibility::InteractiveButtonKind::SmallToggle,
+            layout.scale,
+        );
+        let pill = crate::ui::accessibility::scaled_button_metrics(
+            crate::ui::accessibility::InteractiveButtonKind::PillButton,
+            layout.scale,
+        );
+        assert!(toggle.min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(toggle.min_height_px >= WCAG_TARGET_MIN_PX);
+        assert!(pill.min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(pill.min_height_px >= WCAG_TARGET_MIN_PX);
+    }
+}
+
+fn adr0119_test_app_config() -> voxid::config::VoxidConfig {
+    let mut cfg = voxid::config::VoxidConfig::default();
+    cfg.inputs
+        .push(voxid::config::InputDevice::new("in-1", "Mic 1"));
+    cfg.outputs
+        .push(voxid::config::OutputDevice::new("out-1", "Stream"));
+    cfg.graph = Some(AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-in", GraphNodeKind::Input, 40.0, 40.0),
+            test_node_with_kind("n-gain", GraphNodeKind::GainPan, 260.0, 40.0),
+            test_node_with_kind("n-out", GraphNodeKind::Output, 520.0, 40.0),
+        ],
+        edges: vec![test_edge("n-in", "out", "grp-1", "in")],
+        node_groups: vec![voxid::graph::NodeGroupConfig {
+            id: "grp-1".to_string(),
+            name: "Group 1".to_string(),
+            node_ids: vec!["n-gain".to_string()],
+            enabled: true,
+            bypass: false,
+            position: voxid::config::NodePosition { x: 240.0, y: 20.0 },
+        }],
+    });
+    cfg.normalized()
+}
+
+fn adr0119_temp_dir(label: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("voxid-adr0119-{label}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn adr0119_group_frame_safe_pos(vcx: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let bounds = vcx
+        .debug_bounds("node-group-frame-grp-1")
+        .expect("missing debug_bounds for `node-group-frame-grp-1`");
+    point(bounds.origin.x + px(8.0), bounds.origin.y + px(32.0))
+}
+
+fn adr0119_right_click_group(vcx: &mut gpui::VisualTestContext) {
+    let pos = adr0119_group_frame_safe_pos(vcx);
+    vcx.simulate_mouse_move(pos, None, gpui::Modifiers::default());
+    vcx.simulate_mouse_down(pos, MouseButton::Right, gpui::Modifiers::default());
+    vcx.simulate_mouse_up(pos, MouseButton::Right, gpui::Modifiers::default());
+    vcx.run_until_parked();
+}
+
+fn adr0119_left_click_selector(vcx: &mut gpui::VisualTestContext, selector: &'static str) {
+    let pos = vcx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing debug_bounds for `{selector}`"))
+        .center();
+    vcx.simulate_mouse_move(pos, None, gpui::Modifiers::default());
+    vcx.simulate_click(pos, gpui::Modifiers::default());
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0119_temp_dir("i1-right-click");
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
+    let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+            this.state.right_pane_collapsed = true;
+            this.node_context_menu = Some(("n-in".to_string(), 10.0, 20.0));
+            this.edge_context_menu = Some((
+                GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
+                },
+                GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "in".to_string(),
+                },
+                30.0,
+                40.0,
+            ));
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    let frame_bounds = vcx
+        .debug_bounds("node-group-frame-grp-1")
+        .expect("node-group-frame-grp-1 bounds");
+    let (ox, oy, cw, ch) = window
+        .read_with(&vcx, |this, _| {
+            let (ox, oy) = this.graph_canvas_origin.get();
+            let (cw, ch) = this.canvas_bounds.get();
+            (ox, oy, cw, ch)
+        })
+        .unwrap();
+    // Click near bottom-right of the group frame and force a tight canvas bound if needed
+    window
+        .update(&mut vcx, |this, _, _| {
+            this.canvas_bounds.set((
+                (f32::from(frame_bounds.origin.x) - ox + 40.0).max(200.0),
+                (f32::from(frame_bounds.origin.y) - oy + 40.0).max(200.0),
+            ));
+        })
+        .unwrap();
+    let tight_bounds = window
+        .read_with(&vcx, |this, _| this.canvas_bounds.get())
+        .unwrap();
+    let click_pos = adr0119_group_frame_safe_pos(&mut vcx);
+    vcx.simulate_mouse_move(click_pos, None, gpui::Modifiers::default());
+    vcx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    vcx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |this, _| {
+            let (gid, mx, my) = this
+                .group_context_menu
+                .as_ref()
+                .expect("group_context_menu should be Some");
+            assert_eq!(gid, "grp-1");
+            let (expected_x, expected_y) = clamp_context_menu_position(
+                f32::from(click_pos.x) - ox,
+                f32::from(click_pos.y) - oy,
+                tight_bounds.0.max(cw.min(0.0)),
+                tight_bounds.1.max(ch.min(0.0)),
+                GROUP_CONTEXT_MENU_WIDTH,
+                GROUP_CONTEXT_MENU_HEIGHT,
+            );
+            assert!((mx - expected_x).abs() < 1e-3);
+            assert!((my - expected_y).abs() < 1e-3);
+            assert!(this.node_context_menu.is_none());
+            assert!(this.edge_context_menu.is_none());
+            assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+        })
+        .unwrap();
+
+    assert!(vcx.debug_bounds("group-context-menu").is_some());
+    assert!(vcx.debug_bounds("ctx-group-edit").is_some());
+    assert!(vcx.debug_bounds("ctx-group-enable").is_some());
+    assert!(vcx.debug_bounds("ctx-group-ungroup").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::TestAppContext) {
+    let dir = adr0119_temp_dir("i2-actions");
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
+    let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+            this.state.right_pane_collapsed = true;
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    // 1. Disable Group
+    adr0119_right_click_group(&mut vcx);
+    adr0119_left_click_selector(&mut vcx, "ctx-group-enable");
+    window
+        .read_with(&vcx, |this, _| {
+            let graph = this.current_graph_snapshot().expect("graph");
+            let grp = graph
+                .node_groups
+                .iter()
+                .find(|g| g.id == "grp-1")
+                .expect("grp-1");
+            assert!(!grp.enabled);
+            assert!(this.group_context_menu.is_none());
+        })
+        .unwrap();
+
+    // 2. Edit Group
+    adr0119_right_click_group(&mut vcx);
+    adr0119_left_click_selector(&mut vcx, "ctx-group-edit");
+    window
+        .update(&mut vcx, |this, _, cx| {
+            assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+            assert!(!this.state.right_pane_collapsed);
+            assert!(this.group_context_menu.is_none());
+            this.state.right_pane_collapsed = true;
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    // 3. Ungroup
+    adr0119_right_click_group(&mut vcx);
+    adr0119_left_click_selector(&mut vcx, "ctx-group-ungroup");
+    window
+        .read_with(&vcx, |this, _| {
+            let graph = this.current_graph_snapshot().expect("graph");
+            assert!(!graph.node_groups.iter().any(|g| g.id == "grp-1"));
+            assert!(this.selected_graph_group.is_none());
+            assert!(this.group_context_menu.is_none());
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::TestAppContext) {
+    let dir = adr0119_temp_dir("i3-clears");
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
+    let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    // clear_graph_selection
+    adr0119_right_click_group(&mut vcx);
+    window
+        .update(&mut vcx, |this, _, _| {
+            assert!(this.group_context_menu.is_some());
+            this.clear_graph_selection();
+            assert!(this.group_context_menu.is_none());
+        })
+        .unwrap();
+
+    // escape key
+    adr0119_right_click_group(&mut vcx);
+    window
+        .update(&mut vcx, |this, window, cx| {
+            this.root_focus.focus(window, cx);
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    vcx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_context_menu.is_none());
+        })
+        .unwrap();
+
+    // group frame left click (at top-right of group frame, outside the menu)
+    adr0119_right_click_group(&mut vcx);
+    let grp_bounds = vcx
+        .debug_bounds("node-group-frame-grp-1")
+        .expect("node-group-frame-grp-1 bounds");
+    let grp_pos = point(
+        grp_bounds.origin.x + grp_bounds.size.width - px(8.0),
+        grp_bounds.origin.y + px(8.0),
+    );
+    vcx.simulate_mouse_move(grp_pos, None, gpui::Modifiers::default());
+    vcx.simulate_click(grp_pos, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_context_menu.is_none());
+        })
+        .unwrap();
+
+    // node left click & right click
+    adr0119_right_click_group(&mut vcx);
+    adr0119_left_click_selector(&mut vcx, "graph-node-n-in");
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_context_menu.is_none());
+        })
+        .unwrap();
+
+    adr0119_right_click_group(&mut vcx);
+    let n_in_bounds = vcx
+        .debug_bounds("graph-node-n-in")
+        .expect("graph-node-n-in bounds");
+    let n_in_pos = point(
+        n_in_bounds.origin.x + px(8.0),
+        n_in_bounds.origin.y + px(32.0),
+    );
+    vcx.simulate_mouse_move(n_in_pos, None, gpui::Modifiers::default());
+    vcx.simulate_mouse_down(n_in_pos, MouseButton::Right, gpui::Modifiers::default());
+    vcx.simulate_mouse_up(n_in_pos, MouseButton::Right, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_context_menu.is_none());
+            assert!(this.node_context_menu.is_some());
+        })
+        .unwrap();
+
+    // canvas left click & right click (empty spot at bottom-right of canvas)
+    let canvas_bounds = vcx
+        .debug_bounds("node-editor-canvas")
+        .expect("node-editor-canvas bounds");
+    let empty_pos = point(
+        canvas_bounds.origin.x + canvas_bounds.size.width - px(20.0),
+        canvas_bounds.origin.y + canvas_bounds.size.height - px(20.0),
+    );
+
+    adr0119_right_click_group(&mut vcx);
+    vcx.simulate_mouse_move(empty_pos, None, gpui::Modifiers::default());
+    vcx.simulate_click(empty_pos, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_context_menu.is_none());
+        })
+        .unwrap();
+
+    adr0119_right_click_group(&mut vcx);
+    vcx.simulate_mouse_move(empty_pos, None, gpui::Modifiers::default());
+    vcx.simulate_mouse_down(empty_pos, MouseButton::Right, gpui::Modifiers::default());
+    vcx.simulate_mouse_up(empty_pos, MouseButton::Right, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_context_menu.is_none());
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn adr0130_port(node_id: &str, port: &str) -> GraphPortRef {
+    GraphPortRef {
+        node_id: node_id.to_string(),
+        port: port.to_string(),
+    }
+}
+
+fn adr0130_edge(from_node: &str, from_port: &str, to_node: &str, to_port: &str) -> GraphEdgeConfig {
+    GraphEdgeConfig {
+        from: adr0130_port(from_node, from_port),
+        to: adr0130_port(to_node, to_port),
+        enabled: true,
+    }
+}
+
+fn adr0130_group(id: &str, node_ids: Vec<&str>) -> NodeGroupConfig {
+    NodeGroupConfig {
+        id: id.to_string(),
+        name: "Group 1".to_string(),
+        node_ids: node_ids.into_iter().map(str::to_string).collect(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    }
+}
+
+#[test]
+fn adr0130_i1_a1_drop_unwired_node_into_group_with_multiple_external_inputs() {
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+            test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+            test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+            test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+        ],
+        edges: vec![
+            adr0130_edge("a", "out", "grp-1", "in"),
+            adr0130_edge("b", "out", "grp-1", "in"),
+        ],
+        node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+    };
+
+    insert_node_into_group(&mut graph, "grp-1", "n-free").unwrap();
+    let group = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+    assert_eq!(group.node_ids, vec!["n-member", "n-free"]);
+    assert_eq!(graph.edges.len(), 2);
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "a" && e.to.node_id == "grp-1" && e.to.port == "in")
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "b" && e.to.node_id == "grp-1" && e.to.port == "in")
+    );
+}
+
+#[test]
+fn adr0130_i2_a1_matching_and_conflicting_fan_in_sources_on_group_drop() {
+    // Matching fan-in sources {a, b} -> deduplicated to 2 edges
+    let mut matching_graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+            test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+            test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+            test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+        ],
+        edges: vec![
+            adr0130_edge("a", "out", "grp-1", "in"),
+            adr0130_edge("b", "out", "grp-1", "in"),
+            adr0130_edge("a", "out", "n-free", "in"),
+            adr0130_edge("b", "out", "n-free", "in"),
+        ],
+        node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+    };
+    insert_node_into_group(&mut matching_graph, "grp-1", "n-free").unwrap();
+    assert_eq!(matching_graph.edges.len(), 2);
+    assert!(
+        matching_graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "a" && e.to.node_id == "grp-1" && e.to.port == "in")
+    );
+    assert!(
+        matching_graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "b" && e.to.node_id == "grp-1" && e.to.port == "in")
+    );
+
+    // Subset fan-in source {a} -> conflict error
+    let mut subset_graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+            test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+            test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+            test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+        ],
+        edges: vec![
+            adr0130_edge("a", "out", "grp-1", "in"),
+            adr0130_edge("b", "out", "grp-1", "in"),
+            adr0130_edge("a", "out", "n-free", "in"),
+        ],
+        node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+    };
+    let err_subset = insert_node_into_group(&mut subset_graph, "grp-1", "n-free").unwrap_err();
+    assert_eq!(
+        err_subset,
+        "group `grp-1` cannot absorb conflicting external input edges"
+    );
+
+    // Disjoint fan-in source {c} -> conflict error
+    let mut disjoint_graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+            test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+            test_node_with_kind("c", GraphNodeKind::Input, 10.0, 170.0),
+            test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+            test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+        ],
+        edges: vec![
+            adr0130_edge("a", "out", "grp-1", "in"),
+            adr0130_edge("b", "out", "grp-1", "in"),
+            adr0130_edge("c", "out", "n-free", "in"),
+        ],
+        node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+    };
+    let err_disjoint = insert_node_into_group(&mut disjoint_graph, "grp-1", "n-free").unwrap_err();
+    assert_eq!(
+        err_disjoint,
+        "group `grp-1` cannot absorb conflicting external input edges"
+    );
+}
+
+#[test]
+fn adr0130_i3_a1_rejects_external_inputs_to_multiple_group_members() {
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("a", GraphNodeKind::Input, 10.0, 10.0),
+            test_node_with_kind("b", GraphNodeKind::Input, 10.0, 90.0),
+            test_node_with_kind("n1", GraphNodeKind::Compressor, 118.0, 166.0),
+            test_node_with_kind("n2", GraphNodeKind::GainPan, 118.0, 250.0),
+        ],
+        edges: vec![
+            adr0130_edge("a", "out", "n1", "in"),
+            adr0130_edge("b", "out", "n2", "in"),
+        ],
+        node_groups: vec![adr0130_group("grp-1", vec!["n1", "n2"])],
+    };
+
+    let err = rewire_group_edges(&mut graph, "grp-1").unwrap_err();
+    assert_eq!(
+        err,
+        "group `grp-1` cannot absorb conflicting external input edges"
+    );
+}
+
+#[test]
+fn adr0130_i4_a1_drop_unwired_node_into_group_with_multiple_external_outputs() {
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-member", GraphNodeKind::Compressor, 118.0, 166.0),
+            test_node_with_kind("n-free", GraphNodeKind::GainPan, 118.0, 250.0),
+            test_node_with_kind("out1", GraphNodeKind::Output, 450.0, 100.0),
+            test_node_with_kind("out2", GraphNodeKind::Output, 450.0, 200.0),
+        ],
+        edges: vec![
+            adr0130_edge("grp-1", "out", "out1", "in"),
+            adr0130_edge("grp-1", "out", "out2", "in"),
+        ],
+        node_groups: vec![adr0130_group("grp-1", vec!["n-member"])],
+    };
+
+    insert_node_into_group(&mut graph, "grp-1", "n-free").unwrap();
+    let group = graph.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+    assert_eq!(group.node_ids, vec!["n-member", "n-free"]);
+    assert_eq!(graph.edges.len(), 2);
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "grp-1" && e.from.port == "out" && e.to.node_id == "out1")
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| e.from.node_id == "grp-1" && e.from.port == "out" && e.to.node_id == "out2")
+    );
+}
+
+fn adr0136_setup_node_editor(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    gpui::WindowHandle<crate::app::VoxidApp>,
+    gpui::VisualTestContext,
+) {
+    let dir = adr0119_temp_dir(label);
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = adr0119_test_app_config();
+    if let Some(graph) = cfg.graph.as_mut() {
+        for node in &mut graph.nodes {
+            node.position.y = 120.0;
+        }
+        for grp in &mut graph.node_groups {
+            grp.position.y = 54.0;
+        }
+    }
+    voxid::fs::save_config(&cfg_path, &cfg).unwrap();
+    let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+            this.state.right_pane_collapsed = true;
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    (dir, cfg_path, window, vcx)
+}
+
+fn adr0136_double_click_pos(vcx: &mut gpui::VisualTestContext, pos: gpui::Point<gpui::Pixels>) {
+    vcx.simulate_mouse_move(pos, None, gpui::Modifiers::default());
+    vcx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: pos,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    vcx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: pos,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 2,
+    });
+    vcx.run_until_parked();
+}
+
+fn adr0136_type_text(vcx: &mut gpui::VisualTestContext, text: &str) {
+    for ch in text.chars() {
+        if ch == ' ' {
+            vcx.simulate_keystrokes("space");
+        } else {
+            let s = ch.to_string();
+            vcx.simulate_keystrokes(&s);
+        }
+    }
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn adr0136_i1_a1_double_click_group_frame_starts_inline_rename(cx: &mut gpui::TestAppContext) {
+    let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-dbl");
+
+    // Double-click group-title-grp-1 first
+    let title_pos = vcx
+        .debug_bounds("group-title-grp-1")
+        .expect("missing debug_bounds for `group-title-grp-1`")
+        .center();
+    adr0136_double_click_pos(&mut vcx, title_pos);
+
+    window
+        .read_with(&vcx, |this, _| {
+            let (gid, buf, _) = this
+                .group_rename_input
+                .as_ref()
+                .expect("group_rename_input should be Some after title double-click");
+            assert_eq!(gid, "grp-1");
+            assert_eq!(buf, "Group 1");
+            assert!(this.is_text_input_focused());
+        })
+        .unwrap();
+
+    // Cancel with Escape, then double-click group frame
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_rename_input.is_none());
+        })
+        .unwrap();
+
+    let frame_pos = adr0119_group_frame_safe_pos(&mut vcx);
+    adr0136_double_click_pos(&mut vcx, frame_pos);
+
+    window
+        .read_with(&vcx, |this, _| {
+            let (gid, buf, _) = this
+                .group_rename_input
+                .as_ref()
+                .expect("group_rename_input should be Some after frame double-click");
+            assert_eq!(gid, "grp-1");
+            assert_eq!(buf, "Group 1");
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0136_i1_a1_context_menu_rename_group_closes_menu_and_starts_rename(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-ctx");
+
+    adr0119_right_click_group(&mut vcx);
+    assert!(vcx.debug_bounds("group-context-menu").is_some());
+    assert!(vcx.debug_bounds("ctx-group-rename").is_some());
+
+    adr0119_left_click_selector(&mut vcx, "ctx-group-rename");
+
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_context_menu.is_none());
+            let (gid, buf, _) = this
+                .group_rename_input
+                .as_ref()
+                .expect("group_rename_input should be Some after ctx-group-rename click");
+            assert_eq!(gid, "grp-1");
+            assert_eq!(buf, "Group 1");
+            assert!(this.is_text_input_focused());
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0136_i3_a1_enter_commits_trimmed_name_persists_and_supports_undo_redo(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-cmt");
+
+    let frame_pos = adr0119_group_frame_safe_pos(&mut vcx);
+    adr0136_double_click_pos(&mut vcx, frame_pos);
+
+    // Clear "Group 1" (7 chars) and type "  Vocals  "
+    for _ in 0..7 {
+        vcx.simulate_keystrokes("backspace");
+    }
+    adr0136_type_text(&mut vcx, "  Vocals  ");
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_rename_input.is_none());
+            assert!(this.last_error.is_none());
+            assert_eq!(this.undo_stack.len(), 1);
+            let g = this.current_graph_snapshot().unwrap();
+            let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert_eq!(grp.name, "Vocals");
+        })
+        .unwrap();
+
+    let persisted = voxid::fs::load_config(&cfg_path).unwrap().unwrap();
+    let persisted_grp = persisted
+        .graph
+        .as_ref()
+        .unwrap()
+        .node_groups
+        .iter()
+        .find(|g| g.id == "grp-1")
+        .unwrap();
+    assert_eq!(persisted_grp.name, "Vocals");
+
+    // Single-step Undo
+    window
+        .update(&mut vcx, |this, _, cx| {
+            assert!(this.undo_graph());
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            let g = this.current_graph_snapshot().unwrap();
+            let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert_eq!(grp.name, "Group 1");
+        })
+        .unwrap();
+
+    // Single-step Redo
+    window
+        .update(&mut vcx, |this, _, cx| {
+            assert!(this.redo_graph());
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            let g = this.current_graph_snapshot().unwrap();
+            let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert_eq!(grp.name, "Vocals");
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0136_i2_a1_enter_rejects_empty_and_whitespace_name_with_error(cx: &mut gpui::TestAppContext) {
+    let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-emp");
+
+    let frame_pos = adr0119_group_frame_safe_pos(&mut vcx);
+    adr0136_double_click_pos(&mut vcx, frame_pos);
+
+    // Clear "Group 1" -> empty string
+    for _ in 0..7 {
+        vcx.simulate_keystrokes("backspace");
+    }
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.last_error.is_some());
+            assert!(this.group_rename_input.is_some());
+            assert_eq!(this.undo_stack.len(), 0);
+            let g = this.current_graph_snapshot().unwrap();
+            let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert_eq!(grp.name, "Group 1");
+        })
+        .unwrap();
+
+    // Whitespace-only
+    adr0136_type_text(&mut vcx, "   ");
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.last_error.is_some());
+            assert!(this.group_rename_input.is_some());
+            assert_eq!(this.undo_stack.len(), 0);
+            let g = this.current_graph_snapshot().unwrap();
+            let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert_eq!(grp.name, "Group 1");
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0136_i4_i5_a1_escape_cancels_and_unchanged_enter_skips_undo(cx: &mut gpui::TestAppContext) {
+    let (dir, _cfg_path, window, mut vcx) = adr0136_setup_node_editor(cx, "0136-esc");
+
+    let frame_pos = adr0119_group_frame_safe_pos(&mut vcx);
+    adr0136_double_click_pos(&mut vcx, frame_pos);
+
+    // Edit and press Escape -> cancelled
+    adr0136_type_text(&mut vcx, "X");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_rename_input.is_none());
+            assert_eq!(this.undo_stack.len(), 0);
+            let g = this.current_graph_snapshot().unwrap();
+            let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert_eq!(grp.name, "Group 1");
+        })
+        .unwrap();
+
+    // Start again and press Enter without changing -> skips undo
+    adr0136_double_click_pos(&mut vcx, frame_pos);
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(this.group_rename_input.is_none());
+            assert_eq!(this.undo_stack.len(), 0);
+            let g = this.current_graph_snapshot().unwrap();
+            let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert_eq!(grp.name, "Group 1");
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
+    let g_in = NodeGroupConfig {
+        id: "g-in".to_string(),
+        name: "Inputs".to_string(),
+        node_ids: vec!["in-1".to_string()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 100.0, y: 100.0 },
+    };
+    let g_empty_with_in = NodeGroupConfig {
+        id: "g-empty-in".to_string(),
+        name: "Empty In".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 500.0, y: 100.0 },
+    };
+    let g_empty_with_out = NodeGroupConfig {
+        id: "g-empty-out".to_string(),
+        name: "Empty Out".to_string(),
+        node_ids: Vec::new(),
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 500.0, y: 300.0 },
+    };
+    let graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("in-1", GraphNodeKind::Input, 118.0, 166.0),
+            test_node_with_kind("in-2", GraphNodeKind::Input, 20.0, 20.0),
+            test_node_with_kind("n-gain", GraphNodeKind::GainPan, 20.0, 200.0),
+            test_node_with_kind("out-1", GraphNodeKind::Output, 20.0, 400.0),
+            test_node_with_kind("n-split", GraphNodeKind::Splitter, 20.0, 500.0),
+        ],
+        edges: vec![
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "in-2".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "g-empty-in".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "g-empty-out".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "out-1".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+        ],
+        node_groups: vec![g_in.clone(), g_empty_with_in, g_empty_with_out],
+    };
+
+    // Compatible Input dropped into InputEndpoint -> Compatible + ACCENT_GREEN
+    let ok_eval = evaluate_drop_target_group_at(&graph, None, "in-2", Some((140.0, 140.0)), 1.0)
+        .expect("should hit g-in");
+    assert_eq!(
+        ok_eval,
+        DropTargetEvaluation::Compatible("g-in".to_string())
+    );
+    assert_eq!(
+        group_frame_border_color(Some(&ok_eval), false, &g_in),
+        ACCENT_GREEN
+    );
+
+    // GainPan dropped into InputEndpoint -> Incompatible + ACCENT_RED
+    let bad_mix = evaluate_drop_target_group_at(&graph, None, "n-gain", Some((140.0, 140.0)), 1.0)
+        .expect("should hit g-in");
+    assert!(matches!(
+        bad_mix,
+        DropTargetEvaluation::Incompatible { ref group_id, .. } if group_id == "g-in"
+    ));
+    assert_eq!(
+        group_frame_border_color(Some(&bad_mix), false, &g_in),
+        ACCENT_RED
+    );
+
+    // Splitter dropped into InputEndpoint -> Incompatible (find_drop_target wrapper still None)
+    let bad_split =
+        evaluate_drop_target_group_at(&graph, None, "n-split", Some((140.0, 140.0)), 1.0)
+            .expect("should hit g-in");
+    assert!(matches!(
+        bad_split,
+        DropTargetEvaluation::Incompatible { ref group_id, .. } if group_id == "g-in"
+    ));
+    assert_eq!(
+        find_drop_target_group_id_at(&graph, None, "n-split", Some((140.0, 140.0)), 1.0),
+        None
+    );
+
+    // Input dropped into empty group with incoming edge -> Incompatible
+    let bad_empty_in =
+        evaluate_drop_target_group_at(&graph, None, "in-2", Some((540.0, 140.0)), 1.0)
+            .expect("should hit g-empty-in");
+    assert!(matches!(
+        bad_empty_in,
+        DropTargetEvaluation::Incompatible { ref group_id, .. } if group_id == "g-empty-in"
+    ));
+
+    // Output dropped into empty group with outgoing edge -> Incompatible
+    let bad_empty_out =
+        evaluate_drop_target_group_at(&graph, None, "out-1", Some((540.0, 340.0)), 1.0)
+            .expect("should hit g-empty-out");
+    assert!(matches!(
+        bad_empty_out,
+        DropTargetEvaluation::Incompatible { ref group_id, .. } if group_id == "g-empty-out"
+    ));
+}
+
+#[test]
+fn adr0194_i6_a3_rewire_endpoint_groups_and_deduplicate() {
+    let mut graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("in-1", GraphNodeKind::Input, 0.0, 0.0),
+            test_node_with_kind("in-2", GraphNodeKind::Input, 0.0, 100.0),
+            test_node_with_kind("n-gain", GraphNodeKind::GainPan, 260.0, 0.0),
+            test_node_with_kind("out-1", GraphNodeKind::Output, 520.0, 0.0),
+            test_node_with_kind("out-2", GraphNodeKind::Output, 520.0, 100.0),
+        ],
+        edges: vec![
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "in-1".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "in-2".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "out-1".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+            GraphEdgeConfig {
+                from: GraphPortRef {
+                    node_id: "n-gain".to_string(),
+                    port: "out".to_string(),
+                },
+                to: GraphPortRef {
+                    node_id: "out-2".to_string(),
+                    port: "in".to_string(),
+                },
+                enabled: true,
+            },
+        ],
+        node_groups: vec![
+            NodeGroupConfig {
+                id: "g-in".to_string(),
+                name: "Inputs".to_string(),
+                node_ids: vec!["in-1".to_string(), "in-2".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 0.0, y: 0.0 },
+            },
+            NodeGroupConfig {
+                id: "g-out".to_string(),
+                name: "Outputs".to_string(),
+                node_ids: vec!["out-1".to_string(), "out-2".to_string()],
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 500.0, y: 0.0 },
+            },
+        ],
+    };
+
+    rewire_group_edges(&mut graph, "g-in").expect("InputEndpoint rewire should succeed");
+    rewire_group_edges(&mut graph, "g-out").expect("OutputEndpoint rewire should succeed");
+    assert_eq!(graph.edges.len(), 2);
+    assert_eq!(graph.edges[0].from.node_id, "g-in");
+    assert_eq!(graph.edges[0].to.node_id, "n-gain");
+    assert_eq!(graph.edges[1].from.node_id, "n-gain");
+    assert_eq!(graph.edges[1].to.node_id, "g-out");
+}

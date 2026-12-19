@@ -269,13 +269,24 @@ fn adr0178_i5_a5_no_reverse_app_imports_and_node_context_menus_use_frame() {
     );
 
     // Feature modules must have zero `use crate::app` imports.
-    for rel in [
-        "node_editor.rs",
-        "foley_editor.rs",
-        "chain_ui.rs",
-        "tray.rs",
-    ] {
-        let content = fs::read_to_string(src_dir.join(rel)).unwrap();
+    let mut feature_files = vec![
+        src_dir.join("foley_editor.rs"),
+        src_dir.join("chain_ui.rs"),
+        src_dir.join("tray.rs"),
+    ];
+    for entry in fs::read_dir(src_dir.join("node_editor")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            feature_files.push(path);
+        }
+    }
+    for path in feature_files {
+        let rel = path
+            .strip_prefix(&src_dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let content = fs::read_to_string(&path).unwrap();
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim_start();
             assert!(
@@ -286,8 +297,8 @@ fn adr0178_i5_a5_no_reverse_app_imports_and_node_context_menus_use_frame() {
         }
     }
 
-    // All 3 context menus in node_editor.rs must build through ContextMenuFrame.
-    let node_src = fs::read_to_string(src_dir.join("node_editor.rs")).unwrap();
+    // All 3 context menus in node_editor/render.rs must build through ContextMenuFrame.
+    let node_src = fs::read_to_string(src_dir.join("node_editor/render.rs")).unwrap();
     let render_body = extract_fn_body(&node_src, "pub(crate) fn render_node_editor(");
     for menu_id in [
         "edge-context-menu",

@@ -1,0 +1,1641 @@
+//! GPUI 3-pane application shell and vertical stacked 2D waveform view
+//! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
+
+pub mod actions;
+pub mod lifecycle;
+pub mod quit_controller;
+pub mod state;
+
+pub use self::actions::{AppAction, AppEffect, BridgeEffect, SessionAudioState};
+pub use self::quit_controller::execute_quit_action;
+pub use self::state::{
+    ContextMenuState, EscapeOutcome, OverlayKind, OverlayState, TextFocusTarget, WorkspaceUiState,
+};
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use crate::icons::{IconKind, render_svg_icon};
+pub use crate::ui::accessibility::{
+    ButtonTargetSpec, InteractiveButtonKind, ScaledButtonMetrics, button_target_spec,
+    normalize_layout_scale, scaled_button_metrics, wcag_contrast_ratio, wcag_relative_luminance,
+};
+pub use crate::ui::controls::{
+    ButtonVariant, ControlVisualKind, ControlVisualPalette, ControlVisualStyle,
+    OnOffTogglePresentation, ZoomControlIds, audio_status_pill_palette, control_visual_palette,
+    on_off_toggle_label, on_off_toggle_presentation, pill_button_colors,
+};
+pub use crate::ui::icons::{
+    ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
+};
+use crate::ui::overlay::{
+    ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, TooltipCard,
+};
+pub use crate::ui::primitives::{BadgeTone, empty_state_card};
+pub use crate::ui::tokens::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BACKDROP_MODAL, BG_CARD,
+    BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER,
+    BG_DROP_BLUE, BG_DROP_GREEN, BG_GHOST_ACTIVE, BG_GHOST_HOVER, BG_PANEL, BG_REC_ACTIVE_HOVER,
+    BG_REC_IDLE_ACTIVE, BG_REC_IDLE_HOVER, BG_ROW_SELECTED, BG_SELECTED, BG_SELECTED_ACTIVE,
+    BG_SELECTED_HOVER, BG_TOGGLE_OFF, BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK,
+    BG_WARN_SURFACE, BG_WINDOW, BORDER_DANGER_HOVER, BORDER_HOVER, BORDER_REC_DEMO,
+    BORDER_SELECTED_HOVER, BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_ACTIVE_FILL, EQ_CURVE_BYPASS,
+    EQ_CURVE_BYPASS_FILL, EQ_CURVE_STEP_PX, EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX,
+    SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_REC_DEMO,
+    TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L, WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R,
+    WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, point, px, quad, rgb, rgba, size,
+};
+use voxid::asset_catalog::{
+    AssetBrowserEmptyState, AssetBrowserFilter, AssetScanOptions, AudioAssetCatalog,
+    AudioAssetEntry,
+};
+use voxid::catalog::CatalogSnapshot;
+use voxid::config::{
+    AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig,
+    BUILT_IN_VOICE_PRESETS, DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
+    DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
+    DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
+    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
+    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
+    GraphNodeKind, GraphPortRef, INSPECTOR_HEIGHT_MIN_PX, InputChannelMode, InputSourceKind,
+    MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
+    UiLayoutConfig, VoxidConfig, WAVEFORM_TIME_ZOOM_DEFAULT, WAVEFORM_ZOOM_DEFAULT,
+    eligible_recording_targets, is_recording_target_active, normalize_eq_slope,
+    resolve_effective_recording_target,
+};
+use voxid::driver::{
+    Compatibility, DriverInstallState, DriverStatus, GuiDriverInstallOutcome,
+    GuiDriverUninstallOutcome, MicrophonePermission, Platform, PreflightReport, PreflightWarning,
+    SystemAudioPermission, format_preflight_warning_for_gui,
+};
+use voxid::edit::DuckingRuleUpdate;
+use voxid::io::{OsOutputMuteBackend, OsOutputMuteGuard, default_os_output_mute_backend};
+use voxid::ui_state::{
+    AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
+    ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
+    MAX_GAIN_DB, MAX_HISTORY_BUCKETS, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode,
+    ReorderPlacement, SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId,
+    Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WAVEFORM_RING_CAPACITY,
+    WaveformBucket, WaveformConsumer, WaveformEmptyState, WaveformProducer, WaveformRing,
+    WaveformScope, picker_category_state,
+};
+use voxid::web_trial::{
+    BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
+};
+
+use crate::bridge::{ConfigReloadOutcome, GuiEngineBridge};
+pub use crate::degraded::{
+    DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DegradedReason, DiagnosisSeverity,
+    SAFE_BUFFER_FRAMES, diagnose_degraded_status, redact_diagnostic_text,
+};
+pub(crate) use crate::foley_editor::EqCurveCache;
+pub use crate::foley_editor::{
+    EqCurveSample, FOLEY_EDIT_UNDO_LIMIT, MAX_EQ_CURVE_COLUMNS, WaveformEditSnapshot,
+    WaveformEditorSession, eq_norm_x_to_freq, sample_eq_curve_columns, shape_waveform_sample,
+};
+pub use crate::node_editor::{DraggedAsset, DraggedChannel, DspParamDragState};
+pub use crate::quit_guard::{
+    DEFAULT_QUIT_GUARD_PREDICATES, QuitConfirmationChoice, QuitConfirmationPlan,
+    QuitConfirmationState, QuitExecutionAction, QuitGuardContext, QuitGuardPredicate,
+    QuitGuardReason, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
+    build_quit_confirmation_plan, evaluate_quit_guards, is_quit_shortcut,
+    resolve_quit_execution_action, resolve_quit_target_mode,
+};
+
+#[allow(unused_imports)]
+pub(crate) use crate::ui::controls::{
+    apply_disabled_feedback, apply_interactive_feedback, on_off_toggle, on_off_toggle_scaled,
+    pill_button, pill_button_danger, pill_button_disabled, pill_button_menu_item,
+    pill_button_scaled, pill_button_with_icon, pill_icon_button, render_zoom_controls,
+    small_icon_toggle, small_toggle, small_toggle_disabled, small_toggle_scaled,
+    small_toggle_with_icon,
+};
+
+mod channels;
+mod driver_assets;
+mod overlay_state;
+#[cfg(test)]
+mod tests;
+pub mod tray_controller;
+mod views;
+
+pub use self::driver_assets::VoiceCalibrationOutcome;
+pub use self::tray_controller::{
+    TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS, apply_tray_resident_hide, apply_tray_resident_show,
+};
+pub use self::views::bgm_se::{
+    BottomDeckLayoutPlan, SE_COMPACT_LIST_THRESHOLD, SE_PAGE_SIZE, SeDeckContentState,
+    SeHeaderLayoutPlan, StreamDeckBridgePresentation, plan_bottom_deck_layout,
+    plan_se_header_layout, stream_deck_bridge_presentation,
+};
+pub use self::views::degraded_modal::{DegradedDiagnosisModalState, DegradedRecoveryFeedback};
+pub use self::views::eq::{
+    EQ_FREQ_AXIS_TICKS, EqAxisLabelAlign, EqAxisTickPlacement, EqFreqTickSpec,
+    eq_band_handle_norm_pos, eq_curve_drag_params_from_norm, eq_freq_to_norm_x,
+    parse_eq_freq_input, plan_eq_freq_axis_labels,
+};
+pub use self::views::inspector::{
+    PaneHeightDragState, PaneHeightDragTarget, apply_pane_height_drag, clamp_deck_height,
+    clamp_eq_panel_height, clamp_inspector_height, clamp_split_ratio, effective_panel_height,
+};
+pub use self::views::right_pane::{
+    resolve_active_voice_conversion_node, right_pane_toggle_presentation,
+};
+pub use self::views::settings::{AssetTextField, SettingsTab};
+pub use self::views::sidebar::{
+    InlineRenameState, PickerKind, SidebarDropTarget, StageRenameState,
+};
+pub use self::views::top_bar::{
+    RecordingTogglePresentation, RecordingToggleStyle, TopBarLayoutPlan, plan_top_bar_layout,
+    recording_target_summary, recording_toggle_presentation,
+};
+pub use self::views::waveform::{
+    DecimatedWaveformColumn, TrackMeterLevels, WAVEFORM_MAX_COLUMNS_PER_TRACK, WaveformRenderPlan,
+    WaveformToolbarLayoutPlan, decimate_waveform_buckets, decimate_waveform_buckets_into,
+    effective_waveform_bucket_count, format_waveform_time_window, linear_to_dbfs,
+    meter_db_to_ratio, plan_waveform_render_budget, plan_waveform_toolbar_layout,
+    plan_waveform_toolbar_layout_with_buffer, waveform_max_columns,
+};
+
+pub use voxid::ui_state::SidebarTab;
+
+/// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
+pub const GRAPH_UNDO_LIMIT: usize = 64;
+
+/// Maximum number of recently recorded WAV paths kept for async scan reconciliation (ADR 0070).
+pub const PENDING_RECORDED_PATHS_LIMIT: usize = 32;
+
+fn bounds_tracker(bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    div().absolute().inset_0().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), _, _| {
+                *bounds_cell.borrow_mut() = Some(bounds);
+            },
+        )
+        .size_full(),
+    )
+}
+
+fn measure_text_width_px(window: &Window, text: &str, font_size_px: f32) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let font = window.text_style().font();
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .layout_line(text, px(font_size_px), &[run], None);
+    let measured: f32 = line.width.into();
+    if measured.is_finite() && measured > 0.0 {
+        measured
+    } else {
+        crate::tooltip::estimate_text_width_px(text, font_size_px)
+    }
+}
+
+pub(crate) fn with_abbreviated_tooltip(
+    el: gpui::Stateful<gpui::Div>,
+    target_id: impl Into<SharedString>,
+    label: impl Into<String>,
+    cx: &mut Context<VoxidApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let target_id: SharedString = target_id.into();
+    let label: String = label.into();
+    el.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+        let changed = if *hovered {
+            let pos = window.mouse_position();
+            let content = crate::tooltip::context_abbreviated_tooltip(target_id.as_ref(), &label);
+            this.begin_tooltip_hover(target_id.as_ref(), content, pos.x.into(), pos.y.into())
+        } else {
+            this.end_tooltip_hover(target_id.as_ref())
+        };
+        if changed {
+            cx.notify();
+        }
+    }))
+}
+
+pub(crate) fn with_truncated_tooltip(
+    el: gpui::Stateful<gpui::Div>,
+    target_id: impl Into<SharedString>,
+    full_text: impl Into<String>,
+    font_size_px: f32,
+    bounds_map: Rc<RefCell<HashMap<String, f32>>>,
+    cx: &mut Context<VoxidApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let target_id: SharedString = target_id.into();
+    let full_text: String = full_text.into();
+    let map_for_canvas = Rc::clone(&bounds_map);
+    let id_for_canvas = target_id.to_string();
+    el.relative()
+        .child(
+            div().absolute().inset_0().child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), _, _| {
+                        let w: f32 = bounds.size.width.into();
+                        map_for_canvas.borrow_mut().insert(id_for_canvas.clone(), w);
+                    },
+                )
+                .size_full(),
+            ),
+        )
+        .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+            let changed = if *hovered {
+                let pos = window.mouse_position();
+                let available_w = bounds_map
+                    .borrow()
+                    .get(target_id.as_ref())
+                    .copied()
+                    .unwrap_or(0.0);
+                let text_w = measure_text_width_px(window, &full_text, font_size_px);
+                let content =
+                    crate::tooltip::truncated_text_tooltip(&full_text, text_w, available_w);
+                this.begin_tooltip_hover(target_id.as_ref(), content, pos.x.into(), pos.y.into())
+            } else {
+                this.end_tooltip_hover(target_id.as_ref())
+            };
+            if changed {
+                cx.notify();
+            }
+        }))
+}
+
+/// Converts optional CPU percentage into tenths of a percent (`0..=1000`) without heap allocation (ADR 0181).
+pub(crate) fn cpu_pct_tenths(pct: Option<f32>) -> Option<u32> {
+    pct.filter(|v| v.is_finite())
+        .map(|v| (v.clamp(0.0, 100.0) * 10.0).round() as u32)
+}
+
+/// Background UI timer interval in milliseconds (~30 fps, ADR 0033).
+pub const UI_TICK_INTERVAL_MS: u64 = 33;
+
+#[cfg_attr(not(feature = "native-window"), allow(dead_code))]
+pub struct VoxidApp {
+    pub state: VoxidShellState,
+    pub trial_banner: BrowserTrialBannerState,
+    pub monitor_devices: Vec<String>,
+    pub selected_monitor_device_idx: usize,
+    pub output_monitor_enabled: HashMap<ChannelId, bool>,
+    next_channel_id: u32,
+    next_group_id: u32,
+    sim_seq: u64,
+    producer: WaveformProducer,
+    consumer: WaveformConsumer,
+    pub(crate) bridge: Option<GuiEngineBridge>,
+    daemon_log_opener_override: Option<Box<dyn crate::bridge::DaemonLogOpener>>,
+    pub last_error: Option<String>,
+    pub graph_pan: (f32, f32),
+    pub graph_zoom: f32,
+    pub waveform_zoom: f32,
+    pub waveform_time_zoom: f32,
+    pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
+    pub(crate) canvas_bounds: Rc<Cell<(f32, f32)>>,
+    pub(crate) dragging_endpoint: Option<(crate::node_editor::EndpointDragTarget, f32, f32)>,
+    pub(crate) dragging_endpoint_raw: Option<voxid::config::NodePosition>,
+    pub(crate) panning_canvas: Option<(f32, f32)>,
+    pub(crate) pan_start_pos: Option<(f32, f32)>,
+    pub(crate) active_snap_guides: (Option<f32>, Option<f32>),
+    pub(crate) node_context_menu: Option<(String, f32, f32)>,
+    pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
+    pub(crate) group_context_menu: Option<(String, f32, f32)>,
+    pub channel_context_menu: Option<(ChannelId, f32, f32)>,
+    pub pending_wire_from: Option<GraphPortRef>,
+    pub(crate) next_node_seq: u32,
+    pub inline_rename: Option<InlineRenameState>,
+    pub active_picker: Option<PickerKind>,
+    pub picker_search_query: String,
+    pub picker_focus: gpui::FocusHandle,
+    pub root_focus: gpui::FocusHandle,
+    pub sidebar_scroll_handle: gpui::ScrollHandle,
+    pub waveform_scroll_handle: gpui::ScrollHandle,
+    pub picker_scroll_handle: gpui::ScrollHandle,
+    pub catalog_snapshot: CatalogSnapshot,
+    pub platform: Platform,
+    pub driver_status: DriverStatus,
+    pub preflight_report: PreflightReport,
+    pub preflight_status_message: Option<String>,
+    pub driver_install_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub driver_install_rx: Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>>,
+    pub driver_uninstall_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub driver_uninstall_rx: Option<std::sync::mpsc::Receiver<GuiDriverUninstallOutcome>>,
+    pub voice_calibration_op_id: Option<OperationId>,
+    pub voice_calibration_node_id: Option<String>,
+    #[cfg(not(target_family = "wasm"))]
+    pub voice_calibration_rx: Option<std::sync::mpsc::Receiver<VoiceCalibrationOutcome>>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    sync_voice_calibration: bool,
+    pub buffer_switch_op_id: Option<OperationId>,
+    pub buffer_switch_target_frames: Option<u32>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    sync_buffer_switch: bool,
+    now_ms_override: Option<u64>,
+    pub file_loop_playing: HashMap<String, bool>,
+    pub sidebar_tab: SidebarTab,
+    pub asset_catalog: AudioAssetCatalog,
+    pub asset_filter: AssetBrowserFilter,
+    pub asset_scan_op_id: Option<OperationId>,
+    pub asset_scan_generation: u64,
+    pub pending_recorded_paths: Vec<PathBuf>,
+    #[cfg(not(target_family = "wasm"))]
+    pub asset_scan_rx: Option<std::sync::mpsc::Receiver<(u64, AudioAssetCatalog)>>,
+    pub asset_import_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub asset_import_rx: Option<
+        std::sync::mpsc::Receiver<(
+            Result<voxid::fs::AssetImportReport, String>,
+            AudioAssetCatalog,
+        )>,
+    >,
+    pub asset_import_status: Option<String>,
+    pub show_manual_asset_form: bool,
+    pub manual_asset_name: String,
+    pub manual_asset_path: String,
+    pub manual_asset_category: AudioAssetCategory,
+    pub active_asset_text_field: Option<AssetTextField>,
+    pub asset_text_focus: gpui::FocusHandle,
+    pub previewing_asset_input: Option<(String, String)>,
+    pub show_settings_panel: bool,
+    pub active_settings_tab: SettingsTab,
+    pub settings_asset_category: AudioAssetCategory,
+    pub asset_dir_input: String,
+    pub asset_settings_error: Option<String>,
+    pub asset_folder_picker_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub asset_folder_picker_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    pub foley_editor: Option<WaveformEditorSession>,
+    pub recording_dir_input: String,
+    pub recording_target_draft: RecordingTarget,
+    pub recording_settings_error: Option<String>,
+    pub recording_status_notice: Option<String>,
+    pub monitor_device_switch_op_id: Option<OperationId>,
+    pub recording_folder_picker_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub recording_folder_picker_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    pub obs_url_input: String,
+    pub obs_password_env_input: String,
+    pub obs_password_input: String,
+    pub obs_crossfade_ms_input: String,
+    pub obs_fallback_snapshot_input: String,
+    pub obs_binding_scene_input: String,
+    pub obs_binding_snapshot_input: String,
+    pub obs_binding_profile_input: String,
+    pub obs_settings_error: Option<String>,
+    pub config_profile_menu_open: bool,
+    pub config_profile_manage_open: bool,
+    pub config_profile_id_input: String,
+    pub config_profile_name_input: String,
+    pub config_profile_rename_target: Option<String>,
+    pub config_profile_include_audio: bool,
+    pub config_profile_fallback_inline: bool,
+    pub config_profile_error: Option<String>,
+    pub chain_export: crate::chain_ui::ChainExportDialogState,
+    pub chain_import: crate::chain_ui::ChainImportDialogState,
+    pub chain_toast: Option<crate::chain_ui::ChainToastState>,
+    pub dragging_fader: Option<(ChannelId, f32, f32)>,
+    fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
+    pub dragging_dsp_param: Option<DspParamDragState>,
+    pub(crate) dsp_slider_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
+    pub eq_selected_band: usize,
+    pub eq_dragging_band: Option<usize>,
+    pub eq_freq_input: Option<(usize, String, gpui::FocusHandle)>,
+    eq_curve_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub(crate) binaural_pad_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub(crate) inline_binaural_pad_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub(crate) binaural_dragging_node: Option<(String, bool)>,
+    pub(crate) binaural_elev_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub(crate) inline_binaural_elev_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub(crate) binaural_elev_dragging_node: Option<(String, bool)>,
+    pub show_eq_panel: bool,
+    pub pipeline_add_kind: GraphNodeKind,
+    pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
+    pub bgm_playing: bool,
+    pub bgm_selected_track_id: Option<String>,
+    pub bgm_transition_mode: voxid::config::BgmTransitionMode,
+    pub bgm_fade_seconds: f32,
+    pub se_selected_queue_id: Option<String>,
+    pub se_search_query: String,
+    pub se_search_focused: bool,
+    pub se_page_index: usize,
+    pub se_panel_collapsed: bool,
+    pub stage_rename: Option<StageRenameState>,
+    pub drag_preview_graph: Option<AudioGraphConfig>,
+    pub session_audio: SessionAudioState,
+    pub desired_config: VoxidConfig,
+    pub undo_stack: VecDeque<VoxidConfig>,
+    pub redo_stack: VecDeque<VoxidConfig>,
+    pub drag_start_config_snapshot: Option<VoxidConfig>,
+    pub selected_graph_nodes: std::collections::BTreeSet<String>,
+    pub selected_graph_group: Option<String>,
+    pub(crate) marquee_select: Option<((f32, f32), (f32, f32))>,
+    pub(crate) group_rename_input: Option<(String, String, gpui::FocusHandle)>,
+    window_activation_observed: bool,
+    last_recording_elapsed_sec: Option<u64>,
+    pub split_ratio: f32,
+    pub eq_panel_height_px: f32,
+    pub deck_height_px: f32,
+    pub inspector_height_px: f32,
+    pub pane_height_drag: Option<PaneHeightDragState>,
+    split_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    center_pane_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    window_root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    sidebar_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub channel_row_bounds: Rc<RefCell<HashMap<ChannelId, Bounds<Pixels>>>>,
+    pub tooltip_state: crate::tooltip::TooltipState,
+    pub(crate) tooltip_text_bounds_map: Rc<RefCell<HashMap<String, f32>>>,
+    #[cfg(not(target_family = "wasm"))]
+    started_at: std::time::Instant,
+    #[cfg(target_family = "wasm")]
+    loading_tick_ms: u64,
+    pub os_output_muted: bool,
+    pub os_output_mute_guard: OsOutputMuteGuard,
+    pub os_mute_tap_fallback: OsMuteTapFallbackGuard,
+    pub os_output_mute_supported: bool,
+    os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
+    pub window_visible: bool,
+    pub tray_resident: bool,
+    pub tray_active: bool,
+    last_hidden_status_poll_ms: Option<u64>,
+    pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
+    pub quit_confirmation: Option<QuitConfirmationState>,
+    pub ui: WorkspaceUiState,
+    pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
+    degraded_diagnosis_focus: gpui::FocusHandle,
+    last_io_diagnostics_poll_ms: Option<u64>,
+    pub stop_engine_on_exit: bool,
+    quit_committed: bool,
+    cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
+    cached_se_queue_statuses: Vec<voxid::engine::SeQueueStatusEntry>,
+    last_se_queue_poll_ms: Option<u64>,
+    eq_curve_cache: Rc<RefCell<EqCurveCache>>,
+    graph_revision: u64,
+    graph_render_cache: RefCell<
+        Option<(
+            crate::node_editor::NodeGraphCacheKey,
+            Rc<crate::node_editor::GraphRenderCache>,
+        )>,
+    >,
+    waveform_scratch_buckets: Rc<RefCell<Vec<WaveformBucket>>>,
+    waveform_scratch_cols: Rc<RefCell<Vec<DecimatedWaveformColumn>>>,
+    #[allow(dead_code)]
+    se_queue_poll_count_for_test: usize,
+    #[allow(dead_code)]
+    waveform_track_build_count_for_test: Cell<usize>,
+    #[allow(dead_code)]
+    channel_row_build_count_for_test: Cell<usize>,
+    #[allow(dead_code)]
+    graph_cache_rebuild_count_for_test: Cell<usize>,
+}
+
+impl Drop for VoxidApp {
+    fn drop(&mut self) {
+        quit_controller::finalize_app_exit(self);
+    }
+}
+
+impl Render for VoxidApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_FRAME);
+        self.attach_window(window, cx);
+        let mut root = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG_WINDOW))
+            .text_color(rgb(TEXT_PRIMARY))
+            .track_focus(&self.root_focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let mut changed = this.dismiss_tooltip();
+                    if this.active_picker.is_some() {
+                        this.active_picker = None;
+                        this.picker_search_query.clear();
+                        let _ = this.ui.set_active_picker(None);
+                        changed = true;
+                    }
+                    if this.close_all_context_menus() {
+                        changed = true;
+                    }
+                    if this.stage_rename.is_some() {
+                        this.commit_stage_rename();
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                if this.dismiss_tooltip() {
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if is_quit_shortcut(&event.keystroke) {
+                    let outcome = this.request_quit(QuitRequestSource::CmdQ);
+                    cx.notify();
+                    cx.stop_propagation();
+                    let _ =
+                        quit_controller::handle_quit_request_outcome(outcome, this.tray_active, cx);
+                    return;
+                }
+                if is_settings_shortcut(&event.keystroke) {
+                    let had_picker = this.active_picker.is_some();
+                    this.toggle_settings_panel();
+                    if had_picker && this.active_picker.is_none() {
+                        window.focus(&this.root_focus, cx);
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let cmd_or_ctrl =
+                    event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+                if cmd_or_ctrl
+                    && !event.keystroke.modifiers.alt
+                    && event.keystroke.key.eq_ignore_ascii_case("z")
+                    && !this.is_text_input_focused()
+                {
+                    let changed = if event.keystroke.modifiers.shift {
+                        this.redo_graph()
+                    } else {
+                        this.undo_graph()
+                    };
+                    if changed {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key == "escape" {
+                    let dismissed_tooltip = this.dismiss_tooltip();
+                    let outcome = this.handle_escape_key();
+                    if dismissed_tooltip || outcome != EscapeOutcome::None {
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if matches!(key, "delete" | "backspace")
+                    && !this.is_text_input_focused()
+                    && this.state.center_pane_mode == CenterPaneMode::NodeEditor
+                    && this.state.graph_selection.is_some()
+                {
+                    this.delete_selected_graph_target();
+                    cx.notify();
+                    return;
+                }
+                if this.se_search_focused {
+                    if key == "backspace" {
+                        this.se_search_query.pop();
+                        this.se_page_index = 0;
+                        cx.notify();
+                    } else if let Some(ch) = &event.keystroke.key_char
+                        && !ch.is_empty()
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.platform
+                    {
+                        this.se_search_query.push_str(ch);
+                        this.se_page_index = 0;
+                        cx.notify();
+                    }
+                    return;
+                }
+                if this.active_picker.is_none()
+                    && this.inline_rename.is_none()
+                    && this.active_asset_text_field.is_none()
+                    && this.profile_rename.is_none()
+                    && this.handle_se_shortcut(key)
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.update_pane_height_drag(event.position.y.into()) {
+                    cx.notify();
+                    return;
+                }
+                if let Some(drag) = this.dragging_dsp_param.clone() {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        if this.finish_dsp_param_drag() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if drag.width > 1.0 {
+                        let pos_x: f32 = event.position.x.into();
+                        let ratio = ((pos_x - drag.left_x) / drag.width).clamp(0.0, 1.0) as f64;
+                        let (min, max) =
+                            crate::node_editor::dsp_node_param_range(drag.kind, drag.key);
+                        let next = crate::node_editor::clamp_dsp_node_param(
+                            drag.kind,
+                            drag.key,
+                            crate::node_editor::ratio_to_param_value(
+                                ratio,
+                                min,
+                                max,
+                                drag.drag_step,
+                            ),
+                        );
+                        let curr_val = this.current_graph_snapshot().and_then(|g| {
+                            g.nodes
+                                .iter()
+                                .find(|n| n.id == drag.node_id)
+                                .and_then(|n| n.params.get(drag.key))
+                                .and_then(|v| {
+                                    v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+                                })
+                        });
+                        if curr_val.is_none_or(|c| (c - next).abs() > f64::EPSILON) {
+                            this.set_graph_node_param_live(
+                                &drag.node_id,
+                                drag.key,
+                                toml::Value::Float(next),
+                            );
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                if let Some((cid, left_x, width)) = this.dragging_fader {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.dragging_fader = None;
+                        this.finish_config_drag();
+                        cx.notify();
+                        return;
+                    }
+                    let pos_x: f32 = event.position.x.into();
+                    let db = gain_db_from_bar_x(pos_x - left_x, width);
+                    this.apply_channel_gain_db(cid, db);
+                    cx.notify();
+                    return;
+                }
+                if this.handle_endpoint_drag_mouse_move(
+                    event.position.x.into(),
+                    event.position.y.into(),
+                    cx,
+                ) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.finish_pane_height_drag() {
+                        cx.notify();
+                    }
+                    if this.finish_dsp_param_drag() {
+                        cx.notify();
+                    }
+                    if this.dragging_fader.take().is_some() && this.finish_config_drag() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.finish_pane_height_drag() {
+                        cx.notify();
+                    }
+                    if this.finish_dsp_param_drag() {
+                        cx.notify();
+                    }
+                    if this.dragging_fader.take().is_some() && this.finish_config_drag() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(bounds_tracker(Rc::clone(&self.window_root_bounds)))
+            .child(self.render_top_bar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .overflow_hidden()
+                    .child(self.render_sidebar(cx))
+                    .child(self.render_center_pane(cx))
+                    .child(self.render_right_pane(cx)),
+            )
+            .child(self.render_pane_height_divider(
+                "deck-height-divider",
+                PaneHeightDragTarget::BottomDeckHeight,
+                cx,
+            ))
+            .child(self.render_bottom_bgm_se_deck(window, cx));
+
+        if let Some(toast) = self.render_chain_toast(cx) {
+            root = root.child(toast);
+        }
+
+        match self.active_context_menu() {
+            Some(ContextMenuState::ConfigProfileMenu) => {
+                root = root.child(self.render_config_profile_menu(cx));
+            }
+            Some(ContextMenuState::Channel { id, x, y }) => {
+                if let Some(menu) = self.render_channel_context_menu(id, x, y, window, cx) {
+                    root = root.child(menu);
+                }
+            }
+            Some(
+                ContextMenuState::Node { .. }
+                | ContextMenuState::Edge { .. }
+                | ContextMenuState::Group { .. },
+            )
+            | None => {}
+        }
+
+        match self.active_overlay_kind() {
+            OverlayKind::None => {}
+            OverlayKind::Settings => {
+                root = root.child(self.render_settings_panel(cx));
+            }
+            OverlayKind::ConfigProfileManage => {
+                root = root.child(self.render_config_profile_manage_modal(cx));
+            }
+            OverlayKind::ChainExport => {
+                root = root.child(self.render_chain_export_modal(cx));
+            }
+            OverlayKind::ChainImport => {
+                root = root.child(self.render_chain_import_modal(cx));
+            }
+            OverlayKind::ChainPreview => {
+                root = root.child(self.render_chain_preview_modal(cx));
+            }
+            OverlayKind::FoleyEditor => {
+                root = root.child(self.render_foley_editor_modal(cx));
+            }
+            OverlayKind::DegradedDiagnosis => {
+                root = root.child(self.render_degraded_diagnosis_modal(cx));
+            }
+            OverlayKind::Consent => {
+                if let Some(prompt) = self.state.consent_prompt.clone() {
+                    if self.show_settings_panel
+                        && matches!(prompt.action, ConsentAction::UninstallDriver)
+                    {
+                        root = root.child(self.render_settings_panel(cx));
+                    }
+                    root = root.child(self.render_consent_modal(&prompt, cx));
+                }
+            }
+            OverlayKind::RestartConfirmation => {
+                if let Some(confirm) = self.restart_confirmation {
+                    root = root.child(self.render_restart_confirmation_modal(confirm, cx));
+                }
+            }
+            OverlayKind::QuitConfirmation => {
+                if let Some(confirm) = self.quit_confirmation.clone() {
+                    root = root.child(self.render_quit_confirmation_modal(confirm, cx));
+                }
+            }
+        }
+
+        if let Some(tooltip_overlay) = self.render_tooltip_overlay(window) {
+            root = root.child(tooltip_overlay);
+        }
+
+        root
+    }
+}
+
+/// Returns whether `keystroke` matches the OS-standard settings shortcut
+/// (`Cmd+,` on macOS, `Ctrl+,` on other platforms).
+#[must_use]
+pub fn is_settings_shortcut(keystroke: &gpui::Keystroke) -> bool {
+    if keystroke.key.as_str() != "," {
+        return false;
+    }
+    let modifiers = &keystroke.modifiers;
+    #[cfg(target_os = "macos")]
+    {
+        modifiers.platform && !modifiers.control && !modifiers.alt && !modifiers.shift
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        modifiers.control && !modifiers.platform && !modifiers.alt && !modifiers.shift
+    }
+}
+
+impl VoxidApp {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let env_val = std::env::var("VOXID_CONFIG").ok();
+        let config_path = crate::bridge::resolve_config_path(None, env_val.as_deref());
+        Self::new_with_config(cx, config_path)
+    }
+
+    pub fn new_with_config(cx: &mut Context<Self>, config_path: PathBuf) -> Self {
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let runtime_dir = voxid::engine::default_runtime_dir();
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        let runtime_dir = PathBuf::new();
+        Self::new_with_config_and_runtime_dir(cx, config_path, runtime_dir)
+    }
+
+    pub fn new_with_config_and_policy(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        policy: crate::bridge::DaemonAttachPolicy,
+    ) -> Self {
+        let _ = policy;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let runtime_dir = voxid::engine::default_runtime_dir();
+        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        let runtime_dir = PathBuf::new();
+        Self::new_with_config_and_runtime_dir_inner(
+            cx,
+            config_path,
+            runtime_dir,
+            false,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            Some(policy),
+        )
+    }
+
+    pub fn new_with_config_and_runtime_dir(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+    ) -> Self {
+        Self::new_with_config_and_runtime_dir_inner(
+            cx,
+            config_path,
+            runtime_dir,
+            false,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            None,
+        )
+    }
+
+    /// Test-friendly constructor that isolates file-backed SHM under `runtime_dir/voxid-shm-v1`
+    /// even when `voxid-gui` is compiled without `cfg(test)` (ADR 0145).
+    pub fn new_with_config_and_runtime_dir_for_test(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+    ) -> Self {
+        Self::new_with_config_and_runtime_dir_inner(
+            cx,
+            config_path,
+            runtime_dir,
+            true,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            None,
+        )
+    }
+
+    fn new_with_config_and_runtime_dir_inner(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        explicit_isolated_shm: bool,
+        #[cfg(all(unix, not(target_family = "wasm")))] attach_policy: Option<
+            crate::bridge::DaemonAttachPolicy,
+        >,
+    ) -> Self {
+        voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
+        let mut state = VoxidShellState::new(
+            SnapshotId("default".to_string()),
+            vec![SnapshotId("default".to_string())],
+            AudioEngineStatus {
+                running: true,
+                sample_rate_hz: 48_000,
+                block_size_frames: 256,
+                estimated_latency_ms: 5.33,
+                latency_metrics: voxid::ui_state::DeviceLatencyMetrics {
+                    actual_buffer_frames: 256,
+                    ..Default::default()
+                },
+                clock_mode: voxid::ui_state::IoClockMode::default(),
+                howling_mode: voxid::config::HowlingProtectionMode::default(),
+                howling_tripped: false,
+                current_attenuation_db: 0.0,
+                recording_active: false,
+                recording_elapsed_ms: 0,
+                recording_dropped_frames: 0,
+                recording_output_path: None,
+                config_revision: 0,
+            },
+        );
+
+        let mut output_monitor_enabled = HashMap::new();
+        let (producer, consumer) = WaveformRing::new(WAVEFORM_RING_CAPACITY);
+
+        // Periodic 33 ms (~30 fps) frame tick to feed demo telemetry, poll IPC/saves,
+        // and drain the SPSC ring. Only notifies GPUI when UI-visible state changed.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(UI_TICK_INTERVAL_MS))
+                    .await;
+                let updated = this.update(cx, |app, cx| {
+                    if app.tick_ui() {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let target = if cfg!(target_family = "wasm") {
+            RuntimeTarget::BrowserDemo
+        } else {
+            RuntimeTarget::Native
+        };
+        let trial_banner = BrowserTrialBannerState::new(target);
+
+        let mut last_error = None;
+        #[cfg(not(target_family = "wasm"))]
+        let mut bridge = match if explicit_isolated_shm {
+            GuiEngineBridge::startup_for_test(config_path, runtime_dir)
+        } else {
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            if let Some(policy) = attach_policy {
+                GuiEngineBridge::startup_with_policy(config_path, runtime_dir, policy)
+            } else {
+                GuiEngineBridge::startup(config_path, runtime_dir)
+            }
+            #[cfg(not(all(unix, not(target_family = "wasm"))))]
+            GuiEngineBridge::startup(config_path, runtime_dir)
+        } {
+            Ok(mut b) => {
+                b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
+                let warnings = b.take_warnings();
+                if !warnings.is_empty() {
+                    last_error = Some(warnings.join(" | "));
+                }
+                Some(b)
+            }
+            Err(err) => {
+                last_error = Some(err.to_string());
+                None
+            }
+        };
+        #[cfg(target_family = "wasm")]
+        let mut bridge = {
+            let _ = (config_path, runtime_dir, explicit_isolated_shm);
+            match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
+                Ok(b) => {
+                    b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
+                    Some(b)
+                }
+                Err(err) => {
+                    last_error = Some(err.to_string());
+                    None
+                }
+            }
+        };
+
+        let catalog_snapshot = bridge
+            .as_mut()
+            .and_then(|b| b.refresh_catalog().ok())
+            .unwrap_or_else(|| {
+                if cfg!(target_family = "wasm") {
+                    CatalogSnapshot::wasm_browser_demo()
+                } else {
+                    CatalogSnapshot::default()
+                }
+            });
+
+        let driver_status = bridge
+            .as_ref()
+            .map(GuiEngineBridge::driver_status)
+            .unwrap_or_else(|| DriverStatus {
+                platform: Platform::current(),
+                install: DriverInstallState::NotApplicable,
+                engine_version: voxid::VERSION.to_string(),
+                engine_protocol_version: voxid::driver::SHM_PROTOCOL_VERSION,
+                compatibility: Compatibility::NotApplicable,
+                microphone: MicrophonePermission::NotApplicable,
+                system_audio: SystemAudioPermission::NotApplicable,
+                pipewire: None,
+            });
+        let platform = driver_status.platform;
+
+        let preflight_report = bridge
+            .as_ref()
+            .map(GuiEngineBridge::refresh_preflight)
+            .unwrap_or_else(|| PreflightReport {
+                compatibility: Compatibility::NotApplicable,
+                microphone: MicrophonePermission::NotApplicable,
+                system_audio: SystemAudioPermission::NotApplicable,
+                warnings: Vec::new(),
+                virtual_routing_ready: true,
+            });
+
+        let mut monitor_devices = vec!["System Default".to_string(), "None".to_string()];
+        for dev in &catalog_snapshot.physical_outputs {
+            if !monitor_devices.contains(&dev.uid) {
+                monitor_devices.push(dev.uid.clone());
+            }
+        }
+        if let Some(b) = &bridge
+            && let Some(mon) = &b.config().monitor_device
+            && !monitor_devices.contains(mon)
+        {
+            monitor_devices.insert(0, mon.clone());
+        }
+
+        let next_channel_id = bridge
+            .as_ref()
+            .map_or(1, |b| b.config().inputs.len() as u32 + 1);
+        let next_group_id = bridge
+            .as_ref()
+            .map_or(1, |b| b.config().groups.len() as u32 + 1);
+
+        let asset_catalog = bridge
+            .as_ref()
+            .map(GuiEngineBridge::scan_audio_assets)
+            .unwrap_or_default();
+        let recording_dir_input = bridge
+            .as_ref()
+            .and_then(|b| b.config().recording.output_dir.clone())
+            .unwrap_or_default();
+        let recording_target_draft = bridge.as_ref().map_or_else(RecordingTarget::default, |b| {
+            resolve_effective_recording_target(b.config()).0
+        });
+
+        let last_recording_elapsed_sec = if state.audio_status.recording_active {
+            Some(state.audio_status.recording_elapsed_ms / 1000)
+        } else {
+            None
+        };
+
+        let bgm_selected_track_id = bridge.as_ref().and_then(|b| {
+            b.config().bgm_deck.active_track_id.clone().or_else(|| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .find(|d| d.source_kind == InputSourceKind::LoopAudio)
+                    .map(|d| d.id.clone())
+            })
+        });
+        let bgm_transition_mode = bridge
+            .as_ref()
+            .map_or(voxid::config::BgmTransitionMode::Fade, |b| {
+                b.config().bgm_deck.transition_mode
+            });
+        let bgm_fade_seconds = bridge
+            .as_ref()
+            .map_or(voxid::config::DEFAULT_BGM_FADE_SECONDS, |b| {
+                b.config().bgm_deck.fade_seconds
+            });
+        let ui_layout = bridge
+            .as_ref()
+            .map(|b| b.config().ui_layout.clamped())
+            .unwrap_or_default();
+        let se_queues_for_layout = bridge
+            .as_ref()
+            .map(|b| b.config().se_queues.clone())
+            .unwrap_or_default();
+
+        cx.on_app_quit(|this, _cx| {
+            quit_controller::finalize_app_exit(this);
+            async {}
+        })
+        .detach();
+
+        let os_output_mute_backend = default_os_output_mute_backend();
+        let (os_output_muted, os_output_mute_supported) =
+            Self::probe_os_output_mute_state(os_output_mute_backend.as_ref());
+
+        let desired_config = bridge
+            .as_ref()
+            .map_or_else(VoxidConfig::default, |b| b.committed_config().clone());
+        let session_audio = SessionAudioState {
+            master_bypass: state.master_bypass,
+        };
+
+        let mut app = Self {
+            state,
+            trial_banner,
+            monitor_devices,
+            selected_monitor_device_idx: 0,
+            output_monitor_enabled,
+            next_channel_id,
+            next_group_id,
+            sim_seq: 0,
+            producer,
+            consumer,
+            bridge,
+            daemon_log_opener_override: None,
+            last_error,
+            graph_pan: (ui_layout.graph_pan_x, ui_layout.graph_pan_y),
+            graph_zoom: ui_layout.graph_zoom,
+            waveform_zoom: ui_layout.waveform_zoom,
+            waveform_time_zoom: ui_layout.waveform_time_zoom,
+            graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
+            canvas_bounds: Rc::new(Cell::new((0.0, 0.0))),
+            dragging_endpoint: None,
+            dragging_endpoint_raw: None,
+            panning_canvas: None,
+            pan_start_pos: None,
+            active_snap_guides: (None, None),
+            node_context_menu: None,
+            edge_context_menu: None,
+            group_context_menu: None,
+            channel_context_menu: None,
+            pending_wire_from: None,
+            next_node_seq: 1,
+            inline_rename: None,
+            active_picker: None,
+            picker_search_query: String::new(),
+            picker_focus: cx.focus_handle(),
+            root_focus: cx.focus_handle(),
+            sidebar_scroll_handle: gpui::ScrollHandle::new(),
+            waveform_scroll_handle: gpui::ScrollHandle::new(),
+            picker_scroll_handle: gpui::ScrollHandle::new(),
+            catalog_snapshot,
+            platform,
+            driver_status,
+            preflight_report,
+            preflight_status_message: None,
+            driver_install_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            driver_install_rx: None,
+            driver_uninstall_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            driver_uninstall_rx: None,
+            voice_calibration_op_id: None,
+            voice_calibration_node_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            voice_calibration_rx: None,
+            sync_voice_calibration: false,
+            buffer_switch_op_id: None,
+            buffer_switch_target_frames: None,
+            sync_buffer_switch: false,
+            now_ms_override: None,
+            file_loop_playing: HashMap::new(),
+            sidebar_tab: ui_layout.sidebar_tab,
+            asset_catalog,
+            asset_filter: AssetBrowserFilter::default(),
+            asset_scan_op_id: None,
+            asset_scan_generation: 0,
+            pending_recorded_paths: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            asset_scan_rx: None,
+            asset_import_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            asset_import_rx: None,
+            asset_import_status: None,
+            show_manual_asset_form: false,
+            manual_asset_name: String::new(),
+            manual_asset_path: String::new(),
+            manual_asset_category: AudioAssetCategory::Bgm,
+            active_asset_text_field: None,
+            asset_text_focus: cx.focus_handle(),
+            previewing_asset_input: None,
+            show_settings_panel: false,
+            active_settings_tab: SettingsTab::default(),
+            settings_asset_category: AudioAssetCategory::Bgm,
+            asset_dir_input: String::new(),
+            asset_settings_error: None,
+            asset_folder_picker_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            asset_folder_picker_rx: None,
+            foley_editor: None,
+            recording_dir_input,
+            recording_target_draft,
+            recording_settings_error: None,
+            recording_status_notice: None,
+            monitor_device_switch_op_id: None,
+            recording_folder_picker_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            recording_folder_picker_rx: None,
+            obs_url_input: voxid::config::DEFAULT_OBS_WS_URL.to_string(),
+            obs_password_env_input: String::new(),
+            obs_password_input: String::new(),
+            obs_crossfade_ms_input: format!("{:.1}", voxid::config::DEFAULT_OBS_CROSSFADE_MS),
+            obs_fallback_snapshot_input: String::new(),
+            obs_binding_scene_input: String::new(),
+            obs_binding_snapshot_input: String::new(),
+            obs_binding_profile_input: String::new(),
+            obs_settings_error: None,
+            config_profile_menu_open: false,
+            config_profile_manage_open: false,
+            config_profile_id_input: String::new(),
+            config_profile_name_input: String::new(),
+            config_profile_rename_target: None,
+            config_profile_include_audio: false,
+            config_profile_fallback_inline: false,
+            config_profile_error: None,
+            chain_export: crate::chain_ui::ChainExportDialogState::default(),
+            chain_import: crate::chain_ui::ChainImportDialogState::default(),
+            chain_toast: None,
+            dragging_fader: None,
+            fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
+            dragging_dsp_param: None,
+            dsp_slider_bounds_map: Rc::new(RefCell::new(HashMap::new())),
+            eq_selected_band: 0,
+            eq_dragging_band: None,
+            eq_freq_input: None,
+            eq_curve_bounds: Rc::new(RefCell::new(None)),
+            binaural_pad_bounds: Rc::new(RefCell::new(None)),
+            inline_binaural_pad_bounds: Rc::new(RefCell::new(None)),
+            binaural_dragging_node: None,
+            binaural_elev_bounds: Rc::new(RefCell::new(None)),
+            inline_binaural_elev_bounds: Rc::new(RefCell::new(None)),
+            binaural_elev_dragging_node: None,
+            show_eq_panel: ui_layout.show_eq_panel,
+            pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
+            profile_rename: None,
+            bgm_playing: false,
+            bgm_selected_track_id,
+            bgm_transition_mode,
+            bgm_fade_seconds,
+            se_selected_queue_id: None,
+            se_search_query: String::new(),
+            se_search_focused: false,
+            se_page_index: 0,
+            se_panel_collapsed: ui_layout.se_panel_collapsed,
+            stage_rename: None,
+            drag_preview_graph: None,
+            session_audio,
+            desired_config,
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
+            drag_start_config_snapshot: None,
+            selected_graph_nodes: std::collections::BTreeSet::new(),
+            selected_graph_group: None,
+            marquee_select: None,
+            group_rename_input: None,
+            window_activation_observed: false,
+            last_recording_elapsed_sec,
+            split_ratio: ui_layout.split_ratio,
+            eq_panel_height_px: ui_layout.eq_panel_height_px,
+            deck_height_px: ui_layout.deck_height_px,
+            inspector_height_px: ui_layout.inspector_height_px,
+            pane_height_drag: None,
+            split_body_bounds: Rc::new(RefCell::new(None)),
+            center_pane_bounds: Rc::new(RefCell::new(None)),
+            window_root_bounds: Rc::new(RefCell::new(None)),
+            sidebar_body_bounds: Rc::new(RefCell::new(None)),
+            channel_row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            tooltip_state: crate::tooltip::TooltipState::default(),
+            tooltip_text_bounds_map: Rc::new(RefCell::new(HashMap::new())),
+            #[cfg(not(target_family = "wasm"))]
+            started_at: std::time::Instant::now(),
+            #[cfg(target_family = "wasm")]
+            loading_tick_ms: 0,
+            os_output_muted,
+            os_output_mute_guard: OsOutputMuteGuard::default(),
+            os_mute_tap_fallback: OsMuteTapFallbackGuard::default(),
+            os_output_mute_supported,
+            os_output_mute_backend,
+            window_visible: true,
+            tray_resident: false,
+            tray_active: false,
+            last_hidden_status_poll_ms: None,
+            restart_confirmation: None,
+            quit_confirmation: None,
+            ui: WorkspaceUiState::default(),
+            degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
+            degraded_diagnosis_focus: cx.focus_handle(),
+            last_io_diagnostics_poll_ms: None,
+            stop_engine_on_exit: false,
+            quit_committed: false,
+            cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
+            cached_se_queue_statuses: Vec::new(),
+            last_se_queue_poll_ms: None,
+            eq_curve_cache: Rc::new(RefCell::new(EqCurveCache::new())),
+            graph_revision: 0,
+            graph_render_cache: RefCell::new(None),
+            waveform_scratch_buckets: Rc::new(RefCell::new(Vec::new())),
+            waveform_scratch_cols: Rc::new(RefCell::new(Vec::new())),
+            se_queue_poll_count_for_test: 0,
+            waveform_track_build_count_for_test: Cell::new(0),
+            channel_row_build_count_for_test: Cell::new(0),
+            graph_cache_rebuild_count_for_test: Cell::new(0),
+        };
+        app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
+        app.project_selected_monitor_device_idx();
+        let _ = app.refresh_se_queue_statuses();
+        app
+    }
+
+    /// Applies [`UiLayoutConfig`] values to `VoxidApp` and `VoxidShellState`
+    /// during startup initialization and external `config.toml` reload (ADR 0094, ADR 0097).
+    pub(crate) fn apply_ui_layout_config(
+        &mut self,
+        layout: &UiLayoutConfig,
+        se_queues: &[voxid::config::SeQueueConfig],
+    ) {
+        let clamped = layout.clamped();
+        self.state.center_pane_mode = clamped.center_pane_mode;
+        self.state.right_pane_collapsed = clamped.right_pane_collapsed;
+        self.state.waveform_scope = clamped.waveform_scope;
+        self.state.timebase = clamped.timebase;
+        self.sidebar_tab = clamped.sidebar_tab;
+        self.show_eq_panel = clamped.show_eq_panel;
+        self.se_panel_collapsed = clamped.se_panel_collapsed;
+        self.se_selected_queue_id = clamped
+            .se_selected_queue_id
+            .as_ref()
+            .filter(|id| !id.trim().is_empty() && se_queues.iter().any(|q| q.id == **id))
+            .cloned();
+        self.split_ratio = clamped.split_ratio;
+        self.eq_panel_height_px = clamped.eq_panel_height_px;
+        self.deck_height_px = clamped.deck_height_px;
+        self.inspector_height_px = clamped.inspector_height_px;
+        self.graph_zoom = clamped.graph_zoom;
+        self.graph_pan = (clamped.graph_pan_x, clamped.graph_pan_y);
+        self.waveform_zoom = clamped.waveform_zoom;
+        self.waveform_time_zoom = clamped.waveform_time_zoom;
+    }
+
+    /// Polls `GuiEngineBridge::poll_config_watch()` and applies any external reload outcome.
+    pub(crate) fn poll_config_watch(&mut self) -> bool {
+        let Some(bridge) = &mut self.bridge else {
+            return false;
+        };
+        let Some(outcome) = bridge.poll_config_watch() else {
+            return false;
+        };
+        self.apply_config_reload_outcome(outcome)
+    }
+
+    pub(crate) fn apply_config_reload_outcome(&mut self, outcome: ConfigReloadOutcome) -> bool {
+        match outcome {
+            ConfigReloadOutcome::Ignored => false,
+            ConfigReloadOutcome::Applied { ui_layout_changed } => {
+                self.sync_desired_from_bridge();
+                let _ = self.refresh_se_queue_statuses();
+                if let Some(bridge) = &self.bridge
+                    && ui_layout_changed
+                {
+                    let layout = bridge.config().ui_layout.clamped();
+                    let se_queues = bridge.config().se_queues.clone();
+                    self.apply_ui_layout_config(&layout, &se_queues);
+                }
+                self.last_error = None;
+                self.drain_bridge_warnings();
+                true
+            }
+            ConfigReloadOutcome::Rejected(err) => {
+                self.last_error = Some(err);
+                true
+            }
+        }
+    }
+
+    /// Returns a shared reference to the engine bridge for integration tests.
+    pub fn bridge_for_test(&self) -> Option<&GuiEngineBridge> {
+        self.bridge.as_ref()
+    }
+
+    /// Returns a mutable reference to the engine bridge for integration tests.
+    pub fn bridge_mut_for_test(&mut self) -> Option<&mut GuiEngineBridge> {
+        self.bridge.as_mut()
+    }
+
+    /// Applies an external `config.toml` string directly through the bridge and updates UI state.
+    pub fn apply_external_config_str_for_test(&mut self, raw_text: &str) -> ConfigReloadOutcome {
+        let Some(bridge) = &mut self.bridge else {
+            return ConfigReloadOutcome::Ignored;
+        };
+        let outcome = bridge.apply_external_config_str(raw_text);
+        let _ = self.apply_config_reload_outcome(outcome.clone());
+        outcome
+    }
+
+    pub fn set_now_ms_override_for_test(&mut self, now_ms: Option<u64>) {
+        self.now_ms_override = now_ms;
+    }
+
+    pub(crate) fn now_ms(&self) -> u64 {
+        if let Some(ms) = self.now_ms_override {
+            return ms;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.started_at.elapsed().as_millis() as u64
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.loading_tick_ms
+        }
+    }
+
+    pub fn tick_loading(&mut self) -> bool {
+        let mut dirty = self.poll_buffer_switch();
+        dirty |= self.poll_config_watch();
+        dirty |= self.poll_asset_scan();
+        dirty |= self.poll_external_asset_import();
+        dirty |= self.poll_driver_install();
+        dirty |= self.poll_driver_uninstall();
+        dirty |= self.poll_voice_calibration();
+        dirty |= self.poll_recording_folder_picker();
+        dirty |= self.poll_asset_folder_picker();
+        dirty |= self.poll_monitor_device_switch();
+        dirty |= self.drain_bridge_warnings();
+        #[cfg(target_family = "wasm")]
+        {
+            self.loading_tick_ms = self.loading_tick_ms.saturating_add(UI_TICK_INTERVAL_MS);
+        }
+        let now_ms = self.now_ms();
+        if self.state.loading_tracker.is_spinner_visible(now_ms) {
+            self.state.loading_tracker.advance_frame();
+            dirty = true;
+        }
+        dirty
+    }
+
+    /// Runs one periodic UI tick (waveform, loading, and recording clock checks)
+    /// and returns `true` when the view should be redrawn (`cx.notify()`).
+    pub fn tick_ui(&mut self) -> bool {
+        if !self.window_visible {
+            let _ = self.poll_daemon_restart();
+            let _ = self.poll_config_watch();
+            let _ = self.dispatch_effect(BridgeEffect::FlushDebouncedSave);
+            return false;
+        }
+        let mut dirty = self.tick_waveform();
+        dirty |= self.tick_loading();
+        dirty |= self.poll_daemon_restart();
+        if let Some(bridge) = &mut self.bridge {
+            if let Some(status) = bridge.take_ipc_recording_update() {
+                if status.recording_active {
+                    self.state.audio_status = status;
+                    self.recording_status_notice = None;
+                } else {
+                    self.handle_recording_stopped(status);
+                }
+                dirty = true;
+            } else if bridge.is_runtime_recording_active() {
+                self.state.audio_status = bridge.status();
+            }
+        }
+        let current_rec = if self.state.audio_status.recording_active {
+            Some(self.state.audio_status.recording_elapsed_ms / 1000)
+        } else {
+            None
+        };
+        if current_rec != self.last_recording_elapsed_sec {
+            self.last_recording_elapsed_sec = current_rec;
+            dirty = true;
+        }
+        let now_ms = self.now_ms();
+        dirty |= self.poll_se_queue_statuses(now_ms);
+        dirty |= self.poll_attached_io_diagnostics(now_ms);
+        if let Some(pct) = self.cpu_sampler.sample(now_ms) {
+            let prev_tenths = cpu_pct_tenths(self.state.cpu_usage_pct);
+            let next_tenths = cpu_pct_tenths(Some(pct));
+            self.state.cpu_usage_pct = Some(pct);
+            if prev_tenths != next_tenths {
+                dirty = true;
+            }
+        }
+        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+            dirty |= self.tooltip_state.dismiss();
+        } else {
+            dirty |= self.tooltip_state.tick(now_ms);
+        }
+        dirty
+    }
+
+    /// Starts or updates delayed hover tooltip tracking for `target_id`.
+    pub fn begin_tooltip_hover(
+        &mut self,
+        target_id: impl Into<String>,
+        content: Option<crate::tooltip::TooltipContent>,
+        anchor_x: f32,
+        anchor_y: f32,
+    ) -> bool {
+        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+            return self.tooltip_state.dismiss();
+        }
+        let now_ms = self.now_ms();
+        self.tooltip_state
+            .begin_hover(target_id, content, anchor_x, anchor_y, now_ms)
+    }
+
+    /// Ends delayed hover tooltip tracking when leaving `target_id`.
+    pub fn end_tooltip_hover(&mut self, target_id: &str) -> bool {
+        self.tooltip_state.end_hover(target_id)
+    }
+
+    /// Immediately dismisses any active or pending tooltip.
+    pub fn dismiss_tooltip(&mut self) -> bool {
+        self.tooltip_state.dismiss()
+    }
+
+    /// Returns the currently visible tooltip content and anchor coordinates, if any.
+    #[must_use]
+    pub fn visible_tooltip(&self) -> Option<(&crate::tooltip::TooltipContent, f32, f32)> {
+        self.tooltip_state.visible_tooltip()
+    }
+
+    fn render_tooltip_overlay(&self, window: &Window) -> Option<impl IntoElement> {
+        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+            return None;
+        }
+        let (content, anchor_x, anchor_y) = self.tooltip_state.visible_tooltip()?;
+        let vp = window.viewport_size();
+        let vw: f32 = vp.width.into();
+        let vh: f32 = vp.height.into();
+        let title_w = measure_text_width_px(window, &content.title, 12.0);
+        let desc_w = if content.description.is_empty() {
+            0.0
+        } else {
+            measure_text_width_px(window, &content.description, 12.0)
+        };
+        let tooltip_w =
+            (title_w.max(desc_w) + 16.0).clamp(64.0, crate::tooltip::TOOLTIP_MAX_WIDTH_PX);
+        let desc_lines = if content.description.is_empty() {
+            0.0
+        } else {
+            (desc_w / (tooltip_w - 16.0).max(1.0)).ceil().max(1.0)
+        };
+        let tooltip_h = 12.0
+            + 18.0
+            + if desc_lines > 0.0 {
+                4.0 + desc_lines * 16.0
+            } else {
+                0.0
+            };
+        let (x, y) = crate::tooltip::clamp_tooltip_position(
+            anchor_x, anchor_y, tooltip_w, tooltip_h, vw, vh,
+        );
+
+        Some(
+            TooltipCard::new(
+                x,
+                y,
+                crate::tooltip::TOOLTIP_MAX_WIDTH_PX,
+                content.title.clone(),
+            )
+            .description(content.description.clone()),
+        )
+    }
+
+    /// Registers window-level lifecycle callbacks once per attachment (root ADR 0178 Phase 4).
+    pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        lifecycle::attach_window(self, window, cx);
+    }
+}
+
+pub use self::driver_assets::OsMuteTapFallbackGuard;
+#[allow(unused_imports)]
+use self::driver_assets::resolve_trusted_binary_path;
+#[cfg(not(target_family = "wasm"))]
+#[allow(unused_imports)]
+use self::driver_assets::{format_import_skip_summary, pick_directory_via_system_dialog};
+pub use self::views::bgm_se::{
+    DECK_COLUMN_GAP_PX, DECK_LEFT_COLUMN_WEIGHT, DECK_OUTER_PADDING_X_PX, DECK_OUTER_PADDING_Y_PX,
+    DECK_RIGHT_COLUMN_WEIGHT, DECK_TWO_COLUMN_MIN_WIDTH_PX, SE_QUEUE_POLL_INTERVAL_MS,
+};
+#[allow(unused_imports)]
+use self::views::eq::paint_eq_curve_canvas;
+pub use self::views::eq::{
+    EQ_AXIS_CHAR_WIDTH_PX, EQ_AXIS_LABEL_MIN_GAP_PX, EQ_CURVE_MIN_HEIGHT_PX,
+    EQ_FREQ_AXIS_HEIGHT_PX, eq_band_uses_q_vertical_axis,
+};
+pub use self::views::inspector::{MAIN_PANE_MIN_HEIGHT_PX, PANE_DIVIDER_HEIGHT_PX};
+pub use self::views::sidebar::SIDEBAR_LIST_MIN_HEIGHT_PX;
+#[allow(unused_imports)]
+use self::views::sidebar::{DragAssetGhost, DragChannelGhost};
+#[allow(unused_imports)]
+use self::views::top_bar::{
+    gain_bar_ratio, gain_db_from_bar_x, render_loading_spinner, render_vox_monogram_icon,
+    vox_monogram_color_at,
+};
+pub use self::views::waveform::{
+    METER_CLIP_THRESHOLD_DB, METER_MAX_DB, METER_MIN_DB, METER_SCALE_TICKS_DB,
+    WAVEFORM_COLUMN_STEP_COARSE_PX, WAVEFORM_COLUMN_STEP_DEFAULT_PX,
+    WAVEFORM_COLUMN_STEP_DETAIL_PX, WAVEFORM_COLUMN_STEP_PX, WAVEFORM_FRAME_QUAD_BUDGET,
+    WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX,
+};
+#[allow(unused_imports)]
+use self::views::waveform::{
+    append_trailing_waveform_buckets, clamp_waveform_rms_height, format_meter_readout,
+    paint_meter_bar_segments, paint_peak_hold_tick, paint_waveform_canvas,
+    render_vertical_stereo_meters, scroll_waveform_time_zoom, scroll_waveform_zoom,
+    step_waveform_time_zoom, step_waveform_zoom, waveform_amplitude_ratio,
+};

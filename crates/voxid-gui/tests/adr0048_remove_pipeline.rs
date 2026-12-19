@@ -48,8 +48,8 @@ fn extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
 
 #[test]
 fn adr0048_i1_a1_structural_pipeline_removal() {
-    let app_rs = include_str!("../src/app.rs");
-    let right_pane_fn = extract_fn_body(app_rs, "fn render_right_pane(");
+    let app_rs = include_str!("../src/app/views/right_pane.rs");
+    let right_pane_fn = extract_fn_body(app_rs, "pub(in crate::app) fn render_right_pane(");
 
     assert!(
         right_pane_fn.contains("\"Voice Profiles\""),

@@ -225,19 +225,44 @@ fn find_sync_blocking_violations(file_name: &str, src: &str) -> Vec<String> {
     violations
 }
 
+fn read_dir_rs_sources(
+    dir: &std::path::Path,
+    root: &std::path::Path,
+    out: &mut Vec<(String, String)>,
+) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .expect("read src dir")
+        .map(|e| e.expect("dir entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            read_dir_rs_sources(&path, root, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
+        {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((rel, fs::read_to_string(&path).expect("read rs file")));
+        }
+    }
+}
+
 #[test]
 fn adr0088_i1_a1_no_sync_blocking_in_gui_sources() {
-    let app_src = include_str!("../src/app.rs");
-    let node_editor_src = include_str!("../src/node_editor.rs");
-    let bridge_src = include_str!("../src/bridge.rs");
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    for subdir in ["app", "node_editor", "bridge"] {
+        read_dir_rs_sources(&src_dir.join(subdir), &src_dir, &mut files);
+    }
 
     let mut all = Vec::new();
-    all.extend(find_sync_blocking_violations("app.rs", app_src));
-    all.extend(find_sync_blocking_violations(
-        "node_editor.rs",
-        node_editor_src,
-    ));
-    all.extend(find_sync_blocking_violations("bridge.rs", bridge_src));
+    for (rel, src) in &files {
+        all.extend(find_sync_blocking_violations(rel, src));
+    }
 
     assert!(
         all.is_empty(),
@@ -248,7 +273,11 @@ fn adr0088_i1_a1_no_sync_blocking_in_gui_sources() {
 
 #[test]
 fn adr0088_i1_i3_a1_structural_config_callers_match_allowlist() {
-    let bridge_src = include_str!("../src/bridge.rs");
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut bridge_files = Vec::new();
+    read_dir_rs_sources(&src_dir.join("bridge"), &src_dir, &mut bridge_files);
+    let combined: String = bridge_files.iter().map(|(_, s)| format!("{s}\n")).collect();
+    let bridge_src = combined.as_str();
 
     for method in LIVE_NON_STRUCTURAL_METHODS {
         assert!(
@@ -368,6 +397,10 @@ fn adr0088_i2_a2_live_operations_keep_waveform_flowing(cx: &mut gpui::TestAppCon
     app.update(cx, |this, _cx| {
         let ch0 = ChannelId(0);
         let saves_before = this.config_save_count();
+        let swaps_before = this
+            .bridge_for_test()
+            .unwrap()
+            .structural_graph_swap_count();
         let mut seq = 1u64;
 
         let mut push_and_tick = |app: &mut VoxidApp| -> usize {
@@ -425,6 +458,14 @@ fn adr0088_i2_a2_live_operations_keep_waveform_flowing(cx: &mut gpui::TestAppCon
         this.bridge_mut().unwrap().switch_profile("prof-b").unwrap();
         let len = push_and_tick(this);
         assert!(len > prev_len);
+
+        assert_eq!(
+            this.bridge_for_test()
+                .unwrap()
+                .structural_graph_swap_count(),
+            swaps_before,
+            "live non-structural operations must not increment structural_graph_swap_count()"
+        );
 
         // 5. Monitor device switch (non-blocking)
         this.bridge_mut()

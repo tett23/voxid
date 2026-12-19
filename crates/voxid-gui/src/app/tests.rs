@@ -1,0 +1,1614 @@
+use super::{
+    BG_CARD, BG_PANEL, BG_WINDOW, InteractiveButtonKind, PRIMARY_ACTION_MIN_HEIGHT_PX,
+    SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+    button_target_spec, gain_bar_ratio, gain_db_from_bar_x, is_settings_shortcut,
+    plan_se_header_layout, resolve_trusted_binary_path, vox_monogram_color_at, wcag_contrast_ratio,
+};
+use voxid::ui_state::{MAX_GAIN_DB, MIN_GAIN_DB};
+
+#[test]
+fn adr0056_a1_interactive_button_specs_meet_wcag_minimum_sizes() {
+    for kind in [
+        InteractiveButtonKind::SmallToggle,
+        InteractiveButtonKind::SmallIconToggle,
+        InteractiveButtonKind::PillButton,
+        InteractiveButtonKind::SePadButton,
+        InteractiveButtonKind::NodeCardToggle,
+    ] {
+        let spec = button_target_spec(kind);
+        assert!(spec.min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(spec.min_height_px >= WCAG_TARGET_MIN_PX);
+    }
+    assert!(button_target_spec(InteractiveButtonKind::SmallIconToggle).flex_shrink_zero);
+    assert!(
+        button_target_spec(InteractiveButtonKind::PillButton).min_height_px
+            >= PRIMARY_ACTION_MIN_HEIGHT_PX
+    );
+}
+
+#[test]
+fn adr0056_a2_text_muted_contrast_exceeds_wcag_aa_on_all_backgrounds() {
+    for bg in [BG_WINDOW, BG_PANEL, BG_CARD] {
+        assert!(wcag_contrast_ratio(TEXT_MUTED, bg) >= WCAG_AA_MIN_CONTRAST_RATIO);
+    }
+}
+
+#[test]
+fn adr0056_i2_se_header_plan_preserves_search_box_width_across_widths() {
+    let std_plan = plan_se_header_layout(1280.0, 1, true);
+    assert!(!std_plan.splits_into_two_rows);
+    assert!(std_plan.se_search_box_min_width_px >= SE_SEARCH_BOX_MIN_WIDTH_PX);
+    assert!(std_plan.search_box_rendered_width_px >= 160.0);
+
+    let narrow_plan = plan_se_header_layout(760.0, 2, true);
+    assert!(narrow_plan.splits_into_two_rows);
+    assert!(narrow_plan.se_search_box_flex_shrink_zero);
+    assert!(narrow_plan.search_box_rendered_width_px >= 160.0);
+}
+
+#[test]
+fn vox_monogram_gradient_endpoints_match_svg() {
+    assert_eq!(vox_monogram_color_at(12.0, 16.0), 0xF472B6);
+    assert_eq!(vox_monogram_color_at(32.0, 32.0), 0x818CF8);
+    assert_eq!(vox_monogram_color_at(52.0, 48.0), 0x38BDF8);
+}
+
+#[test]
+fn gain_bar_mapping_roundtrips_endpoints_and_unity() {
+    assert!((gain_bar_ratio(MIN_GAIN_DB) - 0.0).abs() < 1e-6);
+    assert!((gain_bar_ratio(MAX_GAIN_DB) - 1.0).abs() < 1e-6);
+    assert!((gain_db_from_bar_x(0.0, 120.0) - MIN_GAIN_DB).abs() < 1e-5);
+    assert!((gain_db_from_bar_x(120.0, 120.0) - MAX_GAIN_DB).abs() < 1e-5);
+    let unity_x = gain_bar_ratio(0.0) * 120.0;
+    assert_eq!(gain_db_from_bar_x(unity_x, 120.0), 0.0);
+    // Near unity (+/-1.5 dB) snaps cleanly to 0.0 dB without -0.0 sign bit.
+    let near_unity_x = gain_bar_ratio(-1.0) * 120.0;
+    let snapped = gain_db_from_bar_x(near_unity_x, 120.0);
+    assert_eq!(snapped, 0.0);
+    assert!(!snapped.is_sign_negative());
+}
+
+#[test]
+fn adr0052_i1_settings_shortcut_matches_os_modifier_only() {
+    let mut primary = gpui::Modifiers::default();
+    #[cfg(target_os = "macos")]
+    {
+        primary.platform = true;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        primary.control = true;
+    }
+
+    assert!(is_settings_shortcut(&gpui::Keystroke {
+        modifiers: primary,
+        key: ",".to_string(),
+        key_char: Some(",".to_string()),
+    }));
+    assert!(!is_settings_shortcut(&gpui::Keystroke {
+        modifiers: gpui::Modifiers::default(),
+        key: ",".to_string(),
+        key_char: Some(",".to_string()),
+    }));
+    let mut with_shift = primary;
+    with_shift.shift = true;
+    assert!(!is_settings_shortcut(&gpui::Keystroke {
+        modifiers: with_shift,
+        key: ",".to_string(),
+        key_char: Some(",".to_string()),
+    }));
+    let mut with_alt = primary;
+    with_alt.alt = true;
+    assert!(!is_settings_shortcut(&gpui::Keystroke {
+        modifiers: with_alt,
+        key: ",".to_string(),
+        key_char: Some(",".to_string()),
+    }));
+    assert!(!is_settings_shortcut(&gpui::Keystroke {
+        modifiers: primary,
+        key: ".".to_string(),
+        key_char: Some(".".to_string()),
+    }));
+}
+
+#[test]
+fn adr0068_i1_a1_log_freq_mapping_roundtrip_and_clamping() {
+    use super::{
+        eq_band_handle_norm_pos, eq_curve_drag_params_from_norm, eq_freq_to_norm_x,
+        eq_norm_x_to_freq,
+    };
+    use voxid::config::{EQ_MAX_FREQ_HZ, EQ_MIN_FREQ_HZ, EqBandConfig, EqFilterType};
+
+    // Endpoints and geometric midpoints: 20 -> 0.0, 200 -> 1/3, 2000 -> 2/3, 20000 -> 1.0
+    assert!((eq_freq_to_norm_x(20.0) - 0.0).abs() < 1e-6);
+    assert!((eq_freq_to_norm_x(200.0) - (1.0 / 3.0)).abs() < 1e-5);
+    assert!((eq_freq_to_norm_x(2000.0) - (2.0 / 3.0)).abs() < 1e-5);
+    assert!((eq_freq_to_norm_x(20_000.0) - 1.0).abs() < 1e-6);
+
+    // Out-of-range and non-finite clamping
+    assert_eq!(eq_freq_to_norm_x(1.0), 0.0);
+    assert_eq!(eq_freq_to_norm_x(-100.0), 0.0);
+    assert_eq!(eq_freq_to_norm_x(100_000.0), 1.0);
+    assert_eq!(eq_freq_to_norm_x(f32::NAN), 0.0);
+    assert_eq!(eq_freq_to_norm_x(f32::INFINITY), 0.0);
+    assert_eq!(eq_freq_to_norm_x(f32::NEG_INFINITY), 0.0);
+
+    assert_eq!(eq_norm_x_to_freq(-0.5), EQ_MIN_FREQ_HZ);
+    assert_eq!(eq_norm_x_to_freq(1.5), EQ_MAX_FREQ_HZ);
+    assert_eq!(eq_norm_x_to_freq(f32::NAN), EQ_MIN_FREQ_HZ);
+    assert_eq!(eq_norm_x_to_freq(f32::INFINITY), EQ_MIN_FREQ_HZ);
+    assert_eq!(eq_norm_x_to_freq(f32::NEG_INFINITY), EQ_MIN_FREQ_HZ);
+
+    // Roundtrip consistency and strict monotonicity
+    let mut prev_t = -1.0_f32;
+    for &f in &[
+        20.0_f32, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
+    ] {
+        let t = eq_freq_to_norm_x(f);
+        assert!(
+            t > prev_t,
+            "eq_freq_to_norm_x must be strictly increasing at {f}"
+        );
+        prev_t = t;
+        let back = eq_norm_x_to_freq(t);
+        assert!(
+            (back - f).abs() / f < 1e-5,
+            "roundtrip mismatch at {f}: got {back}"
+        );
+    }
+
+    // Consistency with eq_band_handle_norm_pos, eq_curve_drag_params_from_norm, and sample_eq_curve_columns
+    use super::{EqCurveSample, MAX_EQ_CURVE_COLUMNS, sample_eq_curve_columns};
+    use voxid::config::ParametricEqConfig;
+
+    let band = EqBandConfig {
+        enabled: true,
+        filter_type: EqFilterType::Peaking,
+        freq_hz: 1000.0,
+        gain_db: 3.0,
+        q: 1.4,
+        ..EqBandConfig::default()
+    };
+    let (hx, hy) = eq_band_handle_norm_pos(band);
+    assert!((hx - eq_freq_to_norm_x(1000.0)).abs() < 1e-6);
+    let (drag_f, _, _) =
+        eq_curve_drag_params_from_norm(EqFilterType::Peaking, hx, hy, band.gain_db, band.q);
+    assert!((drag_f - 1000.0).abs() < 0.05);
+
+    let mut cols = [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS];
+    let count = sample_eq_curve_columns(&ParametricEqConfig::default(), 48_000.0, 200.0, &mut cols);
+    assert!(count > 1);
+    for (i, sample) in cols.iter().take(count).enumerate() {
+        let expected_t = i as f32 / (count - 1) as f32;
+        assert!((eq_freq_to_norm_x(sample.freq_hz) - expected_t).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn adr0068_i2_a2_freq_axis_labels_thinning_and_edge_clamping() {
+    use super::{
+        EQ_AXIS_LABEL_MIN_GAP_PX, EQ_FREQ_AXIS_TICKS, EqAxisLabelAlign, plan_eq_freq_axis_labels,
+    };
+
+    // Zero, negative, NaN -> empty
+    for bad_w in [0.0_f32, -50.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            plan_eq_freq_axis_labels(bad_w).is_empty(),
+            "expected empty placements for width {bad_w}"
+        );
+    }
+
+    // 10.0 px (< 14.0 px for "20") -> empty
+    assert!(plan_eq_freq_axis_labels(10.0).is_empty());
+
+    // 36.0 px (< 14.0 + 8.0 + 21.0 = 43.0 px) -> only "20"
+    let only_20 = plan_eq_freq_axis_labels(36.0);
+    assert_eq!(only_20.len(), 1);
+    assert_eq!(only_20[0].label, "20");
+    assert_eq!(only_20[0].align, EqAxisLabelAlign::Left);
+
+    // Narrow width 160.0 px -> priority ticks, non-overlapping with >= 8 px gap
+    let narrow = plan_eq_freq_axis_labels(160.0);
+    assert!(narrow.len() >= 2 && narrow.len() < EQ_FREQ_AXIS_TICKS.len());
+    assert_eq!(narrow.first().unwrap().label, "20");
+    assert_eq!(narrow.last().unwrap().label, "20k");
+
+    // Normal & wide widths: invariants across all tested widths
+    for &w in &[160.0_f32, 320.0, 480.0, 640.0, 1200.0] {
+        let placed = plan_eq_freq_axis_labels(w);
+        assert!(!placed.is_empty(), "width {w} should place labels");
+        assert_eq!(placed.first().unwrap().align, EqAxisLabelAlign::Left);
+        assert_eq!(placed.last().unwrap().align, EqAxisLabelAlign::Right);
+        for item in &placed {
+            assert!(
+                item.left_px >= 0.0 && item.right_px <= w,
+                "label {} out of bounds [0, {w}]: [{}, {}]",
+                item.label,
+                item.left_px,
+                item.right_px
+            );
+        }
+        for pair in placed.windows(2) {
+            assert!(
+                pair[0].freq_hz < pair[1].freq_hz,
+                "labels not sorted by freq_hz at width {w}"
+            );
+            assert!(
+                pair[0].right_px + EQ_AXIS_LABEL_MIN_GAP_PX <= pair[1].left_px,
+                "gap violation between {} and {} at width {w}: {} + {} > {}",
+                pair[0].label,
+                pair[1].label,
+                pair[0].right_px,
+                EQ_AXIS_LABEL_MIN_GAP_PX,
+                pair[1].left_px
+            );
+        }
+    }
+
+    // 640.0 px and 1200.0 px should display all 10 ticks
+    let wide_640 = plan_eq_freq_axis_labels(640.0);
+    assert_eq!(wide_640.len(), EQ_FREQ_AXIS_TICKS.len());
+    let wide_1200 = plan_eq_freq_axis_labels(1200.0);
+    assert_eq!(wide_1200.len(), EQ_FREQ_AXIS_TICKS.len());
+}
+
+#[test]
+fn adr0071_i4_waveform_toolbar_layout_wraps_without_clipping() {
+    use super::{WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, plan_waveform_toolbar_layout};
+
+    for width in [360.0_f32, 539.0, f32::NAN] {
+        let plan = plan_waveform_toolbar_layout(width);
+        assert!(plan.wraps);
+        assert!(
+            plan.wraps_onto_multiple_rows,
+            "width {width} should wrap onto multiple rows"
+        );
+        assert!(plan.button_min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+        assert!(plan.buttons_flex_shrink_zero);
+        assert_eq!(plan.clipped_button_count, 0);
+    }
+
+    for width in [WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, 540.0_f32, 1280.0] {
+        let plan = plan_waveform_toolbar_layout(width);
+        assert!(plan.wraps);
+        assert!(
+            !plan.wraps_onto_multiple_rows,
+            "width {width} should fit on a single row"
+        );
+        assert!(plan.button_min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+        assert!(plan.buttons_flex_shrink_zero);
+        assert_eq!(plan.clipped_button_count, 0);
+    }
+}
+
+#[test]
+fn adr0082_i3_a3_waveform_toolbar_with_buffer_and_top_bar_layout() {
+    use super::{
+        WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX,
+        WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX, plan_top_bar_layout,
+        plan_waveform_toolbar_layout_with_buffer,
+    };
+
+    for width in [360.0_f32, 540.0, 759.0, f32::NAN] {
+        let plan = plan_waveform_toolbar_layout_with_buffer(width, true);
+        assert!(plan.wraps);
+        assert!(
+            plan.wraps_onto_multiple_rows,
+            "with buffer presets, width {width} should wrap onto multiple rows"
+        );
+        assert!(plan.button_min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+        assert!(plan.buttons_flex_shrink_zero);
+        assert_eq!(plan.clipped_button_count, 0);
+    }
+
+    for width in [
+        WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX,
+        760.0_f32,
+        1280.0,
+    ] {
+        let plan = plan_waveform_toolbar_layout_with_buffer(width, true);
+        assert!(plan.wraps);
+        assert!(
+            !plan.wraps_onto_multiple_rows,
+            "with buffer presets, width {width} should fit on a single row"
+        );
+        assert!(plan.button_min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(plan.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+        assert!(plan.buttons_flex_shrink_zero);
+        assert_eq!(plan.clipped_button_count, 0);
+    }
+
+    for width in [360.0_f32, 539.0, f32::NAN] {
+        let plan = plan_waveform_toolbar_layout_with_buffer(width, false);
+        assert!(plan.wraps_onto_multiple_rows);
+        assert_eq!(plan.clipped_button_count, 0);
+    }
+    for width in [WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, 1280.0] {
+        let plan = plan_waveform_toolbar_layout_with_buffer(width, false);
+        assert!(!plan.wraps_onto_multiple_rows);
+        assert_eq!(plan.clipped_button_count, 0);
+    }
+
+    for width in [360.0_f32, 680.0, 1360.0, f32::NAN] {
+        let top = plan_top_bar_layout(width);
+        assert!(top.wraps);
+        assert!(top.controls_justify_between);
+        assert!(top.status_row_justify_start);
+        assert!(top.toggle_right_pane_in_left_controls);
+        assert!(!top.buffer_presets_in_top_bar);
+        assert!(top.button_min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(top.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+        assert!(top.buttons_flex_shrink_zero);
+        assert_eq!(top.clipped_button_count, 0);
+    }
+}
+
+#[test]
+fn adr0096_i3_a2_top_bar_layout_plan() {
+    use super::plan_top_bar_layout;
+
+    for width in [360.0_f32, 680.0, 1360.0, f32::NAN] {
+        let top = plan_top_bar_layout(width);
+        assert!(top.wraps);
+        assert!(top.controls_justify_between);
+        assert!(top.status_row_justify_start);
+        assert!(top.toggle_right_pane_in_left_controls);
+        assert!(!top.buffer_presets_in_top_bar);
+        assert!(top.button_min_width_px >= WCAG_TARGET_MIN_PX);
+        assert!(top.button_min_height_px >= PRIMARY_ACTION_MIN_HEIGHT_PX);
+        assert!(top.buttons_flex_shrink_zero);
+        assert_eq!(top.clipped_button_count, 0);
+    }
+}
+
+#[test]
+fn adr0086_i1_a1_bottom_deck_layout_plan_two_columns_and_wrap() {
+    use super::{
+        DECK_COLUMN_GAP_PX, DECK_LEFT_COLUMN_WEIGHT, DECK_OUTER_PADDING_X_PX,
+        DECK_RIGHT_COLUMN_WEIGHT, DECK_TWO_COLUMN_MIN_WIDTH_PX, plan_bottom_deck_layout,
+    };
+
+    let std_plan = plan_bottom_deck_layout(1280.0);
+    assert!(std_plan.two_columns);
+    assert!(!std_plan.scrolls_outer_cards);
+    let expected_content_w = 1280.0 - 2.0 * DECK_OUTER_PADDING_X_PX - DECK_COLUMN_GAP_PX;
+    let total_w = DECK_LEFT_COLUMN_WEIGHT + DECK_RIGHT_COLUMN_WEIGHT;
+    assert!(
+        (std_plan.left_card_width_px - expected_content_w * (DECK_LEFT_COLUMN_WEIGHT / total_w))
+            .abs()
+            < 0.01
+    );
+    assert!(
+        (std_plan.right_card_width_px - expected_content_w * (DECK_RIGHT_COLUMN_WEIGHT / total_w))
+            .abs()
+            < 0.01
+    );
+    assert!(std_plan.left_card_width_px < std_plan.right_card_width_px);
+
+    let boundary = plan_bottom_deck_layout(DECK_TWO_COLUMN_MIN_WIDTH_PX);
+    assert!(boundary.two_columns);
+    assert!(!boundary.scrolls_outer_cards);
+    assert!(boundary.left_card_width_px > 0.0);
+    assert!(boundary.right_card_width_px > boundary.left_card_width_px);
+
+    for narrow_w in [919.0_f32, 760.0, 0.0, f32::NAN] {
+        let wrap = plan_bottom_deck_layout(narrow_w);
+        assert!(
+            !wrap.two_columns,
+            "width {narrow_w} must wrap into single column"
+        );
+        assert!(wrap.scrolls_outer_cards);
+        assert_eq!(wrap.left_card_width_px, 0.0);
+        assert_eq!(wrap.right_card_width_px, 0.0);
+    }
+}
+
+#[test]
+fn adr0086_i2_a2_stream_deck_bridge_presentation_states() {
+    use super::stream_deck_bridge_presentation;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let bound = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 19840);
+    let active = stream_deck_bridge_presentation(true, 19840, Some(bound));
+    assert!(active.is_active);
+    assert_eq!(active.badge_label, "Stream Deck Bridge: ON");
+    assert_eq!(active.endpoint_label.as_deref(), Some("127.0.0.1:19840"));
+
+    let inactive = stream_deck_bridge_presentation(true, 19845, None);
+    assert!(!inactive.is_active);
+    assert_eq!(inactive.badge_label, "Stream Deck Bridge: Inactive");
+    assert_eq!(inactive.endpoint_label.as_deref(), Some("127.0.0.1:19845"));
+
+    let disabled = stream_deck_bridge_presentation(false, 19840, None);
+    assert!(!disabled.is_active);
+    assert_eq!(disabled.badge_label, "Stream Deck Bridge: OFF");
+    assert_eq!(disabled.endpoint_label, None);
+}
+
+#[test]
+fn adr0110_i1_i2_on_off_toggle_presentation_matches_enabled_state() {
+    let on = super::on_off_toggle_presentation(true);
+    assert_eq!(on.label, "ON");
+    assert!(on.active);
+    assert_eq!(on.bg_color, super::ACCENT_BLUE);
+    assert_eq!(on.hover_bg_color, super::ACCENT_BLUE);
+    assert_eq!(on.border_color, super::ACCENT_BLUE);
+    assert_eq!(on.text_color, super::TEXT_ON_ACCENT);
+    assert_eq!(super::on_off_toggle_label(true), "ON");
+
+    let off = super::on_off_toggle_presentation(false);
+    assert_eq!(off.label, "OFF");
+    assert!(!off.active);
+    assert_eq!(off.bg_color, 0x262c38);
+    assert_eq!(off.hover_bg_color, 0x2d3544);
+    assert_eq!(off.border_color, super::BORDER_SUBTLE);
+    assert_eq!(off.text_color, super::TEXT_PRIMARY);
+    assert_eq!(super::on_off_toggle_label(false), "OFF");
+}
+
+#[test]
+fn adr0110_i3_active_toggle_hover_preserves_accent_blue() {
+    let on = super::on_off_toggle_presentation(true);
+    assert_eq!(on.hover_bg_color, super::ACCENT_BLUE);
+
+    let off = super::on_off_toggle_presentation(false);
+    assert_eq!(off.hover_bg_color, 0x2d3544);
+}
+
+fn adr0119_temp_dir(label: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::path::PathBuf::from("/tmp").join(format!("vx119-{label}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("runtime")).unwrap();
+    dir
+}
+
+fn adr0119_sample_config(buffer_frames: u32) -> voxid::config::VoxidConfig {
+    let mut cfg = voxid::config::VoxidConfig::default();
+    cfg.audio.buffer_frames = buffer_frames;
+    cfg.inputs
+        .push(voxid::config::InputDevice::new("mic", "Mic"));
+    cfg.outputs
+        .push(voxid::config::OutputDevice::new("main", "Main"));
+    cfg
+}
+
+#[gpui::test]
+fn adr0119_i4_waveform_toolbar_active_preset_uses_target_or_config(cx: &mut gpui::TestAppContext) {
+    let dir = adr0119_temp_dir("i4-preset");
+    let cfg_path = dir.join("config.toml");
+    let runtime_dir = dir.join("runtime");
+    voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
+    let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), runtime_dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, _| {
+            // 1. Target overrides both bridge config and audio_status
+            this.buffer_switch_target_frames = Some(512);
+            this.state.audio_status.block_size_frames = 128;
+            assert_eq!(this.active_buffer_preset_frames(), 512);
+
+            // 2. Without target, bridge config (256) wins over audio_status (512)
+            this.buffer_switch_target_frames = None;
+            this.state.audio_status.block_size_frames = 512;
+            assert!(
+                this.bridge.is_some(),
+                "bridge should be Some, last_error={:?}",
+                this.last_error
+            );
+            assert_eq!(this.active_buffer_preset_frames(), 256);
+
+            // 3. Without bridge, falls back to state.audio_status.block_size_frames
+            this.bridge = None;
+            this.state.audio_status.block_size_frames = 128;
+            assert_eq!(this.active_buffer_preset_frames(), 128);
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0119_i5_apply_buffer_frames_short_circuits_only_when_config_and_status_match(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0119_temp_dir("i5-short-circuit");
+    let cfg_path = dir.join("config.toml");
+    let runtime_dir = dir.join("runtime");
+    voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
+    let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), runtime_dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, _| {
+            // Both config (256) and status (256) match -> short-circuits without clearing last_error
+            this.state.audio_status.block_size_frames = 256;
+            this.last_error = Some("sentinel".to_string());
+            this.apply_buffer_frames(256);
+            assert!(!this.is_buffer_switch_in_progress());
+            assert_eq!(this.buffer_switch_target_frames, None);
+            assert_eq!(this.last_error.as_deref(), Some("sentinel"));
+
+            // Config is 256, status is 512 -> does NOT short-circuit (runs bridge path & clears sentinel)
+            this.state.audio_status.block_size_frames = 512;
+            this.apply_buffer_frames(256);
+            assert_eq!(this.last_error, None);
+            assert_eq!(this.state.audio_status.block_size_frames, 256);
+
+            // Config is 256, target is 128 -> starts async worker switch
+            this.apply_buffer_frames(128);
+            assert!(this.is_buffer_switch_in_progress());
+            assert_eq!(this.buffer_switch_target_frames, Some(128));
+        })
+        .unwrap();
+
+    // Wait for async worker to finish so temp_dir cleanup is clean
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let done = window
+            .update(&mut vcx, |this, _, _| {
+                let _ = this.tick_loading();
+                !this.is_buffer_switch_in_progress()
+            })
+            .unwrap();
+        if done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(!this.is_buffer_switch_in_progress());
+            assert_eq!(this.state.audio_status.block_size_frames, 128);
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0143_i1_i2_format_meter_readout_fixed_width_and_label_offsets() {
+    let cases = [
+        ((-120.0, -120.0), "-120.0 dBTP | -120.0 LUFS"),
+        ((-60.0, -60.0), " -60.0 dBTP |  -60.0 LUFS"),
+        ((-19.8, -14.2), " -19.8 dBTP |  -14.2 LUFS"),
+        ((-1.0, 0.0), "  -1.0 dBTP |    0.0 LUFS"),
+        ((6.0, 6.0), "   6.0 dBTP |    6.0 LUFS"),
+    ];
+    for ((tp, lufs), expected) in cases {
+        let actual = super::format_meter_readout(tp, lufs);
+        assert_eq!(actual, expected, "tp={tp}, lufs={lufs}");
+        assert_eq!(
+            actual.len(),
+            25,
+            "I1: length must be 25 bytes for ({tp}, {lufs})"
+        );
+        assert_eq!(
+            actual.find("dBTP"),
+            Some(7),
+            "I2: dBTP offset for ({tp}, {lufs})"
+        );
+        assert_eq!(
+            actual.find('|'),
+            Some(12),
+            "I2: | offset for ({tp}, {lufs})"
+        );
+        assert_eq!(
+            actual.find("LUFS"),
+            Some(21),
+            "I2: LUFS offset for ({tp}, {lufs})"
+        );
+    }
+
+    let samples = [-120.0_f32, -60.0, -19.8, -1.0, 0.0, 6.0];
+    for &tp in &samples {
+        for &lufs in &samples {
+            let s = super::format_meter_readout(tp, lufs);
+            assert_eq!(
+                s.len(),
+                25,
+                "I1: length must be 25 bytes for ({tp}, {lufs})"
+            );
+            assert_eq!(
+                s.find("dBTP"),
+                Some(7),
+                "I2: dBTP offset for ({tp}, {lufs})"
+            );
+            assert_eq!(s.find('|'), Some(12), "I2: | offset for ({tp}, {lufs})");
+            assert_eq!(
+                s.find("LUFS"),
+                Some(21),
+                "I2: LUFS offset for ({tp}, {lufs})"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn adr0143_i3_a1_a2_waveform_header_meter_readout_monospace_width_stable(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0119_temp_dir("adr0143-meter");
+    let cfg_path = dir.join("config.toml");
+    let runtime_dir = dir.join("runtime");
+    voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
+    let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), runtime_dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    let cid = window
+        .read_with(&vcx, |this, _| {
+            this.state
+                .visible_waveform_channels()
+                .first()
+                .expect("expected at least one waveform channel")
+                .id
+        })
+        .unwrap();
+    assert_eq!(cid.0, 0, "expected first waveform channel to have id 0");
+    let selector: &'static str = "meter-readout-0";
+
+    let samples = [
+        (-120.0_f32, -120.0_f32),
+        (-60.0, -60.0),
+        (-19.8, -14.2),
+        (-1.0, 0.0),
+        (6.0, 6.0),
+    ];
+    let mut widths = Vec::with_capacity(samples.len());
+    for (tp, lufs) in samples {
+        window
+            .update(&mut vcx, |this, _, cx| {
+                let hist = this
+                    .state
+                    .histories
+                    .entry(cid)
+                    .or_insert_with(|| super::TrackWaveformHistory::new(cid));
+                hist.true_peak_hold_dbtp = tp;
+                hist.lufs_display = lufs;
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing debug_bounds for `{selector}`"));
+        let width: f32 = bounds.size.width.into();
+        assert!(width > 0.0, "meter readout width must be positive");
+        widths.push(((tp, lufs), width));
+    }
+
+    let baseline = widths[0].1;
+    for ((tp, lufs), width) in &widths {
+        let diff = (*width - baseline).abs();
+        assert!(
+            diff < 1e-3,
+            "I3/A2: meter readout width changed for ({tp}, {lufs}): width={width}, baseline={baseline}, diff={diff}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0144_i1_clamp_waveform_zoom_handles_bounds_and_non_finite() {
+    use voxid::config::{
+        UiLayoutConfig, WAVEFORM_ZOOM_DEFAULT, WAVEFORM_ZOOM_MAX, WAVEFORM_ZOOM_MIN,
+    };
+
+    assert_eq!(UiLayoutConfig::clamp_waveform_zoom(0.05), WAVEFORM_ZOOM_MIN);
+    assert_eq!(UiLayoutConfig::clamp_waveform_zoom(0.25), 0.25);
+    assert_eq!(UiLayoutConfig::clamp_waveform_zoom(1.5), 1.5);
+    assert_eq!(UiLayoutConfig::clamp_waveform_zoom(4.0), 4.0);
+    assert_eq!(UiLayoutConfig::clamp_waveform_zoom(8.0), WAVEFORM_ZOOM_MAX);
+    assert_eq!(
+        UiLayoutConfig::clamp_waveform_zoom(f32::NAN),
+        WAVEFORM_ZOOM_DEFAULT
+    );
+    assert_eq!(
+        UiLayoutConfig::clamp_waveform_zoom(f32::INFINITY),
+        WAVEFORM_ZOOM_DEFAULT
+    );
+    assert_eq!(
+        UiLayoutConfig::clamp_waveform_zoom(f32::NEG_INFINITY),
+        WAVEFORM_ZOOM_DEFAULT
+    );
+}
+
+#[test]
+fn adr0153_i1_waveform_amplitude_ratio_clamps_bounds_and_non_finite() {
+    use super::waveform_amplitude_ratio;
+
+    assert_eq!(waveform_amplitude_ratio(0.0, 4.0), 0.0);
+    assert_eq!(waveform_amplitude_ratio(-0.5, 2.0), 0.0);
+    assert_eq!(waveform_amplitude_ratio(f32::NAN, 1.0), 0.0);
+    assert_eq!(waveform_amplitude_ratio(f32::INFINITY, 1.0), 0.0);
+    assert_eq!(waveform_amplitude_ratio(f32::NEG_INFINITY, 4.0), 0.0);
+
+    for linear in [0.0_f32, 0.01, 0.1, 0.5, 1.0, 2.0, f32::MAX] {
+        for zoom in [0.05_f32, 0.25, 1.0, 4.0, 8.0, f32::NAN, f32::INFINITY] {
+            let ratio = waveform_amplitude_ratio(linear, zoom);
+            assert!(
+                ratio.is_finite() && (0.0..=1.0).contains(&ratio),
+                "ratio={ratio} out of [0, 1] for linear={linear}, zoom={zoom}"
+            );
+        }
+    }
+}
+
+#[test]
+fn adr0153_i2_i3_waveform_amplitude_ratio_scales_vertically() {
+    use super::{shape_waveform_sample, waveform_amplitude_ratio};
+
+    for linear in [0.01_f32, 0.1, 0.25, 0.5, 1.0] {
+        assert_eq!(
+            waveform_amplitude_ratio(linear, 1.0),
+            shape_waveform_sample(linear).clamp(0.0, 1.0)
+        );
+    }
+
+    let r_1x = waveform_amplitude_ratio(0.1, 1.0);
+    let r_4x = waveform_amplitude_ratio(0.1, 4.0);
+    assert_eq!(r_1x, shape_waveform_sample(0.1));
+    assert_eq!(r_4x, shape_waveform_sample(0.4));
+    assert!(r_4x > r_1x && r_4x <= 1.0);
+
+    assert_eq!(waveform_amplitude_ratio(0.5, 4.0), 1.0);
+
+    let r_half_1x = waveform_amplitude_ratio(0.5, 1.0);
+    let r_half_quarter = waveform_amplitude_ratio(0.5, 0.25);
+    assert_eq!(r_half_quarter, shape_waveform_sample(0.125));
+    assert!(r_half_quarter < r_half_1x);
+}
+
+#[test]
+fn adr0153_i4_a2_waveform_zoom_preserves_timebase_visible_bucket_count() {
+    use voxid::ui_state::{MAX_HISTORY_BUCKETS, Timebase};
+
+    assert_eq!(Timebase::Ms100.visible_bucket_count(), 50);
+    assert_eq!(Timebase::Ms250.visible_bucket_count(), 125);
+    assert_eq!(Timebase::Ms500.visible_bucket_count(), 250);
+    assert_eq!(Timebase::Sec2.visible_bucket_count(), 1_000);
+    assert_eq!(Timebase::Sec10.visible_bucket_count(), 5_000);
+    for tb in [
+        Timebase::Ms100,
+        Timebase::Ms250,
+        Timebase::Ms500,
+        Timebase::Sec2,
+        Timebase::Sec10,
+    ] {
+        assert!((1..=MAX_HISTORY_BUCKETS).contains(&tb.visible_bucket_count()));
+    }
+}
+
+#[test]
+fn adr0165_i2_effective_waveform_bucket_count_with_time_zoom() {
+    use super::effective_waveform_bucket_count;
+    use voxid::ui_state::{MAX_HISTORY_BUCKETS, Timebase};
+
+    assert_eq!(effective_waveform_bucket_count(Timebase::Ms100, 1.0), 50);
+    assert_eq!(effective_waveform_bucket_count(Timebase::Ms100, 8.0), 6);
+    assert_eq!(
+        effective_waveform_bucket_count(Timebase::Sec10, 0.25),
+        5_000
+    );
+    assert_eq!(
+        effective_waveform_bucket_count(Timebase::Sec2, f32::NAN),
+        Timebase::Sec2.visible_bucket_count()
+    );
+    assert_eq!(
+        effective_waveform_bucket_count(Timebase::Sec2, f32::INFINITY),
+        Timebase::Sec2.visible_bucket_count()
+    );
+
+    for tb in [
+        Timebase::Ms100,
+        Timebase::Ms250,
+        Timebase::Ms500,
+        Timebase::Sec2,
+        Timebase::Sec10,
+    ] {
+        assert_eq!(
+            effective_waveform_bucket_count(tb, 1.0),
+            tb.visible_bucket_count()
+        );
+        for zoom in [0.25_f32, 0.5, 1.0, 2.0, 4.0, 8.0, f32::NAN, f32::INFINITY] {
+            let count = effective_waveform_bucket_count(tb, zoom);
+            assert!(
+                (1..=MAX_HISTORY_BUCKETS).contains(&count),
+                "count={count} out of range for tb={tb:?}, zoom={zoom}"
+            );
+        }
+    }
+}
+
+#[test]
+fn adr0165_i3_a2_plan_waveform_render_budget_caps_quads() {
+    use super::{
+        WAVEFORM_FRAME_QUAD_BUDGET, WAVEFORM_MAX_COLUMNS_PER_TRACK, plan_waveform_render_budget,
+    };
+
+    let zero = plan_waveform_render_budget(0.0, 2.0, 1, 200, 1.0);
+    assert_eq!(zero.max_cols, 0);
+
+    let p_std = plan_waveform_render_budget(750.0, 1.0, 1, 1_000, 1.0);
+    assert_eq!(p_std.step_px, 2.0);
+    assert_eq!(p_std.max_cols, 375);
+    assert_eq!(p_std.quads_per_col, 4);
+    assert!(!p_std.interpolate_envelope);
+
+    let p_detail = plan_waveform_render_budget(750.0, 2.0, 1, 125, 2.0);
+    assert_eq!(p_detail.step_px, 1.0);
+    assert_eq!(p_detail.max_cols, 750);
+    assert_eq!(p_detail.quads_per_col, 6);
+    assert!(p_detail.interpolate_envelope);
+    assert!(p_detail.max_cols * p_detail.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET);
+
+    let p_4 = plan_waveform_render_budget(750.0, 1.0, 4, 1_000, 1.0);
+    assert_eq!(p_4.step_px, 2.0);
+    assert_eq!(p_4.max_cols, 375);
+    assert_eq!(p_4.quads_per_col, 2);
+    assert!(4 * p_4.max_cols * p_4.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET);
+
+    let p_8 = plan_waveform_render_budget(750.0, 1.0, 8, 1_000, 1.0);
+    assert_eq!(p_8.step_px, 4.0);
+    assert_eq!(p_8.max_cols, 188);
+    assert_eq!(p_8.quads_per_col, 2);
+    assert!(8 * p_8.max_cols * p_8.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET);
+
+    let p_wide = plan_waveform_render_budget(2_000.0, 2.0, 1, 5_000, 1.0);
+    assert!(p_wide.max_cols <= WAVEFORM_MAX_COLUMNS_PER_TRACK);
+    assert!(p_wide.max_cols * p_wide.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET);
+
+    for width in [750.0_f32, 2_000.0] {
+        for scale in [1.0_f32, 2.0] {
+            for tracks in [1_usize, 2, 4, 8, 16, 30, 2_304] {
+                let plan = plan_waveform_render_budget(width, scale, tracks, 1_000, 2.0);
+                assert!(plan.max_cols <= WAVEFORM_MAX_COLUMNS_PER_TRACK);
+                assert!(matches!(plan.quads_per_col, 2 | 4 | 6));
+                assert!(
+                    tracks * plan.max_cols * plan.quads_per_col <= WAVEFORM_FRAME_QUAD_BUDGET,
+                    "budget exceeded for width={width}, scale={scale}, tracks={tracks}, plan={plan:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0165_i4_a2_rms_core_and_quad_only_rendering() {
+    use super::{WAVE_RMS_L, WAVE_RMS_R, clamp_waveform_rms_height};
+
+    let app_rs = include_str!("views/waveform.rs");
+    let start = app_rs
+        .find("pub(in crate::app) fn paint_waveform_canvas(")
+        .expect("paint_waveform_canvas must exist");
+    let end = app_rs[start..]
+        .find("\n}\n")
+        .expect("paint_waveform_canvas closing brace");
+    let body = &app_rs[start..start + end];
+
+    assert!(body.contains("window.paint_quad("));
+    assert!(!body.contains("PathBuilder"));
+    assert!(!body.contains("paint_path"));
+    assert!(body.contains("WAVE_RMS_L"));
+    assert!(body.contains("WAVE_RMS_R"));
+    assert_eq!(WAVE_RMS_L, 0x0284c7);
+    assert_eq!(WAVE_RMS_R, 0x059669);
+
+    // Abnormal input: rms_h > peak_h must be clamped to peak_h <= lane_h.
+    let lane_h = 39.0;
+    let peak_h = 0.5 * lane_h;
+    let rms_h = 0.8 * lane_h;
+    let clamped = clamp_waveform_rms_height(rms_h, peak_h, lane_h);
+    assert!((0.0..=peak_h).contains(&clamped));
+    assert!((clamped - peak_h).abs() < 1e-6);
+
+    assert_eq!(clamp_waveform_rms_height(f32::NAN, peak_h, lane_h), 0.0);
+    assert_eq!(clamp_waveform_rms_height(-5.0, peak_h, lane_h), 0.0);
+    assert_eq!(clamp_waveform_rms_height(100.0, 100.0, lane_h), lane_h);
+}
+
+#[test]
+fn adr0144_i3_waveform_scroll_requires_modifier_key() {
+    use super::scroll_waveform_zoom;
+
+    assert_eq!(scroll_waveform_zoom(1.0, 24.0, false), None);
+    assert_eq!(scroll_waveform_zoom(1.0, -24.0, false), None);
+    let zoomed_in = scroll_waveform_zoom(1.0, 24.0, true).expect("positive scroll zooms in");
+    assert!((zoomed_in - 1.1).abs() < 1e-4);
+    let zoomed_out = scroll_waveform_zoom(1.0, -24.0, true).expect("negative scroll zooms out");
+    assert!((zoomed_out - (1.0 / 1.1)).abs() < 1e-4);
+    assert_eq!(scroll_waveform_zoom(1.0, 0.005, true), None);
+    assert_eq!(scroll_waveform_zoom(1.0, f32::NAN, true), None);
+}
+
+fn adr0181_temp_dir(label: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("voxid-adr0181-{label}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn adr0181_extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
+    let start = src
+        .find(fn_sig)
+        .unwrap_or_else(|| panic!("missing function signature `{fn_sig}`"));
+    let rest = &src[start..];
+    let brace_open = rest.find('{').expect("missing opening brace");
+    let mut depth = 0_usize;
+    for (idx, ch) in rest[brace_open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &rest[..=brace_open + idx];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unclosed function body for `{fn_sig}`");
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+#[gpui::test]
+fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContext) {
+    use gpui::{VisualTestContext, px, size};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use voxid::config::{InputDevice, InputSourceKind, OutputDevice, SeQueueConfig, VoxidConfig};
+    use voxid::engine::{
+        AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
+        SeQueueStatusEntry, socket_file_path,
+    };
+    use voxid::fs::save_config;
+    use voxid::ui_state::{ChannelId, SelectionTarget};
+
+    for (src, sig) in [
+        (
+            include_str!("views/bgm_se.rs"),
+            "pub(in crate::app) fn render_se_queues_card(",
+        ),
+        (
+            include_str!("views/sidebar.rs"),
+            "pub(in crate::app) fn render_channel_row(",
+        ),
+        (
+            include_str!("views/inspector.rs"),
+            "pub(in crate::app) fn render_inspector(",
+        ),
+    ] {
+        let body = adr0181_extract_fn_body(src, sig);
+        assert!(
+            !body.contains("se_queue_statuses("),
+            "{sig} must not call se_queue_statuses() during render"
+        );
+        assert!(
+            body.contains("cached_se_queue_statuses"),
+            "{sig} must read cached_se_queue_statuses"
+        );
+    }
+
+    let dir = adr0181_temp_dir("i1-a1");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    std::fs::create_dir_all(&rt_dir).unwrap();
+
+    let mut cfg = VoxidConfig::default();
+    for i in 0..3 {
+        let qid = format!("se-q-{i}");
+        let name = format!("Queue {i}");
+        cfg.se_queues.push(SeQueueConfig {
+            id: qid.clone(),
+            name: name.clone(),
+            max_queue_len: 8,
+        });
+        let mut input = InputDevice::new(qid, name);
+        input.source_kind = InputSourceKind::SeQueue;
+        cfg.inputs.push(input);
+    }
+    cfg.outputs.push(OutputDevice::new("out-main", "Main"));
+    save_config(&cfg_path, &cfg).unwrap();
+
+    let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
+    let sock_path = socket_file_path(&rt_dir);
+    let server = IpcServer::bind(&sock_path).unwrap();
+    let runtime =
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+    let status = runtime.status();
+    let entries: Vec<SeQueueStatusEntry> = (0..3)
+        .map(|i| SeQueueStatusEntry {
+            queue_id: format!("se-q-{i}"),
+            name: format!("Queue {i}"),
+            active: i,
+            queued: i + 1,
+            capacity: 8,
+            rejected: 0,
+        })
+        .collect();
+    let entries_srv = entries.clone();
+    let cfg_srv = cfg;
+    let recorded = Arc::new(Mutex::new(Vec::<IpcRequest>::new()));
+    let recorded_srv = Arc::clone(&recorded);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop_flag);
+
+    let srv_handle = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            let _ = server.poll(|req| {
+                recorded_srv.lock().unwrap().push(req.clone());
+                match req {
+                    IpcRequest::Status => IpcResponse::Status(status.clone()),
+                    IpcRequest::GetConfig => IpcResponse::Config(cfg_srv.clone()),
+                    IpcRequest::SeQueueStatus { .. } => {
+                        IpcResponse::SeQueueStatus(entries_srv.clone())
+                    }
+                    _ => IpcResponse::Ok,
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            assert_eq!(
+                app.bridge_for_test().unwrap().mode(),
+                RuntimeMode::AttachedClient
+            );
+            assert_eq!(app.cached_se_queue_statuses, entries);
+            app.se_panel_collapsed = false;
+            app.sidebar_tab = super::SidebarTab::Devices;
+            app.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
+            app.bridge_for_test()
+                .unwrap()
+                .reset_attached_request_count();
+            recorded.lock().unwrap().clear();
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, _cx| {
+            let count = app.bridge_for_test().unwrap().attached_request_count();
+            assert_eq!(
+                count, 0,
+                "render must issue zero synchronous AttachedClient IPC requests"
+            );
+            {
+                let reqs = recorded.lock().unwrap();
+                assert!(
+                    reqs.iter()
+                        .all(|r| !matches!(r, IpcRequest::SeQueueStatus { .. })),
+                    "render must not send SeQueueStatus IPC requests: {reqs:?}"
+                );
+            }
+            // Public method outside render preserves live contract.
+            assert_eq!(app.se_queue_statuses(), entries);
+        })
+        .unwrap();
+
+    stop_flag.store(true, Ordering::Relaxed);
+    let _ = srv_handle.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0181_i2_a2_se_queue_poll_interval_and_dirty_flag(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use voxid::config::{
+        InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
+    };
+    use voxid::fs::save_config;
+
+    assert_eq!(super::SE_QUEUE_POLL_INTERVAL_MS, 250);
+
+    let dir = adr0181_temp_dir("i2-a2");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    let mut cfg = VoxidConfig::default();
+    cfg.se_queues.push(SeQueueConfig {
+        id: "q-1".to_string(),
+        name: "Main SE".to_string(),
+        max_queue_len: 8,
+    });
+    let mut se_in = InputDevice::new("q-1", "Main SE");
+    se_in.source_kind = InputSourceKind::SeQueue;
+    cfg.inputs.push(se_in);
+    cfg.se_buttons.push(SeButtonConfig {
+        id: "btn-1".to_string(),
+        label: "Chime".to_string(),
+        queue_id: "q-1".to_string(),
+        asset_path: "missing.wav".to_string(),
+        shortcut: None,
+    });
+    cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+    save_config(&cfg_path, &cfg).unwrap();
+
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |this, _cx| {
+        this.detach_bridge_for_test();
+        // Align cache with detached state so baseline t=0 is unchanged.
+        let _ = this.refresh_se_queue_statuses();
+        this.last_se_queue_poll_ms = None;
+        this.se_queue_poll_count_for_test = 0;
+
+        this.set_now_ms_override_for_test(Some(0));
+        assert!(!this.tick_ui());
+        assert_eq!(this.se_queue_poll_count_for_test, 1);
+
+        this.set_now_ms_override_for_test(Some(100));
+        assert!(!this.tick_ui());
+        assert_eq!(this.se_queue_poll_count_for_test, 1);
+
+        this.set_now_ms_override_for_test(Some(249));
+        assert!(!this.tick_ui());
+        assert_eq!(this.se_queue_poll_count_for_test, 1);
+
+        this.set_now_ms_override_for_test(Some(250));
+        assert!(!this.tick_ui());
+        assert_eq!(this.se_queue_poll_count_for_test, 2);
+
+        // Simulate an external change reflected in cached diff at the next poll interval.
+        this.cached_se_queue_statuses
+            .push(voxid::engine::SeQueueStatusEntry {
+                queue_id: "q-1".to_string(),
+                name: "Main SE".to_string(),
+                active: 1,
+                queued: 2,
+                capacity: 8,
+                rejected: 0,
+            });
+        this.set_now_ms_override_for_test(Some(499));
+        assert!(!this.poll_se_queue_statuses(499));
+        assert_eq!(this.se_queue_poll_count_for_test, 2);
+
+        this.set_now_ms_override_for_test(Some(500));
+        assert!(this.poll_se_queue_statuses(500));
+        assert_eq!(this.se_queue_poll_count_for_test, 3);
+        assert!(this.cached_se_queue_statuses.is_empty());
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0181_i3_a3_inactive_views_skip_hidden_builders(cx: &mut gpui::TestAppContext) {
+    use gpui::{VisualTestContext, px, size};
+    use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
+    use voxid::fs::save_config;
+    use voxid::ui_state::CenterPaneMode;
+
+    let dir = adr0181_temp_dir("i3-a3");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+    cfg.outputs.push(OutputDevice::new("out-1", "Main"));
+    save_config(&cfg_path, &cfg).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.state.center_pane_mode = CenterPaneMode::NodeEditor;
+            app.sidebar_tab = super::SidebarTab::Assets;
+            app.waveform_track_build_count_for_test.set(0);
+            app.channel_row_build_count_for_test.set(0);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            assert_eq!(app.waveform_track_build_count_for_test.get(), 0);
+            assert_eq!(app.channel_row_build_count_for_test.get(), 0);
+
+            app.state.center_pane_mode = CenterPaneMode::Waveform2D;
+            app.sidebar_tab = super::SidebarTab::Devices;
+            app.waveform_track_build_count_for_test.set(0);
+            app.channel_row_build_count_for_test.set(0);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, _cx| {
+            assert!(app.waveform_track_build_count_for_test.get() > 0);
+            assert!(app.channel_row_build_count_for_test.get() > 0);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0181_i4_a4_eq_curve_cache_hit_and_invalidation() {
+    use super::{EqCurveCache, EqCurveSample, MAX_EQ_CURVE_COLUMNS, sample_eq_curve_columns};
+    use std::sync::Arc;
+    use voxid::config::{EqBandConfig, EqFilterType, ParametricEqConfig};
+    use voxid::file_source::DecodedAudioClip;
+    use voxid::mixer::StereoFrame;
+
+    let mut app_cache = EqCurveCache::new();
+    let mut ref_buf = [EqCurveSample::default(); MAX_EQ_CURVE_COLUMNS];
+
+    // 1. Empty bands
+    let empty = ParametricEqConfig {
+        bypass: false,
+        bands: Vec::new(),
+    };
+    let got = app_cache.get_or_compute(&empty, 48_000.0, 640.0);
+    let ref_count = sample_eq_curve_columns(&empty, 48_000.0, 640.0, &mut ref_buf);
+    assert_eq!(got, &ref_buf[..ref_count]);
+    assert_eq!(app_cache.compute_count(), 1);
+
+    // Repeat with identical inputs: zero recompute.
+    let got2 = app_cache.get_or_compute(&empty, 48_000.0, 640.0);
+    assert_eq!(got2, &ref_buf[..ref_count]);
+    assert_eq!(app_cache.compute_count(), 1);
+
+    // 2. Single band
+    let one_band = ParametricEqConfig {
+        bypass: false,
+        bands: vec![EqBandConfig {
+            enabled: true,
+            filter_type: EqFilterType::Peaking,
+            freq_hz: 1_000.0,
+            gain_db: 6.0,
+            q: 1.4,
+            slope_db_oct: 12,
+        }],
+    };
+    let got = app_cache.get_or_compute(&one_band, 48_000.0, 640.0);
+    let ref_count = sample_eq_curve_columns(&one_band, 48_000.0, 640.0, &mut ref_buf);
+    assert_eq!(got, &ref_buf[..ref_count]);
+    assert_eq!(app_cache.compute_count(), 2);
+
+    // 3. Multi-band, 60 repeated frames -> still 1 compute for this key.
+    let mut multi = one_band.clone();
+    multi.bands.push(EqBandConfig {
+        enabled: true,
+        filter_type: EqFilterType::HighShelf,
+        freq_hz: 6_000.0,
+        gain_db: -3.5,
+        q: 0.7,
+        slope_db_oct: 12,
+    });
+    for _ in 0..60 {
+        let got = app_cache.get_or_compute(&multi, 48_000.0, 640.0);
+        let ref_count = sample_eq_curve_columns(&multi, 48_000.0, 640.0, &mut ref_buf);
+        assert_eq!(got, &ref_buf[..ref_count]);
+    }
+    assert_eq!(app_cache.compute_count(), 3);
+
+    // 4. Bypass toggle invalidates cache.
+    let mut bypassed = multi.clone();
+    bypassed.bypass = true;
+    let got = app_cache.get_or_compute(&bypassed, 48_000.0, 640.0);
+    let ref_count = sample_eq_curve_columns(&bypassed, 48_000.0, 640.0, &mut ref_buf);
+    assert_eq!(got, &ref_buf[..ref_count]);
+    assert_eq!(app_cache.compute_count(), 4);
+
+    // 5. Sample rate change invalidates cache.
+    let got = app_cache.get_or_compute(&bypassed, 44_100.0, 640.0);
+    let ref_count = sample_eq_curve_columns(&bypassed, 44_100.0, 640.0, &mut ref_buf);
+    assert_eq!(got, &ref_buf[..ref_count]);
+    assert_eq!(app_cache.compute_count(), 5);
+
+    // 6. Column count (width) change invalidates cache.
+    let got = app_cache.get_or_compute(&bypassed, 44_100.0, 320.0);
+    let ref_count = sample_eq_curve_columns(&bypassed, 44_100.0, 320.0, &mut ref_buf);
+    assert_eq!(got, &ref_buf[..ref_count]);
+    assert_eq!(app_cache.compute_count(), 6);
+
+    // 7. WaveformEditorSession holds an independent EqCurveCache.
+    let clip = DecodedAudioClip {
+        sample_rate_hz: 48_000,
+        frames: Arc::from(vec![[0.0_f32, 0.0_f32] as StereoFrame; 16]),
+    };
+    let session = super::WaveformEditorSession::from_clip(
+        std::path::PathBuf::from("test.wav"),
+        "test.wav".to_string(),
+        clip,
+    );
+    let mut s_cache = session.eq_curve_cache.borrow_mut();
+    assert_eq!(s_cache.compute_count(), 0);
+    let s_got = s_cache.get_or_compute(&multi, 48_000.0, 640.0);
+    let ref_count = sample_eq_curve_columns(&multi, 48_000.0, 640.0, &mut ref_buf);
+    assert_eq!(s_got, &ref_buf[..ref_count]);
+    assert_eq!(s_cache.compute_count(), 1);
+    let _ = s_cache.get_or_compute(&multi, 48_000.0, 640.0);
+    assert_eq!(s_cache.compute_count(), 1);
+    assert_eq!(app_cache.compute_count(), 6);
+}
+
+#[gpui::test]
+fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use std::rc::Rc;
+    use voxid::config::{
+        AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
+        NodePosition, VoxidConfig,
+    };
+    use voxid::fs::save_config;
+    use voxid::ui_state::GraphSelectionTarget;
+
+    let dir = adr0181_temp_dir("i5-a4");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    save_config(&cfg_path, &VoxidConfig::default()).unwrap();
+
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |this, _cx| {
+        // Empty graph must not panic and reuses cache.
+        let empty_graph = AudioGraphConfig::default();
+        let c1 = this.get_or_build_graph_render_cache(&empty_graph, (0.0, 0.0), 1.0);
+        let c2 = this.get_or_build_graph_render_cache(&empty_graph, (0.0, 0.0), 1.0);
+        assert!(Rc::ptr_eq(&c1, &c2));
+        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 1);
+
+        // Single node + revision bump.
+        let mut graph = AudioGraphConfig {
+            nodes: vec![GraphNodeConfig {
+                id: "in-1".to_string(),
+                kind: GraphNodeKind::Input,
+                label: Some("In 1".to_string()),
+                device_id: Some("mic-1".to_string()),
+                enabled: true,
+                bypass: false,
+                position: NodePosition { x: 0.0, y: 0.0 },
+                params: Default::default(),
+            }],
+            edges: Vec::new(),
+            node_groups: Vec::new(),
+        };
+        this.bump_graph_revision();
+        let single = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+        assert_eq!(single.endpoint_rects.len(), 1);
+        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 2);
+
+        // Multiple nodes + obstacle + edge.
+        graph.nodes.push(GraphNodeConfig {
+            id: "mid-1".to_string(),
+            kind: GraphNodeKind::GainPan,
+            label: Some("Mid".to_string()),
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 240.0, y: 0.0 },
+            params: Default::default(),
+        });
+        graph.nodes.push(GraphNodeConfig {
+            id: "out-1".to_string(),
+            kind: GraphNodeKind::Output,
+            label: Some("Out 1".to_string()),
+            device_id: Some("out-1".to_string()),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 480.0, y: 0.0 },
+            params: Default::default(),
+        });
+        graph.edges.push(GraphEdgeConfig {
+            from: GraphPortRef {
+                node_id: "in-1".to_string(),
+                port: "out".to_string(),
+            },
+            to: GraphPortRef {
+                node_id: "out-1".to_string(),
+                port: "in".to_string(),
+            },
+            enabled: true,
+        });
+        this.bump_graph_revision();
+        let g1 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 3);
+        assert_eq!(g1.routed_edges.len(), 1);
+
+        // Selection-only change reuses cache.
+        this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+            from: graph.edges[0].from.clone(),
+            to: graph.edges[0].to.clone(),
+        });
+        let g2 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+        assert!(Rc::ptr_eq(&g1, &g2));
+        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 3);
+
+        // Zoom change invalidates.
+        let g3 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.5);
+        assert!(!Rc::ptr_eq(&g1, &g3));
+        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 4);
+
+        // Pan change invalidates.
+        let g4 = this.get_or_build_graph_render_cache(&graph, (10.0, -5.0), 1.5);
+        assert!(!Rc::ptr_eq(&g3, &g4));
+        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 5);
+
+        // Revision change invalidates.
+        this.bump_graph_revision();
+        let g5 = this.get_or_build_graph_render_cache(&graph, (10.0, -5.0), 1.5);
+        assert!(!Rc::ptr_eq(&g4, &g5));
+        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 6);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0181_i6_a5_cpu_tenths_change_detection() {
+    use super::cpu_pct_tenths;
+
+    assert_eq!(cpu_pct_tenths(None), cpu_pct_tenths(Some(f32::NAN)));
+    assert_ne!(
+        cpu_pct_tenths(Some(1.2)),
+        cpu_pct_tenths(Some(f32::INFINITY))
+    );
+    assert_eq!(cpu_pct_tenths(Some(1.21)), cpu_pct_tenths(Some(1.24)));
+    assert_ne!(cpu_pct_tenths(Some(1.24)), cpu_pct_tenths(Some(1.26)));
+    assert_eq!(cpu_pct_tenths(Some(-3.0)), Some(0));
+    assert_eq!(cpu_pct_tenths(Some(250.0)), Some(1000));
+
+    let app_rs = include_str!("mod.rs");
+    let tick_ui_body = adr0181_extract_fn_body(app_rs, "pub fn tick_ui(");
+    assert!(
+        !tick_ui_body.contains("format!"),
+        "tick_ui must not allocate via format! for CPU dirty checking"
+    );
+    assert!(tick_ui_body.contains("cpu_pct_tenths("));
+}
+
+#[test]
+fn adr0181_i7_a7_waveform_slice_and_decimate_into_reuse() {
+    use super::{
+        append_trailing_waveform_buckets, decimate_waveform_buckets, decimate_waveform_buckets_into,
+    };
+    use std::collections::VecDeque;
+    use voxid::ui_state::{ChannelId, WaveformBucket};
+
+    let make = |seq: u64| WaveformBucket {
+        channel_id: ChannelId(0),
+        seq,
+        peak_l_linear: ((seq % 100) as f32) / 100.0,
+        peak_r_linear: ((seq % 80) as f32) / 80.0,
+        rms_l_linear: ((seq % 50) as f32) / 100.0,
+        rms_r_linear: ((seq % 40) as f32) / 100.0,
+        true_peak_dbtp: -6.0,
+        lufs_momentary: -14.0,
+        clipped: false,
+    };
+
+    // Force wrap-around so VecDeque::as_slices() returns two non-empty slices.
+    let mut dq = VecDeque::with_capacity(5_000);
+    for i in 0..3_000 {
+        dq.push_back(make(i));
+    }
+    for _ in 0..2_000 {
+        dq.pop_front();
+    }
+    for i in 3_000..7_000 {
+        dq.push_back(make(i));
+    }
+    assert_eq!(dq.len(), 5_000);
+    let (head, tail) = dq.as_slices();
+    assert!(
+        !head.is_empty() && !tail.is_empty(),
+        "deque must be wrapped"
+    );
+
+    let mut scratch = Vec::new();
+    let range = append_trailing_waveform_buckets(&dq, 400, &mut scratch);
+    let expected: Vec<WaveformBucket> = dq.iter().skip(4_600).copied().collect();
+    assert_eq!(&scratch[range.clone()], expected.as_slice());
+
+    let mut out = Vec::new();
+    decimate_waveform_buckets_into(&scratch[range.clone()], 128, &mut out);
+    let ref_cols = decimate_waveform_buckets(&scratch[range.clone()], 128);
+    assert_eq!(out, ref_cols);
+    let cap_after_first = out.capacity();
+    let ptr_after_first = out.as_ptr();
+
+    decimate_waveform_buckets_into(&scratch[range], 128, &mut out);
+    assert_eq!(out, ref_cols);
+    assert_eq!(out.capacity(), cap_after_first);
+    assert_eq!(out.as_ptr(), ptr_after_first);
+}
+
+#[test]
+fn adr0181_i8_a8_grid_step_caps_lines_per_axis() {
+    use crate::node_editor::{CANVAS_GRID_MAX_LINES_PER_AXIS, compute_canvas_grid_step};
+
+    assert_eq!(CANVAS_GRID_MAX_LINES_PER_AXIS, 40);
+    for (bw, bh) in [(1280.0, 720.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+        for zoom in [1.0, 0.5, 0.25, 0.01, f32::NAN] {
+            let step = compute_canvas_grid_step(bw, bh, zoom);
+            let v_lines = (bw / step).ceil() as usize;
+            let h_lines = (bh / step).ceil() as usize;
+            assert!(
+                v_lines <= CANVAS_GRID_MAX_LINES_PER_AXIS,
+                "v_lines={v_lines} exceeded cap for ({bw}x{bh}, zoom={zoom}, step={step})"
+            );
+            assert!(
+                h_lines <= CANVAS_GRID_MAX_LINES_PER_AXIS,
+                "h_lines={h_lines} exceeded cap for ({bw}x{bh}, zoom={zoom}, step={step})"
+            );
+        }
+    }
+}
+
+#[test]
+fn adr0186_i5_a4_folder_picker_uses_trusted_absolute_paths() {
+    let dir = std::env::temp_dir().join(format!("voxid-adr0186-a4-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let file = dir.join("fake-zenity");
+    std::fs::write(&file, b"").expect("create temp file");
+    let missing = dir.join("missing-zenity");
+    let dir_str = dir.to_string_lossy().into_owned();
+    let file_str = file.to_string_lossy().into_owned();
+    let missing_str = missing.to_string_lossy().into_owned();
+
+    assert_eq!(
+        resolve_trusted_binary_path(&[missing_str.as_str(), dir_str.as_str()]),
+        None
+    );
+    assert_eq!(
+        resolve_trusted_binary_path(&[missing_str.as_str(), dir_str.as_str(), file_str.as_str(),]),
+        Some(file_str.as_str())
+    );
+    for candidate in super::driver_assets::TRUSTED_ZENITY_PATHS {
+        assert!(
+            candidate.starts_with('/'),
+            "trusted zenity candidate must be absolute: {candidate}"
+        );
+    }
+
+    let src = include_str!("driver_assets.rs");
+    let bare_osascript = ["Command::new(\"", "osascript\")"].concat();
+    let bare_zenity = ["Command::new(\"", "zenity\")"].concat();
+    assert!(
+        !src.contains(&bare_osascript),
+        "app.rs must not invoke bare osascript"
+    );
+    assert!(
+        !src.contains(&bare_zenity),
+        "app.rs must not invoke bare zenity"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,664 @@
+//! `views/modals` submodule of `VoxidApp` (root ADR 0178).
+
+use crate::app::*;
+
+impl VoxidApp {
+    pub fn toggle_config_profile_menu(&mut self) {
+        if self.config_profile_menu_open {
+            self.config_profile_menu_open = false;
+            if matches!(
+                self.ui.context_menu,
+                Some(ContextMenuState::ConfigProfileMenu)
+            ) {
+                self.ui.close_context_menu();
+            }
+            return;
+        }
+        if !self.open_context_menu(ContextMenuState::ConfigProfileMenu) {
+            return;
+        }
+        if let Some(bridge) = &mut self.bridge {
+            bridge.refresh_config_profiles();
+        }
+    }
+
+    pub fn open_config_profile_manage_modal(&mut self) {
+        if !self.prepare_overlay_transition(OverlayState::ConfigProfileManage) {
+            return;
+        }
+        self.config_profile_manage_open = true;
+        self.config_profile_error = None;
+        if let Some(bridge) = &mut self.bridge {
+            bridge.refresh_config_profiles();
+        }
+    }
+
+    pub fn close_config_profile_manage_modal(&mut self) {
+        self.config_profile_manage_open = false;
+        self.config_profile_rename_target = None;
+        self.config_profile_error = None;
+        if matches!(self.ui.overlay, OverlayState::ConfigProfileManage) {
+            self.ui.close_overlay();
+        }
+    }
+
+    pub fn save_active_config_profile(&mut self) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.save_active_config_profile() {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn save_config_profile_as(
+        &mut self,
+        id: &str,
+        name: &str,
+        include_audio: bool,
+        activate: bool,
+        force: bool,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.save_config_profile_as(id, name, None, include_audio, activate, force) {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                self.config_profile_id_input.clear();
+                self.config_profile_name_input.clear();
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn switch_config_profile(
+        &mut self,
+        id: &str,
+        crossfade_ms: Option<f32>,
+    ) -> Result<voxid::engine::ReconcilePlan, String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.switch_config_profile(id, crossfade_ms) {
+            Ok(plan) => {
+                self.sync_desired_from_bridge();
+                self.config_profile_menu_open = false;
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(plan)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn duplicate_config_profile(
+        &mut self,
+        source_id: &str,
+        target_id: &str,
+        new_name: Option<&str>,
+        force: bool,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.duplicate_config_profile(source_id, target_id, new_name, force) {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn rename_config_profile(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+        new_name: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.rename_config_profile(old_id, new_id, new_name) {
+            Ok(_) => {
+                self.config_profile_rename_target = None;
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn delete_config_profile(&mut self, id: &str, fallback_inline: bool) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.delete_config_profile(id, fallback_inline) {
+            Ok(()) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn export_config_profile(
+        &mut self,
+        id: &str,
+        output_path: &std::path::Path,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.export_config_profile(id, output_path) {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn import_config_profile(
+        &mut self,
+        input_path: &std::path::Path,
+        id_override: Option<&str>,
+        name_override: Option<&str>,
+        force: bool,
+    ) -> Result<(), String> {
+        let Some(bridge) = &mut self.bridge else {
+            return Err("engine bridge is unavailable".to_string());
+        };
+        match bridge.import_config_profile(input_path, id_override, name_override, force) {
+            Ok(_) => {
+                self.config_profile_error = None;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.config_profile_error = Some(msg.clone());
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub(in crate::app) fn render_config_profile_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let profiles = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config_profiles().to_vec())
+            .unwrap_or_default();
+        let active_id = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.active_config_profile_id().map(ToString::to_string));
+
+        let mut menu = ContextMenuFrame::new("config-profile-menu", 280.0, 44.0)
+            .min_width_px(220.0)
+            .padding_px(8.0)
+            .bg_color(BG_PANEL)
+            .border_color(BORDER_SUBTLE);
+
+        if profiles.is_empty() {
+            menu = menu.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("No saved configuration profiles"),
+            );
+        } else {
+            for profile in profiles {
+                let pid = profile.id.clone();
+                let is_active = active_id.as_deref() == Some(pid.as_str());
+                let label = if is_active {
+                    format!("{} ({}) [active]", profile.name, profile.id)
+                } else {
+                    format!("{} ({})", profile.name, profile.id)
+                };
+                let pid_click = pid.clone();
+                let pid_dbg = pid.clone();
+                menu = menu.child(
+                    pill_button(
+                        SharedString::from(format!("config-profile-switch-{pid}")),
+                        label,
+                        is_active,
+                    )
+                    .debug_selector(move || format!("config-profile-switch-{pid_dbg}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.switch_config_profile(&pid_click, None);
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+
+        if active_id.is_some() {
+            menu = menu.child(
+                pill_button("config-profile-save", "Save", false)
+                    .debug_selector(|| "config-profile-save".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.save_active_config_profile();
+                        this.config_profile_menu_open = false;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        menu = menu
+            .child(
+                pill_button("config-profile-save-as", "Save As...", false)
+                    .debug_selector(|| "config-profile-save-as".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_config_profile_manage_modal();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button("config-profile-manage", "Manage...", false)
+                    .debug_selector(|| "config-profile-manage".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_config_profile_manage_modal();
+                        cx.notify();
+                    })),
+            );
+
+        menu
+    }
+
+    pub(in crate::app) fn render_config_profile_manage_modal(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let profiles = self
+            .bridge
+            .as_ref()
+            .map(|b| b.config_profiles().to_vec())
+            .unwrap_or_default();
+        let active_id = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.active_config_profile_id().map(ToString::to_string));
+
+        let mut list = div().flex().flex_col().gap_1();
+        for profile in profiles {
+            let pid = profile.id.clone();
+            let is_active = active_id.as_deref() == Some(pid.as_str());
+            let dup_id = pid.clone();
+            let del_id = pid.clone();
+            let ren_id = pid.clone();
+            let sw_id = pid.clone();
+            let fallback_inline = self.config_profile_fallback_inline;
+            let row_id = format!("config-profile-row-{pid}");
+            let row_dbg = row_id.clone();
+            let sw_btn_id = format!("config-profile-modal-switch-{pid}");
+            let dup_btn_id = format!("config-profile-modal-dup-{pid}");
+            let ren_btn_id = format!("config-profile-modal-rename-{pid}");
+            let del_btn_id = format!("config-profile-modal-delete-{pid}");
+
+            list = list.child(
+                div()
+                    .id(SharedString::from(row_id))
+                    .debug_selector(move || row_dbg.clone())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_2()
+                    .rounded_sm()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(if is_active {
+                        rgb(ACCENT_BLUE)
+                    } else {
+                        rgb(BORDER_SUBTLE)
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("{} ({})", profile.name, profile.id)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                pill_button(SharedString::from(sw_btn_id), "Switch", is_active)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.switch_config_profile(&sw_id, None);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(SharedString::from(dup_btn_id), "Duplicate", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let target = format!("{dup_id}-copy");
+                                        let _ = this.duplicate_config_profile(
+                                            &dup_id, &target, None, false,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(SharedString::from(ren_btn_id), "Rename", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.config_profile_rename_target = Some(ren_id.clone());
+                                        this.config_profile_id_input = ren_id.clone();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button(SharedString::from(del_btn_id), "Delete", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ =
+                                            this.delete_config_profile(&del_id, fallback_inline);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        ModalFrame::new(ModalFrameSpec {
+            backdrop_id: "config-profile-manage-backdrop",
+            card_id: "config-profile-manage-modal",
+            width_px: 560.0,
+            max_height_px: None,
+            border_color: BORDER_SUBTLE,
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Manage Configuration Profiles"),
+                )
+                .child(
+                    pill_button("config-profile-manage-close", "Close", false)
+                        .debug_selector(|| "config-profile-manage-close".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_config_profile_manage_modal();
+                            cx.notify();
+                        })),
+                ),
+        )
+        .when_some(self.config_profile_error.clone(), |card, err| {
+            card.child(
+                div()
+                    .id("config-profile-error")
+                    .debug_selector(|| "config-profile-error".to_string())
+                    .text_xs()
+                    .text_color(rgb(ACCENT_RED))
+                    .child(err),
+            )
+        })
+        .child(list)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    pill_button(
+                        "config-profile-toggle-audio",
+                        if self.config_profile_include_audio {
+                            "Include Audio: ON"
+                        } else {
+                            "Include Audio: OFF"
+                        },
+                        self.config_profile_include_audio,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_profile_include_audio = !this.config_profile_include_audio;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    pill_button(
+                        "config-profile-toggle-fallback",
+                        if self.config_profile_fallback_inline {
+                            "Delete Fallback Inline: ON"
+                        } else {
+                            "Delete Fallback Inline: OFF"
+                        },
+                        self.config_profile_fallback_inline,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_profile_fallback_inline = !this.config_profile_fallback_inline;
+                        cx.notify();
+                    })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    pill_button(
+                        "config-profile-chain-export",
+                        "Export Shareable TOML",
+                        false,
+                    )
+                    .debug_selector(|| "config-profile-chain-export".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_profile_manage_open = false;
+                        this.open_chain_export_modal();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    pill_button(
+                        "config-profile-chain-import",
+                        "Import Shareable TOML",
+                        false,
+                    )
+                    .debug_selector(|| "config-profile-chain-import".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.config_profile_manage_open = false;
+                        this.open_chain_import_modal();
+                        cx.notify();
+                    })),
+                ),
+        )
+    }
+
+    pub(in crate::app) fn render_restart_confirmation_modal(
+        &self,
+        confirm: crate::tray::RestartConfirmationState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let elapsed_sec = confirm.recording_elapsed_ms / 1000;
+        let mins = elapsed_sec / 60;
+        let secs = elapsed_sec % 60;
+        ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "restart-confirm-backdrop",
+                card_id: "restart-confirm-card",
+                width_px: 380.0,
+                max_height_px: None,
+                border_color: ACCENT_AMBER,
+            },
+            "Restart Daemon While Recording?",
+        )
+        .body(format!(
+            "Recording is currently active ({mins:02}:{secs:02}). Restarting the daemon will stop the active recording."
+        ))
+        .action(
+            pill_button("restart-confirm-cancel-btn", "Cancel", false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.cancel_restart_daemon();
+                    cx.notify();
+                },
+            )),
+        )
+        .action(
+            pill_button("restart-confirm-proceed-btn", "Restart Daemon", true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    let _ = this.confirm_restart_daemon();
+                    cx.notify();
+                }),
+            ),
+        )
+    }
+
+    pub(in crate::app) fn render_quit_confirmation_modal(
+        &self,
+        confirm: QuitConfirmationState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let plan = confirm.plan;
+        let message_lines: Vec<String> = plan
+            .message
+            .lines()
+            .map(std::string::ToString::to_string)
+            .collect();
+        let mut dialog = ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "quit-confirm-backdrop",
+                card_id: "quit-confirm-card",
+                width_px: 540.0,
+                max_height_px: None,
+                border_color: ACCENT_AMBER,
+            },
+            plan.title,
+        )
+        .body_lines(message_lines)
+        .action(
+            pill_button("quit-confirm-cancel-btn", plan.cancel_label, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.resolve_quit_confirmation(QuitConfirmationChoice::Cancel);
+                    cx.notify();
+                },
+            )),
+        );
+        if let Some(keep_label) = plan.keep_running_label {
+            dialog = dialog.action(
+                pill_button("quit-confirm-keep-btn", keep_label, false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let QuitRequestOutcome::ProceedQuit(mode) = this
+                            .resolve_quit_confirmation(
+                                QuitConfirmationChoice::QuitKeepDaemonRunning,
+                            )
+                        {
+                            let _ = quit_controller::execute_quit_target_mode(
+                                mode,
+                                this.tray_active,
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        dialog.action(
+            pill_button_danger("quit-confirm-stop-btn", plan.stop_and_quit_label).on_click(
+                cx.listener(|this, _, _, cx| {
+                    if let QuitRequestOutcome::ProceedQuit(mode) =
+                        this.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit)
+                    {
+                        let _ =
+                            quit_controller::execute_quit_target_mode(mode, this.tray_active, cx);
+                    }
+                    cx.notify();
+                }),
+            ),
+        )
+    }
+
+    pub(in crate::app) fn render_consent_modal(
+        &self,
+        prompt: &ConsentPromptState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "consent-modal-backdrop",
+                card_id: "consent-modal-card",
+                width_px: 380.0,
+                max_height_px: None,
+                border_color: ACCENT_RED,
+            },
+            prompt.title.clone(),
+        )
+        .body(prompt.message.clone())
+        .action(
+            pill_button("consent-cancel-btn", prompt.cancel_label.clone(), false)
+                .debug_selector(|| "consent-cancel-btn".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_consent_prompt();
+                    cx.notify();
+                })),
+        )
+        .action(
+            pill_button_danger("consent-confirm-btn", prompt.confirm_label.clone())
+                .debug_selector(|| "consent-confirm-btn".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_consent_prompt();
+                    cx.notify();
+                })),
+        )
+    }
+}

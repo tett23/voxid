@@ -72,15 +72,16 @@ fn sample_config_with_channels(input_count: usize) -> VoxidConfig {
 #[gpui::test]
 fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAppContext) {
     // Structural check (I4): reset buttons must use fixed "100%" labels.
-    let app_rs = include_str!("../src/app.rs");
-    let node_editor_rs = include_str!("../src/node_editor.rs");
+    let controls_rs = include_str!("../src/ui/controls.rs");
+    let waveform_rs = include_str!("../src/app/views/waveform.rs");
+    let node_editor_rs = include_str!("../src/node_editor/render.rs");
     assert!(
-        app_rs.contains(r#"pill_button(ids.reset, "100%", false)"#)
-            && app_rs.contains(r#"reset: "waveform-zoom-reset""#),
+        controls_rs.contains(r#"pill_button(ids.reset, "100%", false)"#)
+            && waveform_rs.contains(r#"reset: "waveform-zoom-reset""#),
         "waveform-zoom-reset must display fixed \"100%\" label (I4)"
     );
     assert!(
-        app_rs.contains(r#"pill_button(ids.reset, "100%", false)"#)
+        controls_rs.contains(r#"pill_button(ids.reset, "100%", false)"#)
             && node_editor_rs.contains(r#"reset: "zoom-reset""#),
         "zoom-reset must display fixed \"100%\" label (I4, A4)"
     );
@@ -464,14 +465,15 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
 #[gpui::test]
 fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::TestAppContext) {
     // Structural check (A3): zoom buttons must have .cursor_pointer() and stop_propagation().
-    let app_rs = include_str!("../src/app.rs");
-    let zoom_start_idx = app_rs
-        .find("pub(crate) fn render_zoom_controls(")
-        .expect("render_zoom_controls must exist");
-    let zoom_end_idx = app_rs[zoom_start_idx..]
+    let controls_rs = include_str!("../src/ui/controls.rs");
+    let waveform_rs = include_str!("../src/app/views/waveform.rs");
+    let zoom_start_idx = controls_rs
+        .find("pub fn render_zoom_controls<V: 'static>(")
+        .expect("render_zoom_controls must exist in ui/controls.rs");
+    let zoom_end_idx = controls_rs[zoom_start_idx..]
         .find("\n}\n")
         .expect("render_zoom_controls closing brace");
-    let zoom_section = &app_rs[zoom_start_idx..zoom_start_idx + zoom_end_idx];
+    let zoom_section = &controls_rs[zoom_start_idx..zoom_start_idx + zoom_end_idx];
     assert_eq!(
         zoom_section.matches(".cursor_pointer()").count(),
         3,
@@ -483,7 +485,7 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
         "all 3 waveform zoom buttons must call cx.stop_propagation() in on_click (A3)"
     );
     assert!(
-        app_rs.contains(r#"zoom_out: "waveform-zoom-out""#),
+        waveform_rs.contains(r#"zoom_out: "waveform-zoom-out""#),
         "waveform_toolbar must use render_zoom_controls with waveform-zoom-out (A3)"
     );
 
@@ -548,9 +550,9 @@ fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
 ) {
     // Structural check (ADR 0153 + ADR 0165): vertical scaling via waveform_amplitude_ratio and
     // horizontal bucket count via effective_waveform_bucket_count(timebase, waveform_time_zoom).
-    let app_rs = include_str!("../src/app.rs");
+    let app_rs = include_str!("../src/app/views/waveform.rs");
     let paint_start = app_rs
-        .find("fn paint_waveform_canvas(")
+        .find("pub(in crate::app) fn paint_waveform_canvas(")
         .expect("paint_waveform_canvas must exist");
     let paint_end = app_rs[paint_start..]
         .find("\n}\n")

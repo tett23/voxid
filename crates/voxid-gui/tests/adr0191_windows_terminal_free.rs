@@ -68,11 +68,11 @@ fn adr0191_i1_a1_gui_declares_windows_subsystem_and_forbids_shell_spawns() {
         "voxid-gui/src/main.rs must declare windows_subsystem = \"windows\" on Windows outside tests"
     );
 
-    let bridge_rs =
-        fs::read_to_string(root.join("crates/voxid-gui/src/bridge.rs")).expect("read bridge.rs");
+    let bridge_rs = fs::read_to_string(root.join("crates/voxid-gui/src/bridge/ipc.rs"))
+        .expect("read bridge/ipc.rs");
     assert!(
         bridge_rs.contains("CREATE_NO_WINDOW") && bridge_rs.contains("0x0800_0000"),
-        "voxid-gui/src/bridge.rs must apply CREATE_NO_WINDOW (0x0800_0000) to Windows child processes"
+        "voxid-gui/src/bridge/ipc.rs must apply CREATE_NO_WINDOW (0x0800_0000) to Windows child processes"
     );
 
     let daemon_cmd_rs = fs::read_to_string(root.join("crates/voxid-cli/src/daemon_cmd.rs"))

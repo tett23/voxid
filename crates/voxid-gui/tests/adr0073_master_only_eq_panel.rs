@@ -53,12 +53,12 @@ fn extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
 fn adr0073_i1_a1_bottom_eq_panel_has_no_device_tab_and_targets_master_only(
     cx: &mut gpui::TestAppContext,
 ) {
-    let app_rs = include_str!("../src/app.rs");
+    let app_rs = include_str!("../src/app/views/eq.rs");
     assert!(
         !app_rs.contains("EqTargetTab"),
-        "EqTargetTab must be removed from app.rs"
+        "EqTargetTab must be removed from app/views/eq.rs"
     );
-    let panel_fn = extract_fn_body(app_rs, "fn render_eq_panel(");
+    let panel_fn = extract_fn_body(app_rs, "pub(in crate::app) fn render_eq_panel(");
     assert!(
         !panel_fn.contains("\"eq-tab-device\""),
         "render_eq_panel must not contain eq-tab-device"
