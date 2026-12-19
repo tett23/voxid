@@ -68,6 +68,19 @@ jobs:
       - name: Build voxid-gui with native-window and system-tray (release)
         run: cargo build -p voxid-gui --features native-window,system-tray --release --target ${{ matrix.target }}
 
+      - name: Package macOS Voxid.app bundle
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          scripts/macos/build-app-bundle.sh --target aarch64-apple-darwin --profile release --skip-build
+          ditto -c -k --sequesterRsrc --keepParent target/aarch64-apple-darwin/release/Voxid.app target/Voxid-macos-aarch64.zip
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'aarch64-apple-darwin'
+        with:
+          name: Voxid-macos-aarch64
+          path: target/Voxid-macos-aarch64.zip
+          if-no-files-found: error
+
       - name: Render tray preview and smoke check
         shell: bash
         run: |

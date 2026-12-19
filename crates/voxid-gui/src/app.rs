@@ -33,8 +33,9 @@ use voxid::config::{
     resolve_effective_recording_target,
 };
 use voxid::driver::{
-    Compatibility, GuiDriverInstallOutcome, MicrophonePermission, PreflightReport,
-    PreflightWarning, SystemAudioPermission, format_preflight_warning,
+    Compatibility, DriverInstallState, DriverStatus, GuiDriverInstallOutcome,
+    GuiDriverUninstallOutcome, MicrophonePermission, Platform, PreflightReport, PreflightWarning,
+    SystemAudioPermission, format_preflight_warning_for_gui,
 };
 use voxid::edit::DuckingRuleUpdate;
 use voxid::engine::compiled_graph::eq_magnitude_db;
@@ -1306,6 +1307,7 @@ pub enum SettingsTab {
     Recording,
     Assets,
     Obs,
+    Driver,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1491,11 +1493,16 @@ pub struct VoxidApp {
     pub waveform_scroll_handle: gpui::ScrollHandle,
     pub picker_scroll_handle: gpui::ScrollHandle,
     pub catalog_snapshot: CatalogSnapshot,
+    pub platform: Platform,
+    pub driver_status: DriverStatus,
     pub preflight_report: PreflightReport,
     pub preflight_status_message: Option<String>,
     pub driver_install_op_id: Option<OperationId>,
     #[cfg(not(target_family = "wasm"))]
     pub driver_install_rx: Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>>,
+    pub driver_uninstall_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub driver_uninstall_rx: Option<std::sync::mpsc::Receiver<GuiDriverUninstallOutcome>>,
     pub voice_calibration_op_id: Option<OperationId>,
     pub voice_calibration_node_id: Option<String>,
     #[cfg(not(target_family = "wasm"))]
@@ -1843,6 +1850,21 @@ impl VoxidApp {
                 }
             });
 
+        let driver_status = bridge
+            .as_ref()
+            .map(GuiEngineBridge::driver_status)
+            .unwrap_or_else(|| DriverStatus {
+                platform: Platform::current(),
+                install: DriverInstallState::NotApplicable,
+                engine_version: voxid::VERSION.to_string(),
+                engine_protocol_version: voxid::driver::SHM_PROTOCOL_VERSION,
+                compatibility: Compatibility::NotApplicable,
+                microphone: MicrophonePermission::NotApplicable,
+                system_audio: SystemAudioPermission::NotApplicable,
+                pipewire: None,
+            });
+        let platform = driver_status.platform;
+
         let preflight_report = bridge
             .as_ref()
             .map(GuiEngineBridge::refresh_preflight)
@@ -1978,11 +2000,16 @@ impl VoxidApp {
             waveform_scroll_handle: gpui::ScrollHandle::new(),
             picker_scroll_handle: gpui::ScrollHandle::new(),
             catalog_snapshot,
+            platform,
+            driver_status,
             preflight_report,
             preflight_status_message: None,
             driver_install_op_id: None,
             #[cfg(not(target_family = "wasm"))]
             driver_install_rx: None,
+            driver_uninstall_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            driver_uninstall_rx: None,
             voice_calibration_op_id: None,
             voice_calibration_node_id: None,
             #[cfg(not(target_family = "wasm"))]
@@ -2244,6 +2271,7 @@ impl VoxidApp {
         dirty |= self.poll_asset_scan();
         dirty |= self.poll_external_asset_import();
         dirty |= self.poll_driver_install();
+        dirty |= self.poll_driver_uninstall();
         dirty |= self.poll_voice_calibration();
         dirty |= self.poll_recording_folder_picker();
         dirty |= self.poll_asset_folder_picker();
@@ -2414,6 +2442,8 @@ impl VoxidApp {
 
     pub fn refresh_preflight(&mut self) {
         if let Some(bridge) = &self.bridge {
+            self.driver_status = bridge.driver_status();
+            self.platform = self.driver_status.platform;
             self.preflight_report = bridge.refresh_preflight();
         }
     }
@@ -2429,6 +2459,25 @@ impl VoxidApp {
         {
             self.driver_install_op_id.is_some()
         }
+    }
+
+    /// ドライバアンインストールの非同期処理が進行中であるとき `true` を返す (ADR 0189)。
+    #[must_use]
+    pub fn is_driver_uninstall_in_progress(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.driver_uninstall_op_id.is_some() || self.driver_uninstall_rx.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.driver_uninstall_op_id.is_some()
+        }
+    }
+
+    /// ドライバの導入・更新・アンインストールのいずれかが進行中であるとき `true` を返す (ADR 0189)。
+    #[must_use]
+    pub fn is_driver_operation_in_progress(&self) -> bool {
+        self.is_driver_install_in_progress() || self.is_driver_uninstall_in_progress()
     }
 
     /// 完了した非同期ドライバ導入の結果を回収し、UI 更新が必要なら `true` を返す。
@@ -2455,6 +2504,42 @@ impl VoxidApp {
                     }
                     self.preflight_status_message =
                         Some("Driver install failed: background worker disconnected.".to_string());
+                    self.refresh_preflight();
+                    true
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
+    /// 完了した非同期ドライバアンインストールの結果を回収し、UI 更新が必要なら `true` を返す (ADR 0189)。
+    pub(crate) fn poll_driver_uninstall(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(rx) = &self.driver_uninstall_rx else {
+                return false;
+            };
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.driver_uninstall_rx = None;
+                    if let Some(op_id) = self.driver_uninstall_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    self.apply_driver_uninstall_outcome(outcome);
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.driver_uninstall_rx = None;
+                    if let Some(op_id) = self.driver_uninstall_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    self.preflight_status_message = Some(
+                        "Driver uninstall failed: background worker disconnected.".to_string(),
+                    );
                     self.refresh_preflight();
                     true
                 }
@@ -2497,8 +2582,50 @@ impl VoxidApp {
         self.refresh_preflight();
     }
 
+    /// `GuiDriverUninstallOutcome` に応じて状態メッセージとプリフライトを更新する (ADR 0189)。
+    fn apply_driver_uninstall_outcome(&mut self, outcome: GuiDriverUninstallOutcome) {
+        match outcome {
+            GuiDriverUninstallOutcome::Uninstalled => {
+                self.preflight_status_message = Some("Voxid.driver uninstalled.".to_string());
+                self.last_error = None;
+                if let Some(bridge) = &mut self.bridge {
+                    bridge.restart_io_driver_async();
+                }
+            }
+            GuiDriverUninstallOutcome::NotInstalled => {
+                self.preflight_status_message = Some("Voxid.driver is not installed.".to_string());
+            }
+            GuiDriverUninstallOutcome::BundleMissing { searched_paths } => {
+                let first = searched_paths
+                    .first()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "Voxid.driver".to_string());
+                self.preflight_status_message = Some(format!(
+                    "Voxid.driver bundle not found (checked {first} and {} other locations).",
+                    searched_paths.len().saturating_sub(1)
+                ));
+            }
+            GuiDriverUninstallOutcome::Cancelled => {
+                self.preflight_status_message =
+                    Some("Driver uninstallation cancelled.".to_string());
+            }
+            GuiDriverUninstallOutcome::Failed(err) => {
+                self.preflight_status_message = Some(format!("Driver uninstall failed: {err}"));
+            }
+        }
+        self.refresh_preflight();
+    }
+
+    /// Opens the in-app confirmation modal before uninstalling the native driver (ADR 0189).
+    pub fn request_uninstall_driver_consent(&mut self) {
+        if self.is_driver_operation_in_progress() {
+            return;
+        }
+        self.state.consent_prompt = Some(ConsentPromptState::uninstall_driver());
+    }
+
     pub fn handle_install_or_update_driver(&mut self) {
-        if self.is_driver_install_in_progress() || self.bridge.is_none() {
+        if self.is_driver_operation_in_progress() || self.bridge.is_none() {
             return;
         }
         let now_ms = self.now_ms();
@@ -2524,6 +2651,39 @@ impl VoxidApp {
             let outcome = bridge.install_or_update_driver();
             self.state.loading_tracker.finish(op_id);
             self.apply_driver_install_outcome(outcome);
+        } else {
+            self.state.loading_tracker.finish(op_id);
+        }
+    }
+
+    /// Executes driver uninstallation asynchronously when supported (ADR 0189).
+    pub fn handle_uninstall_driver(&mut self) {
+        if self.is_driver_operation_in_progress() || self.bridge.is_none() {
+            return;
+        }
+        let now_ms = self.now_ms();
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Uninstalling driver", now_ms, false);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let spawned = self
+                .bridge
+                .as_mut()
+                .and_then(GuiEngineBridge::spawn_uninstall_driver);
+            if let Some(rx) = spawned {
+                self.driver_uninstall_op_id = Some(op_id);
+                self.driver_uninstall_rx = Some(rx);
+                return;
+            }
+        }
+
+        if let Some(bridge) = &mut self.bridge {
+            let outcome = bridge.uninstall_driver();
+            self.state.loading_tracker.finish(op_id);
+            self.apply_driver_uninstall_outcome(outcome);
         } else {
             self.state.loading_tracker.finish(op_id);
         }
@@ -2728,80 +2888,79 @@ impl VoxidApp {
                     )),
             );
 
-        let install_in_progress = self.is_driver_install_in_progress();
+        let op_in_progress = self.is_driver_operation_in_progress();
         for (idx, warning) in self.preflight_report.warnings.iter().enumerate() {
-            let action_btn = match warning {
-                PreflightWarning::DriverNotInstalled => Some(if install_in_progress {
-                    pill_button_disabled(format!("preflight-action-{idx}"), "Install Driver")
-                } else {
-                    pill_button(format!("preflight-action-{idx}"), "Install Driver", true).on_click(
-                        cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                            this.handle_install_or_update_driver();
-                            cx.notify();
-                        }),
-                    )
-                }),
-                PreflightWarning::DriverProtocolMismatch { .. } => Some(if install_in_progress {
-                    pill_button_disabled(format!("preflight-action-{idx}"), "Update Driver")
-                } else {
-                    pill_button(format!("preflight-action-{idx}"), "Update Driver", true).on_click(
-                        cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                            this.handle_install_or_update_driver();
-                            cx.notify();
-                        }),
-                    )
-                }),
-                PreflightWarning::MicrophonePermissionNotAuthorized(
-                    MicrophonePermission::NotDetermined,
-                ) => Some(
-                    pill_button(format!("preflight-action-{idx}"), "Request Access", true)
-                        .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                            this.handle_request_microphone_access();
-                            cx.notify();
-                        })),
-                ),
-                PreflightWarning::MicrophonePermissionNotAuthorized(_) => Some(
-                    pill_button(
-                        format!("preflight-action-{idx}"),
-                        "Open System Settings",
-                        false,
-                    )
-                    .on_click(cx.listener(
-                        |this, _ev: &ClickEvent, _window, cx| {
-                            this.handle_open_microphone_settings();
-                            cx.notify();
-                        },
-                    )),
-                ),
-                PreflightWarning::SystemAudioPermissionNotAuthorized(
-                    SystemAudioPermission::NotDetermined,
-                ) => Some(
-                    pill_button(format!("preflight-action-{idx}"), "Request Access", true)
-                        .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
-                            this.handle_request_system_audio_access();
-                            cx.notify();
-                        })),
-                ),
-                PreflightWarning::SystemAudioPermissionNotAuthorized(_) => Some(
-                    pill_button(
-                        format!("preflight-action-{idx}"),
-                        "Open System Settings",
-                        false,
-                    )
-                    .on_click(cx.listener(
-                        |this, _ev: &ClickEvent, _window, cx| {
-                            this.handle_open_system_audio_settings();
-                            cx.notify();
-                        },
-                    )),
-                ),
-            };
+            let action_btn =
+                match warning {
+                    PreflightWarning::DriverNotInstalled => Some(if op_in_progress {
+                        pill_button_disabled(format!("preflight-action-{idx}"), "Install Driver")
+                    } else {
+                        pill_button(format!("preflight-action-{idx}"), "Install Driver", true)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                                this.handle_install_or_update_driver();
+                                cx.notify();
+                            }))
+                    }),
+                    PreflightWarning::DriverProtocolMismatch { .. } => Some(if op_in_progress {
+                        pill_button_disabled(format!("preflight-action-{idx}"), "Update Driver")
+                    } else {
+                        pill_button(format!("preflight-action-{idx}"), "Update Driver", true)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                                this.handle_install_or_update_driver();
+                                cx.notify();
+                            }))
+                    }),
+                    PreflightWarning::MicrophonePermissionNotAuthorized(
+                        MicrophonePermission::NotDetermined,
+                    ) => Some(
+                        pill_button(format!("preflight-action-{idx}"), "Request Access", true)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                                this.handle_request_microphone_access();
+                                cx.notify();
+                            })),
+                    ),
+                    PreflightWarning::MicrophonePermissionNotAuthorized(_) => Some(
+                        pill_button(
+                            format!("preflight-action-{idx}"),
+                            "Open System Settings",
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            |this, _ev: &ClickEvent, _window, cx| {
+                                this.handle_open_microphone_settings();
+                                cx.notify();
+                            },
+                        )),
+                    ),
+                    PreflightWarning::SystemAudioPermissionNotAuthorized(
+                        SystemAudioPermission::NotDetermined,
+                    ) => Some(
+                        pill_button(format!("preflight-action-{idx}"), "Request Access", true)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                                this.handle_request_system_audio_access();
+                                cx.notify();
+                            })),
+                    ),
+                    PreflightWarning::SystemAudioPermissionNotAuthorized(_) => Some(
+                        pill_button(
+                            format!("preflight-action-{idx}"),
+                            "Open System Settings",
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            |this, _ev: &ClickEvent, _window, cx| {
+                                this.handle_open_system_audio_settings();
+                                cx.notify();
+                            },
+                        )),
+                    ),
+                };
 
             let mut item = div().flex().flex_col().gap_1().child(
                 div()
                     .text_xs()
                     .text_color(rgb(TEXT_PRIMARY))
-                    .child(format_preflight_warning(warning)),
+                    .child(format_preflight_warning_for_gui(self.platform, warning)),
             );
             if let Some(btn) = action_btn {
                 item = item.child(div().flex().flex_row().child(btn));
@@ -4176,6 +4335,7 @@ impl VoxidApp {
         match action {
             ConsentAction::DeleteChannel { channel_id, .. } => self.remove_channel(channel_id),
             ConsentAction::DeleteGroup { group_id, .. } => self.remove_group(group_id),
+            ConsentAction::UninstallDriver => self.handle_uninstall_driver(),
             ConsentAction::OverwritePreset { .. }
             | ConsentAction::PrivilegedDriverInstall
             | ConsentAction::RequestPermission { .. } => {}
@@ -6316,6 +6476,8 @@ impl VoxidApp {
         }
         if tab == SettingsTab::Obs {
             self.sync_obs_drafts_from_bridge();
+        } else if tab == SettingsTab::Driver {
+            self.refresh_preflight();
         }
         self.active_settings_tab = tab;
     }
@@ -15639,6 +15801,229 @@ impl VoxidApp {
             })
     }
 
+    fn render_settings_driver_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let op_in_progress = self.is_driver_operation_in_progress();
+        let compat = self.driver_status.compatibility;
+        let installed_info = match &self.driver_status.install {
+            DriverInstallState::Installed(info) => Some(info),
+            DriverInstallState::NotInstalled | DriverInstallState::NotApplicable => None,
+        };
+        let (status_label, status_color, status_detail) = match compat {
+            Compatibility::NotInstalled => (
+                "Not Installed",
+                ACCENT_AMBER,
+                "Virtual audio driver is not installed yet.".to_string(),
+            ),
+            Compatibility::ProtocolMismatch { driver, engine } => (
+                "Protocol Mismatch",
+                ACCENT_RED,
+                match installed_info {
+                    Some(info) => format!(
+                        "Installed version {} (protocol {driver}) does not match engine protocol {engine}.",
+                        info.version
+                    ),
+                    None => format!(
+                        "Installed protocol {driver} does not match engine protocol {engine}."
+                    ),
+                },
+            ),
+            Compatibility::Compatible => (
+                "Installed (Compatible)",
+                ACCENT_GREEN,
+                match installed_info {
+                    Some(info) => format!(
+                        "Installed version {} (protocol {}).",
+                        info.version, info.protocol_version
+                    ),
+                    None => format!(
+                        "Protocol {} is compatible with engine {}.",
+                        self.driver_status.engine_protocol_version,
+                        self.driver_status.engine_protocol_version
+                    ),
+                },
+            ),
+            Compatibility::NotApplicable => (
+                "Not Applicable",
+                TEXT_MUTED,
+                "No system driver is required on this platform.".to_string(),
+            ),
+        };
+
+        let mut actions = div().flex().flex_wrap().gap_2();
+        match compat {
+            Compatibility::NotInstalled => {
+                let install_btn = if op_in_progress {
+                    pill_button_disabled("settings-driver-install-btn", "Install Driver")
+                        .debug_selector(|| "settings-driver-install-btn".to_string())
+                } else {
+                    pill_button("settings-driver-install-btn", "Install Driver", true)
+                        .debug_selector(|| "settings-driver-install-btn".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.handle_install_or_update_driver();
+                            cx.notify();
+                        }))
+                };
+                actions = actions
+                    .child(install_btn)
+                    .child(
+                        pill_button_disabled("settings-driver-update-btn", "Update Driver")
+                            .debug_selector(|| "settings-driver-update-btn".to_string()),
+                    )
+                    .child(
+                        pill_button_disabled("settings-driver-uninstall-btn", "Uninstall Driver")
+                            .debug_selector(|| "settings-driver-uninstall-btn".to_string()),
+                    );
+            }
+            Compatibility::ProtocolMismatch { .. } => {
+                let update_btn = if op_in_progress {
+                    pill_button_disabled("settings-driver-update-btn", "Update Driver")
+                        .debug_selector(|| "settings-driver-update-btn".to_string())
+                } else {
+                    pill_button("settings-driver-update-btn", "Update Driver", true)
+                        .debug_selector(|| "settings-driver-update-btn".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.handle_install_or_update_driver();
+                            cx.notify();
+                        }))
+                };
+                let uninstall_btn = if op_in_progress {
+                    pill_button_disabled("settings-driver-uninstall-btn", "Uninstall Driver")
+                        .debug_selector(|| "settings-driver-uninstall-btn".to_string())
+                } else {
+                    pill_button_danger("settings-driver-uninstall-btn", "Uninstall Driver")
+                        .debug_selector(|| "settings-driver-uninstall-btn".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_uninstall_driver_consent();
+                            cx.notify();
+                        }))
+                };
+                actions = actions.child(update_btn).child(uninstall_btn);
+            }
+            Compatibility::Compatible => {
+                let update_btn = if op_in_progress {
+                    pill_button_disabled("settings-driver-update-btn", "Reinstall / Update Driver")
+                        .debug_selector(|| "settings-driver-update-btn".to_string())
+                } else {
+                    pill_button(
+                        "settings-driver-update-btn",
+                        "Reinstall / Update Driver",
+                        false,
+                    )
+                    .debug_selector(|| "settings-driver-update-btn".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.handle_install_or_update_driver();
+                        cx.notify();
+                    }))
+                };
+                let uninstall_btn = if op_in_progress {
+                    pill_button_disabled("settings-driver-uninstall-btn", "Uninstall Driver")
+                        .debug_selector(|| "settings-driver-uninstall-btn".to_string())
+                } else {
+                    pill_button_danger("settings-driver-uninstall-btn", "Uninstall Driver")
+                        .debug_selector(|| "settings-driver-uninstall-btn".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_uninstall_driver_consent();
+                            cx.notify();
+                        }))
+                };
+                actions = actions.child(update_btn).child(uninstall_btn);
+            }
+            Compatibility::NotApplicable => {
+                actions = actions
+                    .child(
+                        pill_button_disabled("settings-driver-install-btn", "Install Driver")
+                            .debug_selector(|| "settings-driver-install-btn".to_string()),
+                    )
+                    .child(
+                        pill_button_disabled("settings-driver-update-btn", "Update Driver")
+                            .debug_selector(|| "settings-driver-update-btn".to_string()),
+                    )
+                    .child(
+                        pill_button_disabled("settings-driver-uninstall-btn", "Uninstall Driver")
+                            .debug_selector(|| "settings-driver-uninstall-btn".to_string()),
+                    );
+            }
+        }
+
+        let mut body = div()
+            .id("settings-pane-driver")
+            .debug_selector(|| "settings-pane-driver".to_string())
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Virtual Audio Driver"),
+                    )
+                    .child(
+                        pill_button("settings-driver-refresh-btn", "Refresh", false)
+                            .debug_selector(|| "settings-driver-refresh-btn".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_preflight();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .p_3()
+                    .rounded_sm()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(status_color))
+                            .child(format!("Status: {status_label}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(status_detail),
+                    )
+                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
+                        "Platform: {} | Engine: {} (protocol {})",
+                        self.platform.as_str(),
+                        self.driver_status.engine_version,
+                        self.driver_status.engine_protocol_version
+                    ))),
+            )
+            .child(actions);
+
+        if let Some(status) = &self.preflight_status_message {
+            body = body.child(
+                div()
+                    .id("settings-driver-status-msg")
+                    .w_full()
+                    .min_w(px(0.0))
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .debug_selector(|| "settings-driver-status-msg".to_string())
+                    .child(status.clone()),
+            );
+        }
+
+        body
+    }
+
     fn render_settings_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.active_settings_tab;
         let sidebar = div()
@@ -15681,12 +16066,25 @@ impl VoxidApp {
                         this.set_settings_tab(SettingsTab::Obs);
                         cx.notify();
                     })),
+            )
+            .child(
+                pill_button(
+                    "settings-nav-driver",
+                    "Driver",
+                    active_tab == SettingsTab::Driver,
+                )
+                .debug_selector(|| "settings-nav-driver".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Driver);
+                    cx.notify();
+                })),
             );
 
         let right_pane = match active_tab {
             SettingsTab::Recording => self.render_settings_recording_tab(cx).into_any_element(),
             SettingsTab::Assets => self.render_settings_assets_tab(cx).into_any_element(),
             SettingsTab::Obs => self.render_settings_obs_tab(cx).into_any_element(),
+            SettingsTab::Driver => self.render_settings_driver_tab(cx).into_any_element(),
         };
 
         div()
@@ -16735,6 +17133,7 @@ impl VoxidApp {
                                     prompt.cancel_label.clone(),
                                     false,
                                 )
+                                .debug_selector(|| "consent-cancel-btn".to_string())
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.cancel_consent_prompt();

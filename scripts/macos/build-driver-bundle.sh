@@ -6,6 +6,8 @@ REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)"
 
 PROFILE="release"
 OUT_DIR=""
+TARGET=""
+SKIP_BUILD=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -25,8 +27,20 @@ while [ "$#" -gt 0 ]; do
       PROFILE="$2"
       shift 2
       ;;
+    --target)
+      if [ "$#" -lt 2 ]; then
+        echo "error: --target requires an argument" >&2
+        exit 2
+      fi
+      TARGET="$2"
+      shift 2
+      ;;
+    --skip-build)
+      SKIP_BUILD=1
+      shift 1
+      ;;
     -h|--help)
-      echo "Usage: $0 [--out-dir <DIR>] [--profile <debug|release>]"
+      echo "Usage: build-driver-bundle.sh [--out-dir <DIR>] [--profile <debug|release>] [--target <TRIPLE>] [--skip-build]"
       exit 0
       ;;
     *)
@@ -44,17 +58,29 @@ case "$PROFILE" in
     ;;
 esac
 
-if [ -z "$OUT_DIR" ]; then
-  OUT_DIR="$REPO_ROOT/target/$PROFILE"
-fi
-
-if [ "$PROFILE" = "release" ]; then
-  cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p voxid-hal-driver --release
+if [ -n "$TARGET" ]; then
+  TARGET_PROFILE_DIR="$REPO_ROOT/target/$TARGET/$PROFILE"
 else
-  cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p voxid-hal-driver
+  TARGET_PROFILE_DIR="$REPO_ROOT/target/$PROFILE"
 fi
 
-DYLIB_PATH="$REPO_ROOT/target/$PROFILE/libvoxid_hal_driver.dylib"
+if [ -z "$OUT_DIR" ]; then
+  OUT_DIR="$TARGET_PROFILE_DIR"
+fi
+
+if [ "$SKIP_BUILD" -eq 0 ]; then
+  if [ "$PROFILE" = "release" ] && [ -n "$TARGET" ]; then
+    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p voxid-hal-driver --release --target "$TARGET"
+  elif [ "$PROFILE" = "release" ]; then
+    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p voxid-hal-driver --release
+  elif [ -n "$TARGET" ]; then
+    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p voxid-hal-driver --target "$TARGET"
+  else
+    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p voxid-hal-driver
+  fi
+fi
+
+DYLIB_PATH="$TARGET_PROFILE_DIR/libvoxid_hal_driver.dylib"
 if [ ! -f "$DYLIB_PATH" ]; then
   echo "error: built dylib not found at $DYLIB_PATH" >&2
   exit 1

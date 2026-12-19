@@ -895,3 +895,217 @@ fn adr0186_i4_a2_tcc_block_copy_dispose_balances_arc_refcount() {
     drop(guard2);
     assert!(weak2.upgrade().is_none());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0189_i1_app_bundle_paths_resolve_from_arbitrary_location_and_symlink() {
+    use super::inspect::resolve_driver_bundle_path;
+
+    let tmp = TestTempDir::new("adr0189_i1");
+    let app_root = tmp.path().join("My 'Voxid' App").join("Voxid.app");
+    let macos_dir = app_root.join("Contents").join("MacOS");
+    let resources_dir = app_root.join("Contents").join("Resources");
+    std::fs::create_dir_all(&macos_dir).expect("create MacOS dir");
+    let bundle_dir = create_dummy_bundle(&resources_dir, "0.1.0", SHM_PROTOCOL_VERSION, true);
+
+    let gui_bin = macos_dir.join("voxid-gui");
+    let cli_bin = macos_dir.join("voxid");
+    std::fs::write(&gui_bin, b"").expect("create gui bin");
+    std::fs::write(&cli_bin, b"").expect("create cli bin");
+
+    let canonical_bundle = std::fs::canonicalize(&bundle_dir).expect("canonicalize bundle");
+    let canonical_cli = std::fs::canonicalize(&cli_bin).expect("canonicalize cli");
+
+    let direct_ctx = BundleSearchContext {
+        env_override: None,
+        exe_path: Some(gui_bin.clone()),
+        cwd: Some(tmp.path().join("unrelated-cwd")),
+    };
+    assert_eq!(
+        resolve_driver_bundle_path(&direct_ctx),
+        DriverBundleResolution::Found(canonical_bundle.clone())
+    );
+
+    #[cfg(unix)]
+    {
+        let link_dir = tmp.path().join("symlink launcher");
+        std::fs::create_dir_all(&link_dir).expect("create link dir");
+        let gui_link = link_dir.join("voxid-gui-link");
+        std::os::unix::fs::symlink(&gui_bin, &gui_link).expect("create symlink to voxid-gui");
+
+        let symlink_ctx = BundleSearchContext {
+            env_override: None,
+            exe_path: Some(gui_link.clone()),
+            cwd: Some(tmp.path().join("another-cwd")),
+        };
+        assert_eq!(
+            resolve_driver_bundle_path(&symlink_ctx),
+            DriverBundleResolution::Found(canonical_bundle)
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            use super::inspect::resolve_voxid_cli_bin_from;
+            assert_eq!(resolve_voxid_cli_bin_from(Some(&gui_bin)).unwrap(), cli_bin);
+            assert_eq!(
+                resolve_voxid_cli_bin_from(Some(&gui_link)).unwrap(),
+                canonical_cli
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use super::inspect::resolve_voxid_cli_bin_from;
+        let missing_dir = tmp.path().join("My 'Voxid' Missing").join("Contents/MacOS");
+        std::fs::create_dir_all(&missing_dir).expect("create missing dir");
+        let lonely_gui = missing_dir.join("voxid-gui");
+        std::fs::write(&lonely_gui, b"").expect("create lonely gui");
+        assert!(resolve_voxid_cli_bin_from(Some(&lonely_gui)).is_err());
+    }
+    let _ = canonical_cli;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0189_i2_osascript_uninstall_script_escapes_special_characters() {
+    use super::inspect::build_osascript_uninstall_script;
+
+    let voxid_bin = Path::new("/Applications/My \"Voxid\" 'App'\\\n\r\t\0/Contents/MacOS/voxid");
+    let script = build_osascript_uninstall_script(voxid_bin);
+    assert!(script.starts_with("do shell script \""));
+    assert!(script.ends_with("\" with administrator privileges"));
+    assert!(script.contains("driver uninstall"));
+    assert!(
+        !script.chars().any(char::is_control),
+        "script must not contain raw control chars: {script:?}"
+    );
+    assert!(script.contains("\\\""));
+    assert!(script.contains("\\\\"));
+    assert!(script.contains("'\\\\''"));
+    assert!(script.contains("\\n"));
+    assert!(script.contains("\\r"));
+    assert!(script.contains("\\t"));
+}
+
+#[test]
+fn adr0189_i3_a2_preflight_warnings_contain_no_sudo_and_point_to_gui() {
+    let warnings = [
+        PreflightWarning::DriverNotInstalled,
+        PreflightWarning::DriverProtocolMismatch {
+            driver: 2,
+            engine: SHM_PROTOCOL_VERSION,
+        },
+        PreflightWarning::MicrophonePermissionNotAuthorized(MicrophonePermission::NotDetermined),
+        PreflightWarning::MicrophonePermissionNotAuthorized(MicrophonePermission::Denied),
+        PreflightWarning::SystemAudioPermissionNotAuthorized(SystemAudioPermission::NotDetermined),
+        PreflightWarning::SystemAudioPermissionNotAuthorized(SystemAudioPermission::Denied),
+    ];
+    let platforms = [
+        Platform::MacOs,
+        Platform::Linux,
+        Platform::Windows,
+        Platform::Other,
+    ];
+
+    for platform in platforms {
+        for warning in &warnings {
+            let cli_msg = format_preflight_warning_for(platform, warning);
+            let gui_msg = format_preflight_warning_for_gui(platform, warning);
+            assert!(
+                cli_msg.starts_with("voxid: warning:"),
+                "CLI warning missing prefix for {platform:?}/{warning:?}: {cli_msg}"
+            );
+            assert!(
+                !gui_msg.starts_with("voxid: warning:"),
+                "GUI warning must omit CLI prefix for {platform:?}/{warning:?}: {gui_msg}"
+            );
+            for msg in [&cli_msg, &gui_msg] {
+                assert!(
+                    !msg.contains("sudo"),
+                    "warning must not contain sudo for {platform:?}/{warning:?}: {msg}"
+                );
+                if matches!(platform, Platform::Windows | Platform::Linux) {
+                    assert!(
+                        !msg.contains("Voxid.driver"),
+                        "non-macOS warning must not mention Voxid.driver for {platform:?}/{warning:?}: {msg}"
+                    );
+                }
+            }
+            if platform == Platform::MacOs {
+                match warning {
+                    PreflightWarning::DriverNotInstalled => {
+                        assert!(cli_msg.contains("Install Driver"));
+                        assert!(cli_msg.contains("Settings -> Driver"));
+                        assert!(gui_msg.contains("Install Driver"));
+                        assert!(gui_msg.contains("Settings -> Driver"));
+                    }
+                    PreflightWarning::DriverProtocolMismatch { .. } => {
+                        assert!(cli_msg.contains("Update Driver"));
+                        assert!(cli_msg.contains("Settings -> Driver"));
+                        assert!(gui_msg.contains("Update Driver"));
+                        assert!(gui_msg.contains("Settings -> Driver"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Default wrapper must match Platform::current().
+    for warning in &warnings {
+        assert_eq!(
+            format_preflight_warning(warning),
+            format_preflight_warning_for(Platform::current(), warning)
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0189_a2_no_sudo_guidance_in_gui_sources() {
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read dir") {
+            let entry = entry.expect("dir entry");
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let gui_src = manifest_dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("crates/voxid-gui/src");
+    let mut files = Vec::new();
+    collect_rs_files(&gui_src, &mut files);
+    assert!(
+        !files.is_empty(),
+        "expected rust files under {}",
+        gui_src.display()
+    );
+
+    let sudo_voxid = ["su", "do voxid"].concat();
+    let sudo_space = ["su", "do "].concat();
+
+    for file in files {
+        let content = std::fs::read_to_string(&file).expect("read gui source");
+        let non_test = content.split("#[cfg(test)]").next().unwrap_or(&content);
+        assert!(
+            !non_test.contains(&sudo_voxid),
+            "forbidden '{sudo_voxid}' in {}",
+            file.display()
+        );
+        assert!(
+            !non_test.contains(&sudo_space),
+            "forbidden '{sudo_space}' in {}",
+            file.display()
+        );
+    }
+}
