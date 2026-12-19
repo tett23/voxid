@@ -66,6 +66,96 @@ pub struct VoxidConfig {
     pub local_bridge: LocalBridgeConfig,
     #[serde(default)]
     pub obs_websocket: ObsWebSocketConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+}
+
+/// Default maximum diagnostic log file size before rotation (5 MiB, ADR 0182).
+pub const DEFAULT_LOG_MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+/// Minimum allowed `logging.max_file_bytes` (64 KiB, ADR 0182).
+pub const MIN_LOG_MAX_FILE_BYTES: u64 = 64 * 1024;
+/// Maximum allowed `logging.max_file_bytes` (100 MiB, ADR 0182).
+pub const MAX_LOG_MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Default total number of retained `daemon.log` generations including the active file (ADR 0182).
+pub const DEFAULT_LOG_MAX_FILES: usize = 5;
+/// Minimum allowed `logging.max_files` (ADR 0182).
+pub const MIN_LOG_MAX_FILES: usize = 1;
+/// Maximum allowed `logging.max_files` (ADR 0182).
+pub const MAX_LOG_MAX_FILES: usize = 20;
+
+/// Default diagnostic metrics polling interval in milliseconds (ADR 0182).
+pub const DEFAULT_LOG_METRICS_INTERVAL_MS: u64 = 1000;
+/// Minimum allowed `logging.metrics_interval_ms` (ADR 0182).
+pub const MIN_LOG_METRICS_INTERVAL_MS: u64 = 100;
+/// Maximum allowed `logging.metrics_interval_ms` (ADR 0182).
+pub const MAX_LOG_METRICS_INTERVAL_MS: u64 = 60_000;
+
+const fn default_log_max_file_bytes() -> u64 {
+    DEFAULT_LOG_MAX_FILE_BYTES
+}
+
+const fn default_log_max_files() -> usize {
+    DEFAULT_LOG_MAX_FILES
+}
+
+const fn default_log_metrics_interval_ms() -> u64 {
+    DEFAULT_LOG_METRICS_INTERVAL_MS
+}
+
+/// Diagnostic log configuration under `[logging]` in `config.toml` (ADR 0182).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoggingConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(default = "default_log_max_file_bytes")]
+    pub max_file_bytes: u64,
+    #[serde(default = "default_log_max_files")]
+    pub max_files: usize,
+    #[serde(default = "default_log_metrics_interval_ms")]
+    pub metrics_interval_ms: u64,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            max_file_bytes: DEFAULT_LOG_MAX_FILE_BYTES,
+            max_files: DEFAULT_LOG_MAX_FILES,
+            metrics_interval_ms: DEFAULT_LOG_METRICS_INTERVAL_MS,
+        }
+    }
+}
+
+/// Validates `[logging]` bounds without clamping (ADR 0182 `I11`).
+pub fn validate_logging_config(logging: &LoggingConfig) -> Result<(), ValidationError> {
+    if !(MIN_LOG_MAX_FILE_BYTES..=MAX_LOG_MAX_FILE_BYTES).contains(&logging.max_file_bytes) {
+        return Err(ValidationError::InvalidLoggingConfig {
+            field: "max_file_bytes",
+            value: logging.max_file_bytes,
+            min: MIN_LOG_MAX_FILE_BYTES,
+            max: MAX_LOG_MAX_FILE_BYTES,
+        });
+    }
+    if !(MIN_LOG_MAX_FILES..=MAX_LOG_MAX_FILES).contains(&logging.max_files) {
+        return Err(ValidationError::InvalidLoggingConfig {
+            field: "max_files",
+            value: logging.max_files as u64,
+            min: MIN_LOG_MAX_FILES as u64,
+            max: MAX_LOG_MAX_FILES as u64,
+        });
+    }
+    if !(MIN_LOG_METRICS_INTERVAL_MS..=MAX_LOG_METRICS_INTERVAL_MS)
+        .contains(&logging.metrics_interval_ms)
+    {
+        return Err(ValidationError::InvalidLoggingConfig {
+            field: "metrics_interval_ms",
+            value: logging.metrics_interval_ms,
+            min: MIN_LOG_METRICS_INTERVAL_MS,
+            max: MAX_LOG_METRICS_INTERVAL_MS,
+        });
+    }
+    Ok(())
 }
 
 /// Minimum BGM fade duration in seconds (ADR 0041).
@@ -156,7 +246,7 @@ pub struct SeButtonConfig {
 }
 
 /// Loopback-only HTTP/WebSocket bridge settings for Stream Deck and local tools (ADR 0041).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalBridgeConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -164,6 +254,19 @@ pub struct LocalBridgeConfig {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_token: Option<String>,
+}
+
+impl fmt::Debug for LocalBridgeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalBridgeConfig")
+            .field("enabled", &self.enabled)
+            .field("port", &self.port)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl Default for LocalBridgeConfig {
@@ -2628,6 +2731,12 @@ pub enum ValidationError {
     InvalidLocalBridgePort {
         port: u16,
     },
+    InvalidLoggingConfig {
+        field: &'static str,
+        value: u64,
+        min: u64,
+        max: u64,
+    },
     InvalidObsWsUrl {
         url: String,
         reason: String,
@@ -2825,6 +2934,15 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidLocalBridgePort { port } => {
                 write!(f, "local_bridge.port `{port}` must be non-zero")
             }
+            ValidationError::InvalidLoggingConfig {
+                field,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "invalid logging.{field} `{value}`: must be between {min} and {max}"
+            ),
             ValidationError::InvalidObsWsUrl { url, reason } => {
                 write!(f, "invalid obs_websocket.url `{url}`: {reason}")
             }
@@ -2987,6 +3105,7 @@ impl Default for VoxidConfig {
             se_buttons: Vec::new(),
             local_bridge: LocalBridgeConfig::default(),
             obs_websocket: ObsWebSocketConfig::default(),
+            logging: LoggingConfig::default(),
         }
     }
 }
@@ -3111,6 +3230,7 @@ impl VoxidConfig {
             &self.local_bridge,
         )?;
         validate_obs_websocket_config(&self.obs_websocket)?;
+        validate_logging_config(&self.logging)?;
         if let Some(ref profile_id) = self.active_profile
             && !is_valid_profile_id(profile_id)
         {

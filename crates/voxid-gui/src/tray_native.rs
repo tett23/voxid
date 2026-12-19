@@ -6,12 +6,12 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Predefin
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::tray::{
-    TRAY_LABEL_MASTER_BYPASS, TRAY_LABEL_OS_MUTE, TRAY_LABEL_QUIT_GUI,
-    TRAY_LABEL_STOP_ENGINE_AND_QUIT, TRAY_MENU_ID_DAEMON_STATUS_ROW, TRAY_MENU_ID_QUIT_GUI,
-    TRAY_MENU_ID_RESTART_DAEMON, TRAY_MENU_ID_STATUS_HEADER, TRAY_MENU_ID_STOP_ENGINE_AND_QUIT,
-    TRAY_MENU_ID_TOGGLE_MASTER_BYPASS, TRAY_MENU_ID_TOGGLE_OS_MUTE, TRAY_MENU_ID_TOGGLE_WINDOW,
-    TrayAction, TrayBackend, TrayIconState, TrayMenuSnapshot, map_menu_id_to_action,
-    rasterize_tray_icon_rgba,
+    TRAY_LABEL_MASTER_BYPASS, TRAY_LABEL_OPEN_LOGS, TRAY_LABEL_OS_MUTE, TRAY_LABEL_QUIT_GUI,
+    TRAY_LABEL_STOP_ENGINE_AND_QUIT, TRAY_MENU_ID_DAEMON_STATUS_ROW, TRAY_MENU_ID_OPEN_LOGS,
+    TRAY_MENU_ID_QUIT_GUI, TRAY_MENU_ID_RESTART_DAEMON, TRAY_MENU_ID_STATUS_HEADER,
+    TRAY_MENU_ID_STOP_ENGINE_AND_QUIT, TRAY_MENU_ID_TOGGLE_MASTER_BYPASS,
+    TRAY_MENU_ID_TOGGLE_OS_MUTE, TRAY_MENU_ID_TOGGLE_WINDOW, TrayAction, TrayBackend,
+    TrayIconState, TrayMenuSnapshot, map_menu_id_to_action, rasterize_tray_icon_rgba,
 };
 
 const TRAY_ICON_SIZE_PX: u32 = 32;
@@ -25,6 +25,7 @@ pub struct NativeTrayBackend {
     toggle_window: MenuItem,
     toggle_os_mute: CheckMenuItem,
     restart_daemon: MenuItem,
+    open_logs: MenuItem,
     quit_gui: MenuItem,
     _stop_engine_and_quit: MenuItem,
     last_snapshot: Option<TrayMenuSnapshot>,
@@ -75,6 +76,12 @@ impl NativeTrayBackend {
             initial.restart_daemon_enabled,
             None,
         );
+        let open_logs = MenuItem::with_id(
+            MenuId::new(TRAY_MENU_ID_OPEN_LOGS),
+            TRAY_LABEL_OPEN_LOGS,
+            initial.open_logs_enabled,
+            None,
+        );
         let quit_gui = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_QUIT_GUI),
             TRAY_LABEL_QUIT_GUI,
@@ -107,6 +114,8 @@ impl NativeTrayBackend {
             .map_err(|err| format!("failed to append bottom separator: {err}"))?;
         menu.append(&restart_daemon)
             .map_err(|err| format!("failed to append restart daemon item: {err}"))?;
+        menu.append(&open_logs)
+            .map_err(|err| format!("failed to append open logs item: {err}"))?;
         menu.append(&quit_gui)
             .map_err(|err| format!("failed to append quit GUI item: {err}"))?;
         menu.append(&stop_engine_and_quit)
@@ -139,6 +148,7 @@ impl NativeTrayBackend {
             toggle_window,
             toggle_os_mute,
             restart_daemon,
+            open_logs,
             quit_gui,
             _stop_engine_and_quit: stop_engine_and_quit,
             last_snapshot: Some(initial.clone()),
@@ -189,6 +199,9 @@ impl TrayBackend for NativeTrayBackend {
         if prev.is_none_or(|p| p.restart_daemon_enabled != snapshot.restart_daemon_enabled) {
             self.restart_daemon
                 .set_enabled(snapshot.restart_daemon_enabled);
+        }
+        if prev.is_none_or(|p| p.open_logs_enabled != snapshot.open_logs_enabled) {
+            self.open_logs.set_enabled(snapshot.open_logs_enabled);
         }
         if prev.is_none_or(|p| p.quit_gui_enabled != snapshot.quit_gui_enabled) {
             self.quit_gui.set_enabled(snapshot.quit_gui_enabled);

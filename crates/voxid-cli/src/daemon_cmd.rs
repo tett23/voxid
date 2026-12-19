@@ -10,7 +10,12 @@ use clap::{Subcommand, ValueEnum};
 use voxid::daemon::{
     DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, check_daemon_privilege,
     check_legacy_linux_service_warning, daemon_service_path, format_daemon_status_text,
-    plan_daemon_restart, render_service_definition,
+    plan_daemon_restart, render_service_definition_with_log_dir,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use voxid::diagnostics::{
+    DAEMON_BOOTSTRAP_LOG_FILENAME, default_daemon_log_paths, ensure_private_log_dir,
+    open_private_append_file,
 };
 #[cfg(target_arch = "wasm32")]
 use voxid::driver::EXIT_UNAVAILABLE;
@@ -50,6 +55,30 @@ pub enum DaemonCommand {
     Status {
         #[arg(long, value_enum, default_value_t = DaemonOutputFormat::Text)]
         format: DaemonOutputFormat,
+    },
+    #[command(about = "Show resident daemon diagnostic logs")]
+    Logs {
+        #[arg(
+            short = 'n',
+            long = "lines",
+            alias = "tail",
+            default_value_t = 100,
+            help = "Number of trailing lines to show"
+        )]
+        lines: usize,
+        #[arg(
+            short = 'f',
+            long = "follow",
+            help = "Wait for appended log lines and follow rotation"
+        )]
+        follow: bool,
+        #[arg(
+            long = "bootstrap",
+            help = "Read daemon-bootstrap.log instead of daemon.log"
+        )]
+        bootstrap: bool,
+        #[arg(long = "path", help = "Print the resolved log file path and exit")]
+        path: bool,
     },
 }
 
@@ -105,6 +134,17 @@ pub fn run_daemon_command(
     command: DaemonCommand,
     privilege: Privilege,
 ) -> ExitCode {
+    // Handle `daemon logs` before service path resolution or privilege checks (ADR 0182 I8).
+    if let DaemonCommand::Logs {
+        lines,
+        follow,
+        bootstrap,
+        path,
+    } = command
+    {
+        return run_daemon_logs_command(config_path, lines, follow, bootstrap, path);
+    }
+
     // Reject root execution for install, start, and restart before touching files or spawning processes (ADR 0162 I1, ADR 0174 I6).
     if matches!(
         command,
@@ -116,6 +156,8 @@ pub fn run_daemon_command(
         );
         return ExitCode::from(code);
     }
+
+    let (env_log_dir, bootstrap_log_dir) = resolve_daemon_log_dirs(config_path);
 
     let kind = DaemonServiceKind::current();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
@@ -146,10 +188,27 @@ pub fn run_daemon_command(
             if let Some(warn) = &legacy_warning {
                 eprintln!("warning: {warn}");
             }
-            let content = render_service_definition(kind, &exe, &abs_cfg, runtime_dir.as_deref());
+            let content = render_service_definition_with_log_dir(
+                kind,
+                &exe,
+                &abs_cfg,
+                runtime_dir.as_deref(),
+                env_log_dir.as_deref(),
+                bootstrap_log_dir.as_deref(),
+            );
             if dry_run {
                 println!("# {}\n{content}", service_path.display());
                 return ExitCode::SUCCESS;
+            }
+            #[cfg(unix)]
+            if let Some(ref log_dir) = bootstrap_log_dir
+                && let Err(err) = ensure_private_log_dir(log_dir)
+            {
+                eprintln!(
+                    "error: failed to create log dir {}: {err}",
+                    log_dir.display()
+                );
+                return ExitCode::from(EXIT_IOERR);
             }
             if let Some(parent) = service_path.parent()
                 && let Err(err) = std::fs::create_dir_all(parent)
@@ -185,7 +244,13 @@ pub fn run_daemon_command(
                 println!("started {}", service_path.display());
                 return ExitCode::SUCCESS;
             }
-            match spawn_detached_daemon(&exe, &abs_cfg, runtime_dir.as_deref()) {
+            match spawn_detached_daemon(
+                &exe,
+                &abs_cfg,
+                runtime_dir.as_deref(),
+                env_log_dir.as_deref(),
+                bootstrap_log_dir.as_deref(),
+            ) {
                 Ok(pid) => {
                     println!("started daemon (pid {pid})");
                     ExitCode::SUCCESS
@@ -223,7 +288,13 @@ pub fn run_daemon_command(
         DaemonCommand::Restart => {
             let steps =
                 plan_daemon_restart(kind, service_path.exists(), &service_path, &exe, &abs_cfg);
-            execute_restart_plan(&steps, kind, runtime_dir.as_deref())
+            execute_restart_plan(
+                &steps,
+                kind,
+                runtime_dir.as_deref(),
+                env_log_dir.as_deref(),
+                bootstrap_log_dir.as_deref(),
+            )
         }
         DaemonCommand::Status { format } => {
             let report = collect_daemon_status(kind, &service_path, legacy_warning);
@@ -239,6 +310,7 @@ pub fn run_daemon_command(
             }
             ExitCode::SUCCESS
         }
+        DaemonCommand::Logs { .. } => unreachable!("handled before service path resolution"),
     }
 }
 
@@ -247,6 +319,8 @@ fn execute_restart_plan(
     steps: &[DaemonRestartStep],
     kind: DaemonServiceKind,
     runtime_dir: Option<&Path>,
+    env_log_dir: Option<&Path>,
+    bootstrap_log_dir: Option<&Path>,
 ) -> ExitCode {
     const EXIT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
     const HELLO_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -329,7 +403,13 @@ fn execute_restart_plan(
                 voxid_bin,
                 config_path,
             } => {
-                if let Err(err) = spawn_detached_daemon(voxid_bin, config_path, runtime_dir) {
+                if let Err(err) = spawn_detached_daemon(
+                    voxid_bin,
+                    config_path,
+                    runtime_dir,
+                    env_log_dir,
+                    bootstrap_log_dir,
+                ) {
                     eprintln!("error: failed to spawn detached daemon: {err}");
                     return ExitCode::from(EXIT_IOERR);
                 }
@@ -637,21 +717,306 @@ fn stop_installed_service(kind: DaemonServiceKind, service_path: &Path) -> bool 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn load_config_tolerantly(
+    config_path: &Path,
+    warn_on_error: bool,
+) -> Option<voxid::config::VoxidConfig> {
+    match voxid::fs::load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            if warn_on_error {
+                eprintln!(
+                    "voxid: warning: ignoring config `{}` for log path resolution: {err}",
+                    config_path.display()
+                );
+            }
+            None
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_daemon_log_dirs(
+    config_path: &Path,
+) -> (Option<std::path::PathBuf>, Option<std::path::PathBuf>) {
+    let env_log_dir = std::env::var("VOXID_LOG_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let cfg = load_config_tolerantly(config_path, false);
+    let bootstrap_log_dir =
+        default_daemon_log_paths(cfg.as_ref().map(|c| &c.logging)).map(|p| p.dir);
+    (env_log_dir, bootstrap_log_dir)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_daemon_logs_command(
+    config_path: &Path,
+    lines: usize,
+    follow: bool,
+    bootstrap: bool,
+    print_path: bool,
+) -> ExitCode {
+    let cfg = load_config_tolerantly(config_path, true);
+    let Some(paths) = default_daemon_log_paths(cfg.as_ref().map(|c| &c.logging)) else {
+        eprintln!(
+            "error: could not determine daemon log directory (VOXID_LOG_DIR / HOME / XDG_STATE_HOME / LOCALAPPDATA unset)"
+        );
+        return ExitCode::from(EXIT_IOERR);
+    };
+    let target = if bootstrap {
+        paths.bootstrap_log
+    } else {
+        paths.main_log
+    };
+    if print_path {
+        println!("{}", target.display());
+        return ExitCode::SUCCESS;
+    }
+
+    let meta = match std::fs::metadata(&target) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("voxid: log file does not exist: {}", target.display());
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            eprintln!(
+                "error: failed to access log file {}: {err}",
+                target.display()
+            );
+            return ExitCode::from(EXIT_IOERR);
+        }
+    };
+    if !meta.is_file() {
+        eprintln!(
+            "error: log path is not a regular file: {}",
+            target.display()
+        );
+        return ExitCode::from(EXIT_IOERR);
+    }
+
+    let mut file = match std::fs::File::open(&target) {
+        Ok(f) => f,
+        Err(err) => {
+            eprintln!("error: failed to open log file {}: {err}", target.display());
+            return ExitCode::from(EXIT_IOERR);
+        }
+    };
+
+    if let Err(err) = write_tail_lines(&mut file, lines, &mut std::io::stdout().lock()) {
+        eprintln!("error: failed to read log file {}: {err}", target.display());
+        return ExitCode::from(EXIT_IOERR);
+    }
+    if !follow {
+        return ExitCode::SUCCESS;
+    }
+
+    if let Err(err) = follow_log_file(&target, file) {
+        eprintln!(
+            "error: failed to follow log file {}: {err}",
+            target.display()
+        );
+        return ExitCode::from(EXIT_IOERR);
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_tail_lines(
+    file: &mut std::fs::File,
+    max_lines: usize,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let file_len = file.metadata()?.len();
+    if max_lines == 0 || file_len == 0 {
+        return Ok(());
+    }
+
+    const CHUNK_SIZE: u64 = 8192;
+    let mut scan_end = file_len;
+    let mut last_byte = [0u8; 1];
+    file.seek(SeekFrom::Start(file_len - 1))?;
+    file.read_exact(&mut last_byte)?;
+    if last_byte[0] == b'\n' {
+        scan_end = file_len - 1;
+    }
+
+    let mut remaining = max_lines;
+    let mut pos = scan_end;
+    let mut start_offset = 0u64;
+    let mut buf = vec![0u8; CHUNK_SIZE as usize];
+    let mut found = false;
+
+    while pos > 0 && !found {
+        let to_read = pos.min(CHUNK_SIZE);
+        let chunk_start = pos - to_read;
+        file.seek(SeekFrom::Start(chunk_start))?;
+        file.read_exact(&mut buf[..to_read as usize])?;
+        for idx in (0..to_read as usize).rev() {
+            if buf[idx] == b'\n' {
+                remaining -= 1;
+                if remaining == 0 {
+                    start_offset = chunk_start + (idx as u64) + 1;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        pos = chunk_start;
+    }
+
+    file.seek(SeekFrom::Start(start_offset))?;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+    }
+    out.flush()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn drain_from_offset(
+    file: &mut std::fs::File,
+    offset: &mut u64,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    file.seek(SeekFrom::Start(*offset))?;
+    let mut buf = [0u8; 8192];
+    let mut wrote = false;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+        *offset += n as u64;
+        wrote = true;
+    }
+    if wrote {
+        out.flush()?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn follow_log_file(path: &Path, mut file: std::fs::File) -> std::io::Result<()> {
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+
+    let meta = file.metadata()?;
+    let mut offset = meta.len();
+    #[cfg(unix)]
+    let mut current_id = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+
+    loop {
+        {
+            let mut out = std::io::stdout().lock();
+            if let Err(err) = drain_from_offset(&mut file, &mut offset, &mut out) {
+                if err.kind() == std::io::ErrorKind::BrokenPipe {
+                    return Ok(());
+                }
+                return Err(err);
+            }
+        }
+
+        std::thread::sleep(POLL_INTERVAL);
+
+        let path_meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+
+        #[cfg(unix)]
+        let rotated = {
+            use std::os::unix::fs::MetadataExt;
+            (path_meta.dev(), path_meta.ino()) != current_id
+        };
+        #[cfg(not(unix))]
+        let rotated = false;
+
+        if rotated {
+            // Drain any remaining lines written to the old inode before switching.
+            let mut out = std::io::stdout().lock();
+            if let Err(err) = drain_from_offset(&mut file, &mut offset, &mut out)
+                && err.kind() == std::io::ErrorKind::BrokenPipe
+            {
+                return Ok(());
+            }
+            drop(out);
+            if let Ok(next_file) = std::fs::File::open(path) {
+                #[cfg(unix)]
+                if let Ok(next_meta) = next_file.metadata() {
+                    use std::os::unix::fs::MetadataExt;
+                    current_id = (next_meta.dev(), next_meta.ino());
+                }
+                file = next_file;
+                offset = 0;
+            }
+        } else if path_meta.len() < offset {
+            // Handle in-place truncation (`max_files == 1`).
+            offset = 0;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn spawn_detached_daemon(
     exe: &Path,
     config_path: &Path,
     runtime_dir: Option<&Path>,
+    env_log_dir: Option<&Path>,
+    bootstrap_log_dir: Option<&Path>,
 ) -> Result<u32, String> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--config")
         .arg(config_path)
         .arg("run")
         .arg("--foreground")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stdin(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        if let Some(log_dir) = bootstrap_log_dir {
+            ensure_private_log_dir(log_dir)
+                .map_err(|e| format!("failed to prepare log dir {}: {e}", log_dir.display()))?;
+            let bootstrap_path = log_dir.join(DAEMON_BOOTSTRAP_LOG_FILENAME);
+            let stdout_file = open_private_append_file(&bootstrap_path).map_err(|e| {
+                format!(
+                    "failed to open bootstrap log {}: {e}",
+                    bootstrap_path.display()
+                )
+            })?;
+            let stderr_file = stdout_file
+                .try_clone()
+                .map_err(|e| format!("failed to clone bootstrap log fd: {e}"))?;
+            cmd.stdout(std::process::Stdio::from(stdout_file))
+                .stderr(std::process::Stdio::from(stderr_file));
+        } else {
+            cmd.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = bootstrap_log_dir;
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    }
     if let Some(dir) = runtime_dir {
         cmd.env("VOXID_RUNTIME_DIR", dir);
+    }
+    if let Some(dir) = env_log_dir {
+        cmd.env("VOXID_LOG_DIR", dir);
     }
     #[cfg(unix)]
     {
@@ -716,5 +1081,76 @@ mod tests {
         let restart_code = run_daemon_command(&cfg, DaemonCommand::Restart, Privilege::Root);
         assert_eq!(restart_code, ExitCode::from(EXIT_NOPERM));
         assert!(!dir.exists(), "root restart must not create any files");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0182_i2_i3_a2_spawn_detached_daemon_writes_bootstrap_log() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "voxid-adr0182-spawn-detached-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log_dir = dir.join("logs");
+        let script = dir.join("fake-voxid.sh");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"out-env=${VOXID_LOG_DIR:-UNSET}\"\necho \"err-line\" >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cfg = dir.join("config.toml");
+        std::fs::write(&cfg, "schema_version = 1\n").unwrap();
+
+        // Case 1: env_log_dir = Some -> VOXID_LOG_DIR propagated, bootstrap dir 0o700, log 0o600.
+        let _pid = spawn_detached_daemon(&script, &cfg, None, Some(&log_dir), Some(&log_dir))
+            .expect("spawn fake daemon with env_log_dir");
+        let bootstrap = log_dir.join(DAEMON_BOOTSTRAP_LOG_FILENAME);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(&bootstrap)
+                && text.contains("err-line")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mode_dir = std::fs::metadata(&log_dir).unwrap().permissions().mode() & 0o777;
+        let mode_file = std::fs::metadata(&bootstrap).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_dir, 0o700);
+        assert_eq!(mode_file, 0o600);
+        let text = std::fs::read_to_string(&bootstrap).unwrap();
+        assert!(
+            text.contains(&format!("out-env={}", log_dir.display())),
+            "text={text}"
+        );
+        assert!(text.contains("err-line"), "text={text}");
+
+        // Case 2: env_log_dir = None -> VOXID_LOG_DIR not injected, still appends to bootstrap log.
+        let log_dir2 = dir.join("logs2");
+        let _pid2 = spawn_detached_daemon(&script, &cfg, None, None, Some(&log_dir2))
+            .expect("spawn fake daemon without env_log_dir");
+        let bootstrap2 = log_dir2.join(DAEMON_BOOTSTRAP_LOG_FILENAME);
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline2 {
+            if let Ok(text2) = std::fs::read_to_string(&bootstrap2)
+                && text2.contains("err-line")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let text2 = std::fs::read_to_string(&bootstrap2).unwrap();
+        assert!(
+            text2.contains("out-env=UNSET") || !text2.contains(&log_dir2.display().to_string()),
+            "text2={text2}"
+        );
+        assert!(text2.contains("err-line"), "text2={text2}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

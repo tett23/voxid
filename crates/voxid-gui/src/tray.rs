@@ -11,6 +11,7 @@ pub const TRAY_MENU_ID_TOGGLE_MASTER_BYPASS: &str = "toggle_master_bypass";
 pub const TRAY_MENU_ID_TOGGLE_WINDOW: &str = "toggle_window";
 pub const TRAY_MENU_ID_TOGGLE_OS_MUTE: &str = "toggle_os_mute";
 pub const TRAY_MENU_ID_RESTART_DAEMON: &str = "restart_daemon";
+pub const TRAY_MENU_ID_OPEN_LOGS: &str = "open_logs";
 pub const TRAY_MENU_ID_QUIT_GUI: &str = "quit_gui";
 pub const TRAY_MENU_ID_STOP_ENGINE_AND_QUIT: &str = "stop_engine_and_quit";
 
@@ -20,6 +21,7 @@ pub const TRAY_LABEL_HIDE_WINDOW: &str = "Hide Window";
 pub const TRAY_LABEL_OS_MUTE: &str = "OS Mute";
 pub const TRAY_LABEL_RESTART_DAEMON: &str = "Restart Daemon";
 pub const TRAY_LABEL_RESTARTING_DAEMON: &str = "Restarting Daemon...";
+pub const TRAY_LABEL_OPEN_LOGS: &str = "Open Logs";
 pub const TRAY_LABEL_QUIT_GUI: &str = "Quit GUI";
 pub const TRAY_LABEL_STOP_ENGINE_AND_QUIT: &str = "Stop Engine & Quit";
 
@@ -225,6 +227,7 @@ pub enum TrayAction {
     ToggleWindowVisibility,
     ToggleOsMute,
     RestartDaemon,
+    OpenLogs,
     QuitGuiKeepDaemon,
     StopEngineAndQuit,
 }
@@ -258,6 +261,7 @@ pub struct TrayMenuSnapshot {
     pub window_toggle_label: &'static str,
     pub restart_daemon_label: &'static str,
     pub restart_daemon_enabled: bool,
+    pub open_logs_enabled: bool,
     pub quit_gui_enabled: bool,
 }
 
@@ -285,6 +289,7 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
         TRAY_LABEL_RESTART_DAEMON
     };
     let restart_daemon_enabled = inputs.daemon_lifecycle.can_restart(inputs.runtime_mode);
+    let open_logs_enabled = inputs.runtime_mode != RuntimeMode::WasmInProcess;
     let quit_gui_enabled = inputs.daemon_connected
         && inputs.runtime_mode == RuntimeMode::AttachedClient
         && !is_restarting
@@ -299,6 +304,7 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
         window_toggle_label,
         restart_daemon_label,
         restart_daemon_enabled,
+        open_logs_enabled,
         quit_gui_enabled,
     }
 }
@@ -422,6 +428,7 @@ pub fn map_menu_id_to_action(id: &str) -> Option<TrayAction> {
         TRAY_MENU_ID_TOGGLE_WINDOW => Some(TrayAction::ToggleWindowVisibility),
         TRAY_MENU_ID_TOGGLE_OS_MUTE => Some(TrayAction::ToggleOsMute),
         TRAY_MENU_ID_RESTART_DAEMON => Some(TrayAction::RestartDaemon),
+        TRAY_MENU_ID_OPEN_LOGS => Some(TrayAction::OpenLogs),
         TRAY_MENU_ID_QUIT_GUI => Some(TrayAction::QuitGuiKeepDaemon),
         TRAY_MENU_ID_STOP_ENGINE_AND_QUIT => Some(TrayAction::StopEngineAndQuit),
         _ => None,
@@ -695,7 +702,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
     for (name, inputs) in cases {
         let snap = build_tray_menu_snapshot(inputs);
         out.push_str(&format!(
-            "[{name}] state={:?} header=\"{}\" daemon=\"{}\" bypass={} os_mute={} window=\"{}\" restart=\"{}\" restart_enabled={} quit_gui_enabled={}\n",
+            "[{name}] state={:?} header=\"{}\" daemon=\"{}\" bypass={} os_mute={} window=\"{}\" restart=\"{}\" restart_enabled={} open_logs_enabled={} quit_gui_enabled={}\n",
             snap.icon_state,
             snap.header_label,
             snap.daemon_status_label,
@@ -704,6 +711,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
             snap.window_toggle_label,
             snap.restart_daemon_label,
             snap.restart_daemon_enabled,
+            snap.open_logs_enabled,
             snap.quit_gui_enabled,
         ));
     }

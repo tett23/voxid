@@ -29,7 +29,11 @@ cargo run -p voxid-cli -- devices add --kind input --id mic-main --name "Main Mi
 cargo run -p voxid-cli -- devices list
 cargo run -p voxid-cli -- status
 cargo run -p voxid-cli -- run
+cargo run -p voxid-cli -- daemon logs --lines 50
 ```
+
+Resident daemon logs default to `~/Library/Logs/voxid/` on macOS, `$XDG_STATE_HOME/voxid/` (or `~/.local/state/voxid/`) on Linux, and `%LOCALAPPDATA%\voxid\logs\` on Windows.
+You can override the directory with `VOXID_LOG_DIR` or `[logging].dir` in `config.toml`, inspect logs with `voxid daemon logs` (`--lines`, `--follow`, `--bootstrap`, `--path`), or open them from the tray menu's `Open Logs` item.
 
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
 

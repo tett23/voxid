@@ -16,6 +16,7 @@ pub mod catalog;
 pub mod chain;
 pub mod config;
 pub mod daemon;
+pub mod diagnostics;
 pub mod driver;
 pub mod edit;
 pub mod engine;
