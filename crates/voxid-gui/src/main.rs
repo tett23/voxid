@@ -4,6 +4,7 @@
 //! docs/adr/0009-gui-engine-and-metering-integration.md).
 
 #![cfg_attr(target_family = "wasm", no_main)]
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 #[cfg(not(target_family = "wasm"))]
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]

@@ -408,7 +408,7 @@ fn validate_io_device_counts(config: &VoxidConfig) -> Result<(), EngineError> {
     Ok(())
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(all(any(unix, target_os = "windows"), not(target_arch = "wasm32")))]
 fn record_virtual_shm_truncation(warnings: &mut Vec<String>, truncated: usize) {
     if truncated > 0 {
         warnings.push(format!(
@@ -417,7 +417,7 @@ fn record_virtual_shm_truncation(warnings: &mut Vec<String>, truncated: usize) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "windows"))]
 fn build_virtual_input_enabled_flags(config: &VoxidConfig) -> Vec<Option<Arc<AtomicBool>>> {
     config
         .inputs
@@ -438,7 +438,7 @@ pub fn select_clock_mode(config: &VoxidConfig) -> IoClockMode {
     select_clock_plan_with_resolver(config, |_| None).mode
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "windows"))]
 struct VirtualShmRoute {
     bus_idx: usize,
     shm_slot_idx: usize,
@@ -448,19 +448,19 @@ struct VirtualShmRoute {
     observed_generation: u64,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "windows"))]
 struct VirtualShmIo {
-    arena: Arc<crate::backend::ShmArena>,
+    arena: crate::backend::SharedShmArena,
     inputs: Vec<VirtualShmRoute>,
     outputs: Vec<VirtualShmRoute>,
     scratch: Vec<f32>,
     enable_fades: bool,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "windows"))]
 impl VirtualShmIo {
     fn new(
-        arena: Arc<crate::backend::ShmArena>,
+        arena: crate::backend::SharedShmArena,
         config: &VoxidConfig,
         max_frames: usize,
         pool: &CaptureBridgePool,
@@ -753,32 +753,40 @@ impl VirtualRingIo {
     }
 }
 
-#[cfg(unix)]
-fn open_default_virtual_shm(config: &VoxidConfig) -> Option<Arc<crate::backend::ShmArena>> {
-    let needs_virtual = config
-        .inputs
-        .iter()
-        .any(|i| i.source_kind == InputSourceKind::Virtual)
-        || config
-            .outputs
-            .iter()
-            .any(|o| o.target_kind == OutputTargetKind::Virtual);
-    if !needs_virtual {
-        return None;
-    }
-    let opened = crate::backend::ShmArena::open_existing_owned(crate::backend::SHM_ARENA_NAME)
-        .or_else(|_| {
-            crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
-        });
-
-    let arena = opened.ok()?;
-    let hdr = arena.header();
-    if hdr.magic != crate::backend::SHM_ARENA_MAGIC
-        || hdr.protocol_version != crate::driver::SHM_PROTOCOL_VERSION
+#[cfg(any(unix, target_os = "windows"))]
+fn open_default_virtual_shm(config: &VoxidConfig) -> Option<crate::backend::SharedShmArena> {
+    #[cfg(unix)]
     {
-        return None;
+        let needs_virtual = config
+            .inputs
+            .iter()
+            .any(|i| i.source_kind == InputSourceKind::Virtual)
+            || config
+                .outputs
+                .iter()
+                .any(|o| o.target_kind == OutputTargetKind::Virtual);
+        if !needs_virtual {
+            return None;
+        }
+        let opened = crate::backend::ShmArena::open_existing_owned(crate::backend::SHM_ARENA_NAME)
+            .or_else(|_| {
+                crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
+            });
+
+        let arena = opened.ok()?;
+        let hdr = arena.header();
+        if hdr.magic != crate::backend::SHM_ARENA_MAGIC
+            || hdr.protocol_version != crate::driver::SHM_PROTOCOL_VERSION
+        {
+            return None;
+        }
+        Some(crate::backend::SharedShmArena::Unix(Arc::new(arena)))
     }
-    Some(Arc::new(arena))
+    #[cfg(target_os = "windows")]
+    {
+        let _ = config;
+        None
+    }
 }
 
 /// Zero-allocation, lock-free audio callback processor driven directly from an OS
@@ -976,7 +984,7 @@ impl DirectCallbackProcessor {
     ) {
         self.virtual_input_enabled = build_virtual_input_enabled_flags(config);
         let (vshm, truncated) = VirtualShmIo::new(
-            arena,
+            crate::backend::SharedShmArena::Unix(arena),
             config,
             self.max_block_frames,
             &self.pool,
@@ -1569,7 +1577,7 @@ pub struct PlatformAudioIoDriver {
     active_config: Option<VoxidConfig>,
     active_clock_plan: Option<IoClockPlan>,
     slot_reset_handles: Vec<Option<Arc<AtomicU64>>>,
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "windows"))]
     virtual_input_enabled: Vec<Option<Arc<AtomicBool>>>,
     #[cfg(target_os = "macos")]
     direct_input_slots: [bool; MAX_IO_SLOTS],
@@ -1582,8 +1590,8 @@ pub struct PlatformAudioIoDriver {
     extra_output_rings: Vec<Option<Arc<OwnedSharedRing>>>,
     #[cfg(target_os = "macos")]
     extra_output_enabled: Vec<Arc<AtomicBool>>,
-    #[cfg(unix)]
-    virtual_shm_arena: Option<Arc<crate::backend::ShmArena>>,
+    #[cfg(any(unix, target_os = "windows"))]
+    virtual_shm_arena: Option<crate::backend::SharedShmArena>,
     #[cfg(target_os = "linux")]
     virtual_ring_arena: Option<Arc<crate::backend::VirtualRingArena>>,
     #[cfg(target_os = "linux")]
@@ -1621,7 +1629,7 @@ impl PlatformAudioIoDriver {
             active_config: None,
             active_clock_plan: None,
             slot_reset_handles: Vec::new(),
-            #[cfg(unix)]
+            #[cfg(any(unix, target_os = "windows"))]
             virtual_input_enabled: Vec::new(),
             #[cfg(target_os = "macos")]
             direct_input_slots: [false; MAX_IO_SLOTS],
@@ -1634,7 +1642,7 @@ impl PlatformAudioIoDriver {
             extra_output_rings: Vec::new(),
             #[cfg(target_os = "macos")]
             extra_output_enabled: Vec::new(),
-            #[cfg(unix)]
+            #[cfg(any(unix, target_os = "windows"))]
             virtual_shm_arena: None,
             #[cfg(target_os = "linux")]
             virtual_ring_arena: None,
@@ -1669,17 +1677,47 @@ impl PlatformAudioIoDriver {
         self.virtual_device_ids = device_ids;
     }
 
+    /// Attaches a unified shared-memory arena for virtual audio I/O (ADR 0125, ADR 0191).
+    #[cfg(any(unix, target_os = "windows"))]
+    pub fn set_shared_shm_arena(&mut self, arena: crate::backend::SharedShmArena) {
+        self.virtual_shm_arena = Some(arena);
+    }
+
+    /// Returns the attached unified virtual audio shared-memory arena, if any (ADR 0191).
+    #[cfg(any(unix, target_os = "windows"))]
+    #[must_use]
+    pub fn shared_shm_arena(&self) -> Option<&crate::backend::SharedShmArena> {
+        self.virtual_shm_arena.as_ref()
+    }
+
     /// Attaches a shared-memory arena for virtual audio I/O (ADR 0125).
     #[cfg(unix)]
     pub fn set_virtual_shm_arena(&mut self, arena: Arc<crate::backend::ShmArena>) {
-        self.virtual_shm_arena = Some(arena);
+        self.virtual_shm_arena = Some(crate::backend::SharedShmArena::Unix(arena));
     }
 
     /// Returns the attached virtual audio shared-memory arena, if any (ADR 0145).
     #[cfg(unix)]
     #[must_use]
     pub fn virtual_shm_arena(&self) -> Option<&Arc<crate::backend::ShmArena>> {
-        self.virtual_shm_arena.as_ref()
+        self.virtual_shm_arena
+            .as_ref()
+            .and_then(crate::backend::SharedShmArena::as_unix)
+    }
+
+    /// Attaches a Windows shared-memory arena for virtual audio I/O (ADR 0191).
+    #[cfg(target_os = "windows")]
+    pub fn set_windows_shm_arena(&mut self, arena: Arc<crate::backend::WindowsShmArena>) {
+        self.virtual_shm_arena = Some(crate::backend::SharedShmArena::Windows(arena));
+    }
+
+    /// Returns the attached Windows virtual audio shared-memory arena, if any (ADR 0191).
+    #[cfg(target_os = "windows")]
+    #[must_use]
+    pub fn windows_shm_arena(&self) -> Option<&Arc<crate::backend::WindowsShmArena>> {
+        self.virtual_shm_arena
+            .as_ref()
+            .and_then(crate::backend::SharedShmArena::as_windows)
     }
 
     /// Drains non-fatal driver/capture warnings accumulated since the last call (ADR 0111).
@@ -1791,7 +1829,7 @@ impl PlatformAudioIoDriver {
         };
         let was_enabled = inp.enabled;
         inp.enabled = enabled;
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         let inp = inp.clone();
         if let Some(ref mut cfg) = self.active_config
             && let Some(cfg_inp) = cfg.inputs.get_mut(input_idx)
@@ -1847,7 +1885,7 @@ impl PlatformAudioIoDriver {
             }
         }
 
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         if inp.source_kind == InputSourceKind::Virtual {
             if enabled
                 && !was_enabled
@@ -2107,7 +2145,7 @@ impl PlatformAudioIoDriver {
             out_count,
             #[cfg(target_os = "macos")]
             keep_inputs,
-            #[cfg(unix)]
+            #[cfg(any(unix, target_os = "windows"))]
             None,
             #[cfg(target_os = "linux")]
             None,
@@ -2123,7 +2161,7 @@ impl PlatformAudioIoDriver {
         n: usize,
         stop: Arc<std::sync::atomic::AtomicBool>,
         callbacks: Arc<AtomicU64>,
-        #[cfg(unix)] mut virtual_shm: Option<VirtualShmIo>,
+        #[cfg(any(unix, target_os = "windows"))] mut virtual_shm: Option<VirtualShmIo>,
         #[cfg(target_os = "linux")] mut virtual_ring: Option<VirtualRingIo>,
     ) -> AudioGraph {
         let period = std::time::Duration::from_nanos(
@@ -2146,7 +2184,7 @@ impl PlatformAudioIoDriver {
                 *dst = &mut buf[..n];
             }
             if let Some(ref mut pool) = pool_opt {
-                #[cfg(unix)]
+                #[cfg(any(unix, target_os = "windows"))]
                 {
                     pool.sync_reset_generations();
                     if let Some(ref mut vshm) = virtual_shm {
@@ -2167,7 +2205,7 @@ impl PlatformAudioIoDriver {
                 let _ =
                     graph.process_block(&[], &mut out_slices[..out_count], &mut monitor[..n], n);
             }
-            #[cfg(unix)]
+            #[cfg(any(unix, target_os = "windows"))]
             if let Some(ref mut vshm) = virtual_shm {
                 vshm.write_outputs_from_slices(&out_bufs, n);
             }
@@ -2274,8 +2312,10 @@ impl PlatformAudioIoDriver {
                         Arc::clone(&self.callbacks_processed),
                         Arc::clone(&self.capture_counters),
                     );
-                    if let Some(ref arena) = self.virtual_shm_arena {
-                        processor.set_virtual_shm_arena(Arc::clone(arena), config);
+                    if let Some(ref arena) = self.virtual_shm_arena
+                        && let Some(unix_arena) = arena.as_unix()
+                    {
+                        processor.set_virtual_shm_arena(Arc::clone(unix_arena), config);
                     }
                     let truncated = processor.take_virtual_shm_truncated();
                     record_virtual_shm_truncation(&mut self.warnings, truncated);
@@ -2531,9 +2571,9 @@ impl PlatformAudioIoDriver {
         self.slot_reset_handles = (0..config.inputs.len())
             .map(|idx| pool.slot_reset_handle(idx))
             .collect();
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         let virtual_input_enabled = build_virtual_input_enabled_flags(config);
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         {
             self.virtual_input_enabled = virtual_input_enabled.clone();
         }
@@ -2615,7 +2655,7 @@ impl PlatformAudioIoDriver {
             ..Default::default()
         };
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         let virtual_shm = self
             .virtual_shm_arena
             .clone()
@@ -2646,7 +2686,7 @@ impl PlatformAudioIoDriver {
             out_count,
             #[cfg(target_os = "macos")]
             input_streams,
-            #[cfg(unix)]
+            #[cfg(any(unix, target_os = "windows"))]
             virtual_shm,
             #[cfg(target_os = "linux")]
             virtual_ring,
@@ -2665,7 +2705,7 @@ impl PlatformAudioIoDriver {
         pool: Option<CaptureBridgePool>,
         out_count: usize,
         #[cfg(target_os = "macos")] input_streams: Vec<Option<crate::io_macos::MacOsCaptureStream>>,
-        #[cfg(unix)] virtual_shm: Option<VirtualShmIo>,
+        #[cfg(any(unix, target_os = "windows"))] virtual_shm: Option<VirtualShmIo>,
         #[cfg(target_os = "linux")] virtual_ring: Option<VirtualRingIo>,
     ) -> Result<(), (AudioGraph, EngineError)> {
         let slot = Arc::new(std::sync::Mutex::new(Some(graph)));
@@ -2690,7 +2730,7 @@ impl PlatformAudioIoDriver {
                     block_frames,
                     stop_flag,
                     callbacks_processed,
-                    #[cfg(unix)]
+                    #[cfg(any(unix, target_os = "windows"))]
                     virtual_shm,
                     #[cfg(target_os = "linux")]
                     virtual_ring,
@@ -3181,8 +3221,14 @@ mod tests {
 
         let pool = CaptureBridgePool::new(&build_asrc_slot_configs(&cfg, 128, false), 128);
         let flags = build_virtual_input_enabled_flags(&cfg);
-        let (vshm, truncated) =
-            VirtualShmIo::new(Arc::clone(&arena), &cfg, 128, &pool, &flags, false);
+        let (vshm, truncated) = VirtualShmIo::new(
+            crate::backend::SharedShmArena::Unix(Arc::clone(&arena)),
+            &cfg,
+            128,
+            &pool,
+            &flags,
+            false,
+        );
         assert_eq!(truncated, 3);
         assert_eq!(vshm.inputs.len(), crate::backend::SHM_ARENA_INPUT_SLOTS);
         assert_eq!(vshm.outputs.len(), crate::backend::SHM_ARENA_OUTPUT_SLOTS);

@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub use super::{
-    BundleSearchContext, DriverBundleResolution, GuiDriverInstallOutcome, GuiDriverInstaller,
-    GuiDriverUninstallOutcome, PipeWireStatus, SystemAudioPermissionProvider, SystemSettingsOpener,
-    SystemSettingsPane,
+    BundleSearchContext, DriverBundleResolution, ElevationAction, ElevationLaunchOutcome,
+    ElevationLaunchRequest, GuiDriverInstallOutcome, GuiDriverInstaller, GuiDriverUninstallOutcome,
+    MockWindowsDriverProbe, PipeWireStatus, SystemAudioPermissionProvider, SystemSettingsOpener,
+    SystemSettingsPane, WINDOWS_DRIVER_HELPER_NAME, WINDOWS_INSTALLER_MSI_NAME,
+    Win32WindowsDriverProbe, WindowsDriverProbe, WindowsElevationLauncher,
 };
 use super::{
     DRIVER_BUNDLE_NAME, DriverBundleInfo, DriverError, DriverInstallState, DriverStatus,
@@ -24,6 +26,21 @@ impl BundleSearchContext {
     pub fn from_env() -> Self {
         Self {
             env_override: std::env::var_os("VOXID_DRIVER_BUNDLE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            exe_path: std::env::current_exe()
+                .ok()
+                .map(|p| fs::canonicalize(&p).unwrap_or(p)),
+            cwd: std::env::current_dir().ok(),
+        }
+    }
+
+    /// Builds a [`BundleSearchContext`] for Windows installer discovery
+    /// (`VOXID_WINDOWS_INSTALLER`, `current_exe`, and `current_dir`).
+    #[must_use]
+    pub fn from_windows_env() -> Self {
+        Self {
+            env_override: std::env::var_os("VOXID_WINDOWS_INSTALLER")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             exe_path: std::env::current_exe()
@@ -174,18 +191,23 @@ pub fn current_privilege() -> Privilege {
     }
 }
 
-/// Collects read-only driver status for the given HAL directory and permission providers.
+/// Collects read-only driver status for the given HAL directory, permission providers,
+/// and optional [`WindowsDriverProbe`] (ADR 0191).
 #[must_use]
-pub fn collect_status(
+pub fn collect_status_with_windows_bridge(
     platform: Platform,
     hal_dir: &Path,
     mic_provider: &dyn MicrophonePermissionProvider,
     sys_audio_provider: &dyn SystemAudioPermissionProvider,
     pipewire: Option<PipeWireStatus>,
+    windows_probe: Option<&dyn WindowsDriverProbe>,
 ) -> DriverStatus {
     let install = match platform {
         Platform::MacOs => inspect_installed_bundle(hal_dir),
-        Platform::Linux | Platform::Windows | Platform::Other => DriverInstallState::NotApplicable,
+        Platform::Windows => windows_probe
+            .map(WindowsDriverProbe::probe_install_state)
+            .unwrap_or(DriverInstallState::NotApplicable),
+        Platform::Linux | Platform::Other => DriverInstallState::NotApplicable,
     };
     let compatibility = compatibility_for(&install, SHM_PROTOCOL_VERSION);
     let microphone = match platform {
@@ -209,6 +231,434 @@ pub fn collect_status(
         microphone,
         system_audio,
         pipewire,
+    }
+}
+
+/// Collects read-only driver status for the given HAL directory and permission providers.
+#[must_use]
+pub fn collect_status(
+    platform: Platform,
+    hal_dir: &Path,
+    mic_provider: &dyn MicrophonePermissionProvider,
+    sys_audio_provider: &dyn SystemAudioPermissionProvider,
+    pipewire: Option<PipeWireStatus>,
+) -> DriverStatus {
+    collect_status_with_windows_bridge(
+        platform,
+        hal_dir,
+        mic_provider,
+        sys_audio_provider,
+        pipewire,
+        None,
+    )
+}
+
+/// Searches for a Windows installer package (`VoxidSetup.msi` preferred, then
+/// `voxid-driver-helper.exe`) in priority order (ADR 0191).
+#[must_use]
+pub fn resolve_windows_installer_path(ctx: &BundleSearchContext) -> DriverBundleResolution {
+    let mut candidates = Vec::new();
+
+    if let Some(env_path) = &ctx.env_override
+        && !env_path.as_os_str().is_empty()
+    {
+        push_unique_candidate(&mut candidates, env_path.clone());
+    }
+
+    let canonical_exe = ctx
+        .exe_path
+        .as_ref()
+        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+
+    let names = [WINDOWS_INSTALLER_MSI_NAME, WINDOWS_DRIVER_HELPER_NAME];
+
+    if let Some(exe_path) = &canonical_exe
+        && let Some(exe_dir) = exe_path.parent()
+    {
+        for name in names {
+            push_unique_candidate(&mut candidates, exe_dir.join(name));
+        }
+        if let Some(contents_dir) = exe_dir.parent() {
+            for name in names {
+                push_unique_candidate(&mut candidates, contents_dir.join("Resources").join(name));
+            }
+        }
+    }
+
+    let mut search_roots = Vec::new();
+    if let Some(cwd) = &ctx.cwd {
+        for ancestor in cwd.ancestors() {
+            search_roots.push(ancestor);
+        }
+    }
+    if let Some(exe_path) = &canonical_exe
+        && let Some(exe_dir) = exe_path.parent()
+    {
+        for ancestor in exe_dir.ancestors() {
+            if !search_roots.contains(&ancestor) {
+                search_roots.push(ancestor);
+            }
+        }
+    }
+
+    for root in search_roots {
+        for profile_dir in ["driver-bundle", "release", "debug"] {
+            for name in names {
+                push_unique_candidate(
+                    &mut candidates,
+                    root.join("target").join(profile_dir).join(name),
+                );
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        for name in names {
+            candidates.push(PathBuf::from(name));
+        }
+    }
+
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return DriverBundleResolution::Found(candidate.clone());
+        }
+    }
+
+    DriverBundleResolution::NotFound {
+        searched_paths: candidates,
+    }
+}
+
+/// Quotes an argument following Win32 `CommandLineToArgvW` escaping rules while
+/// rejecting NUL and newline control characters (ADR 0191).
+pub fn quote_windows_arg(raw: &str) -> Result<String, String> {
+    if raw.contains('\0') || raw.contains('\r') || raw.contains('\n') {
+        return Err("Windows installer argument contains forbidden control character".to_string());
+    }
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                out.push(ch);
+                backslashes = 0;
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    Ok(out)
+}
+
+fn windows_msiexec_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+        }
+        let mut buf = vec![0u16; 260];
+        // SAFETY: `buf` has room for 260 UTF-16 code units.
+        let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if len > 0 && len < buf.len() {
+            let sys_dir = String::from_utf16_lossy(&buf[..len]);
+            return PathBuf::from(sys_dir).join("msiexec.exe");
+        }
+        if len >= buf.len() {
+            buf.resize(len + 1, 0);
+            let len2 = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+            if len2 > 0 && len2 < buf.len() {
+                let sys_dir = String::from_utf16_lossy(&buf[..len2]);
+                return PathBuf::from(sys_dir).join("msiexec.exe");
+            }
+        }
+    }
+    PathBuf::from(r"C:\Windows\System32\msiexec.exe")
+}
+
+/// Builds a sanitized [`ElevationLaunchRequest`] for `VoxidSetup.msi` or
+/// `voxid-driver-helper.exe` with `hide_window: true` (ADR 0191).
+pub fn build_windows_elevation_request(
+    action: ElevationAction,
+    installer_path: &Path,
+) -> Result<ElevationLaunchRequest, String> {
+    let path_str = installer_path.to_string_lossy();
+    let is_msi = installer_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("msi"));
+
+    let (executable, arguments) = if is_msi {
+        let quoted = quote_windows_arg(&path_str)?;
+        let flag = match action {
+            ElevationAction::Install | ElevationAction::Update => "/i",
+            ElevationAction::Uninstall => "/x",
+        };
+        (
+            windows_msiexec_path(),
+            format!("{flag} {quoted} /passive /norestart"),
+        )
+    } else {
+        if path_str.contains('\0') || path_str.contains('\r') || path_str.contains('\n') {
+            return Err("Windows helper path contains forbidden control character".to_string());
+        }
+        let flag = match action {
+            ElevationAction::Install => "--install",
+            ElevationAction::Update => "--update",
+            ElevationAction::Uninstall => "--uninstall",
+        };
+        (installer_path.to_path_buf(), flag.to_string())
+    };
+
+    Ok(ElevationLaunchRequest {
+        action,
+        executable,
+        arguments,
+        hide_window: true,
+    })
+}
+
+/// Production Windows UAC elevation launcher backed by `ShellExecuteExW("runas")` with `SW_HIDE`.
+pub struct Win32ShellExecuteLauncher;
+
+impl WindowsElevationLauncher for Win32ShellExecuteLauncher {
+    fn launch_elevated(&mut self, req: &ElevationLaunchRequest) -> ElevationLaunchOutcome {
+        #[cfg(target_os = "windows")]
+        {
+            use core::ffi::c_void;
+
+            const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+            const SW_HIDE: i32 = 0;
+            const SW_SHOWNORMAL: i32 = 1;
+            const ERROR_CANCELLED: u32 = 1223;
+            const INFINITE: u32 = 0xFFFF_FFFF;
+
+            #[repr(C)]
+            struct ShellExecuteInfoW {
+                cb_size: u32,
+                f_mask: u32,
+                hwnd: *mut c_void,
+                lp_verb: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show: i32,
+                h_inst_app: *mut c_void,
+                lp_id_list: *mut c_void,
+                lp_class: *const u16,
+                hkey_class: *mut c_void,
+                dw_hot_key: u32,
+                h_icon_or_monitor: *mut c_void,
+                h_process: *mut c_void,
+            }
+
+            #[link(name = "shell32")]
+            unsafe extern "system" {
+                fn ShellExecuteExW(p_exec_info: *mut ShellExecuteInfoW) -> i32;
+            }
+
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetLastError() -> u32;
+                fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+                fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
+                fn CloseHandle(h_object: *mut c_void) -> i32;
+            }
+
+            let verb: Vec<u16> = "runas".encode_utf16().chain(core::iter::once(0)).collect();
+            let file: Vec<u16> = req
+                .executable
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(core::iter::once(0))
+                .collect();
+            let params: Vec<u16> = req
+                .arguments
+                .encode_utf16()
+                .chain(core::iter::once(0))
+                .collect();
+
+            let mut info = ShellExecuteInfoW {
+                cb_size: core::mem::size_of::<ShellExecuteInfoW>() as u32,
+                f_mask: SEE_MASK_NOCLOSEPROCESS,
+                hwnd: core::ptr::null_mut(),
+                lp_verb: verb.as_ptr(),
+                lp_file: file.as_ptr(),
+                lp_parameters: params.as_ptr(),
+                lp_directory: core::ptr::null(),
+                n_show: if req.hide_window {
+                    SW_HIDE
+                } else {
+                    SW_SHOWNORMAL
+                },
+                h_inst_app: core::ptr::null_mut(),
+                lp_id_list: core::ptr::null_mut(),
+                lp_class: core::ptr::null(),
+                hkey_class: core::ptr::null_mut(),
+                dw_hot_key: 0,
+                h_icon_or_monitor: core::ptr::null_mut(),
+                h_process: core::ptr::null_mut(),
+            };
+
+            // SAFETY: All UTF-16 pointers remain live for the duration of `ShellExecuteExW`.
+            let ok = unsafe { ShellExecuteExW(&mut info) };
+            if ok == 0 {
+                let code = unsafe { GetLastError() };
+                if code == ERROR_CANCELLED {
+                    return ElevationLaunchOutcome::Cancelled;
+                }
+                return ElevationLaunchOutcome::Failed(format!(
+                    "ShellExecuteExW(runas) failed with Win32 error {code}"
+                ));
+            }
+
+            if !info.h_process.is_null() {
+                unsafe {
+                    let _ = WaitForSingleObject(info.h_process, INFINITE);
+                    let mut exit_code: u32 = 0;
+                    let got_code = GetExitCodeProcess(info.h_process, &mut exit_code);
+                    let _ = CloseHandle(info.h_process);
+                    if got_code != 0 && exit_code != 0 {
+                        if exit_code == ERROR_CANCELLED || exit_code == 1602 {
+                            return ElevationLaunchOutcome::Cancelled;
+                        }
+                        return ElevationLaunchOutcome::Failed(format!(
+                            "Windows installer exited with code {exit_code}"
+                        ));
+                    }
+                }
+            }
+
+            ElevationLaunchOutcome::Succeeded(req.executable.clone())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = req;
+            ElevationLaunchOutcome::Failed(
+                "ShellExecuteExW elevation is only available on Windows".to_string(),
+            )
+        }
+    }
+}
+
+/// Deterministic mock [`WindowsElevationLauncher`] for automated tests and CI.
+#[derive(Debug, Default)]
+pub struct MockWindowsElevationLauncher {
+    pub requests: Vec<ElevationLaunchRequest>,
+    pub next_outcome: Option<ElevationLaunchOutcome>,
+}
+
+impl WindowsElevationLauncher for MockWindowsElevationLauncher {
+    fn launch_elevated(&mut self, req: &ElevationLaunchRequest) -> ElevationLaunchOutcome {
+        self.requests.push(req.clone());
+        self.next_outcome
+            .clone()
+            .unwrap_or_else(|| ElevationLaunchOutcome::Succeeded(req.executable.clone()))
+    }
+}
+
+/// Terminal-free Windows GUI driver installer backed by [`WindowsElevationLauncher`].
+pub struct WindowsDriverInstaller {
+    launcher: Box<dyn WindowsElevationLauncher>,
+    search_ctx: BundleSearchContext,
+}
+
+impl WindowsDriverInstaller {
+    /// Constructs a [`WindowsDriverInstaller`] with an explicit launcher and search context.
+    #[must_use]
+    pub fn new(
+        launcher: Box<dyn WindowsElevationLauncher>,
+        search_ctx: BundleSearchContext,
+    ) -> Self {
+        Self {
+            launcher,
+            search_ctx,
+        }
+    }
+
+    /// Constructs a production [`WindowsDriverInstaller`] using `ShellExecuteExW("runas")`.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            launcher: Box::new(Win32ShellExecuteLauncher),
+            search_ctx: BundleSearchContext::from_windows_env(),
+        }
+    }
+
+    /// Resolves the Windows installer and executes `action` through the configured launcher.
+    pub fn execute_action(
+        &mut self,
+        action: ElevationAction,
+    ) -> Result<ElevationLaunchOutcome, Vec<PathBuf>> {
+        let installer_path = match resolve_windows_installer_path(&self.search_ctx) {
+            DriverBundleResolution::Found(path) => path,
+            DriverBundleResolution::NotFound { searched_paths } => return Err(searched_paths),
+        };
+        let req = match build_windows_elevation_request(action, &installer_path) {
+            Ok(req) => req,
+            Err(err) => return Ok(ElevationLaunchOutcome::Failed(err)),
+        };
+        let outcome = self.launcher.launch_elevated(&req);
+        Ok(match outcome {
+            ElevationLaunchOutcome::Succeeded(_) => {
+                ElevationLaunchOutcome::Succeeded(installer_path)
+            }
+            other => other,
+        })
+    }
+}
+
+impl GuiDriverInstaller for WindowsDriverInstaller {
+    fn install_driver(&mut self) -> GuiDriverInstallOutcome {
+        match self.execute_action(ElevationAction::Install) {
+            Err(searched_paths) => GuiDriverInstallOutcome::BundleMissing { searched_paths },
+            Ok(ElevationLaunchOutcome::Succeeded(path)) => GuiDriverInstallOutcome::Installed(path),
+            Ok(ElevationLaunchOutcome::Cancelled) => GuiDriverInstallOutcome::Cancelled,
+            Ok(ElevationLaunchOutcome::Failed(err)) => GuiDriverInstallOutcome::Failed(err),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_install(&mut self) -> Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = WindowsDriverInstaller::from_env().install_driver();
+            let _ = tx.send(outcome);
+        });
+        Some(rx)
+    }
+
+    fn uninstall_driver(&mut self) -> GuiDriverUninstallOutcome {
+        match self.execute_action(ElevationAction::Uninstall) {
+            Err(searched_paths) => GuiDriverUninstallOutcome::BundleMissing { searched_paths },
+            Ok(ElevationLaunchOutcome::Succeeded(_)) => GuiDriverUninstallOutcome::Uninstalled,
+            Ok(ElevationLaunchOutcome::Cancelled) => GuiDriverUninstallOutcome::Cancelled,
+            Ok(ElevationLaunchOutcome::Failed(err)) => GuiDriverUninstallOutcome::Failed(err),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_uninstall(&mut self) -> Option<std::sync::mpsc::Receiver<GuiDriverUninstallOutcome>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = WindowsDriverInstaller::from_env().uninstall_driver();
+            let _ = tx.send(outcome);
+        });
+        Some(rx)
     }
 }
 

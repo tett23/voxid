@@ -29,7 +29,72 @@ pub use virtual_arena::{
     VIRTUAL_RING_FRAMES, VIRTUAL_SLOT_EMPTY, VirtualRingArena, VirtualRingSlot,
 };
 #[cfg(target_os = "windows")]
-pub use windows::{DEFAULT_WINDOWS_SHM_NAME, WindowsVirtualAudioBackend};
+pub use windows::{
+    DEFAULT_WINDOWS_SHM_NAME, IOCTL_VOXID_ATTACH_SHM, IOCTL_VOXID_DETACH_SHM,
+    IOCTL_VOXID_GET_VERSION, IOCTL_VOXID_REMOVE_DEVICE, IOCTL_VOXID_SET_ENABLED,
+    IOCTL_VOXID_SYNC_DEVICE, MockWindowsDriverBridge, MockWindowsDriverBridgeState,
+    VoxidDeviceEnabledRequest, VoxidDeviceRemoveRequest, VoxidDeviceSyncRequest,
+    VoxidDriverVersionInfo, VoxidShmAttachRequest, WindowsDriverBridge, WindowsShmArena,
+    WindowsVirtualAudioBackend, build_user_system_sddl,
+};
+
+/// Unified handle over Unix (`ShmArena`) and Windows (`WindowsShmArena`) shared memory arenas
+/// (ADR 0191).
+#[cfg(any(unix, target_os = "windows"))]
+#[derive(Clone)]
+pub enum SharedShmArena {
+    #[cfg(unix)]
+    Unix(std::sync::Arc<ShmArena>),
+    #[cfg(target_os = "windows")]
+    Windows(std::sync::Arc<WindowsShmArena>),
+}
+
+#[cfg(any(unix, target_os = "windows"))]
+impl SharedShmArena {
+    /// Returns the shared memory arena header.
+    #[must_use]
+    pub fn header(&self) -> &ShmArenaHeader {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(arena) => arena.header(),
+            #[cfg(target_os = "windows")]
+            Self::Windows(arena) => arena.header(),
+        }
+    }
+
+    /// Returns a shared reference to slot `index` (`0..SHM_ARENA_TOTAL_SLOTS`), if in range.
+    #[must_use]
+    pub fn slot(&self, index: usize) -> Option<&ShmSlotRegion> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(arena) => arena.slot(index),
+            #[cfg(target_os = "windows")]
+            Self::Windows(arena) => arena.slot(index),
+        }
+    }
+
+    /// Returns the underlying Unix `Arc<ShmArena>` if this wraps a POSIX arena.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn as_unix(&self) -> Option<&std::sync::Arc<ShmArena>> {
+        match self {
+            Self::Unix(arena) => Some(arena),
+            #[cfg(target_os = "windows")]
+            Self::Windows(_) => None,
+        }
+    }
+
+    /// Returns the underlying Windows `Arc<WindowsShmArena>` if this wraps a Win32 arena.
+    #[cfg(target_os = "windows")]
+    #[must_use]
+    pub fn as_windows(&self) -> Option<&std::sync::Arc<WindowsShmArena>> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(_) => None,
+            Self::Windows(arena) => Some(arena),
+        }
+    }
+}
 
 /// Required sample rate in Hz (48 kHz).
 pub const SAMPLE_RATE_HZ: u32 = 48_000;
