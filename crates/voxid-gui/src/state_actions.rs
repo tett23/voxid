@@ -125,7 +125,10 @@ pub enum StateAction {
         bypass: bool,
     },
 
-    // Master EQ, howling protection, and sends
+    // Master controls, EQ, howling protection, and sends
+    SetMasterBypass {
+        bypass: bool,
+    },
     SetMasterEq {
         eq: ParametricEqConfig,
     },
@@ -335,6 +338,7 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             validate_and_normalize(next)
         }
 
+        StateAction::SetMasterBypass { .. } => validate_and_normalize(current.clone()),
         StateAction::SetMasterEq { eq } => {
             let mut next = current.clone();
             next.master_eq = eq.normalized();

@@ -1297,6 +1297,7 @@ pub struct VoxidApp {
     pub os_mute_tap_fallback: OsMuteTapFallbackGuard,
     pub os_output_mute_supported: bool,
     os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
+    pub window_visible: bool,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
 }
 
@@ -1736,6 +1737,7 @@ impl VoxidApp {
             os_mute_tap_fallback: OsMuteTapFallbackGuard::default(),
             os_output_mute_supported,
             os_output_mute_backend,
+            window_visible: true,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
@@ -4411,6 +4413,23 @@ impl VoxidApp {
         record_undo: bool,
     ) -> bool {
         let prev = self.desired_config.clone();
+        if let crate::state_actions::StateAction::SetMasterBypass { bypass } = action {
+            if let Err(err) = crate::state_actions::reduce(&prev, action) {
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+            let prev_bypass = self.state.master_bypass;
+            self.state.master_bypass = bypass;
+            if let Some(bridge) = &mut self.bridge
+                && let Err(err) = bridge.set_master_bypass(bypass)
+            {
+                self.state.master_bypass = prev_bypass;
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+            self.last_error = None;
+            return true;
+        }
         let next = match crate::state_actions::reduce(&prev, action) {
             Ok(cfg) => cfg,
             Err(err) => {
@@ -4765,11 +4784,95 @@ impl VoxidApp {
         });
     }
 
-    fn apply_master_bypass(&mut self) {
-        self.state.toggle_master_bypass();
-        if let Some(bridge) = &mut self.bridge {
-            let _ = bridge.set_master_bypass(self.state.master_bypass);
+    pub fn apply_master_bypass(&mut self) {
+        let next_bypass = !self.state.master_bypass;
+        let _ = self.commit_config_live(crate::state_actions::StateAction::SetMasterBypass {
+            bypass: next_bypass,
+        });
+    }
+
+    /// Builds [`crate::tray::TrayStatusInputs`] from the current `VoxidApp` state (ADR 0164).
+    #[must_use]
+    pub fn tray_status_inputs(&self) -> crate::tray::TrayStatusInputs<'_> {
+        let (daemon_connected, runtime_mode) = match &self.bridge {
+            Some(bridge) => (bridge.is_connected(), bridge.mode()),
+            None => (false, voxid::engine::RuntimeMode::EmbeddedInGui),
+        };
+        let (_, os_muted) = self.os_output_mute_presentation();
+        crate::tray::TrayStatusInputs {
+            daemon_connected,
+            degraded: self.is_top_bar_degraded(),
+            master_bypass: self.state.master_bypass,
+            os_muted,
+            window_visible: self.window_visible,
+            runtime_mode,
+            status: Some(&self.state.audio_status),
+            cpu_usage_pct: self.state.cpu_usage_pct,
         }
+    }
+
+    /// Projects the current `VoxidApp` state into a [`crate::tray::TrayMenuSnapshot`] (ADR 0164).
+    #[must_use]
+    pub fn tray_menu_snapshot(&self) -> crate::tray::TrayMenuSnapshot {
+        crate::tray::build_tray_menu_snapshot(self.tray_status_inputs())
+    }
+
+    /// Dispatches a [`crate::tray::TrayAction`] through the same state update paths as the GUI top bar (ADR 0164).
+    pub fn dispatch_tray_action(
+        &mut self,
+        action: crate::tray::TrayAction,
+    ) -> crate::tray::TrayDispatchOutcome {
+        match action {
+            crate::tray::TrayAction::ToggleMasterBypass => {
+                self.apply_master_bypass();
+                crate::tray::TrayDispatchOutcome::None
+            }
+            crate::tray::TrayAction::ToggleOsMute => {
+                self.toggle_os_output_mute();
+                crate::tray::TrayDispatchOutcome::None
+            }
+            crate::tray::TrayAction::ToggleWindowVisibility => {
+                self.window_visible = !self.window_visible;
+                crate::tray::TrayDispatchOutcome::SetWindowVisible(self.window_visible)
+            }
+            crate::tray::TrayAction::QuitGuiKeepDaemon => {
+                let can_detach = self.bridge.as_ref().is_some_and(|b| {
+                    b.is_connected() && b.mode() == voxid::engine::RuntimeMode::AttachedClient
+                });
+                if !can_detach {
+                    return crate::tray::TrayDispatchOutcome::None;
+                }
+                if let Some(bridge) = &mut self.bridge {
+                    let _ = bridge.shutdown();
+                }
+                crate::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
+            }
+            crate::tray::TrayAction::StopEngineAndQuit => {
+                self.restore_os_output_mute_on_exit();
+                if let Some(bridge) = &mut self.bridge {
+                    let _ = bridge.stop_engine_and_shutdown();
+                }
+                crate::tray::TrayDispatchOutcome::StopEngineAndQuit
+            }
+        }
+    }
+
+    /// Drains pending actions from `backend`, applies them to `VoxidApp`, and pushes the updated snapshot (ADR 0164).
+    pub fn poll_tray_backend<B: crate::tray::TrayBackend + ?Sized>(
+        &mut self,
+        backend: &mut B,
+    ) -> Vec<crate::tray::TrayDispatchOutcome> {
+        let mut outcomes = Vec::new();
+        while let Some(action) = backend.try_recv_action() {
+            outcomes.push(self.dispatch_tray_action(action));
+        }
+        backend.apply_snapshot(&self.tray_menu_snapshot());
+        outcomes
+    }
+
+    /// Pushes the current [`crate::tray::TrayMenuSnapshot`] to `backend` without draining actions (ADR 0164).
+    pub fn sync_tray_backend<B: crate::tray::TrayBackend + ?Sized>(&self, backend: &mut B) {
+        backend.apply_snapshot(&self.tray_menu_snapshot());
     }
 
     fn apply_howling_protection_mode(&mut self) {

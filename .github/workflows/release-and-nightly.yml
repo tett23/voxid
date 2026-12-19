@@ -65,8 +65,24 @@ jobs:
       - name: Build workspace (release)
         run: cargo build --workspace --release --target ${{ matrix.target }}
 
-      - name: Build voxid-gui with native-window (release)
-        run: cargo build -p voxid-gui --features native-window --release --target ${{ matrix.target }}
+      - name: Build voxid-gui with native-window and system-tray (release)
+        run: cargo build -p voxid-gui --features native-window,system-tray --release --target ${{ matrix.target }}
+
+      - name: Render tray preview and smoke check
+        shell: bash
+        run: |
+          out="target/tray-preview-${{ matrix.target }}"
+          bin="target/${{ matrix.target }}/release/voxid-gui"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            bin="${bin}.exe"
+          fi
+          "$bin" --render-tray-preview "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxid-tray-preview-${{ matrix.target }}
+          path: target/tray-preview-${{ matrix.target }}/
+          if-no-files-found: error
 
       - name: Run workspace tests
         run: cargo test --workspace --target ${{ matrix.target }}
