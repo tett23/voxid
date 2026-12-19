@@ -1,6 +1,6 @@
 # ADR 0179: UI コントロールのホバーとアクティブの視覚フィードバック統一
 
-Status: proposed {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0075-design-principle-svg-icons-no-text-fallback.md","docs/adr/0102-center-pane-toggle-buttons-and-split-right.md","docs/adr/0110-unify-on-off-toggle-presentation-and-active-color.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md"]}
+Status: accepted-pending {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0075-design-principle-svg-icons-no-text-fallback.md","docs/adr/0102-center-pane-toggle-buttons-and-split-right.md","docs/adr/0110-unify-on-off-toggle-presentation-and-active-color.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md"]}
 
 ## 文脈
 

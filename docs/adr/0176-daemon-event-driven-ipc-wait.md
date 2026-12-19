@@ -1,6 +1,6 @@
 # ADR 0176: デーモン制御ループのイベント駆動 IPC 待機への移行
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md"]}
 
 ## 文脈
 
