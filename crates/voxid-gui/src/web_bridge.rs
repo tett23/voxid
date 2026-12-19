@@ -114,6 +114,7 @@ fn default_trial_config() -> VoxidConfig {
         audio: AudioSettings {
             sample_rate: 48_000,
             buffer_frames: 128,
+            ..Default::default()
         },
         active_snapshot: Some("default".to_string()),
         active_profile: None,

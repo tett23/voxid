@@ -12,6 +12,9 @@ pub const STARTUP_FADE_MS: f32 = 20.0;
 /// Startup fade-in ramp length at 48 kHz (960 samples).
 pub const DEFAULT_STARTUP_FADE_SAMPLES: usize = 960;
 
+/// Output ring boundary underrun fade-out and recovery fade-in duration in milliseconds (3.0 ms, ADR 0188).
+pub const RING_BOUNDARY_FADE_MS: f32 = 3.0;
+
 /// Sample-by-sample linear parameter smoother to avoid zipper noise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SmoothedParam {
@@ -84,6 +87,14 @@ pub fn smoothing_samples_for_rate(sample_rate_hz: u32) -> usize {
 #[must_use]
 pub fn startup_fade_samples_for_rate(sample_rate_hz: u32) -> usize {
     ((sample_rate_hz as f32) * STARTUP_FADE_MS / 1000.0)
+        .round()
+        .max(1.0) as usize
+}
+
+/// Computes the output ring boundary fade length in frames for `sample_rate_hz` (ADR 0188).
+#[must_use]
+pub fn ring_boundary_fade_frames_for_rate(sample_rate_hz: u32) -> usize {
+    ((sample_rate_hz as f32) * RING_BOUNDARY_FADE_MS / 1000.0)
         .round()
         .max(1.0) as usize
 }

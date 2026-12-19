@@ -17,6 +17,7 @@ fn empty_config() -> VoxidConfig {
         audio: AudioSettings {
             sample_rate: 48_000,
             buffer_frames: 256,
+            ..Default::default()
         },
         active_snapshot: None,
         active_profile: None,

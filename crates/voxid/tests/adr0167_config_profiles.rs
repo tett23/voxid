@@ -40,6 +40,7 @@ fn base_config() -> VoxidConfig {
         audio: AudioSettings {
             sample_rate: 48_000,
             buffer_frames: 256,
+            ..Default::default()
         },
         inputs: vec![InputDevice::new("mic", "Mic")],
         outputs: vec![OutputDevice::new("main", "Main")],
@@ -92,6 +93,7 @@ fn adr0167_i1_merge_preserves_machine_local_and_optional_audio() {
     other.audio = AudioSettings {
         sample_rate: 48_000,
         buffer_frames: 128,
+        ..Default::default()
     };
 
     // audio = None inherits base.audio
@@ -129,6 +131,7 @@ fn adr0167_i1_merge_preserves_machine_local_and_optional_audio() {
         Some(AudioSettings {
             sample_rate: 48_000,
             buffer_frames: 128,
+            ..Default::default()
         })
     );
     let merged_override = merge_config_profile(&base, &profile_override);
