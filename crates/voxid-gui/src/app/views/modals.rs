@@ -103,6 +103,7 @@ impl VoxidApp {
                 self.config_profile_menu_open = false;
                 self.config_profile_error = None;
                 self.last_error = None;
+                self.refresh_group_sync_conflicts_on_load();
                 Ok(plan)
             }
             Err(err) => {

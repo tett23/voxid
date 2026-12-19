@@ -997,6 +997,7 @@ impl VoxidApp {
         match bridge.switch_profile(&target_id) {
             Ok(_) => {
                 self.sync_desired_from_bridge();
+                self.refresh_group_sync_conflicts_on_load();
                 self.last_error = None;
             }
             Err(err) => {

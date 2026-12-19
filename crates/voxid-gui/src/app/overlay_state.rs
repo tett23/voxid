@@ -18,6 +18,9 @@ impl VoxidApp {
         {
             return OverlayKind::Consent;
         }
+        if self.group_sync_conflict_modal.is_some() {
+            return OverlayKind::GroupSyncConflict;
+        }
         if self.degraded_diagnosis_modal.open {
             return OverlayKind::DegradedDiagnosis;
         }
@@ -60,6 +63,10 @@ impl VoxidApp {
                 .map_or(OverlayState::None, OverlayState::ChainPreview),
             OverlayKind::FoleyEditor => OverlayState::FoleyEditor,
             OverlayKind::DegradedDiagnosis => OverlayState::DegradedDiagnosis,
+            OverlayKind::GroupSyncConflict => self
+                .group_sync_conflict_modal
+                .clone()
+                .map_or(OverlayState::None, OverlayState::GroupSyncConflict),
             OverlayKind::Consent => self
                 .state
                 .consent_prompt
@@ -253,6 +260,9 @@ impl VoxidApp {
         if keep != OverlayKind::DegradedDiagnosis {
             self.degraded_diagnosis_modal.open = false;
         }
+        if keep != OverlayKind::GroupSyncConflict {
+            self.group_sync_conflict_modal = None;
+        }
         if keep != OverlayKind::Consent {
             self.state.consent_prompt = None;
         }
@@ -392,8 +402,12 @@ impl VoxidApp {
             }
             return EscapeOutcome::CancelledTextFocus(target);
         }
-        // 4. General modal overlays (including ADR 0192 DegradedDiagnosis).
+        // 4. General modal overlays (including ADR 0196 GroupSyncConflict and ADR 0192 DegradedDiagnosis).
         match self.active_overlay_kind() {
+            OverlayKind::GroupSyncConflict => {
+                self.close_group_sync_conflict_modal();
+                EscapeOutcome::ClosedOverlay
+            }
             OverlayKind::DegradedDiagnosis => {
                 self.close_degraded_diagnosis_modal();
                 EscapeOutcome::ClosedOverlay

@@ -118,7 +118,7 @@ fn adr0110_i4_a1_a2_sidebar_and_node_editor_on_off_toggles_switch_to_active_on_c
         edges: Vec::new(),
         node_groups: vec![NodeGroupConfig {
             id: "grp-1".to_string(),
-            name: "Node Group".to_string(),
+            name: "Sidebar Group".to_string(),
             node_ids: Vec::new(),
             enabled: false,
             bypass: false,
@@ -201,7 +201,23 @@ fn adr0110_i4_a1_a2_sidebar_and_node_editor_on_off_toggles_switch_to_active_on_c
         })
         .unwrap();
 
-    // 4. Click node group OFF toggle (group-en-grp-1) -> enabled becomes true.
+    // 4. `grp-1` is synchronized via ADR 0196 single source of truth, so `group-en-grp-1`
+    // starts `true` after step 3; click once to disable, then click again to enable.
+    let node_grp_btn = vcx
+        .debug_bounds("group-en-grp-1")
+        .expect("group-en-grp-1 toggle bounds must exist");
+    vcx.simulate_mouse_down(node_grp_btn.center(), MouseButton::Left, Default::default());
+    vcx.simulate_mouse_up(node_grp_btn.center(), MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            let snap = this.current_graph_snapshot().unwrap();
+            let grp = snap.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
+            assert!(!grp.enabled, "group-en-grp-1 click must disable node group");
+            assert!(!this.state.group(grp_id).expect("group").enabled);
+        })
+        .unwrap();
+
     let node_grp_btn = vcx
         .debug_bounds("group-en-grp-1")
         .expect("group-en-grp-1 toggle bounds must exist");
@@ -213,6 +229,7 @@ fn adr0110_i4_a1_a2_sidebar_and_node_editor_on_off_toggles_switch_to_active_on_c
             let snap = this.current_graph_snapshot().unwrap();
             let grp = snap.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
             assert!(grp.enabled, "group-en-grp-1 click must enable node group");
+            assert!(this.state.group(grp_id).expect("group").enabled);
         })
         .unwrap();
 

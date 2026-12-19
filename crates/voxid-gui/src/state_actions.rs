@@ -2,11 +2,13 @@
 //! `VoxidApp` (docs/adr/0158-declarative-state-reconciler-architecture.md).
 
 use voxid::config::{
-    AudioGraphConfig, GraphNodeKind, HowlingProtectionMode, InputChannelMode, InputSoloMode,
-    MixerSend, ParametricEqConfig, SendTap as ConfigSendTap, VoxidConfig,
+    AudioGraphConfig, ChannelGroup, GraphNodeKind, GroupKind, HowlingProtectionMode,
+    InputChannelMode, InputSoloMode, MixerSend, ParametricEqConfig, SendTap as ConfigSendTap,
+    VoxidConfig,
 };
-use voxid::edit::{self, DeviceKind, EditError};
+use voxid::edit::{self, ChannelReorderTarget, DeviceKind, EditError};
 use voxid::engine::EngineError;
+use voxid::group_sync::{sync_endpoint_groups_from_channel_groups, validate_group_sync_invariants};
 use voxid::ui_state::{clamp_delay_ms, clamp_gain_db};
 
 /// Typed state transitions dispatched by `VoxidApp` and `node_editor` handlers (ADR 0158).
@@ -100,6 +102,32 @@ pub enum StateAction {
     },
 
     // Channel group operations
+    CreateChannelGroup {
+        id: String,
+        name: String,
+        kind: GroupKind,
+        member_ids: Vec<String>,
+    },
+    DeleteChannelGroup {
+        id: String,
+    },
+    RenameChannelGroup {
+        id: String,
+        new_name: String,
+    },
+    AssignDeviceToGroup {
+        device_id: String,
+        group_id: Option<String>,
+    },
+    ReorderChannel {
+        direction: DeviceKind,
+        source_id: String,
+        target: ChannelReorderTarget,
+        target_group_id: Option<Option<String>>,
+    },
+    ResolveGroupSyncConflicts {
+        resolved_config: Box<VoxidConfig>,
+    },
     SetGroupEnabled {
         id: String,
         enabled: bool,
@@ -175,6 +203,36 @@ fn validate_and_normalize(config: VoxidConfig) -> Result<VoxidConfig, EngineErro
         .validate()
         .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
     Ok(config.normalized())
+}
+
+fn endpoint_nodes_signature(graph: &AudioGraphConfig) -> Vec<(&str, GraphNodeKind, Option<&str>)> {
+    let mut sig: Vec<(&str, GraphNodeKind, Option<&str>)> = graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, GraphNodeKind::Input | GraphNodeKind::Output))
+        .map(|n| (n.id.as_str(), n.kind, n.device_id.as_deref()))
+        .collect();
+    sig.sort_by_key(|(id, kind, _)| (*id, *kind));
+    sig
+}
+
+fn graph_change_touches_group_sync(current: &VoxidConfig, next_graph: &AudioGraphConfig) -> bool {
+    let Some(ref cur_graph) = current.graph else {
+        return !next_graph.node_groups.is_empty()
+            || !endpoint_nodes_signature(next_graph).is_empty();
+    };
+    cur_graph.node_groups != next_graph.node_groups
+        || endpoint_nodes_signature(cur_graph) != endpoint_nodes_signature(next_graph)
+}
+
+fn validate_sync_and_normalize(mut config: VoxidConfig) -> Result<VoxidConfig, EngineError> {
+    sync_endpoint_groups_from_channel_groups(&mut config)?;
+    config
+        .validate()
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+    let normalized = config.normalized();
+    validate_group_sync_invariants(&normalized)?;
+    Ok(normalized)
 }
 
 fn clamp_config_pan(pan: f32) -> f32 {
@@ -397,16 +455,89 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             validate_and_normalize(next)
         }
 
+        StateAction::CreateChannelGroup {
+            id,
+            name,
+            kind,
+            member_ids,
+        } => {
+            validate_group_sync_invariants(current)?;
+            let mut next = current.clone();
+            let is_output = kind.is_output();
+            for existing in &mut next.groups {
+                if existing.kind.is_output() == is_output {
+                    existing.member_ids.retain(|m| !member_ids.contains(m));
+                }
+            }
+            let mut group = ChannelGroup::new(id, name.trim(), kind);
+            let mut deduped = Vec::new();
+            for mid in member_ids {
+                if !deduped.contains(&mid) {
+                    deduped.push(mid);
+                }
+            }
+            group.member_ids = deduped;
+            next.groups.push(group);
+            validate_sync_and_normalize(next)
+        }
+        StateAction::DeleteChannelGroup { id } => {
+            validate_group_sync_invariants(current)?;
+            let next = edit::delete_group(current, &id).map_err(map_edit_err)?;
+            validate_sync_and_normalize(next)
+        }
+        StateAction::RenameChannelGroup { id, new_name } => {
+            validate_group_sync_invariants(current)?;
+            let next = edit::rename_group(current, &id, &new_name).map_err(map_edit_err)?;
+            validate_sync_and_normalize(next)
+        }
+        StateAction::AssignDeviceToGroup {
+            device_id,
+            group_id,
+        } => {
+            validate_group_sync_invariants(current)?;
+            let next = edit::assign_device_group(current, None, &device_id, group_id.as_deref())
+                .map_err(map_edit_err)?;
+            validate_sync_and_normalize(next)
+        }
+        StateAction::ReorderChannel {
+            direction,
+            source_id,
+            target,
+            target_group_id,
+        } => {
+            let next = edit::reorder_channel_and_group(
+                current,
+                direction,
+                &source_id,
+                &target,
+                target_group_id.as_ref().map(Option::as_deref),
+            )
+            .map_err(map_edit_err)?;
+            if target_group_id.is_some() && next.groups != current.groups {
+                validate_group_sync_invariants(current)?;
+                validate_sync_and_normalize(next)
+            } else {
+                Ok(next)
+            }
+        }
+        StateAction::ResolveGroupSyncConflicts { resolved_config } => {
+            let next = validate_and_normalize(*resolved_config)?;
+            validate_group_sync_invariants(&next)?;
+            Ok(next)
+        }
         StateAction::SetGroupEnabled { id, enabled } => {
-            edit::set_group_enabled(current, &id, enabled).map_err(map_edit_err)
+            validate_group_sync_invariants(current)?;
+            let next = edit::set_group_enabled(current, &id, enabled).map_err(map_edit_err)?;
+            validate_sync_and_normalize(next)
         }
         StateAction::SetGroupMute { id, muted } => {
+            validate_group_sync_invariants(current)?;
             let mut next = current.clone();
             let Some(group) = next.groups.iter_mut().find(|g| g.id == id) else {
                 return Err(EngineError::InvalidConfig(format!("unknown group `{id}`")));
             };
             group.mute = muted;
-            validate_and_normalize(next)
+            validate_sync_and_normalize(next)
         }
         StateAction::SetGroupSolo { id, solo } => {
             edit::set_group_solo(current, &id, solo).map_err(map_edit_err)
@@ -420,9 +551,17 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
         }
 
         StateAction::SetGraph { graph } => {
+            let touches_groups = graph_change_touches_group_sync(current, &graph);
+            if touches_groups {
+                validate_group_sync_invariants(current)?;
+            }
             let mut next = current.clone();
             next.graph = Some(graph);
-            validate_and_normalize(next)
+            let normalized = validate_and_normalize(next)?;
+            if touches_groups {
+                validate_group_sync_invariants(&normalized)?;
+            }
+            Ok(normalized)
         }
         StateAction::SetGraphNodeEnabled { node_id, enabled } => {
             edit::set_graph_node_enabled(current, &node_id, enabled).map_err(map_edit_err)
@@ -436,7 +575,15 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             value,
         } => edit::set_graph_node_param(current, &node_id, &key, value).map_err(map_edit_err),
         StateAction::SetNodeGroupEnabled { group_id, enabled } => {
+            validate_group_sync_invariants(current)?;
             let mut next = current.clone();
+            if let Some(cg) = next.groups.iter_mut().find(|g| g.id == group_id) {
+                cg.enabled = enabled;
+                if enabled {
+                    cg.mute = false;
+                }
+                return validate_sync_and_normalize(next);
+            }
             let Some(ref mut graph) = next.graph else {
                 return Err(EngineError::InvalidConfig(
                     "audio graph is not configured".to_string(),
@@ -448,7 +595,9 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
                 )));
             };
             group.enabled = enabled;
-            validate_and_normalize(next)
+            let normalized = validate_and_normalize(next)?;
+            validate_group_sync_invariants(&normalized)?;
+            Ok(normalized)
         }
         StateAction::SetNodeGroupBypass { group_id, bypass } => {
             let mut next = current.clone();

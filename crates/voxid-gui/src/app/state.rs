@@ -21,6 +21,7 @@ pub enum OverlayKind {
     ChainPreview,
     FoleyEditor,
     DegradedDiagnosis,
+    GroupSyncConflict,
     Consent,
     RestartConfirmation,
     QuitConfirmation,
@@ -44,9 +45,19 @@ impl OverlayKind {
     }
 }
 
+/// UI state for the endpoint group conflict resolution modal (root ADR 0196).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GroupSyncConflictModalState {
+    pub conflicts: Vec<voxid::group_sync::GroupSyncConflict>,
+    pub per_conflict_choices:
+        std::collections::BTreeMap<String, voxid::group_sync::ConflictResolution>,
+    pub error: Option<String>,
+}
+
 /// Exclusive modal/panel overlay state for `VoxidApp` (root ADR 0178, invariant `I1`).
 ///
-/// Includes [`OverlayState::DegradedDiagnosis`] from ADR 0192.
+/// Includes [`OverlayState::DegradedDiagnosis`] from ADR 0192 and
+/// [`OverlayState::GroupSyncConflict`] from ADR 0196.
 #[derive(Debug, Clone, Default)]
 pub enum OverlayState {
     #[default]
@@ -60,6 +71,7 @@ pub enum OverlayState {
     ChainPreview(ChainImportPreviewState),
     FoleyEditor,
     DegradedDiagnosis,
+    GroupSyncConflict(GroupSyncConflictModalState),
     Consent(ConsentPromptState),
     RestartConfirmation(RestartConfirmationState),
     QuitConfirmation(QuitConfirmationState),
@@ -78,6 +90,7 @@ impl OverlayState {
             Self::ChainPreview(_) => OverlayKind::ChainPreview,
             Self::FoleyEditor => OverlayKind::FoleyEditor,
             Self::DegradedDiagnosis => OverlayKind::DegradedDiagnosis,
+            Self::GroupSyncConflict(_) => OverlayKind::GroupSyncConflict,
             Self::Consent(_) => OverlayKind::Consent,
             Self::RestartConfirmation(_) => OverlayKind::RestartConfirmation,
             Self::QuitConfirmation(_) => OverlayKind::QuitConfirmation,

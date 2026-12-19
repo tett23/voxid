@@ -24,6 +24,7 @@ pub mod file_source;
 #[cfg(feature = "fs")]
 pub mod fs;
 pub mod graph;
+pub mod group_sync;
 pub mod io;
 #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
 pub mod io_macos;

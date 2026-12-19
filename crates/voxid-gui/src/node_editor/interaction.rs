@@ -279,25 +279,40 @@ impl crate::app::VoxidApp {
                         .find(|g| g.node_ids.contains(nid))
                         .map(|g| g.id.clone());
                     if let Some(gid) = existing_group_id {
-                        match evaluate_drop_target_group_at(
+                        match evaluate_drop_target_group_at_with_groups(
                             &curr,
                             Some(&prev),
                             nid,
                             pointer_world,
                             zoom,
+                            &self.desired_config.groups,
                         ) {
                             Some(DropTargetEvaluation::Compatible(other_gid)) => {
-                                let mut next = curr.clone();
-                                if let Some(group) =
-                                    next.node_groups.iter_mut().find(|g| g.id == gid)
-                                {
-                                    group.node_ids.retain(|id| id != nid);
-                                    let cloned_group = group.clone();
-                                    layout_group_members(&cloned_group, &mut next.nodes);
+                                let is_endpoint_node =
+                                    curr.nodes.iter().find(|n| &n.id == nid).is_some_and(|n| {
+                                        matches!(
+                                            n.kind,
+                                            GraphNodeKind::Input | GraphNodeKind::Output
+                                        )
+                                    });
+                                if is_endpoint_node {
+                                    if !self.add_node_to_group_with_undo(&other_gid, nid) {
+                                        self.bump_graph_revision();
+                                        self.project_desired_config_into_state();
+                                    }
+                                } else {
+                                    let mut next = curr.clone();
+                                    if let Some(group) =
+                                        next.node_groups.iter_mut().find(|g| g.id == gid)
+                                    {
+                                        group.node_ids.retain(|id| id != nid);
+                                        let cloned_group = group.clone();
+                                        layout_group_members(&cloned_group, &mut next.nodes);
+                                    }
+                                    let mutation_res =
+                                        insert_node_into_group(&mut next, &other_gid, nid);
+                                    self.commit_graph_drop_mutation(prev, next, mutation_res);
                                 }
-                                let mutation_res =
-                                    insert_node_into_group(&mut next, &other_gid, nid);
-                                self.commit_graph_drop_mutation(prev, next, mutation_res);
                             }
                             Some(DropTargetEvaluation::Incompatible { reason, .. }) => {
                                 self.commit_graph_drop_mutation(prev, curr, Err(reason));
@@ -321,6 +336,18 @@ impl crate::app::VoxidApp {
                                     let mut next = curr.clone();
                                     let res = reorder_group_members_by_y(&mut next, &gid);
                                     self.commit_graph_drop_mutation(prev, next, res);
+                                } else if curr.nodes.iter().find(|n| &n.id == nid).is_some_and(
+                                    |n| {
+                                        matches!(
+                                            n.kind,
+                                            GraphNodeKind::Input | GraphNodeKind::Output
+                                        )
+                                    },
+                                ) {
+                                    if !self.remove_node_from_group_with_undo(&gid, nid) {
+                                        self.bump_graph_revision();
+                                        self.project_desired_config_into_state();
+                                    }
                                 } else {
                                     let mut next = curr.clone();
                                     if let Some(group) =
@@ -335,17 +362,32 @@ impl crate::app::VoxidApp {
                             }
                         }
                     } else {
-                        match evaluate_drop_target_group_at(
+                        match evaluate_drop_target_group_at_with_groups(
                             &curr,
                             Some(&prev),
                             nid,
                             pointer_world,
                             zoom,
+                            &self.desired_config.groups,
                         ) {
                             Some(DropTargetEvaluation::Compatible(target_gid)) => {
-                                let mut next = curr.clone();
-                                let res = insert_node_into_group(&mut next, &target_gid, nid);
-                                self.commit_graph_drop_mutation(prev, next, res);
+                                let is_endpoint_node =
+                                    curr.nodes.iter().find(|n| &n.id == nid).is_some_and(|n| {
+                                        matches!(
+                                            n.kind,
+                                            GraphNodeKind::Input | GraphNodeKind::Output
+                                        )
+                                    });
+                                if is_endpoint_node {
+                                    if !self.add_node_to_group_with_undo(&target_gid, nid) {
+                                        self.bump_graph_revision();
+                                        self.project_desired_config_into_state();
+                                    }
+                                } else {
+                                    let mut next = curr.clone();
+                                    let res = insert_node_into_group(&mut next, &target_gid, nid);
+                                    self.commit_graph_drop_mutation(prev, next, res);
+                                }
                             }
                             Some(DropTargetEvaluation::Incompatible { reason, .. }) => {
                                 self.commit_graph_drop_mutation(prev, curr, Err(reason));
@@ -559,25 +601,24 @@ impl crate::app::VoxidApp {
             x: 260.0 + offset,
             y: 120.0 + offset,
         };
-        let mut created_id = None;
+        let id = voxid::group_sync::next_unique_group_id(&self.desired_config, "grp-");
+        let name = voxid::group_sync::next_unique_group_name(&self.desired_config, "Group");
+        let created_id = id.clone();
         let ok = self.apply_graph_mutation_with_undo(|graph| {
-            let id = next_node_group_id(&graph.node_groups);
-            let group_num = graph.node_groups.len() + 1;
             graph.node_groups.push(NodeGroupConfig {
-                id: id.clone(),
-                name: format!("Group {group_num}"),
+                id,
+                name,
                 node_ids: Vec::new(),
                 enabled: true,
                 bypass: false,
                 position,
             });
-            created_id = Some(id);
             Ok(())
         });
         if ok {
             self.selected_graph_nodes.clear();
             self.state.graph_selection = None;
-            self.selected_graph_group = created_id;
+            self.selected_graph_group = Some(created_id);
         }
         ok
     }
@@ -586,12 +627,125 @@ impl crate::app::VoxidApp {
         if self.selected_graph_nodes.is_empty() {
             return false;
         }
+        let Some(prev_graph) = self.current_graph_snapshot() else {
+            return false;
+        };
         let selected: BTreeSet<String> = self.selected_graph_nodes.iter().cloned().collect();
         let custom_name = name
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let mut created_id = None;
+
+        // Classify selected nodes to determine whether to create a ChannelGroup-backed endpoint
+        // group or a DSP-only Series node group (root ADR 0196).
+        let mut selection_kind: Option<voxid::config::NodeGroupKind> = None;
+        let mut endpoint_device_ids: Vec<String> = Vec::new();
+        for nid in &selected {
+            let Some(node) = prev_graph.nodes.iter().find(|n| &n.id == nid) else {
+                self.last_error = Some(format!("graph node `{nid}` not found"));
+                return false;
+            };
+            let cat = match node.kind {
+                GraphNodeKind::Input => voxid::config::NodeGroupKind::InputEndpoint,
+                GraphNodeKind::Output => voxid::config::NodeGroupKind::OutputEndpoint,
+                GraphNodeKind::Splitter | GraphNodeKind::Mixer => {
+                    self.last_error = Some(format!(
+                        "node `{}` ({}) cannot be grouped",
+                        node.id,
+                        node.kind.display_name()
+                    ));
+                    return false;
+                }
+                _ => {
+                    let (ins, outs) = node.kind.ports();
+                    if ins.len() != 1 || outs.len() != 1 {
+                        self.last_error = Some(format!(
+                            "node `{}` ({}) cannot be grouped",
+                            node.id,
+                            node.kind.display_name()
+                        ));
+                        return false;
+                    }
+                    voxid::config::NodeGroupKind::Series
+                }
+            };
+            if let Some(existing) = selection_kind
+                && existing != cat
+            {
+                self.last_error = Some(format!(
+                    "cannot mix {existing:?} and {cat:?} nodes in the same group"
+                ));
+                return false;
+            }
+            selection_kind = Some(cat);
+            if matches!(
+                cat,
+                voxid::config::NodeGroupKind::InputEndpoint
+                    | voxid::config::NodeGroupKind::OutputEndpoint
+            ) && let Some(ref did) = node.device_id
+                && !endpoint_device_ids.contains(did)
+            {
+                endpoint_device_ids.push(did.clone());
+            }
+        }
+
+        if let Some(
+            ep_kind @ (voxid::config::NodeGroupKind::InputEndpoint
+            | voxid::config::NodeGroupKind::OutputEndpoint),
+        ) = selection_kind
+        {
+            let cg_kind = if ep_kind == voxid::config::NodeGroupKind::OutputEndpoint {
+                voxid::config::GroupKind::Output
+            } else {
+                voxid::config::GroupKind::Dca
+            };
+            let id = voxid::group_sync::next_unique_group_id(
+                &self.desired_config,
+                voxid::group_sync::group_id_prefix_for_kind(cg_kind),
+            );
+            let group_name = custom_name.unwrap_or_else(|| {
+                voxid::group_sync::next_unique_group_name(
+                    &self.desired_config,
+                    voxid::group_sync::group_name_prefix_for_kind(cg_kind),
+                )
+            });
+            let mut next_cfg = match crate::state_actions::reduce(
+                &self.desired_config,
+                crate::state_actions::StateAction::CreateChannelGroup {
+                    id: id.clone(),
+                    name: group_name,
+                    kind: cg_kind,
+                    member_ids: endpoint_device_ids,
+                },
+            ) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+            };
+            if let Some(ref mut g) = next_cfg.graph
+                && let Some(group) = g.node_groups.iter().find(|grp| grp.id == id).cloned()
+            {
+                layout_group_members(&group, &mut g.nodes);
+            }
+            if self.commit_config_snapshot(next_cfg, true).is_err() {
+                return false;
+            }
+            self.selected_graph_nodes.clear();
+            self.state.graph_selection = None;
+            self.selected_graph_group = Some(id);
+            if let Some(snap) = self.current_graph_snapshot() {
+                self.clear_pending_wire_if_grouped(&snap);
+            }
+            return true;
+        }
+
+        let id = voxid::group_sync::next_unique_group_id(&self.desired_config, "grp-");
+        let group_name = custom_name.unwrap_or_else(|| {
+            voxid::group_sync::next_unique_group_name(&self.desired_config, "Group")
+        });
+        let created_id = id.clone();
         let ok = self.apply_graph_mutation_with_undo(|graph| {
             // Order selected nodes by existing serial edges when acyclic, falling back to Y coordinate.
             let mut ordered: Vec<String> = selected.iter().cloned().collect();
@@ -669,9 +823,6 @@ impl crate::app::VoxidApp {
                 },
             };
 
-            let id = next_node_group_id(&graph.node_groups);
-            let group_num = graph.node_groups.len() + 1;
-            let group_name = custom_name.unwrap_or_else(|| format!("Group {group_num}"));
             graph.node_groups.push(NodeGroupConfig {
                 id: id.clone(),
                 name: group_name,
@@ -680,17 +831,16 @@ impl crate::app::VoxidApp {
                 bypass: false,
                 position,
             });
-            rewire_group_edges(graph, &id)?;
+            super::layout::rewire_group_edges(graph, &id)?;
             if let Some(group) = graph.node_groups.iter().find(|g| g.id == id).cloned() {
                 layout_group_members(&group, &mut graph.nodes);
             }
-            created_id = Some(id);
             Ok(())
         });
         if ok {
             self.selected_graph_nodes.clear();
             self.state.graph_selection = None;
-            self.selected_graph_group = created_id;
+            self.selected_graph_group = Some(created_id);
             if let Some(snap) = self.current_graph_snapshot() {
                 self.clear_pending_wire_if_grouped(&snap);
             }
@@ -707,6 +857,115 @@ impl crate::app::VoxidApp {
     }
 
     pub fn add_node_to_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {
+        let Some(prev_graph) = self.current_graph_snapshot() else {
+            return false;
+        };
+        let Some(group) = prev_graph
+            .node_groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .cloned()
+        else {
+            self.last_error = Some(format!("node group `{group_id}` not found"));
+            return false;
+        };
+        let Some(node) = prev_graph.nodes.iter().find(|n| n.id == node_id).cloned() else {
+            self.last_error = Some(format!("graph node `{node_id}` not found"));
+            return false;
+        };
+        if let DropTargetEvaluation::Incompatible { reason, .. } =
+            evaluate_group_drop_compatibility_with_groups(
+                &prev_graph,
+                &group,
+                &node,
+                &self.desired_config.groups,
+            )
+        {
+            self.last_error = Some(reason);
+            return false;
+        }
+
+        if matches!(node.kind, GraphNodeKind::Input | GraphNodeKind::Output) {
+            if let Err(err) =
+                voxid::group_sync::validate_group_sync_invariants(&self.desired_config)
+            {
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+            let Some(device_id) = node.device_id.clone() else {
+                self.last_error = Some(format!(
+                    "endpoint node `{node_id}` has no associated device_id"
+                ));
+                return false;
+            };
+            let is_output = node.kind == GraphNodeKind::Output;
+            let already_in_sidebar = self.desired_config.groups.iter().any(|g| g.id == group_id);
+
+            let mut next_cfg = if already_in_sidebar {
+                match crate::state_actions::reduce(
+                    &self.desired_config,
+                    crate::state_actions::StateAction::AssignDeviceToGroup {
+                        device_id,
+                        group_id: Some(group_id.to_string()),
+                    },
+                ) {
+                    Ok(cfg) => cfg,
+                    Err(err) => {
+                        self.last_error = Some(err.to_string());
+                        return false;
+                    }
+                }
+            } else {
+                // Promote a DSP Empty frame into a ChannelGroup-backed endpoint group (root ADR 0196).
+                let mut promoted = self.desired_config.clone();
+                let cg_kind = if is_output {
+                    voxid::config::GroupKind::Output
+                } else {
+                    voxid::config::GroupKind::Dca
+                };
+                for existing in &mut promoted.groups {
+                    if existing.kind.is_output() == is_output {
+                        existing.member_ids.retain(|m| m != &device_id);
+                    }
+                }
+                let mut cg =
+                    voxid::config::ChannelGroup::new(group.id.clone(), group.name.clone(), cg_kind);
+                cg.member_ids.push(device_id);
+                cg.enabled = group.enabled;
+                cg.mute = false;
+                promoted.groups.push(cg);
+                if let Err(err) =
+                    voxid::group_sync::sync_endpoint_groups_from_channel_groups(&mut promoted)
+                {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+                if let Err(err) = promoted.validate() {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+                promoted = promoted.normalized();
+                if let Err(err) = voxid::group_sync::validate_group_sync_invariants(&promoted) {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+                promoted
+            };
+
+            if let Some(ref mut g) = next_cfg.graph
+                && let Some(grp) = g.node_groups.iter().find(|gr| gr.id == group_id).cloned()
+            {
+                layout_group_members(&grp, &mut g.nodes);
+            }
+            if self.commit_config_snapshot(next_cfg, true).is_err() {
+                return false;
+            }
+            if let Some(snap) = self.current_graph_snapshot() {
+                self.clear_pending_wire_if_grouped(&snap);
+            }
+            return true;
+        }
+
         let gid = group_id.to_string();
         let nid = node_id.to_string();
         let ok =
@@ -718,6 +977,43 @@ impl crate::app::VoxidApp {
     }
 
     pub fn remove_node_from_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {
+        let is_sidebar_group = self.desired_config.groups.iter().any(|g| g.id == group_id);
+        if is_sidebar_group {
+            let Some(prev_graph) = self.current_graph_snapshot() else {
+                return false;
+            };
+            let Some(node) = prev_graph.nodes.iter().find(|n| n.id == node_id) else {
+                self.last_error = Some(format!("graph node `{node_id}` not found"));
+                return false;
+            };
+            let Some(device_id) = node.device_id.clone() else {
+                self.last_error = Some(format!(
+                    "endpoint node `{node_id}` has no associated device_id"
+                ));
+                return false;
+            };
+            // Preserve the ChannelGroup and the empty canvas frame even when removing the last node.
+            let mut next_cfg = match crate::state_actions::reduce(
+                &self.desired_config,
+                crate::state_actions::StateAction::AssignDeviceToGroup {
+                    device_id,
+                    group_id: None,
+                },
+            ) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+            };
+            if let Some(ref mut g) = next_cfg.graph
+                && let Some(grp) = g.node_groups.iter().find(|gr| gr.id == group_id).cloned()
+            {
+                layout_group_members(&grp, &mut g.nodes);
+            }
+            return self.commit_config_snapshot(next_cfg, true).is_ok();
+        }
+
         let gid = group_id.to_string();
         let nid = node_id.to_string();
         self.apply_graph_mutation_with_undo(|graph| {
@@ -751,6 +1047,14 @@ impl crate::app::VoxidApp {
         if trimmed.is_empty() {
             return false;
         }
+        if self.desired_config.groups.iter().any(|g| g.id == gid) {
+            return self.dispatch_with_undo(
+                crate::state_actions::StateAction::RenameChannelGroup {
+                    id: gid,
+                    new_name: trimmed,
+                },
+            );
+        }
         self.apply_graph_mutation_with_undo(|graph| {
             let Some(group) = graph.node_groups.iter_mut().find(|g| g.id == gid) else {
                 return Err(format!("node group `{gid}` not found"));
@@ -762,17 +1066,23 @@ impl crate::app::VoxidApp {
 
     pub fn ungroup_node_group_with_undo(&mut self, group_id: &str) -> bool {
         let gid = group_id.to_string();
-        let ok = self.apply_graph_mutation_with_undo(|graph| {
-            let before = graph.node_groups.len();
-            graph.node_groups.retain(|g| g.id != gid);
-            if graph.node_groups.len() == before {
-                return Err(format!("node group `{gid}` not found"));
-            }
-            graph
-                .edges
-                .retain(|e| e.from.node_id != gid && e.to.node_id != gid);
-            Ok(())
-        });
+        let ok = if self.desired_config.groups.iter().any(|g| g.id == gid) {
+            self.dispatch_with_undo(crate::state_actions::StateAction::DeleteChannelGroup {
+                id: gid,
+            })
+        } else {
+            self.apply_graph_mutation_with_undo(|graph| {
+                let before = graph.node_groups.len();
+                graph.node_groups.retain(|g| g.id != gid);
+                if graph.node_groups.len() == before {
+                    return Err(format!("node group `{gid}` not found"));
+                }
+                graph
+                    .edges
+                    .retain(|e| e.from.node_id != gid && e.to.node_id != gid);
+                Ok(())
+            })
+        };
         if ok && self.selected_graph_group.as_deref() == Some(group_id) {
             self.selected_graph_group = None;
         }

@@ -10,7 +10,8 @@ pub use self::actions::{AppAction, AppEffect, BridgeEffect, SessionAudioState, S
 pub use self::driver_assets::{AudioFilePicker, SystemAudioFilePicker};
 pub use self::quit_controller::execute_quit_action;
 pub use self::state::{
-    ContextMenuState, EscapeOutcome, OverlayKind, OverlayState, TextFocusTarget, WorkspaceUiState,
+    ContextMenuState, EscapeOutcome, GroupSyncConflictModalState, OverlayKind, OverlayState,
+    TextFocusTarget, WorkspaceUiState,
 };
 use crate::degraded::redact_diagnostic_text;
 
@@ -482,6 +483,8 @@ pub struct VoxidApp {
     pub ui: WorkspaceUiState,
     pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
     degraded_diagnosis_focus: gpui::FocusHandle,
+    pub group_sync_conflict_modal: Option<GroupSyncConflictModalState>,
+    group_sync_conflict_focus: gpui::FocusHandle,
     last_io_diagnostics_poll_ms: Option<u64>,
     pub stop_engine_on_exit: bool,
     quit_committed: bool,
@@ -791,6 +794,9 @@ impl Render for VoxidApp {
             }
             OverlayKind::DegradedDiagnosis => {
                 root = root.child(self.render_degraded_diagnosis_modal(cx));
+            }
+            OverlayKind::GroupSyncConflict => {
+                root = root.child(self.render_group_sync_conflict_modal(cx));
             }
             OverlayKind::Consent => {
                 if let Some(prompt) = self.state.consent_prompt.clone() {
@@ -1320,6 +1326,8 @@ impl VoxidApp {
             ui: WorkspaceUiState::default(),
             degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
             degraded_diagnosis_focus: cx.focus_handle(),
+            group_sync_conflict_modal: None,
+            group_sync_conflict_focus: cx.focus_handle(),
             last_io_diagnostics_poll_ms: None,
             stop_engine_on_exit: false,
             quit_committed: false,
@@ -1343,6 +1351,7 @@ impl VoxidApp {
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         app.project_selected_monitor_device_idx();
         let _ = app.refresh_se_queue_statuses();
+        app.refresh_group_sync_conflicts_on_load();
         app
     }
 
@@ -1402,6 +1411,7 @@ impl VoxidApp {
                 }
                 self.last_error = None;
                 self.drain_bridge_warnings();
+                self.refresh_group_sync_conflicts_on_load();
                 true
             }
             ConfigReloadOutcome::Rejected(err) => {

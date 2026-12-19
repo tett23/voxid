@@ -66,20 +66,15 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Generates an unused `(id, display_name)` pair for a new channel group of the given kind.
+    /// Generates an unused `(id, display_name)` pair for a new channel group of the given kind
+    /// across both `VoxidConfig::groups` and `graph.node_groups` (root ADR 0196).
     pub fn next_unique_group_id_for_kind(&self, kind: GroupKind) -> (String, String) {
-        let (id_prefix, name_prefix) = match kind {
-            GroupKind::Output => ("out-grp-", "Out Group"),
-            GroupKind::Dca | GroupKind::Link => ("grp-", "Group"),
-        };
-        let mut n = self.config.groups.iter().filter(|g| g.kind == kind).count() + 1;
-        loop {
-            let id = format!("{id_prefix}{n}");
-            if !self.config.groups.iter().any(|g| g.id == id) {
-                return (id, format!("{name_prefix} {n}"));
-            }
-            n += 1;
-        }
+        let id_prefix = voxid::group_sync::group_id_prefix_for_kind(kind);
+        let name_prefix = voxid::group_sync::group_name_prefix_for_kind(kind);
+        (
+            voxid::group_sync::next_unique_group_id(&self.config, id_prefix),
+            voxid::group_sync::next_unique_group_name(&self.config, name_prefix),
+        )
     }
 
     /// Generates an unused `(id, display_name)` pair for a new DCA group.

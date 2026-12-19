@@ -79,11 +79,13 @@ pub(crate) use self::geometry::{
 };
 pub(in crate::node_editor) use self::layout::{
     DropTargetEvaluation, EndpointZoomLayout, derive_group_kind, endpoint_position,
-    evaluate_drop_target_group_at, group_frame_border_color, insert_node_into_group,
-    make_intermediate_node, next_node_group_id, node_world_rect, rects_intersect,
-    rendered_group_bounds, reorder_group_members_by_y, rewire_group_edges,
+    evaluate_drop_target_group_at_with_groups, evaluate_group_drop_compatibility_with_groups,
+    group_frame_border_color, insert_node_into_group, make_intermediate_node, node_world_rect,
+    rects_intersect, rendered_group_bounds, reorder_group_members_by_y,
 };
 pub(crate) use self::layout::{EndpointDragTarget, PortChipDirection, layout_group_members};
+#[cfg(test)]
+pub(in crate::node_editor) use self::layout::{evaluate_drop_target_group_at, rewire_group_edges};
 pub(in crate::node_editor) use self::params::{
     kind_slug, node_binaural_mode, node_param_bool, node_param_f64, node_voice_isolation_preset,
     node_voice_latency_mode, node_voice_mode, paint_binaural_elev_bar, paint_binaural_pad,

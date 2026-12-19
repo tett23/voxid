@@ -762,6 +762,38 @@ impl VoxidApp {
                             }));
                         apply_interactive_feedback(pill, pill_palette)
                     })
+                    .when(self.group_sync_conflict_count() > 0, |row| {
+                        let count = self.group_sync_conflict_count();
+                        row.child(
+                            div()
+                                .id("group-sync-conflict-badge")
+                                .debug_selector(|| "group-sync-conflict-badge".to_string())
+                                .min_h(px(WCAG_TARGET_MIN_PX))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(rgb(ACCENT_AMBER))
+                                .bg(rgb(BG_WARN_SURFACE))
+                                .text_xs()
+                                .text_color(rgb(TEXT_WARN))
+                                .child(render_svg_icon(
+                                    IconKind::Warning,
+                                    ICON_SIZE_XS_PX,
+                                    TEXT_WARN,
+                                ))
+                                .child(format!("Group Sync: {count}"))
+                                .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                                    this.open_group_sync_conflict_modal();
+                                    window.focus(&this.group_sync_conflict_focus, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when_some(high_latency_warning, |row, warn_msg| {
                         row.child(
                             div()
