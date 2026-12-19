@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::io::AsRawFd;
+use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -35,6 +35,170 @@ const SERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Temporary scratch buffer size for non-blocking server reads.
 const READ_CHUNK_BYTES: usize = 8192;
+/// Default upper bound for `run_daemon` event-driven wait timeout (ADR 0176).
+pub const DEFAULT_DAEMON_WAIT_TIMEOUT: Duration = Duration::from_millis(10);
+/// Maximum `pollfd` entries on the stack: listener + clients + optional wakeup fd.
+const MAX_WAIT_POLL_FDS: usize = 1 + MAX_IPC_CONNECTIONS + 1;
+
+/// Outcome of a single [`IpcServer::wait_for_readiness`] call (ADR 0176).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpcWaitOutcome {
+    /// Listener, at least one client socket, or `wakeup_fd` became ready.
+    Ready { wakeup_ready: bool },
+    /// The timeout elapsed with no readable fd events.
+    TimedOut,
+    /// Interrupted by a POSIX signal (`EINTR`); caller should re-check stop flags.
+    Interrupted,
+}
+
+/// Converts a [`Duration`] into a `poll(2)` millisecond timeout.
+///
+/// Zero maps to `0`, positive sub-millisecond durations round up to `1` to avoid
+/// busy-spinning, and values exceeding `i32::MAX` saturate at `i32::MAX`.
+#[must_use]
+fn duration_to_poll_timeout_ms(timeout: Duration) -> libc::c_int {
+    if timeout.is_zero() {
+        0
+    } else if timeout.as_millis() == 0 {
+        1
+    } else {
+        i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX)
+    }
+}
+
+/// Non-blocking self-pipe used to wake [`IpcServer::wait_for_readiness`] from
+/// background threads (e.g. `LocalBridgeServer` or shutdown notifications).
+pub struct WakeupPipe {
+    read_fd: RawFd,
+    write_fd: RawFd,
+}
+
+impl WakeupPipe {
+    /// Creates a new non-blocking, close-on-exec self-pipe.
+    pub fn new() -> Result<Self, EngineError> {
+        let mut fds = [0 as RawFd; 2];
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // SAFETY: Valid two-element `RawFd` array.
+            let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+            if rc != 0 {
+                return Err(EngineError::Ipc(format!(
+                    "pipe2 failed: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            // SAFETY: Valid two-element `RawFd` array.
+            let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+            if rc != 0 {
+                return Err(EngineError::Ipc(format!(
+                    "pipe failed: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+            for &fd in &fds {
+                if let Err(err) = configure_pipe_fd(fd) {
+                    // SAFETY: Both fds were returned by `pipe(2)` above and are not closed yet.
+                    unsafe {
+                        libc::close(fds[0]);
+                        libc::close(fds[1]);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        Ok(Self {
+            read_fd: fds[0],
+            write_fd: fds[1],
+        })
+    }
+
+    /// Returns the read-end file descriptor suitable for passing to
+    /// [`IpcServer::wait_for_readiness`].
+    #[must_use]
+    pub const fn read_fd(&self) -> RawFd {
+        self.read_fd
+    }
+
+    /// Sends a coalescing, non-blocking 1-byte wakeup signal (`EAGAIN` is ignored).
+    pub fn notify(&self) {
+        let byte: u8 = 1;
+        loop {
+            // SAFETY: `self.write_fd` is valid for the lifetime of `self`, and `byte` is 1 readable byte.
+            let rc = unsafe { libc::write(self.write_fd, (&byte as *const u8).cast(), 1) };
+            if rc < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            break;
+        }
+    }
+
+    /// Drains all pending wakeup bytes non-blockingly.
+    pub fn drain(&self) {
+        let mut buf = [0u8; 64];
+        loop {
+            // SAFETY: `self.read_fd` is valid for the lifetime of `self`, and `buf` is writable for `buf.len()` bytes.
+            let rc = unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if rc > 0 {
+                continue;
+            }
+            if rc < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            break;
+        }
+    }
+}
+
+impl Drop for WakeupPipe {
+    fn drop(&mut self) {
+        // SAFETY: Both fds are uniquely owned by `self` and closed exactly once here.
+        unsafe {
+            libc::close(self.read_fd);
+            libc::close(self.write_fd);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn configure_pipe_fd(fd: RawFd) -> Result<(), EngineError> {
+    // SAFETY: Valid open fd returned by `pipe(2)`.
+    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if fd_flags < 0 {
+        return Err(EngineError::Ipc(format!(
+            "fcntl(F_GETFD) failed: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: Valid open fd and flag bitmask.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(EngineError::Ipc(format!(
+            "fcntl(F_SETFD) failed: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: Valid open fd returned by `pipe(2)`.
+    let fl_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if fl_flags < 0 {
+        return Err(EngineError::Ipc(format!(
+            "fcntl(F_GETFL) failed: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: Valid open fd and flag bitmask.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, fl_flags | libc::O_NONBLOCK) } < 0 {
+        return Err(EngineError::Ipc(format!(
+            "fcntl(F_SETFL) failed: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct ErrorFramePayload {
@@ -248,6 +412,85 @@ impl IpcServer {
     pub fn disconnect_all_clients(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.connections.clear();
+        }
+    }
+
+    /// Waits up to `timeout` using `libc::poll` until the listener, any active
+    /// client socket, or the optional `wakeup_fd` is readable (or hangs up/errors).
+    ///
+    /// Releases the internal connection mutex before calling `poll(2)`.
+    /// Precondition: must be called from the single thread owning `IpcServer`
+    /// polling so snapshotted client fds are not closed concurrently, and any
+    /// `Some(fd)` passed as `wakeup_fd` must be a valid open fd with `fd >= 0`.
+    /// Passing a negative `wakeup_fd` returns `Err(EngineError::Ipc(...))`.
+    pub fn wait_for_readiness(
+        &self,
+        timeout: Duration,
+        wakeup_fd: Option<RawFd>,
+    ) -> Result<IpcWaitOutcome, EngineError> {
+        let mut fds = [libc::pollfd {
+            fd: -1,
+            events: 0,
+            revents: 0,
+        }; MAX_WAIT_POLL_FDS];
+        let mut nfds: usize = 0;
+
+        fds[nfds] = libc::pollfd {
+            fd: self.listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        nfds += 1;
+
+        {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| EngineError::Ipc("IPC server state lock poisoned".to_string()))?;
+            for conn in state.connections.iter().take(MAX_IPC_CONNECTIONS) {
+                fds[nfds] = libc::pollfd {
+                    fd: conn.stream.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                nfds += 1;
+            }
+        }
+
+        let wakeup_idx = match wakeup_fd {
+            Some(fd) if fd < 0 => {
+                return Err(EngineError::Ipc(format!(
+                    "invalid negative wakeup_fd: {fd}"
+                )));
+            }
+            Some(fd) => {
+                let idx = nfds;
+                fds[nfds] = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                nfds += 1;
+                Some(idx)
+            }
+            None => None,
+        };
+
+        let timeout_ms = duration_to_poll_timeout_ms(timeout);
+        // SAFETY: `fds` is initialized on the stack with `1 <= nfds <= MAX_WAIT_POLL_FDS`.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+        if rc == 0 {
+            Ok(IpcWaitOutcome::TimedOut)
+        } else if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                Ok(IpcWaitOutcome::Interrupted)
+            } else {
+                Err(EngineError::Ipc(format!("poll failed: {err}")))
+            }
+        } else {
+            let wakeup_ready = wakeup_idx.is_some_and(|idx| fds[idx].revents != 0);
+            Ok(IpcWaitOutcome::Ready { wakeup_ready })
         }
     }
 
@@ -979,4 +1222,21 @@ pub fn send_ipc_request(
     let (rk, rp) =
         exchange_frame_on_stream(&mut stream, req_kind, &req_payload).map_err(EngineError::from)?;
     decode_frame_to_response(rk, &rp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0176_i5_timeout_conversion_boundaries() {
+        assert_eq!(duration_to_poll_timeout_ms(Duration::ZERO), 0);
+        assert_eq!(duration_to_poll_timeout_ms(Duration::from_micros(200)), 1);
+        assert_eq!(duration_to_poll_timeout_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(duration_to_poll_timeout_ms(Duration::from_millis(10)), 10);
+        assert_eq!(
+            duration_to_poll_timeout_ms(Duration::from_secs(10_000_000)),
+            i32::MAX
+        );
+    }
 }
