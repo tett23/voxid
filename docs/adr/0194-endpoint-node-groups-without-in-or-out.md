@@ -1,6 +1,6 @@
 # ADR 0194: `in` または `out` を持たないエンドポイントノードグループ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

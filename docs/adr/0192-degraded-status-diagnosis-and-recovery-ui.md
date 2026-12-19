@@ -1,6 +1,6 @@
 # ADR 0192: DEGRADED 状態の原因診断およびワンクリック復旧 UI
 
-Status: proposed {"depends":["docs/adr/0173-daemon-realtime-audio-io-startup.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0179-ui-control-hover-and-active-feedback.md","docs/adr/0180-buffer-size-switch-crackling-and-degraded-io.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md","docs/adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md"]}
+Status: accepted-pending {"depends":["docs/adr/0173-daemon-realtime-audio-io-startup.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0179-ui-control-hover-and-active-feedback.md","docs/adr/0180-buffer-size-switch-crackling-and-degraded-io.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md","docs/adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md"]}
 
 ## 文脈
 
