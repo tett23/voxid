@@ -312,12 +312,19 @@ pub fn sync_config_into_shell_state(
             })
             .collect();
 
+        let has_graph_node = config.graph.as_ref().is_none_or(|graph| {
+            graph.nodes.iter().any(|n| {
+                n.kind == GraphNodeKind::Input && n.device_id.as_deref() == Some(inp.id.as_str())
+            })
+        });
+
         state.add_channel(ChannelMixerState {
             id: cid,
             name: inp.name.clone(),
             direction: IoDirection::Input,
             group_id: gid,
             enabled: inp.enabled,
+            has_graph_node,
             solo: inp.solo != InputSoloMode::Off,
             gain_db: inp.gain_db,
             pan: if inp.pan.is_finite() {
@@ -351,12 +358,19 @@ pub fn sync_config_into_shell_state(
             .iter()
             .find(|g| g.kind == GroupKind::Output && g.member_ids.contains(&out.id))
             .and_then(|g| group_id_map.get(g.id.as_str()).copied());
+        let has_graph_node = config.graph.as_ref().is_none_or(|graph| {
+            graph.nodes.iter().any(|n| {
+                n.kind == GraphNodeKind::Output && n.device_id.as_deref() == Some(out.id.as_str())
+            })
+        });
+
         state.add_channel(ChannelMixerState {
             id: cid,
             name: out.name.clone(),
             direction: IoDirection::Output,
             group_id: gid,
             enabled: out.enabled,
+            has_graph_node,
             solo: false,
             gain_db: out.gain_db,
             pan: 0.0,

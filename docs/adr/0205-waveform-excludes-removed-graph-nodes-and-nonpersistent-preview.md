@@ -1,6 +1,6 @@
 # ADR 0205: ノード削除後の波形一覧残留の解消と Assets 試聴の非永続プレビュースロット化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

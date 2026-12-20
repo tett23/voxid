@@ -128,6 +128,7 @@ fn adr0009_i5_frozen_view_drains_ring_without_mutating_history() {
         direction: IoDirection::Input,
         group_id: None,
         enabled: true,
+        has_graph_node: true,
         solo: false,
         gain_db: 0.0,
         pan: 0.0,

@@ -71,6 +71,9 @@ pub struct ChannelMixerState {
     pub direction: IoDirection,
     pub group_id: Option<GroupId>,
     pub enabled: bool,
+    /// Whether a corresponding `GraphNodeKind::Input` or `Output` node exists
+    /// in `config.graph` (defaults to `true` when `config.graph` is `None`, ADR 0205).
+    pub has_graph_node: bool,
     pub solo: bool,
     /// Allowed range: -60.0 to 12.0 dB.
     pub gain_db: f32,
@@ -953,24 +956,26 @@ impl VoxidShellState {
             .collect()
     }
 
-    /// Returns channels to display in the 2D waveform view (ADR 0004 I7, ADR 0100 I1).
+    /// Returns channels to display in the 2D waveform view (ADR 0004 I7, ADR 0100 I1, ADR 0205 I2).
     #[must_use]
     pub fn visible_waveform_channels(&self) -> Vec<&ChannelMixerState> {
         match self.waveform_scope {
-            WaveformScope::All => self.channels.iter().collect(),
+            WaveformScope::All => self.channels.iter().filter(|c| c.has_graph_node).collect(),
             WaveformScope::EnabledOnly => self
                 .channels
                 .iter()
-                .filter(|c| self.is_channel_effectively_enabled(c))
+                .filter(|c| c.has_graph_node && self.is_channel_effectively_enabled(c))
                 .collect(),
             WaveformScope::SelectedOnly => match self.selected_target {
-                Some(SelectionTarget::Channel(cid)) => {
-                    self.channels.iter().filter(|c| c.id == cid).collect()
-                }
+                Some(SelectionTarget::Channel(cid)) => self
+                    .channels
+                    .iter()
+                    .filter(|c| c.has_graph_node && c.id == cid)
+                    .collect(),
                 Some(SelectionTarget::Group(gid)) => self
                     .channels
                     .iter()
-                    .filter(|c| c.group_id == Some(gid))
+                    .filter(|c| c.has_graph_node && c.group_id == Some(gid))
                     .collect(),
                 None => Vec::new(),
             },
@@ -1135,6 +1140,7 @@ mod tests {
             direction: IoDirection::Input,
             group_id: None,
             enabled,
+            has_graph_node: true,
             solo: false,
             gain_db: 0.0,
             pan: 0.0,
@@ -1613,6 +1619,115 @@ mod tests {
         assert_eq!(
             shell.waveform_empty_state(),
             WaveformEmptyState::NoEnabledChannels
+        );
+    }
+
+    #[test]
+    fn adr0205_i2_visible_waveform_channels_excludes_missing_graph_node() {
+        let mut shell = empty_shell();
+        let gid = GroupId(10);
+        shell.add_group(make_group(
+            10,
+            "Group A",
+            true,
+            false,
+            vec![ChannelId(1), ChannelId(2)],
+        ));
+
+        let mut ch_present_enabled = make_channel(1, "Mic Present", true);
+        ch_present_enabled.group_id = Some(gid);
+        ch_present_enabled.has_graph_node = true;
+
+        let mut ch_missing_enabled = make_channel(2, "Mic Missing Enabled", true);
+        ch_missing_enabled.group_id = Some(gid);
+        ch_missing_enabled.has_graph_node = false;
+
+        let mut ch_missing_disabled = make_channel(3, "Mic Missing Disabled", false);
+        ch_missing_disabled.has_graph_node = false;
+
+        let mut ch_present_disabled = make_channel(4, "Mic Present Disabled", false);
+        ch_present_disabled.has_graph_node = true;
+
+        shell.add_channel(ch_present_enabled);
+        shell.add_channel(ch_missing_enabled);
+        shell.add_channel(ch_missing_disabled);
+        shell.add_channel(ch_present_disabled);
+
+        // Sidebar retains all channels regardless of has_graph_node.
+        assert_eq!(shell.channels.len(), 4);
+        assert_eq!(shell.filtered_channels().len(), 4);
+
+        // WaveformScope::All excludes !has_graph_node.
+        shell.waveform_scope = WaveformScope::All;
+        let ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, vec![ChannelId(1), ChannelId(4)]);
+
+        // WaveformScope::EnabledOnly excludes !has_graph_node even when enabled.
+        shell.waveform_scope = WaveformScope::EnabledOnly;
+        let ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, vec![ChannelId(1)]);
+
+        // WaveformScope::SelectedOnly (single channel) excludes !has_graph_node.
+        shell.waveform_scope = WaveformScope::SelectedOnly;
+        shell.selected_target = Some(SelectionTarget::Channel(ChannelId(2)));
+        assert!(shell.visible_waveform_channels().is_empty());
+
+        shell.selected_target = Some(SelectionTarget::Channel(ChannelId(1)));
+        let ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, vec![ChannelId(1)]);
+
+        // WaveformScope::SelectedOnly (group) excludes !has_graph_node members.
+        shell.selected_target = Some(SelectionTarget::Group(gid));
+        let ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, vec![ChannelId(1)]);
+
+        // Restoring has_graph_node = true brings ch 2 back immediately.
+        shell.channel_mut(ChannelId(2)).unwrap().has_graph_node = true;
+        shell.waveform_scope = WaveformScope::All;
+        let ids: Vec<ChannelId> = shell
+            .visible_waveform_channels()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, vec![ChannelId(1), ChannelId(2), ChannelId(4)]);
+
+        // When all channels lose their graph node, waveform_empty_state returns scope-appropriate values.
+        for ch in &mut shell.channels {
+            ch.has_graph_node = false;
+        }
+        assert!(shell.visible_waveform_channels().is_empty());
+        assert_eq!(shell.channels.len(), 4);
+
+        shell.waveform_scope = WaveformScope::All;
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoDevicesConfigured
+        );
+        shell.waveform_scope = WaveformScope::EnabledOnly;
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoEnabledChannels
+        );
+        shell.waveform_scope = WaveformScope::SelectedOnly;
+        assert_eq!(
+            shell.waveform_empty_state(),
+            WaveformEmptyState::NoSelectedChannel
         );
     }
 }

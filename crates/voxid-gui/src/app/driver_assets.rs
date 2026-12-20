@@ -1978,8 +1978,8 @@ impl VoxidApp {
     }
 
     pub fn toggle_asset_preview(&mut self, entry: &AudioAssetEntry) {
-        if let Some((prev_asset_id, prev_input_id)) = self.previewing_asset_input.take() {
-            let _ = self.dispatch_effect(BridgeEffect::StopFileSource(prev_input_id));
+        if let Some(prev_asset_id) = self.previewing_asset_input.take() {
+            let _ = self.dispatch_effect(BridgeEffect::StopFoleyPreview);
             if prev_asset_id == entry.id {
                 return;
             }
@@ -1987,37 +1987,33 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        if let Some(existing) = bridge
-            .config()
-            .inputs
-            .iter()
-            .find(|inp| {
-                inp.audio_file
-                    .as_ref()
-                    .is_some_and(|f| f.path == entry.path)
-            })
-            .map(|inp| inp.id.clone())
-        {
-            if let Err(err) = bridge.trigger_one_shot(&existing) {
-                self.last_error = Some(err.to_string());
-            } else {
-                self.previewing_asset_input = Some((entry.id.clone(), existing));
-                self.last_error = None;
-            }
+        if bridge.mode() == voxid::engine::RuntimeMode::AttachedClient {
+            self.previewing_asset_input = None;
+            self.last_error = Some(
+                "デーモン接続モード（AttachedClient）では Assets 試聴は未対応です（IPC 拡張対象外のためローカル再生モードでのみ試聴できます）"
+                    .to_string(),
+            );
             return;
         }
-        match bridge.add_file_audio_input_from_asset(entry, None, Some(false)) {
-            Ok(new_id) => {
-                let trigger_res = bridge.trigger_one_shot(&new_id);
-                self.sync_desired_from_bridge();
-                if let Err(err) = trigger_res {
-                    self.last_error = Some(err.to_string());
-                } else {
-                    self.previewing_asset_input = Some((entry.id.clone(), new_id));
-                    self.last_error = None;
-                }
+        if let Some(session) = &mut self.foley_editor
+            && session.preview_playing
+        {
+            session.preview_playing = false;
+        }
+        let clip = match bridge.decode_audio_file_for_editor(std::path::Path::new(&entry.path)) {
+            Ok(clip) => clip,
+            Err(err) => {
+                self.previewing_asset_input = None;
+                self.last_error = Some(err.to_string());
+                return;
             }
-            Err(err) => self.last_error = Some(err.to_string()),
+        };
+        if let Err(err) = bridge.load_foley_preview_clip(clip, true) {
+            self.previewing_asset_input = None;
+            self.last_error = Some(err.to_string());
+        } else {
+            self.previewing_asset_input = Some(entry.id.clone());
+            self.last_error = None;
         }
     }
 }

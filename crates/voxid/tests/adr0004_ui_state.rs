@@ -23,6 +23,7 @@ fn sample_channel(
         direction,
         group_id,
         enabled: true,
+        has_graph_node: true,
         solo: false,
         gain_db: 0.0,
         pan: 0.0,

@@ -79,6 +79,7 @@ fn adr0028_a1_a2_a3_gui_compile_and_meter_unit_tests() {
         direction: IoDirection::Input,
         group_id: None,
         enabled: true,
+        has_graph_node: true,
         solo: false,
         gain_db: -6.0,
         pan: 0.0,
