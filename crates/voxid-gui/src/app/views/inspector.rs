@@ -1,6 +1,7 @@
 //! `views/inspector` submodule of `VoxidApp` (root ADR 0178).
 
 use crate::app::*;
+use crate::ui::BG_CONTROL_HOVER;
 
 /// Minimum height reserved for the center main pane body + toolbar (ADR 0060).
 pub const MAIN_PANE_MIN_HEIGHT_PX: f32 = 120.0;
@@ -154,6 +155,15 @@ pub fn effective_panel_height(
     desired_px.max(safe_min).min(max_allowed)
 }
 
+/// Returns the text spacing override currently applied to `VoxidApp` routing rows (root ADR 0216).
+///
+/// Neither native nor single-`<canvas>` WASM `VoxidApp` currently holds a live `1.4.12`
+/// letter/word-spacing override flag, so this returns `None` to avoid over-expanding `1.0x` rows.
+#[must_use]
+pub(crate) fn effective_route_text_spacing() -> Option<crate::ui::TextSpacingSpec> {
+    None
+}
+
 impl VoxidApp {
     pub(crate) fn render_input_channel_mode_row(
         &self,
@@ -201,8 +211,7 @@ impl VoxidApp {
         .mode
             == ReflowMode::SinglePane;
         let rem_px = crate::ui::rem_size_px_for_scale(self.ui_text_scale);
-        let route_widths =
-            route_column_widths_px(rem_px, Some(crate::ui::TextSpacingSpec::wcag_minimum()));
+        let route_widths = route_column_widths_px(rem_px, effective_route_text_spacing());
         let insp_avail_w = if narrow {
             let (vp_w, _) = self.last_viewport_size.get();
             Some((vp_w - 16.0).max(0.0))
@@ -1988,23 +1997,30 @@ impl VoxidApp {
             PaneHeightDragTarget::BottomDeckHeight => "Resize Bottom Deck",
             PaneHeightDragTarget::InspectorHeight => "Resize Inspector Panel",
         };
+        let mut container = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .role(gpui::Role::Splitter)
+            .accessibility_id(id)
+            .aria_label(label)
+            .aria_orientation(gpui::Orientation::Horizontal)
+            .group(id)
+            .w_full()
+            .h(px(PANE_DIVIDER_HEIGHT_PX))
+            .min_h(px(WCAG_TARGET_MIN_PX))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_row_resize();
+        if target == PaneHeightDragTarget::BottomDeckHeight {
+            container = container
+                .bg(rgb(BG_PANEL))
+                .border_t_1()
+                .border_color(rgb(BORDER_SUBTLE));
+        }
         crate::ui::apply_focus_ring(
-            div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .role(gpui::Role::Splitter)
-                .accessibility_id(id)
-                .aria_label(label)
-                .aria_orientation(gpui::Orientation::Horizontal)
-                .group(id)
-                .w_full()
-                .h(px(PANE_DIVIDER_HEIGHT_PX))
-                .min_h(px(WCAG_TARGET_MIN_PX))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_row_resize()
+            container
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -2040,8 +2056,7 @@ impl VoxidApp {
             div()
                 .w_full()
                 .h(px(crate::ui::tokens::PANE_DIVIDER_VISUAL_HEIGHT_PX))
-                .bg(rgb(BG_WINDOW))
-                .group_hover(id, |s| s.bg(rgb(BORDER_SUBTLE)))
+                .group_hover(id, |s| s.bg(rgb(BG_CONTROL_HOVER)))
                 .flex()
                 .items_center()
                 .justify_center()

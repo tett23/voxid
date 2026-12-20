@@ -867,7 +867,7 @@ pub const ROUTE_TAP_COL_REM: f32 = 3.25;
 pub const ROUTE_STEP_COL_REM: f32 = 2.25;
 pub const GAIN_DB_READOUT_MIN_W_REM: f32 = 4.5;
 pub const ZOOM_LABEL_MIN_W_REM: f32 = 2.25;
-pub const ROUTE_LABEL_MIN_W_PX: f32 = 88.0;
+pub const ROUTE_LABEL_MIN_W_PX: f32 = 72.0;
 pub const ROUTE_COL_GAP_PX: f32 = 4.0;
 
 /// Resolved pixel widths for the aligned routing controls cluster (root ADR 0199).
@@ -1086,7 +1086,7 @@ pub fn aligned_route_row_responsive(
             .flex_col()
             .gap_1()
             .child(div().w_full().min_w_0().child(label_el))
-            .child(div().w_full().flex().justify_end().child(controls))
+            .child(div().w_full().flex().justify_start().child(controls))
     } else {
         div()
             .id(row_id.into())
