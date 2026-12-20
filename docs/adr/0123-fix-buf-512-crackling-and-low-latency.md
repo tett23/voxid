@@ -1,6 +1,6 @@
 # ADR 0123: Buf = 512 音切れ修正および 16 ms 以下低遅延モード
 
-Status: superseded [{"part":"I3（非ダイレクト入力 128 クランプおよび ASRC 整合）","by":["docs/adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md"],"kind":"supplement"}]
+Status: superseded [{"part":"I3（非ダイレクト入力 128 クランプおよび ASRC 整合）","by":["docs/adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md"],"kind":"supplement"},{"part":"I3（既定値 128 クランプを MatchOutput 既定へ変更）","by":["docs/adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0188: macOS Process Tap バッファ指標観測、二重設定整理、および追加出力リングフェード
 
-Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0013-physical-device-app-and-system-audio-capture.md","docs/adr/0022-callback-driven-low-latency-audio-io.md","docs/adr/0023-hardware-buffer-size-and-latency-metrics.md","docs/adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md","docs/adr/0123-fix-buf-512-crackling-and-low-latency.md","docs/adr/0134-startup-master-and-bus-fade-in-ramp.md","docs/adr/0180-buffer-size-switch-crackling-and-degraded-io.md"]}
+Status: superseded-pending {"changes":[{"part":"4. CaptureBlockPolicy（#[default] を MatchOutput へ変更）および実装しないこと（Settings -> Audio 露出先送り解除）","by":["docs/adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md"],"kind":"replace"}],"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0013-physical-device-app-and-system-audio-capture.md","docs/adr/0022-callback-driven-low-latency-audio-io.md","docs/adr/0023-hardware-buffer-size-and-latency-metrics.md","docs/adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md","docs/adr/0123-fix-buf-512-crackling-and-low-latency.md","docs/adr/0134-startup-master-and-bus-fade-in-ramp.md","docs/adr/0180-buffer-size-switch-crackling-and-degraded-io.md"]}
 
 ## 文脈
 
