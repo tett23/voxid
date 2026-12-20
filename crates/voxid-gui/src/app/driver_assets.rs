@@ -1693,7 +1693,7 @@ impl VoxidApp {
         }
     }
 
-    pub(crate) fn toggle_file_loop_mode(&mut self, cid: ChannelId, loop_enabled: bool) {
+    pub fn toggle_file_loop_mode(&mut self, cid: ChannelId, loop_enabled: bool) {
         let Some((id, _, _)) = self.input_source_info(cid) else {
             return;
         };
@@ -1894,8 +1894,10 @@ impl VoxidApp {
         });
         match bridge.add_file_audio_input_from_asset(entry, group_str_id.as_deref(), None) {
             Ok(new_id) => {
-                if entry.category == AudioAssetCategory::Bgm {
-                    self.file_loop_playing.insert(new_id, true);
+                let (source_kind, auto_play) =
+                    voxid::asset_catalog::resolve_drop_source_kind(entry.category, None);
+                if source_kind == InputSourceKind::LoopAudio {
+                    self.file_loop_playing.insert(new_id, auto_play);
                 }
                 self.sync_desired_from_bridge();
                 if let Some(cid) = self

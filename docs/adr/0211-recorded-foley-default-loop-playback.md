@@ -1,6 +1,6 @@
 # ADR 0211: Recorded（フォーリー）アセットの入力追加時における既定のループ再生化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

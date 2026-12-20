@@ -50,7 +50,7 @@ fn write_test_wav(path: &Path) {
 }
 
 #[test]
-fn adr0019_i3_a3_drop_asset_maps_category_to_input_kind_and_group() {
+fn adr0211_i2_i4_a2_adr0019_i3_a3_drop_asset_maps_category_to_input_kind_and_group() {
     let dir = temp_dir("i3");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
@@ -106,21 +106,30 @@ fn adr0019_i3_a3_drop_asset_maps_category_to_input_kind_and_group() {
     assert!(!sfx_dev.audio_file.as_ref().unwrap().auto_play);
 
     let rec_dev = saved.inputs.iter().find(|d| d.id == rec_id).unwrap();
-    assert_eq!(rec_dev.source_kind, InputSourceKind::OneShotAudio);
-    assert!(!rec_dev.audio_file.as_ref().unwrap().auto_play);
+    assert_eq!(rec_dev.source_kind, InputSourceKind::LoopAudio);
+    assert!(rec_dev.audio_file.as_ref().unwrap().auto_play);
 
     let grp = saved.groups.iter().find(|g| g.id == "g1").unwrap();
     assert!(grp.member_ids.contains(&sfx_id));
     assert!(grp.member_ids.contains(&rec_id));
 
-    // Toggle loop enabled on recorded input
+    // Toggle loop disabled on recorded input (root ADR 0211)
     bridge
-        .set_file_playback_loop_enabled(&rec_id, true)
+        .set_file_playback_loop_enabled(&rec_id, false)
         .unwrap();
     let saved_after = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
     let rec_after = saved_after.inputs.iter().find(|d| d.id == rec_id).unwrap();
-    assert_eq!(rec_after.source_kind, InputSourceKind::LoopAudio);
-    assert!(rec_after.audio_file.as_ref().unwrap().auto_play);
+    assert_eq!(rec_after.source_kind, InputSourceKind::OneShotAudio);
+    assert!(!rec_after.audio_file.as_ref().unwrap().auto_play);
+
+    // Toggle loop back enabled on recorded input
+    bridge
+        .set_file_playback_loop_enabled(&rec_id, true)
+        .unwrap();
+    let saved_back = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let rec_back = saved_back.inputs.iter().find(|d| d.id == rec_id).unwrap();
+    assert_eq!(rec_back.source_kind, InputSourceKind::LoopAudio);
+    assert!(rec_back.audio_file.as_ref().unwrap().auto_play);
 
     // Loop play / stop command succeeds
     bridge.set_loop_playing(&bgm_id, true).unwrap();

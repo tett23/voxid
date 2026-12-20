@@ -243,7 +243,10 @@ pub const fn resolve_drop_source_kind(
 ) -> (InputSourceKind, bool) {
     let loop_enabled = match loop_override {
         Some(v) => v,
-        None => matches!(category, AudioAssetCategory::Bgm),
+        None => matches!(
+            category,
+            AudioAssetCategory::Bgm | AudioAssetCategory::Recorded
+        ),
     };
     if loop_enabled {
         (InputSourceKind::LoopAudio, true)
