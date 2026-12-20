@@ -1,8 +1,8 @@
 //! Audio engine runtime, config-to-snapshot mapping, and validated hot reload.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::backend::{AudioBackend, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec};
@@ -11,8 +11,8 @@ use crate::config::{
     RecordingTarget, SendTap as ConfigSendTap, VoxidConfig, is_recording_target_active,
 };
 use crate::file_source::{
-    AudioFileDecoder, DEFAULT_FILE_RETURN_CAPACITY, FileClipReturnConsumer, FileClipReturnQueue,
-    FilePlaybackMode,
+    AudioFileDecoder, DEFAULT_FILE_RETURN_CAPACITY, DecodedAudioClip, FileClipReturnConsumer,
+    FileClipReturnQueue, FilePlaybackMode,
 };
 use crate::mixer::{
     BusId, BusSendConfig, DcaGroupConfig, GroupId, InputChannelConfig, InputId, MixerSnapshot,
@@ -171,12 +171,89 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
     Ok(snap)
 }
 
+const SE_FIXED_SLOT_CAPACITY: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileSourceCacheKey {
+    canonical_path: PathBuf,
+    file_size: u64,
+    modified_time_ns: u128,
+}
+
+#[derive(Debug, Clone)]
+struct CachedFileSource {
+    key: FileSourceCacheKey,
+    clip: DecodedAudioClip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadedInputSlotState {
+    graph_generation: u64,
+    input_id: InputId,
+    mode: FilePlaybackMode,
+    auto_play: bool,
+    bgm_track_idx: Option<usize>,
+    key: FileSourceCacheKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadedSeSlotState {
+    graph_generation: u64,
+    button_id: String,
+    key: FileSourceCacheKey,
+}
+
+/// Execution counters recorded during the latest `load_file_sources` call (ADR 0210).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileSourceLoadStats {
+    pub decoded_inputs: usize,
+    pub decoded_se_buttons: usize,
+    pub reused_cached_clips: usize,
+    pub reused_predecoded_clips: usize,
+}
+
+fn canonicalize_file_source_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn file_source_cache_key(path: &Path) -> Option<FileSourceCacheKey> {
+    let canonical_path = canonicalize_file_source_path(path);
+    let metadata = std::fs::metadata(&canonical_path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let modified_time_ns = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(FileSourceCacheKey {
+        canonical_path,
+        file_size: metadata.len(),
+        modified_time_ns,
+    })
+}
+
+fn only_se_buttons_changed(prev: &VoxidConfig, next: &VoxidConfig) -> bool {
+    let mut prev_without = prev.clone();
+    prev_without.se_buttons.clear();
+    let mut next_without = next.clone();
+    next_without.se_buttons.clear();
+    prev_without == next_without && prev.se_buttons != next.se_buttons
+}
+
+fn initial_se_slot_assignments(config: &VoxidConfig) -> Vec<Option<String>> {
+    let mut slots = vec![None; config.se_buttons.len().max(SE_FIXED_SLOT_CAPACITY)];
+    for (idx, btn) in config.se_buttons.iter().enumerate() {
+        slots[idx] = Some(btn.id.clone());
+    }
+    slots
+}
+
 /// Platform-independent audio engine runtime coordinating the control plane and [`AudioGraph`].
 pub struct AudioEngineRuntime {
     mode: RuntimeMode,
     running: bool,
     config: VoxidConfig,
     config_revision: u64,
+    graph_generation: u64,
     input_id_map: BTreeMap<String, InputId>,
     bus_id_map: BTreeMap<String, BusId>,
     group_id_map: BTreeMap<String, GroupId>,
@@ -184,7 +261,14 @@ pub struct AudioEngineRuntime {
     graph_node_group_index_map: BTreeMap<String, usize>,
     bgm_track_index_map: BTreeMap<String, usize>,
     se_queue_index_map: BTreeMap<String, usize>,
+    se_slot_assignments: Vec<Option<String>>,
     se_button_clip_map: BTreeMap<String, usize>,
+    input_file_cache: BTreeMap<String, CachedFileSource>,
+    se_button_cache: BTreeMap<String, CachedFileSource>,
+    predecoded_clips: BTreeMap<PathBuf, CachedFileSource>,
+    loaded_input_slots: BTreeMap<String, LoadedInputSlotState>,
+    loaded_se_slots: BTreeMap<usize, LoadedSeSlotState>,
+    last_file_source_load_stats: FileSourceLoadStats,
     se_queue_telemetry: Vec<Arc<SeQueueTelemetry>>,
     cmd_tx: EngineCommandProducer,
     graph_return_rx: GraphReturnConsumer,
@@ -233,8 +317,9 @@ impl AudioEngineRuntime {
         let preview_cursor_frames = graph.preview_cursor_frames();
         let preview_playing = graph.preview_playing();
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
+        let se_slot_assignments = initial_se_slot_assignments(&norm);
         let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
-            build_bgm_se_maps(&norm);
+            build_bgm_se_maps(&norm, &se_slot_assignments);
         let graph_node_index_map = build_graph_node_index_map(&norm);
         let graph_node_group_index_map = build_graph_node_group_index_map(&norm);
         let profiler_aggregator = ProfilerAggregator::for_audio(
@@ -247,6 +332,7 @@ impl AudioEngineRuntime {
             running: true,
             config: norm,
             config_revision: 0,
+            graph_generation: 0,
             input_id_map,
             bus_id_map,
             group_id_map,
@@ -254,7 +340,14 @@ impl AudioEngineRuntime {
             graph_node_group_index_map,
             bgm_track_index_map,
             se_queue_index_map,
+            se_slot_assignments,
             se_button_clip_map,
+            input_file_cache: BTreeMap::new(),
+            se_button_cache: BTreeMap::new(),
+            predecoded_clips: BTreeMap::new(),
+            loaded_input_slots: BTreeMap::new(),
+            loaded_se_slots: BTreeMap::new(),
+            last_file_source_load_stats: FileSourceLoadStats::default(),
             se_queue_telemetry,
             cmd_tx,
             graph_return_rx,
@@ -479,18 +572,110 @@ impl AudioEngineRuntime {
             .retain(|f| !(f.device_id == id && f.source_kind == source_kind));
     }
 
+    /// Stages a pre-decoded clip for reuse by the next `load_file_sources` call (ADR 0210).
+    ///
+    /// Silently skips caching when file metadata or modification time cannot be read.
+    pub fn stage_predecoded_clip(&mut self, path: &Path, clip: DecodedAudioClip) {
+        let Some(key) = file_source_cache_key(path) else {
+            return;
+        };
+        let canonical_path = key.canonical_path.clone();
+        self.predecoded_clips
+            .insert(canonical_path, CachedFileSource { key, clip });
+    }
+
+    /// Invalidates cached file source clips and slot-send states (ADR 0210).
+    ///
+    /// Pass `Some(path)` to invalidate entries matching that canonical path, or `None` to clear all.
+    pub fn invalidate_file_source_cache(&mut self, path: Option<&Path>) {
+        match path {
+            None => {
+                self.input_file_cache.clear();
+                self.se_button_cache.clear();
+                self.predecoded_clips.clear();
+                self.loaded_input_slots.clear();
+                self.loaded_se_slots.clear();
+            }
+            Some(raw_path) => {
+                let canonical = canonicalize_file_source_path(raw_path);
+                self.input_file_cache
+                    .retain(|_, entry| entry.key.canonical_path != canonical);
+                self.se_button_cache
+                    .retain(|_, entry| entry.key.canonical_path != canonical);
+                self.predecoded_clips.remove(&canonical);
+                self.loaded_input_slots
+                    .retain(|_, entry| entry.key.canonical_path != canonical);
+                self.loaded_se_slots
+                    .retain(|_, entry| entry.key.canonical_path != canonical);
+            }
+        }
+    }
+
+    /// Returns decode/cache statistics from the most recent `load_file_sources` call (ADR 0210).
+    #[must_use]
+    pub const fn last_file_source_load_stats(&self) -> FileSourceLoadStats {
+        self.last_file_source_load_stats
+    }
+
+    /// Returns the graph rebuild generation counter (incremented on `AudioGraph::rebuild_from_config`).
+    #[must_use]
+    pub const fn graph_generation(&self) -> u64 {
+        self.graph_generation
+    }
+
     /// Decodes all configured `LoopAudio` and `OneShotAudio` inputs on the control thread
     /// and dispatches [`EngineCommand::LoadFileClip`] to the audio thread.
     ///
+    /// Uses incremental caching keyed by `(canonical_path, file_size, modified_time_ns)` (ADR 0210).
     /// Returns a list of `(input_id, error)` pairs for any sources that failed to load;
     /// failed sources degrade to silence without stopping the engine.
     pub fn load_file_sources(
         &mut self,
         decoder: &dyn AudioFileDecoder,
     ) -> Vec<(String, EngineError)> {
+        self.load_file_sources_with_options(decoder, false)
+    }
+
+    /// Incremental or forced variant of [`Self::load_file_sources`] (ADR 0210).
+    pub fn load_file_sources_with_options(
+        &mut self,
+        decoder: &dyn AudioFileDecoder,
+        force_reload: bool,
+    ) -> Vec<(String, EngineError)> {
         self.file_source_faults.clear();
+        self.last_file_source_load_stats = FileSourceLoadStats::default();
+        let mut stats = FileSourceLoadStats::default();
         let mut failures = Vec::new();
+
         let inputs = self.config.inputs.clone();
+        let active_input_ids: BTreeSet<String> = inputs
+            .iter()
+            .filter(|input| {
+                input.enabled
+                    && matches!(
+                        input.source_kind,
+                        InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
+                    )
+            })
+            .map(|input| input.id.clone())
+            .collect();
+        let buttons = self.config.se_buttons.clone();
+        let active_se_ids: BTreeSet<String> = buttons.iter().map(|b| b.id.clone()).collect();
+        let active_se_slots: BTreeSet<usize> = buttons
+            .iter()
+            .filter_map(|b| self.se_button_clip_map.get(&b.id).copied())
+            .collect();
+
+        self.input_file_cache
+            .retain(|id, _| active_input_ids.contains(id));
+        self.se_button_cache
+            .retain(|id, _| active_se_ids.contains(id));
+        self.loaded_input_slots
+            .retain(|id, _| active_input_ids.contains(id));
+        self.loaded_se_slots.retain(|slot_idx, state| {
+            active_se_ids.contains(&state.button_id) && active_se_slots.contains(slot_idx)
+        });
+
         for input in inputs {
             if !input.enabled {
                 continue;
@@ -501,6 +686,8 @@ impl AudioEngineRuntime {
                 _ => continue,
             };
             let Some(ref file_cfg) = input.audio_file else {
+                self.input_file_cache.remove(&input.id);
+                self.loaded_input_slots.remove(&input.id);
                 let err = EngineError::InvalidConfig("missing audio_file config".to_string());
                 self.file_source_faults.push(super::FaultedDeviceEntry {
                     device_id: input.id.clone(),
@@ -517,32 +704,112 @@ impl AudioEngineRuntime {
             let Some(input_id) = self.input_id(&input.id) else {
                 continue;
             };
-            match decoder.decode_stereo_48khz(Path::new(&file_cfg.path)) {
+
+            let key_opt = file_source_cache_key(Path::new(&file_cfg.path));
+            let clip_res = if !force_reload
+                && let Some(ref key) = key_opt
+                && let Some(cached) = self.input_file_cache.get(&input.id)
+                && cached.key == *key
+            {
+                stats.reused_cached_clips += 1;
+                Ok(cached.clip.clone())
+            } else if !force_reload
+                && let Some(ref key) = key_opt
+                && let Some(predecoded) = self.predecoded_clips.remove(&key.canonical_path)
+                && predecoded.key == *key
+            {
+                stats.reused_predecoded_clips += 1;
+                let clip = predecoded.clip;
+                self.input_file_cache.insert(
+                    input.id.clone(),
+                    CachedFileSource {
+                        key: key.clone(),
+                        clip: clip.clone(),
+                    },
+                );
+                Ok(clip)
+            } else {
+                self.input_file_cache.remove(&input.id);
+                self.loaded_input_slots.remove(&input.id);
+                stats.decoded_inputs += 1;
+                match decoder.decode_stereo_48khz(Path::new(&file_cfg.path)) {
+                    Ok(clip) => {
+                        if let Some(ref key) = key_opt {
+                            self.input_file_cache.insert(
+                                input.id.clone(),
+                                CachedFileSource {
+                                    key: key.clone(),
+                                    clip: clip.clone(),
+                                },
+                            );
+                        }
+                        Ok(clip)
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+
+            match clip_res {
                 Ok(clip) => {
-                    if input.source_kind == InputSourceKind::LoopAudio
-                        && let Some(track_idx) = self.bgm_track_index(&input.id)
-                    {
+                    let bgm_track_idx = if input.source_kind == InputSourceKind::LoopAudio {
+                        self.bgm_track_index(&input.id)
+                    } else {
+                        None
+                    };
+                    let needs_send = force_reload
+                        || !matches!(
+                            (&key_opt, self.loaded_input_slots.get(&input.id)),
+                            (Some(key), Some(prev))
+                                if prev.graph_generation == self.graph_generation
+                                    && prev.input_id == input_id
+                                    && prev.mode == mode
+                                    && prev.auto_play == file_cfg.auto_play
+                                    && prev.bgm_track_idx == bgm_track_idx
+                                    && prev.key == *key
+                        );
+                    if !needs_send {
+                        continue;
+                    }
+                    if let Some(track_idx) = bgm_track_idx {
                         let _ = self.send_command(EngineCommand::BgmLoadClip {
                             track_idx,
                             clip: clip.clone(),
                         });
                     }
-                    if let Err(err) = self.send_command(EngineCommand::LoadFileClip {
+                    match self.send_command(EngineCommand::LoadFileClip {
                         id: input_id,
                         mode,
                         clip,
                         auto_play: file_cfg.auto_play,
                     }) {
-                        self.file_source_faults.push(super::FaultedDeviceEntry {
-                            device_id: input.id.clone(),
-                            display_name: input.name.clone(),
-                            source_kind: super::FaultedSourceKind::Input,
-                            direction: Some(super::FaultedDeviceDirection::Input),
-                            driver_device: Some(file_cfg.path.clone()),
-                            reason_kind: super::FaultReasonKind::FileMissing,
-                            raw_error: err.to_string(),
-                        });
-                        failures.push((input.id, err));
+                        Ok(()) => {
+                            if let Some(key) = key_opt {
+                                self.loaded_input_slots.insert(
+                                    input.id,
+                                    LoadedInputSlotState {
+                                        graph_generation: self.graph_generation,
+                                        input_id,
+                                        mode,
+                                        auto_play: file_cfg.auto_play,
+                                        bgm_track_idx,
+                                        key,
+                                    },
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            self.loaded_input_slots.remove(&input.id);
+                            self.file_source_faults.push(super::FaultedDeviceEntry {
+                                device_id: input.id.clone(),
+                                display_name: input.name.clone(),
+                                source_kind: super::FaultedSourceKind::Input,
+                                direction: Some(super::FaultedDeviceDirection::Input),
+                                driver_device: Some(file_cfg.path.clone()),
+                                reason_kind: super::FaultReasonKind::FileMissing,
+                                raw_error: err.to_string(),
+                            });
+                            failures.push((input.id, err));
+                        }
                     }
                 }
                 Err(err) => {
@@ -559,26 +826,102 @@ impl AudioEngineRuntime {
                 }
             }
         }
-        let buttons = self.config.se_buttons.clone();
-        for (clip_idx, btn) in buttons.into_iter().enumerate() {
-            match decoder.decode_stereo_48khz(Path::new(&btn.asset_path)) {
+
+        for (fallback_idx, btn) in buttons.into_iter().enumerate() {
+            let clip_idx = self
+                .se_button_clip_map
+                .get(&btn.id)
+                .copied()
+                .unwrap_or(fallback_idx);
+            let key_opt = file_source_cache_key(Path::new(&btn.asset_path));
+            let clip_res = if !force_reload
+                && let Some(ref key) = key_opt
+                && let Some(cached) = self.se_button_cache.get(&btn.id)
+                && cached.key == *key
+            {
+                stats.reused_cached_clips += 1;
+                Ok(cached.clip.clone())
+            } else if !force_reload
+                && let Some(ref key) = key_opt
+                && let Some(predecoded) = self.predecoded_clips.remove(&key.canonical_path)
+                && predecoded.key == *key
+            {
+                stats.reused_predecoded_clips += 1;
+                let clip = predecoded.clip;
+                self.se_button_cache.insert(
+                    btn.id.clone(),
+                    CachedFileSource {
+                        key: key.clone(),
+                        clip: clip.clone(),
+                    },
+                );
+                Ok(clip)
+            } else {
+                self.se_button_cache.remove(&btn.id);
+                self.loaded_se_slots.remove(&clip_idx);
+                stats.decoded_se_buttons += 1;
+                match decoder.decode_stereo_48khz(Path::new(&btn.asset_path)) {
+                    Ok(clip) => {
+                        if let Some(ref key) = key_opt {
+                            self.se_button_cache.insert(
+                                btn.id.clone(),
+                                CachedFileSource {
+                                    key: key.clone(),
+                                    clip: clip.clone(),
+                                },
+                            );
+                        }
+                        Ok(clip)
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+
+            match clip_res {
                 Ok(clip) => {
-                    if let Err(err) =
-                        self.send_command(EngineCommand::SeLoadClip { clip_idx, clip })
-                    {
-                        self.file_source_faults.push(super::FaultedDeviceEntry {
-                            device_id: btn.id.clone(),
-                            display_name: btn.label.clone(),
-                            source_kind: super::FaultedSourceKind::SeButton,
-                            direction: None,
-                            driver_device: Some(btn.asset_path.clone()),
-                            reason_kind: super::FaultReasonKind::FileMissing,
-                            raw_error: err.to_string(),
-                        });
-                        failures.push((btn.id, err));
+                    let needs_send = force_reload
+                        || !matches!(
+                            (&key_opt, self.loaded_se_slots.get(&clip_idx)),
+                            (Some(key), Some(prev))
+                                if prev.graph_generation == self.graph_generation
+                                    && prev.button_id == btn.id
+                                    && prev.key == *key
+                        );
+                    if !needs_send {
+                        continue;
+                    }
+                    match self.send_command(EngineCommand::SeLoadClip { clip_idx, clip }) {
+                        Ok(()) => {
+                            if let Some(key) = key_opt {
+                                self.loaded_se_slots.insert(
+                                    clip_idx,
+                                    LoadedSeSlotState {
+                                        graph_generation: self.graph_generation,
+                                        button_id: btn.id,
+                                        key,
+                                    },
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            self.loaded_se_slots.remove(&clip_idx);
+                            self.file_source_faults.push(super::FaultedDeviceEntry {
+                                device_id: btn.id.clone(),
+                                display_name: btn.label.clone(),
+                                source_kind: super::FaultedSourceKind::SeButton,
+                                direction: None,
+                                driver_device: Some(btn.asset_path.clone()),
+                                reason_kind: super::FaultReasonKind::FileMissing,
+                                raw_error: err.to_string(),
+                            });
+                            failures.push((btn.id, err));
+                        }
                     }
                 }
                 Err(err) => {
+                    self.se_button_cache.remove(&btn.id);
+                    self.loaded_se_slots.remove(&clip_idx);
+                    let _ = self.send_command(EngineCommand::SeClearClip { clip_idx });
                     self.file_source_faults.push(super::FaultedDeviceEntry {
                         device_id: btn.id.clone(),
                         display_name: btn.label.clone(),
@@ -592,6 +935,7 @@ impl AudioEngineRuntime {
                 }
             }
         }
+        self.last_file_source_load_stats = stats;
         failures
     }
 
@@ -658,19 +1002,82 @@ impl AudioEngineRuntime {
         self.reload_config(next)
     }
 
+    fn apply_se_slot_diff(&mut self, norm: &VoxidConfig) -> Result<(), EngineError> {
+        if self.se_slot_assignments.len() < SE_FIXED_SLOT_CAPACITY {
+            self.se_slot_assignments
+                .resize(SE_FIXED_SLOT_CAPACITY, None);
+        }
+        let next_ids: BTreeSet<&str> = norm.se_buttons.iter().map(|b| b.id.as_str()).collect();
+        let mut freed_slots = Vec::new();
+        for idx in 0..self.se_slot_assignments.len() {
+            let should_free = self.se_slot_assignments[idx]
+                .as_deref()
+                .is_some_and(|id| !next_ids.contains(id));
+            if should_free {
+                self.se_slot_assignments[idx] = None;
+                self.loaded_se_slots.remove(&idx);
+                freed_slots.push(idx);
+            }
+        }
+        for clip_idx in &freed_slots {
+            self.send_command(EngineCommand::SeClearClip {
+                clip_idx: *clip_idx,
+            })?;
+        }
+
+        let freed_set: BTreeSet<usize> = freed_slots.iter().copied().collect();
+        let existing_ids: BTreeSet<String> = self
+            .se_slot_assignments
+            .iter()
+            .filter_map(Clone::clone)
+            .collect();
+        for btn in &norm.se_buttons {
+            if existing_ids.contains(&btn.id) {
+                continue;
+            }
+            // Prefer unused slots over slots freed in this exact update (ADR 0210).
+            let target_slot = self
+                .se_slot_assignments
+                .iter()
+                .enumerate()
+                .position(|(idx, slot)| slot.is_none() && !freed_set.contains(&idx))
+                .or_else(|| self.se_slot_assignments.iter().position(Option::is_none));
+            if let Some(slot_idx) = target_slot {
+                self.se_slot_assignments[slot_idx] = Some(btn.id.clone());
+            } else {
+                self.se_slot_assignments.push(Some(btn.id.clone()));
+            }
+        }
+        self.se_button_clip_map = build_se_button_clip_map(norm, &self.se_slot_assignments);
+        Ok(())
+    }
+
     /// Validates `next` and applies it to the running graph without dropping previous state on error.
     pub fn reload_config(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
         self.drain_returned_graphs();
         self.drain_returned_clips();
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        let snapshot = config_to_snapshot(&next)?;
         let norm = next.normalized();
+
+        if only_se_buttons_changed(&self.config, &norm)
+            && self.config.se_buttons.len() <= SE_FIXED_SLOT_CAPACITY
+            && norm.se_buttons.len() <= SE_FIXED_SLOT_CAPACITY
+        {
+            self.apply_se_slot_diff(&norm)?;
+            self.config_revision = self.config_revision.wrapping_add(1);
+            self.config = norm;
+            return Ok(());
+        }
+
+        let snapshot = config_to_snapshot(&next)?;
         let next_node_map = build_graph_node_index_map(&norm);
         let next_node_group_map = build_graph_node_group_index_map(&norm);
-        if let Some(ref mut g) = self.graph {
+        let rebuilt_graph = if let Some(ref mut g) = self.graph {
             g.rebuild_from_config(&norm)?;
             self.se_queue_telemetry = g.se_queue_telemetry().to_vec();
+            self.graph_generation = self.graph_generation.wrapping_add(1);
+            true
         } else {
             if norm.graph.is_some() {
                 let compiled =
@@ -686,10 +1093,16 @@ impl AudioEngineRuntime {
                 self.cmd_tx
                     .push(EngineCommand::SetDuckingRule { index, rule })?;
             }
-        }
+            false
+        };
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
+        if rebuilt_graph || norm.se_buttons.len() > SE_FIXED_SLOT_CAPACITY {
+            self.se_slot_assignments = initial_se_slot_assignments(&norm);
+        } else {
+            self.apply_se_slot_diff(&norm)?;
+        }
         let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
-            build_bgm_se_maps(&norm);
+            build_bgm_se_maps(&norm, &self.se_slot_assignments);
         self.input_id_map = input_id_map;
         self.bus_id_map = bus_id_map;
         self.group_id_map = group_id_map;
@@ -1075,8 +1488,30 @@ fn build_graph_node_group_index_map(config: &VoxidConfig) -> BTreeMap<String, us
         .collect()
 }
 
+fn build_se_button_clip_map(
+    config: &VoxidConfig,
+    se_slot_assignments: &[Option<String>],
+) -> BTreeMap<String, usize> {
+    let slot_by_id: BTreeMap<&str, usize> = se_slot_assignments
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, slot)| slot.as_deref().map(|id| (id, idx)))
+        .collect();
+    let mut se_button_clip_map = BTreeMap::new();
+    for btn in &config.se_buttons {
+        if let Some(&idx) = slot_by_id.get(btn.id.as_str()) {
+            se_button_clip_map.insert(btn.id.clone(), idx);
+            se_button_clip_map
+                .entry(btn.asset_path.clone())
+                .or_insert(idx);
+        }
+    }
+    se_button_clip_map
+}
+
 fn build_bgm_se_maps(
     config: &VoxidConfig,
+    se_slot_assignments: &[Option<String>],
 ) -> (
     BTreeMap<String, usize>,
     BTreeMap<String, usize>,
@@ -1095,13 +1530,7 @@ fn build_bgm_se_maps(
         .enumerate()
         .map(|(idx, q)| (q.id.clone(), idx))
         .collect();
-    let mut se_button_clip_map = BTreeMap::new();
-    for (idx, btn) in config.se_buttons.iter().enumerate() {
-        se_button_clip_map.insert(btn.id.clone(), idx);
-        se_button_clip_map
-            .entry(btn.asset_path.clone())
-            .or_insert(idx);
-    }
+    let se_button_clip_map = build_se_button_clip_map(config, se_slot_assignments);
     (bgm_track_index_map, se_queue_index_map, se_button_clip_map)
 }
 

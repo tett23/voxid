@@ -375,6 +375,9 @@ pub enum EngineCommand {
         clip_idx: usize,
         clip: DecodedAudioClip,
     },
+    SeClearClip {
+        clip_idx: usize,
+    },
     SeEnqueue {
         queue_idx: usize,
         clip_idx: usize,

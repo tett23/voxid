@@ -591,7 +591,9 @@ impl VoxidApp {
                                                     .debug_selector(move || dbg.clone())
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
-                                                            this.add_asset_as_se_button(&entry_se);
+                                                            this.start_add_asset_as_se_button(
+                                                                &entry_se,
+                                                            );
                                                             cx.notify();
                                                         },
                                                     )),

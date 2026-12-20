@@ -91,6 +91,26 @@ fn two_queue_config(q_a_enabled: bool, q_b_enabled: bool) -> VoxidConfig {
     cfg
 }
 
+fn wait_for_se_add_done(vcx: &mut VisualTestContext, window: gpui::WindowHandle<VoxidApp>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let done = window
+            .update(vcx, |app, _, _cx| {
+                let _ = app.tick_loading();
+                !app.is_se_add_in_progress()
+            })
+            .unwrap();
+        if done {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for async SE pad add completion"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn drag_selector_to_selector(
     vcx: &mut VisualTestContext,
     src_selector: &'static str,
@@ -371,6 +391,7 @@ fn adr0209_i2_a2_drag_drop_asset_to_se_queue_pill_targets_queue_without_double_d
     vcx.run_until_parked();
 
     drag_selector_to_selector(&mut vcx, "asset-row-se-ding", "se-queue-pill-q-b");
+    wait_for_se_add_done(&mut vcx, window);
 
     window
         .update(&mut vcx, |app, _, _| {
@@ -432,6 +453,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     vcx.run_until_parked();
 
     drag_selector_to_selector(&mut vcx, "asset-row-se-pop", "se-queues-card");
+    wait_for_se_add_done(&mut vcx, window);
 
     window
         .update(&mut vcx, |app, _, _| {
@@ -500,6 +522,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     vcx2.run_until_parked();
 
     drag_selector_to_selector(&mut vcx2, "asset-row-se-hit", "se-queue-pill-q-a");
+    wait_for_se_add_done(&mut vcx2, window2);
 
     window2
         .update(&mut vcx2, |app, _, _| {
@@ -550,6 +573,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     vcx3.run_until_parked();
 
     drag_selector_to_selector(&mut vcx3, "asset-row-se-bell", "se-queues-card");
+    wait_for_se_add_done(&mut vcx3, window3);
 
     window3
         .update(&mut vcx3, |app, _, _| {
@@ -621,6 +645,7 @@ fn adr0209_i4_a3_invalid_and_zero_frame_asset_drop_sets_last_error_without_mutat
             })
             .unwrap();
         drag_selector_to_selector(&mut vcx, src, dst);
+        wait_for_se_add_done(&mut vcx, window);
         window
             .update(&mut vcx, |app, _, _| {
                 let err = app
