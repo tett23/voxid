@@ -1,6 +1,8 @@
 //! Integration tests for root ADR 0202: cross-platform installer self-diagnosis,
 //! staged rollback, upgrade data preservation, uninstall planning, and residual checks.
 
+#![cfg(all(feature = "fs", not(target_family = "wasm")))]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
