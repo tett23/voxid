@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 
+export COPYFILE_DISABLE=1
+export COPY_EXTENDED_ATTRIBUTES_DISABLE=1
+
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)"
 
@@ -12,7 +15,7 @@ if [ -z "$SIGN_IDENTITY" ]; then
   SIGN_IDENTITY="-"
 fi
 ENTITLEMENTS="${VOXID_MACOS_ENTITLEMENTS:-}"
-ICON_PATH="${VOXID_MACOS_ICON:-}"
+ICON_PATH="${VOXID_MACOS_ICON:-$REPO_ROOT/assets/Voxid.icns}"
 SKIP_BUILD=0
 
 usage() {
@@ -111,7 +114,7 @@ if [ -n "$ENTITLEMENTS" ] && [ ! -f "$ENTITLEMENTS" ]; then
   exit 1
 fi
 
-if [ -n "$ICON_PATH" ] && [ ! -f "$ICON_PATH" ]; then
+if [ -z "$ICON_PATH" ] || [ ! -f "$ICON_PATH" ]; then
   echo "error: icon file not found at $ICON_PATH" >&2
   exit 1
 fi
@@ -177,22 +180,23 @@ chmod 755 "$STAGING_DIR/Contents/MacOS/voxid-gui"
 cp "$CLI_BIN" "$STAGING_DIR/Contents/MacOS/voxid"
 chmod 755 "$STAGING_DIR/Contents/MacOS/voxid"
 
-cp -R "$DRIVER_BUNDLE" "$STAGING_DIR/Contents/Resources/Voxid.driver"
+if [ "$(uname -s)" = "Darwin" ]; then
+  cp -R -X "$DRIVER_BUNDLE" "$STAGING_DIR/Contents/Resources/Voxid.driver"
+else
+  cp -R "$DRIVER_BUNDLE" "$STAGING_DIR/Contents/Resources/Voxid.driver"
+fi
 find "$STAGING_DIR/Contents/Resources/Voxid.driver" -type d -exec chmod 755 {} +
 find "$STAGING_DIR/Contents/Resources/Voxid.driver" -type f -exec chmod 644 {} +
 if [ -d "$STAGING_DIR/Contents/Resources/Voxid.driver/Contents/MacOS" ]; then
   find "$STAGING_DIR/Contents/Resources/Voxid.driver/Contents/MacOS" -type f -exec chmod 755 {} +
 fi
 
-HAS_ICON=0
-if [ -n "$ICON_PATH" ]; then
-  cp "$ICON_PATH" "$STAGING_DIR/Contents/Resources/Voxid.icns"
-  chmod 644 "$STAGING_DIR/Contents/Resources/Voxid.icns"
-  HAS_ICON=1
-elif [ -f "$FINAL_DIR/Contents/Resources/Voxid.icns" ]; then
-  cp "$FINAL_DIR/Contents/Resources/Voxid.icns" "$STAGING_DIR/Contents/Resources/Voxid.icns"
-  chmod 644 "$STAGING_DIR/Contents/Resources/Voxid.icns"
-  HAS_ICON=1
+cp "$ICON_PATH" "$STAGING_DIR/Contents/Resources/Voxid.icns"
+chmod 644 "$STAGING_DIR/Contents/Resources/Voxid.icns"
+
+if [ -f "$SCRIPT_DIR/uninstall-voxid.sh" ]; then
+  cp "$SCRIPT_DIR/uninstall-voxid.sh" "$STAGING_DIR/Contents/Resources/uninstall-voxid.sh"
+  chmod 755 "$STAGING_DIR/Contents/Resources/uninstall-voxid.sh"
 fi
 
 VERSION="$(grep -m1 '^version' "$REPO_ROOT/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/')"
@@ -200,14 +204,7 @@ if [ -z "$VERSION" ]; then
   VERSION="0.1.0"
 fi
 
-ICON_PLIST_ENTRY=""
-if [ "$HAS_ICON" -eq 1 ]; then
-  ICON_PLIST_ENTRY="    <key>CFBundleIconFile</key>
-    <string>Voxid.icns</string>"
-fi
-
-{
-  cat <<EOF
+cat > "$STAGING_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -218,11 +215,8 @@ fi
     <string>Voxid</string>
     <key>CFBundleExecutable</key>
     <string>voxid-gui</string>
-EOF
-  if [ -n "$ICON_PLIST_ENTRY" ]; then
-    printf '%s\n' "$ICON_PLIST_ENTRY"
-  fi
-  cat <<EOF
+    <key>CFBundleIconFile</key>
+    <string>Voxid.icns</string>
     <key>CFBundleIdentifier</key>
     <string>com.github.tett23.voxid</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -246,8 +240,9 @@ EOF
 </dict>
 </plist>
 EOF
-} > "$STAGING_DIR/Contents/Info.plist"
 chmod 644 "$STAGING_DIR/Contents/Info.plist"
+
+find "$STAGING_DIR" -name '._*' -delete
 
 # Sign inside-out: driver binary -> driver bundle -> CLI binary -> GUI binary -> app bundle.
 sign_target() {

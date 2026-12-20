@@ -1,6 +1,6 @@
 # ADR 0189: macOS .app バンドルパッケージング、GUI ドライバ更新および削除、および sudo 案内除去
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"build-app-bundle.sh の既定アイコン","by":["docs/adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0217: macOS インストーラーの AppleDouble 除外、diskutil DMG 移行、および既定アイコン組み込み
 
-Status: proposed {"depends":["docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
+Status: accepted-pending {"depends":["docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
 
 ## 文脈
 
