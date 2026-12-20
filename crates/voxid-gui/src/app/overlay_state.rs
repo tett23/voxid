@@ -126,6 +126,13 @@ impl VoxidApp {
                 y,
             });
         }
+        if let Some((ref button_id, x, y)) = self.se_pad_context_menu {
+            return Some(ContextMenuState::SePad {
+                button_id: button_id.clone(),
+                x,
+                y,
+            });
+        }
         None
     }
 
@@ -183,6 +190,9 @@ impl VoxidApp {
         if self.group_context_menu.take().is_some() {
             changed = true;
         }
+        if self.se_pad_context_menu.take().is_some() {
+            changed = true;
+        }
         if self.ui.close_context_menu() {
             changed = true;
         }
@@ -215,6 +225,9 @@ impl VoxidApp {
             }
             ContextMenuState::Group { group_id, x, y } => {
                 self.group_context_menu = Some((group_id.clone(), *x, *y));
+            }
+            ContextMenuState::SePad { button_id, x, y } => {
+                self.se_pad_context_menu = Some((button_id.clone(), *x, *y));
             }
         }
         self.ui.open_context_menu(menu)
@@ -262,6 +275,10 @@ impl VoxidApp {
 
     pub(crate) fn open_group_context_menu(&mut self, group_id: String, x: f32, y: f32) -> bool {
         self.open_context_menu(ContextMenuState::Group { group_id, x, y })
+    }
+
+    pub(crate) fn open_se_pad_context_menu(&mut self, button_id: String, x: f32, y: f32) -> bool {
+        self.open_context_menu(ContextMenuState::SePad { button_id, x, y })
     }
 
     pub(super) fn clear_settings_asset_text_field(&mut self) {

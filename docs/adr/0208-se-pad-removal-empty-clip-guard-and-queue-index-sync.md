@@ -1,6 +1,6 @@
 # ADR 0208: SE パッドの削除導線、0 フレーム SE クリップの拒否と診断、および SE キュー入力インデックスの正規化順統一
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

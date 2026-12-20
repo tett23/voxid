@@ -325,6 +325,7 @@ pub struct VoxidApp {
     pub(crate) node_context_menu: Option<(String, f32, f32)>,
     pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
     pub(crate) group_context_menu: Option<(String, f32, f32)>,
+    pub(crate) se_pad_context_menu: Option<(String, f32, f32)>,
     pub channel_context_menu: Option<(ChannelId, f32, f32)>,
     pub(crate) overflow_menu: Option<(&'static str, f32, f32)>,
     pub(crate) add_node_palette_menu: Option<(f32, f32)>,
@@ -934,6 +935,9 @@ impl Render for VoxidApp {
             Some(ContextMenuState::AddNodePalette { x, y }) => {
                 root = root.child(self.render_add_node_palette_menu(x, y, cx));
             }
+            Some(ContextMenuState::SePad { button_id, x, y }) => {
+                root = root.child(self.render_se_pad_context_menu(button_id, x, y, window, cx));
+            }
             Some(
                 ContextMenuState::Node { .. }
                 | ContextMenuState::Edge { .. }
@@ -1422,6 +1426,7 @@ impl VoxidApp {
             node_context_menu: None,
             edge_context_menu: None,
             group_context_menu: None,
+            se_pad_context_menu: None,
             channel_context_menu: None,
             overflow_menu: None,
             add_node_palette_menu: None,
