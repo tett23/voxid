@@ -114,6 +114,16 @@ jobs:
           cargo test -p voxid-pipewire --features native-pipewire
           cargo test -p voxid-cli --features native-pipewire
           cargo clippy -p voxid-pipewire -p voxid-cli --features native-pipewire --all-targets -- -D warnings
+      - name: Verify installer scripts and Linux package metadata (ADR 0202)
+        run: |
+          sh -n scripts/macos/*.sh scripts/linux/*.sh
+          mkdir -p target/adr0202-bin
+          cp target/debug/voxid target/adr0202-bin/voxid
+          touch target/adr0202-bin/voxid-gui && chmod +x target/adr0202-bin/voxid-gui
+          scripts/linux/build-deb.sh --bin-dir target/adr0202-bin --out-dir target/adr0202-linux
+          dpkg-deb -I target/adr0202-linux/voxid_0.1.0_amd64.deb | grep -E "Depends:|Recommends:"
+          scripts/linux/build-rpm.sh --bin-dir target/adr0202-bin --out-dir target/adr0202-linux --spec-only
+          scripts/linux/build-tarball.sh --bin-dir target/adr0202-bin --out-dir target/adr0202-linux
 
   test-gui:
     needs: changes

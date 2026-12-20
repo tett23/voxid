@@ -80,12 +80,23 @@ jobs:
         run: |
           scripts/macos/build-app-bundle.sh --target aarch64-apple-darwin --profile release --skip-build
           ditto -c -k --sequesterRsrc --keepParent target/aarch64-apple-darwin/release/Voxid.app target/Voxid-macos-aarch64.zip
+          scripts/macos/build-macos-pkg.sh --app target/aarch64-apple-darwin/release/Voxid.app --out-dir target/macos-pkg --arch aarch64
+          scripts/macos/build-macos-dmg.sh --app target/aarch64-apple-darwin/release/Voxid.app --out-dir target/macos-dmg --arch aarch64
+          VOXID_APP_PATH="/tmp/adr0202-mock-Voxid.app" \
+            VOXID_HAL_DIR="/tmp/adr0202-mock-hal" \
+            VOXID_RUNTIME_DIR="/tmp/adr0202-mock-rt" \
+            VOXID_LOG_DIR="/tmp/adr0202-mock-log" \
+            VOXID_SHM_FALLBACK_PATH="/tmp/adr0202-mock-shm" \
+            scripts/macos/uninstall-voxid.sh --dry-run --skip-pkgutil --skip-coreaudio
 
       - uses: actions/upload-artifact@v4
         if: matrix.target == 'aarch64-apple-darwin'
         with:
           name: Voxid-macos-aarch64
-          path: target/Voxid-macos-aarch64.zip
+          path: |
+            target/Voxid-macos-aarch64.zip
+            target/macos-pkg/Voxid-macos-aarch64.pkg
+            target/macos-dmg/Voxid-macos-aarch64.dmg
           if-no-files-found: error
 
       - name: Render tray preview and smoke check
