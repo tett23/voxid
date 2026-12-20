@@ -1,6 +1,6 @@
 # ADR 0174: メニューバーとシステムトレイへの常駐デーモン状態表示と再起動操作の追加
 
-Status: accepted {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3. 共通 voxid daemon restart CLI ヘルパーと OS 別手順","by":["docs/adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md"],"kind":"supplement","note":"self.bridge == None 時は voxid daemon restart CLI を呼ばず start_bridge_reinit で再接続優先フローを実行し、disconnected_runtime_mode() に従ってトレイ状態を投影する。"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
 
 ## 文脈
 

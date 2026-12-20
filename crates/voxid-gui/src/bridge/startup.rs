@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(all(unix, not(target_family = "wasm")))]
+pub type DaemonSpawnerFn = fn(&Path, &Path) -> Result<(), EngineError>;
+
 /// Policy controlling how `voxid-gui` attaches to or starts the audio daemon (ADR 0162).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DaemonAttachPolicy {
@@ -256,31 +259,65 @@ impl GuiEngineBridge {
         autostart_timeout: Duration,
         spawn_daemon: impl FnOnce(&Path, &Path) -> Result<(), EngineError>,
     ) -> Result<Self, EngineError> {
-        let prepared = Self::prepare_with_policy_and_spawner(
+        let prepared = Self::prepare_with_policy_and_spawner_inner(
             config_path,
             runtime_dir,
             policy,
             autostart_timeout,
+            false,
             spawn_daemon,
         )?;
         Ok(Self::finish_reinit(prepared))
     }
 
-    /// Prepares a `Send` bridge startup payload on a worker thread without
-    /// constructing `!Send` UI provider trait objects (root ADR 0218).
     #[cfg(all(unix, not(target_family = "wasm")))]
-    pub(crate) fn prepare_reinit_with_policy(
+    pub(crate) fn startup_with_policy_and_spawner_isolated_for_test(
         config_path: PathBuf,
         runtime_dir: PathBuf,
         policy: DaemonAttachPolicy,
-    ) -> Result<PreparedBridgeReinit, EngineError> {
-        Self::prepare_with_policy_and_spawner(
+        autostart_timeout: Duration,
+        spawn_daemon: Option<DaemonSpawnerFn>,
+    ) -> Result<Self, EngineError> {
+        let prepared = Self::prepare_reinit_with_policy_and_spawner(
             config_path,
             runtime_dir,
             policy,
-            Duration::from_secs(5),
-            spawn_default_detached_daemon,
-        )
+            autostart_timeout,
+            true,
+            spawn_daemon,
+        )?;
+        Ok(Self::finish_reinit(prepared))
+    }
+
+    /// Prepares a `Send` bridge startup payload with explicit policy, optional
+    /// spawner, and SHM isolation control (root ADR 0218, root ADR 0220).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub(crate) fn prepare_reinit_with_policy_and_spawner(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        policy: DaemonAttachPolicy,
+        autostart_timeout: Duration,
+        isolate_shm: bool,
+        spawn_daemon: Option<DaemonSpawnerFn>,
+    ) -> Result<PreparedBridgeReinit, EngineError> {
+        match spawn_daemon {
+            Some(spawner) => Self::prepare_with_policy_and_spawner_inner(
+                config_path,
+                runtime_dir,
+                policy,
+                autostart_timeout,
+                isolate_shm,
+                spawner,
+            ),
+            None => Self::prepare_with_policy_and_spawner_inner(
+                config_path,
+                runtime_dir,
+                policy,
+                autostart_timeout,
+                isolate_shm,
+                spawn_default_detached_daemon,
+            ),
+        }
     }
 
     /// Prepares a `Send` bridge startup payload using the default startup path (root ADR 0218).
@@ -312,11 +349,12 @@ impl GuiEngineBridge {
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]
-    fn prepare_with_policy_and_spawner(
+    fn prepare_with_policy_and_spawner_inner(
         config_path: PathBuf,
         runtime_dir: PathBuf,
         policy: DaemonAttachPolicy,
         autostart_timeout: Duration,
+        isolate_shm: bool,
         spawn_daemon: impl FnOnce(&Path, &Path) -> Result<(), EngineError>,
     ) -> Result<PreparedBridgeReinit, EngineError> {
         let loaded = vfs::load_config(&config_path)
@@ -330,7 +368,7 @@ impl GuiEngineBridge {
         let socket_path = socket_file_path(&runtime_dir);
         match policy {
             DaemonAttachPolicy::EmbeddedOnly => {
-                Self::prepare_embedded_inner(config_path, runtime_dir, config, false)
+                Self::prepare_embedded_inner(config_path, runtime_dir, config, isolate_shm)
                     .map(|p| PreparedBridgeReinit::Embedded(Box::new(p)))
             }
             DaemonAttachPolicy::AttachOrAutoStart
@@ -343,11 +381,16 @@ impl GuiEngineBridge {
                     }),
                     None if !config_exists => {
                         // Never auto-create config.toml or spawn a daemon against a missing path (root ADR 0218).
-                        Self::prepare_embedded_inner(config_path, runtime_dir, config, false)
+                        Self::prepare_embedded_inner(config_path, runtime_dir, config, isolate_shm)
                             .map(|p| PreparedBridgeReinit::Embedded(Box::new(p)))
                     }
                     None => {
-                        let spawn_res = spawn_daemon(&config_path, &runtime_dir);
+                        // Avoid spawning a duplicate daemon if another process already holds engine.lock (root ADR 0220).
+                        let spawn_res = if voxid::engine::is_runtime_lock_held(&runtime_dir) {
+                            Ok(())
+                        } else {
+                            spawn_daemon(&config_path, &runtime_dir)
+                        };
                         let waited = spawn_res.and_then(|()| {
                             let deadline = Instant::now() + autostart_timeout;
                             loop {
@@ -357,6 +400,9 @@ impl GuiEngineBridge {
                                         std::thread::sleep(Duration::from_millis(25));
                                     }
                                     Ok(None) => {
+                                        if voxid::engine::is_runtime_lock_held(&runtime_dir) {
+                                            return Err(EngineError::AlreadyRunning);
+                                        }
                                         return Err(EngineError::NotRunning);
                                     }
                                     Err(err) => return Err(err),
@@ -377,7 +423,7 @@ impl GuiEngineBridge {
                                         config_path,
                                         runtime_dir,
                                         config,
-                                        false,
+                                        isolate_shm,
                                     )
                                     .map(|p| PreparedBridgeReinit::Embedded(Box::new(p)))
                                 } else {

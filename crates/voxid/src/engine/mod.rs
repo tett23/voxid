@@ -104,8 +104,8 @@ pub use ipc_wire::{
 pub use local_bridge::LocalBridgeServer;
 #[cfg(all(unix, feature = "fs"))]
 pub use lock::{
-    RuntimeLock, current_euid, default_runtime_dir, ensure_private_dir, lock_file_path,
-    socket_file_path,
+    RuntimeLock, current_euid, default_runtime_dir, ensure_private_dir, is_runtime_lock_held,
+    lock_file_path, socket_file_path,
 };
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub use obs_ws::{

@@ -132,16 +132,27 @@ impl VoxidApp {
         self.is_top_bar_degraded() != prev_degraded
     }
 
-    /// Shared daemon restart path used by both `TrayAction::RestartDaemon` and the diagnosis modal (ADR 0174, ADR 0192).
+    /// Shared daemon restart path used by both `TrayAction::RestartDaemon` and the diagnosis modal (ADR 0174, ADR 0192, root ADR 0220).
     pub(crate) fn request_daemon_restart(&mut self) -> crate::tray::TrayDispatchOutcome {
-        let Some(bridge) = &self.bridge else {
-            return crate::tray::TrayDispatchOutcome::None;
+        let (recording_active, recording_elapsed_ms) = match &self.bridge {
+            Some(bridge) => {
+                if !bridge.daemon_lifecycle_state().can_restart(bridge.mode()) {
+                    return crate::tray::TrayDispatchOutcome::None;
+                }
+                bridge.is_recording_active_for_quit(&self.state.audio_status)
+            }
+            None => {
+                if self.disconnected_runtime_mode() != voxid::engine::RuntimeMode::AttachedClient
+                    || self.is_bridge_reinit_in_progress()
+                {
+                    return crate::tray::TrayDispatchOutcome::None;
+                }
+                (
+                    self.state.audio_status.recording_active,
+                    self.state.audio_status.recording_elapsed_ms,
+                )
+            }
         };
-        if !bridge.daemon_lifecycle_state().can_restart(bridge.mode()) {
-            return crate::tray::TrayDispatchOutcome::None;
-        }
-        let (recording_active, recording_elapsed_ms) =
-            bridge.is_recording_active_for_quit(&self.state.audio_status);
         if recording_active {
             let confirm = crate::tray::RestartConfirmationState {
                 recording_elapsed_ms,
@@ -365,84 +376,10 @@ impl VoxidApp {
             }
             DegradedAction::RetryAudioIo => {
                 if self.bridge.is_none() {
-                    if self.is_bridge_reinit_in_progress() {
-                        return false;
-                    }
-                    #[cfg(not(target_family = "wasm"))]
-                    {
-                        let op_id = self.state.loading_tracker.start(
-                            "Reconnecting audio engine",
-                            self.now_ms(),
-                            false,
-                        );
-                        self.bridge_reinit_op_id = Some(op_id);
-                        self.degraded_diagnosis_modal.active_action =
-                            Some(DegradedAction::RetryAudioIo);
-                        self.degraded_diagnosis_modal.feedback =
-                            Some(DegradedRecoveryFeedback::InProgress {
-                                message: "Reconnecting audio engine...".to_string(),
-                            });
-                        let config_path = self.bridge_config_path.clone();
-                        let runtime_dir = self.bridge_runtime_dir.clone();
-                        let explicit_isolated_shm = self.bridge_explicit_isolated_shm;
-                        #[cfg(all(unix, not(target_family = "wasm")))]
-                        let attach_policy = self.bridge_attach_policy;
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        self.bridge_reinit_rx = Some(rx);
-                        std::thread::spawn(move || {
-                            let res = if explicit_isolated_shm {
-                                GuiEngineBridge::prepare_reinit(config_path, runtime_dir, true)
-                            } else {
-                                #[cfg(all(unix, not(target_family = "wasm")))]
-                                {
-                                    if let Some(policy) = attach_policy {
-                                        GuiEngineBridge::prepare_reinit_with_policy(
-                                            config_path,
-                                            runtime_dir,
-                                            policy,
-                                        )
-                                    } else {
-                                        GuiEngineBridge::prepare_reinit(
-                                            config_path,
-                                            runtime_dir,
-                                            false,
-                                        )
-                                    }
-                                }
-                                #[cfg(not(all(unix, not(target_family = "wasm"))))]
-                                {
-                                    GuiEngineBridge::prepare_reinit(config_path, runtime_dir, false)
-                                }
-                            };
-                            let _ = tx.send(res.map_err(|e| e.to_string()));
-                        });
-                        return true;
-                    }
-                    #[cfg(target_family = "wasm")]
-                    {
-                        match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
-                            Ok(new_bridge) => {
-                                self.apply_reinitialized_bridge(new_bridge);
-                                self.finalize_degraded_recovery_action(
-                                    "Audio engine reconnected.",
-                                    "Audio engine bridge is unavailable",
-                                );
-                                return true;
-                            }
-                            Err(err) => {
-                                let detail = err.to_string();
-                                self.degraded_diagnosis_modal.active_action = None;
-                                self.last_error = Some(detail.clone());
-                                self.degraded_diagnosis_modal.feedback =
-                                    Some(DegradedRecoveryFeedback::Failed {
-                                        message: format!(
-                                            "Audio engine bridge is unavailable: {detail}"
-                                        ),
-                                    });
-                                return false;
-                            }
-                        }
-                    }
+                    return self.start_bridge_reinit(
+                        Some(DegradedAction::RetryAudioIo),
+                        Some("Reconnecting audio engine..."),
+                    );
                 }
                 let bridge = self.bridge.as_mut().expect("checked above");
                 bridge.restart_io_driver_async();
@@ -473,18 +410,14 @@ impl VoxidApp {
                 }
                 crate::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording => true,
                 _ => {
-                    let message = self
-                        .bridge
-                        .as_ref()
-                        .and_then(|b| match b.daemon_lifecycle_state() {
-                            crate::tray::DaemonLifecycleState::Error { message } => {
-                                Some(message.clone())
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| {
-                            "Audio service restart is currently unavailable.".to_string()
-                        });
+                    let lifecycle = self.bridge.as_ref().map_or(
+                        &self.disconnected_daemon_lifecycle,
+                        GuiEngineBridge::daemon_lifecycle_state,
+                    );
+                    let message = match lifecycle {
+                        crate::tray::DaemonLifecycleState::Error { message } => message.clone(),
+                        _ => "Audio service restart is currently unavailable.".to_string(),
+                    };
                     self.degraded_diagnosis_modal.feedback =
                         Some(DegradedRecoveryFeedback::Failed { message });
                     false

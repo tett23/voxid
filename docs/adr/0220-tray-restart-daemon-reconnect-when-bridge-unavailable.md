@@ -1,6 +1,6 @@
 # ADR 0220: self.bridge 不在時におけるトレイ Restart Daemon の非同期再接続対応
 
-Status: proposed {"depends":["docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md"]}
+Status: accepted {"depends":["docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md"]}
 
 ## 文脈
 

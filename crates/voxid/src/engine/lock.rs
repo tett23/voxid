@@ -62,6 +62,17 @@ pub fn socket_file_path(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join(SOCKET_FILENAME)
 }
 
+/// Returns `true` when another process currently holds `<runtime_dir>/engine.lock`
+/// without creating or modifying the lock file (root ADR 0220).
+#[must_use]
+pub fn is_runtime_lock_held(runtime_dir: &Path) -> bool {
+    let lock_path = lock_file_path(runtime_dir);
+    let Ok(file) = OpenOptions::new().read(true).create(false).open(&lock_path) else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+}
+
 /// Exclusive advisory lock ensuring at most one active `AudioEngineRuntime` per user.
 #[derive(Debug)]
 pub struct RuntimeLock {

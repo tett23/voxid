@@ -44,11 +44,14 @@ impl VoxidApp {
                 bridge.mode(),
                 bridge.daemon_lifecycle_state(),
             ),
-            None => (
-                false,
-                voxid::engine::RuntimeMode::EmbeddedInGui,
-                &crate::tray::DaemonLifecycleState::Disconnected,
-            ),
+            None => {
+                let lifecycle = if self.is_bridge_reinit_in_progress() {
+                    &crate::tray::DaemonLifecycleState::Restarting
+                } else {
+                    &self.disconnected_daemon_lifecycle
+                };
+                (false, self.disconnected_runtime_mode(), lifecycle)
+            }
         };
         let (_, os_muted) = self.os_output_mute_presentation();
         crate::tray::TrayStatusInputs {
@@ -111,7 +114,12 @@ impl VoxidApp {
 
     pub(super) fn start_daemon_restart_now(&mut self) -> bool {
         let Some(bridge) = &mut self.bridge else {
-            return false;
+            if self.disconnected_runtime_mode() != voxid::engine::RuntimeMode::AttachedClient
+                || self.is_bridge_reinit_in_progress()
+            {
+                return false;
+            }
+            return self.start_bridge_reinit(None, None);
         };
         match bridge.begin_daemon_restart() {
             Ok(started) => started,
@@ -405,6 +413,7 @@ impl VoxidApp {
         while let Some(action) = backend.try_recv_action() {
             outcomes.push(self.dispatch_tray_action(action));
         }
+        let _ = self.poll_bridge_reinit();
         let _ = self.poll_daemon_restart();
         if !self.window_visible {
             let now_ms = self.now_ms();
