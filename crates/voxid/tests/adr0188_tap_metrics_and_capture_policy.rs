@@ -22,7 +22,7 @@ fn adr0188_i3_smoothing_boundary_fade_frames() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0188_i2_a2_capture_latency_report_warns_on_mismatch_and_short_cycle() {
-    // 1. Default policy is Decoupled128 with output block_frames = 512.
+    // 1. Default policy is MatchOutput (ADR 0203) with output block_frames = 512.
     let mut driver = PlatformAudioIoDriver::new(512);
     assert_eq!(driver.capture_actual_buffer_frames(), 0);
     assert!(driver.capture_stream_metrics().is_empty());
@@ -71,11 +71,15 @@ fn adr0188_i2_a2_capture_latency_report_warns_on_mismatch_and_short_cycle() {
             ..Default::default()
         },
     };
-    driver.record_capture_stream_metrics(report_short);
+    driver.record_capture_stream_metrics(report_short.clone());
     assert_eq!(driver.capture_stream_metrics().len(), 2);
     assert_eq!(driver.capture_actual_buffer_frames(), 512);
+    assert!(
+        driver.take_warnings().is_empty(),
+        "default MatchOutput policy must not emit Decoupled128 short-cycle warning"
+    );
 
-    let w2 = driver.take_warnings();
+    let w2 = capture_latency_warnings(&report_short, 512, CaptureBlockPolicy::Decoupled128);
     assert_eq!(w2.len(), 1, "expected only short-cycle warning, got {w2:?}");
     assert!(w2[0].contains("app-audio"), "missing input id: {}", w2[0]);
     assert!(
@@ -168,7 +172,7 @@ fn adr0188_i2_a2_capture_latency_report_warns_on_mismatch_and_short_cycle() {
 
 #[test]
 fn adr0188_i4_a4_capture_block_policy_toml_compat_and_match_output_asrc() {
-    // Omitted capture_block_policy defaults to Decoupled128.
+    // ADR 0203 changed omitted capture_block_policy default to MatchOutput.
     let toml_omitted = r#"
 schema_version = 1
 
@@ -179,6 +183,22 @@ buffer_frames = 512
     let parsed_omitted: VoxidConfig = toml::from_str(toml_omitted).expect("parse omitted policy");
     assert_eq!(
         parsed_omitted.audio.capture_block_policy,
+        CaptureBlockPolicy::MatchOutput
+    );
+
+    // Explicit decoupled128 parses as Decoupled128 for backward compatibility.
+    let toml_decoupled = r#"
+schema_version = 1
+
+[audio]
+sample_rate = 48000
+buffer_frames = 512
+capture_block_policy = "decoupled128"
+"#;
+    let parsed_decoupled: VoxidConfig =
+        toml::from_str(toml_decoupled).expect("parse decoupled128 policy");
+    assert_eq!(
+        parsed_decoupled.audio.capture_block_policy,
         CaptureBlockPolicy::Decoupled128
     );
 

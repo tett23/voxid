@@ -119,7 +119,9 @@ fn adr0123_i1_i2_asrc_config_target_fill_and_high_watermark() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn adr0123_i3_capture_block_decoupled_to_128_at_buf_512() {
-    let cfg = make_non_direct_config(512);
+    let mut cfg = make_non_direct_config(512);
+    // ADR 0203 changed default policy to MatchOutput; explicitly select Decoupled128 for ADR 0123 I3.
+    cfg.audio.capture_block_policy = voxid::config::CaptureBlockPolicy::Decoupled128;
     let (_tx, rx) = EngineCommandQueue::new(64);
     let (wf_tx, _wf_rx) = WaveformRing::new(16);
     let graph = AudioGraph::from_config(&cfg, rx, wf_tx).expect("graph");

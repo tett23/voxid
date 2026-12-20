@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::backend::ring::OwnedSharedRing;
 use crate::backend::{DeviceLifecycleState, SAMPLE_RATE_HZ};
@@ -214,6 +214,7 @@ pub struct CaptureSlotConfig {
     pub enabled: bool,
     pub startup_fade: bool,
     pub prime_wait: bool,
+    pub uses_capture_ring: bool,
 }
 
 impl CaptureSlotConfig {
@@ -233,6 +234,7 @@ impl CaptureSlotConfig {
             enabled: true,
             startup_fade: false,
             prime_wait: false,
+            uses_capture_ring: true,
         }
     }
 
@@ -252,6 +254,7 @@ impl CaptureSlotConfig {
             enabled: true,
             startup_fade: false,
             prime_wait: false,
+            uses_capture_ring: true,
         }
     }
 
@@ -275,12 +278,20 @@ impl CaptureSlotConfig {
         self.prime_wait = prime_wait;
         self
     }
+
+    /// Sets whether this input slot is fed through the capture SPSC ring (ADR 0203).
+    #[must_use]
+    pub const fn with_uses_capture_ring(mut self, uses_capture_ring: bool) -> Self {
+        self.uses_capture_ring = uses_capture_ring;
+        self
+    }
 }
 
 /// Producer handle used by OS capture callbacks (single-producer thread).
 #[derive(Clone)]
 pub struct CaptureProducer {
     ring: Arc<OwnedSharedRing>,
+    consumer_ready: Arc<AtomicBool>,
     source_sample_rate_hz: u32,
     asrc: AsrcConfig,
     phase: Cell<f64>,
@@ -360,7 +371,7 @@ impl CaptureProducer {
     /// When ASRC is enabled or `source_sample_rate_hz != 48_000`, performs linear resampling
     /// with adaptive step control into a stack-allocated buffer before writing to the ring.
     pub fn push_stereo_frames(&self, frames: &[StereoFrame]) -> usize {
-        if frames.is_empty() {
+        if frames.is_empty() || !self.consumer_ready.load(Ordering::Acquire) {
             return 0;
         }
         let view = self.ring.as_view();
@@ -457,7 +468,7 @@ impl CaptureProducer {
     /// 2 = stereo, 3+ = first 2 channels) into the SPSC ring buffer without allocating.
     pub fn push_interleaved_frames(&self, samples: &[f32], channels: u16) -> usize {
         let ch = usize::from(channels);
-        if ch == 0 || samples.len() < ch {
+        if ch == 0 || samples.len() < ch || !self.consumer_ready.load(Ordering::Acquire) {
             return 0;
         }
         let view = self.ring.as_view();
@@ -524,6 +535,9 @@ struct CaptureSlot {
     source_sample_rate_hz: u32,
     asrc: AsrcConfig,
     enabled: bool,
+    enabled_flag: Arc<AtomicBool>,
+    uses_capture_ring: bool,
+    has_streamed: bool,
     startup_fade: bool,
     prime_wait: bool,
     ring: Arc<OwnedSharedRing>,
@@ -553,6 +567,7 @@ pub struct CaptureBridgePool {
     slots: Vec<CaptureSlot>,
     max_block_frames: usize,
     counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
+    consumer_ready: Arc<AtomicBool>,
 }
 
 impl CaptureBridgePool {
@@ -581,12 +596,15 @@ impl CaptureBridgePool {
             .take(MAX_CAPTURE_SLOTS)
             .map(|cfg| {
                 let ring = Arc::new(OwnedSharedRing::new(cfg.ring_capacity_frames));
-                ring.reset(true);
+                ring.reset(false);
                 CaptureSlot {
                     _id: cfg.id.clone(),
                     source_sample_rate_hz: cfg.source_sample_rate_hz,
                     asrc: cfg.asrc,
                     enabled: cfg.enabled,
+                    enabled_flag: Arc::new(AtomicBool::new(cfg.enabled)),
+                    uses_capture_ring: cfg.uses_capture_ring,
+                    has_streamed: false,
                     startup_fade: cfg.startup_fade,
                     prime_wait: cfg.prime_wait,
                     ring,
@@ -621,7 +639,20 @@ impl CaptureBridgePool {
             slots,
             max_block_frames: cap_frames,
             counters,
+            consumer_ready: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /// Enables the startup priming gate so producers drop writes until the first
+    /// `consume_slots` call arrives (ADR 0203 `I4`).
+    pub fn enable_startup_gate(&self) {
+        self.consumer_ready.store(false, Ordering::Release);
+    }
+
+    /// Returns whether the output consumer has started accepting capture frames (ADR 0203 `I4`).
+    #[must_use]
+    pub fn is_consumer_ready(&self) -> bool {
+        self.consumer_ready.load(Ordering::Acquire)
     }
 
     /// Returns the shared lock-free capture diagnostic counters (ADR 0182).
@@ -648,6 +679,7 @@ impl CaptureBridgePool {
             };
             CaptureProducer {
                 ring: Arc::clone(&slot.ring),
+                consumer_ready: Arc::clone(&self.consumer_ready),
                 source_sample_rate_hz: slot.source_sample_rate_hz,
                 asrc: slot.asrc,
                 phase: Cell::new(0.0),
@@ -660,6 +692,20 @@ impl CaptureBridgePool {
                 startup_fade: Cell::new(startup_fade),
             }
         })
+    }
+
+    /// Returns the lock-free dynamic enable handle for capture slot `index` (ADR 0203).
+    #[must_use]
+    pub fn slot_enabled_handle(&self, index: usize) -> Option<Arc<AtomicBool>> {
+        self.slots.get(index).map(|s| Arc::clone(&s.enabled_flag))
+    }
+
+    /// Updates the lock-free dynamic enable flag for capture slot `index` without cloning `Arc`.
+    #[inline]
+    pub fn set_slot_enabled(&self, index: usize, enabled: bool) {
+        if let Some(slot) = self.slots.get(index) {
+            slot.enabled_flag.store(enabled, Ordering::Release);
+        }
     }
 
     /// Returns the process-local reset epoch handle for capture slot `index`.
@@ -681,6 +727,8 @@ impl CaptureBridgePool {
                 if avail > 0 {
                     view.discard_frames(avail);
                 }
+                view.header().active.store(false, Ordering::Release);
+                slot.has_streamed = false;
                 slot.initialized = false;
                 slot.primed_frames_waited = 0;
                 slot.state = DeviceLifecycleState::Enabled;
@@ -704,7 +752,7 @@ impl CaptureBridgePool {
         self.slots.get(index).map(|s| s.state)
     }
 
-    /// Returns the maximum target ASRC fill frames across active non-direct slots (ADR 0108, ADR 0140).
+    /// Returns the maximum target ASRC fill frames across active non-direct slots (ADR 0108, ADR 0140, ADR 0203).
     #[must_use]
     pub fn asrc_buffer_frames(&self, direct_slots: &[bool]) -> u32 {
         let frames = self
@@ -712,7 +760,8 @@ impl CaptureBridgePool {
             .iter()
             .enumerate()
             .filter(|(idx, slot)| {
-                slot.enabled
+                slot.uses_capture_ring
+                    && slot.enabled_flag.load(Ordering::Acquire)
                     && slot.asrc.enabled
                     && !direct_slots.get(*idx).copied().unwrap_or(false)
             })
@@ -754,6 +803,7 @@ impl CaptureBridgePool {
     }
 
     fn consume_slots(&mut self, n: usize, direct_slots: &[bool], has_direct: bool) {
+        self.consumer_ready.store(true, Ordering::Release);
         self.sync_reset_generations();
         let sample_len = n * 2;
         for (i, slot) in self.slots.iter_mut().enumerate() {
@@ -761,17 +811,70 @@ impl CaptureBridgePool {
                 slot.state = DeviceLifecycleState::Enabled;
                 continue;
             }
+            if !slot.uses_capture_ring {
+                slot.stereo_scratch[..n].fill([0.0, 0.0]);
+                slot.state = DeviceLifecycleState::Enabled;
+                continue;
+            }
+            let prev_enabled = slot.enabled;
+            let now_enabled = slot.enabled_flag.load(Ordering::Acquire);
+            slot.enabled = now_enabled;
+            if !now_enabled {
+                slot.stereo_scratch[..n].fill([0.0, 0.0]);
+                slot.has_streamed = false;
+                slot.initialized = false;
+                slot.primed_frames_waited = 0;
+                slot.discard_xfade_len = 0;
+                slot.discard_xfade_pos = 0;
+                slot.last_output_frame = [0.0, 0.0];
+                slot.in_underrun = false;
+                slot.underrun_fade_out_pos = 0;
+                slot.underrun_anchor = [0.0, 0.0];
+                slot.in_recovery = false;
+                slot.recovery_fade_in_pos = 0;
+                slot.recovery_anchor = [0.0, 0.0];
+                slot.state = DeviceLifecycleState::Enabled;
+                continue;
+            }
             let view = slot.ring.as_view();
+            if !prev_enabled {
+                let stale = view.available_frames();
+                if stale > 0 {
+                    view.discard_frames(stale);
+                }
+                view.header().active.store(false, Ordering::Release);
+                slot.has_streamed = false;
+                slot.initialized = false;
+                slot.primed_frames_waited = 0;
+                slot.discard_xfade_len = 0;
+                slot.discard_xfade_pos = 0;
+                slot.last_output_frame = [0.0, 0.0];
+                slot.in_underrun = false;
+                slot.underrun_fade_out_pos = 0;
+                slot.underrun_anchor = [0.0, 0.0];
+                slot.in_recovery = false;
+                slot.recovery_fade_in_pos = 0;
+                slot.recovery_anchor = [0.0, 0.0];
+            }
             if !view.header().peer_alive.load(Ordering::Acquire) {
                 slot.state = DeviceLifecycleState::Faulted;
                 slot.stereo_scratch[..n].fill([0.0, 0.0]);
                 continue;
             }
+            let avail = view.available_frames();
+            let active = view.header().active.load(Ordering::Acquire);
+            if !slot.has_streamed && !active && avail == 0 {
+                slot.stereo_scratch[..n].fill([0.0, 0.0]);
+                slot.last_output_frame = [0.0, 0.0];
+                slot.state = DeviceLifecycleState::Enabled;
+                self.counters.record_inactive_skip();
+                continue;
+            }
+            slot.has_streamed = true;
             let was_initialized = slot.initialized;
             if !slot.initialized {
                 if slot.asrc.enabled {
                     let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
-                    let avail = view.available_frames();
                     if slot.prime_wait
                         && avail < target_before_read
                         && slot.primed_frames_waited < MAX_PRIME_WAIT_FRAMES
@@ -784,7 +887,7 @@ impl CaptureBridgePool {
                     }
                     if avail > slot.asrc.high_watermark_frames && avail > target_before_read {
                         let discarded = view.discard_frames(avail - target_before_read);
-                        self.counters.record_discard(discarded);
+                        self.counters.record_startup_discard(discarded);
                     }
                     slot.initialized = true;
                     if slot.prime_wait {
@@ -799,7 +902,6 @@ impl CaptureBridgePool {
                     slot.prime_fade = SmoothedParam::new(1.0);
                 }
             } else if slot.asrc.enabled {
-                let avail = view.available_frames();
                 let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
                 if avail > slot.asrc.high_watermark_frames && avail > target_before_read {
                     let excess = avail - target_before_read;
@@ -814,7 +916,7 @@ impl CaptureBridgePool {
                             0
                         };
                         self.counters
-                            .record_discard(old_read.saturating_add(discarded));
+                            .record_steady_discard(old_read.saturating_add(discarded));
                         if old_read > 0 {
                             slot.discard_xfade_len = old_read;
                             slot.discard_xfade_pos = 0;
@@ -823,7 +925,7 @@ impl CaptureBridgePool {
                         slot.discard_xfade_len = 0;
                         slot.discard_xfade_pos = 0;
                         let discarded = view.discard_frames(excess);
-                        self.counters.record_discard(discarded);
+                        self.counters.record_steady_discard(discarded);
                         slot.recovery_anchor = slot.last_output_frame;
                         slot.in_recovery = true;
                         slot.recovery_fade_in_pos = 0;

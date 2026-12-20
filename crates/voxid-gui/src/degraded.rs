@@ -746,9 +746,9 @@ fn is_capture_open_failed_text(text: &str) -> bool {
 
 fn is_buffer_or_rate_mismatch_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
+    // `runs shorter cycle than output` / `capture_block_policy` hints belong in
+    // `Details / Advanced` and Settings -> Audio rather than main-view device errors (ADR 0203).
     lower.contains("capture buffer size mismatch")
-        || lower.contains("runs shorter cycle than output")
-        || lower.contains("capture_block_policy")
         || lower.contains("sample rate mismatch")
         || lower.contains("sample_rate mismatch")
         || lower.contains("outputcallbackdirect")

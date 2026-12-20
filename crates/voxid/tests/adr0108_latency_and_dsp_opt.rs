@@ -327,7 +327,9 @@ fn adr0108_i5_a4_direct_callback_processor_records_block_duration() {
 
 #[test]
 fn adr0108_a3_audio_graph_latency_and_asrc_buffer_frames_reflected() {
-    let cfg_vc = make_vc_graph_config(48_000, 256, 0.0);
+    let mut cfg_vc = make_vc_graph_config(48_000, 256, 0.0);
+    // ADR 0203 changed default policy to MatchOutput; explicitly select Decoupled128 for ADR 0123 decoupling check.
+    cfg_vc.audio.capture_block_policy = voxid::config::CaptureBlockPolicy::Decoupled128;
     let (_tx1, rx1) = EngineCommandQueue::new(64);
     let (wf_tx1, _wf_rx1) = WaveformRing::new(16);
     let graph_vc = AudioGraph::from_config(&cfg_vc, rx1, wf_tx1).expect("graph_vc");

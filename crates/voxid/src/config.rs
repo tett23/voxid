@@ -1532,14 +1532,14 @@ pub const MAX_BUFFER_FRAMES: u32 = 4096;
 /// Standard buffer size presets exposed in the GUI top bar (ADR 0023).
 pub const BUFFER_FRAME_PRESETS: [u32; 4] = [64, 128, 256, 512];
 
-/// Policy for non-direct capture callback block size relative to output `buffer_frames` (ADR 0188).
+/// Policy for non-direct capture callback block size relative to output `buffer_frames` (ADR 0188, ADR 0203).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureBlockPolicy {
     /// Decouple non-direct capture requests to `<= 128` frames (ADR 0123 I3).
-    #[default]
     Decoupled128,
     /// Request the same block size as `AudioSettings::buffer_frames` and scale ASRC target fill.
+    #[default]
     MatchOutput,
 }
 

@@ -419,6 +419,7 @@ fn adr0182_i7_a4_metrics_logger_suppresses_unchanged_cycles() {
         faulted_slots: 0,
         last_render_status: 0,
         clock_mode: IoClockMode::FullDuplexCallback,
+        ..Default::default()
     };
     let mut tracker = DiagnosticMetricsTracker::new(base);
 

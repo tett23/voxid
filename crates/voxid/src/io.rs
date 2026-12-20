@@ -144,6 +144,13 @@ pub fn build_asrc_slot_configs_for_policy(
         .inputs
         .iter()
         .map(|inp| {
+            let uses_capture_ring = !matches!(
+                inp.source_kind,
+                InputSourceKind::LoopAudio
+                    | InputSourceKind::OneShotAudio
+                    | InputSourceKind::SeQueue
+            );
+            let slot_fades = enable_fades && uses_capture_ring;
             let asrc = match policy {
                 CaptureBlockPolicy::Decoupled128 => {
                     crate::capture::AsrcConfig::for_io_block_frames(
@@ -167,8 +174,9 @@ pub fn build_asrc_slot_configs_for_policy(
                 asrc,
             )
             .with_enabled(inp.enabled)
-            .with_startup_fade(enable_fades)
-            .with_prime_wait(enable_fades)
+            .with_startup_fade(slot_fades)
+            .with_prime_wait(slot_fades)
+            .with_uses_capture_ring(uses_capture_ring)
         })
         .collect()
 }
@@ -232,6 +240,9 @@ pub struct IoDriverStats {
     pub capture_xruns: u64,
     pub capture_discard_events: u64,
     pub capture_discard_frames: u64,
+    pub startup_capture_discard_events: u64,
+    pub startup_capture_discard_frames: u64,
+    pub inactive_capture_skips: u64,
     pub faulted_slots: u32,
     pub last_render_status: i32,
     pub clock_mode: IoClockMode,
@@ -545,6 +556,11 @@ impl VirtualShmIo {
                     producer.reset_for_reconnect(self.enable_fades);
                 }
                 if let Some(slot) = self.arena.slot(route.shm_slot_idx) {
+                    if !slot.header.peer_alive.load(Ordering::Acquire)
+                        || slot.header.write_pos.load(Ordering::Acquire) == 0
+                    {
+                        continue;
+                    }
                     let _ = slot.read_frames_or_silence(&mut self.scratch[..sample_len]);
                     let _ = producer.push_interleaved_frames(&self.scratch[..sample_len], 2);
                 }
@@ -1010,6 +1026,16 @@ impl DirectCallbackProcessor {
         self.pool.slot_reset_handle(slot)
     }
 
+    #[cfg(target_os = "macos")]
+    fn slot_enabled_handle(&self, slot: usize) -> Option<Arc<AtomicBool>> {
+        self.pool.slot_enabled_handle(slot)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn enable_startup_gate(&self) {
+        self.pool.enable_startup_gate();
+    }
+
     /// Returns the shared enable flag for extra physical output bus `bus_idx`.
     #[must_use]
     pub fn extra_output_enabled_flag(&self, bus_idx: usize) -> Option<Arc<AtomicBool>> {
@@ -1134,6 +1160,7 @@ impl DirectCallbackProcessor {
                 && let Some(enabled) = self.graph.is_input_enabled_at(bus_idx)
             {
                 let prev = flag.swap(enabled, Ordering::AcqRel);
+                self.pool.set_slot_enabled(bus_idx, enabled);
                 if !prev
                     && enabled
                     && let Some(handle) = self.pool.slot_reset_handle(bus_idx)
@@ -1578,6 +1605,7 @@ pub struct PlatformAudioIoDriver {
     active_config: Option<VoxidConfig>,
     active_clock_plan: Option<IoClockPlan>,
     slot_reset_handles: Vec<Option<Arc<AtomicU64>>>,
+    slot_enabled_handles: Vec<Option<Arc<AtomicBool>>>,
     #[cfg(any(unix, target_os = "windows"))]
     virtual_input_enabled: Vec<Option<Arc<AtomicBool>>>,
     #[cfg(target_os = "macos")]
@@ -1631,6 +1659,7 @@ impl PlatformAudioIoDriver {
             active_config: None,
             active_clock_plan: None,
             slot_reset_handles: Vec::new(),
+            slot_enabled_handles: Vec::new(),
             #[cfg(any(unix, target_os = "windows"))]
             virtual_input_enabled: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -1920,6 +1949,13 @@ impl PlatformAudioIoDriver {
             }
         }
 
+        if let Some(flag) = self
+            .slot_enabled_handles
+            .get(input_idx)
+            .and_then(Option::as_ref)
+        {
+            flag.store(enabled, Ordering::Release);
+        }
         #[cfg(any(unix, target_os = "windows"))]
         if inp.source_kind == InputSourceKind::Virtual {
             if enabled
@@ -2011,6 +2047,13 @@ impl PlatformAudioIoDriver {
                             reason_kind: crate::engine::classify_fault_reason(&raw_err, false),
                             raw_error: raw_err,
                         });
+                        if let Some(flag) = self
+                            .slot_enabled_handles
+                            .get(input_idx)
+                            .and_then(Option::as_ref)
+                        {
+                            flag.store(false, Ordering::Release);
+                        }
                         if let Some(cfg_inp) = self.input_configs.get_mut(input_idx) {
                             cfg_inp.enabled = false;
                         }
@@ -2379,6 +2422,7 @@ impl PlatformAudioIoDriver {
                         Arc::clone(&self.callbacks_processed),
                         Arc::clone(&self.capture_counters),
                     );
+                    processor.enable_startup_gate();
                     if let Some(ref arena) = self.virtual_shm_arena
                         && let Some(unix_arena) = arena.as_unix()
                     {
@@ -2391,6 +2435,9 @@ impl PlatformAudioIoDriver {
                     self.active_clock_plan = Some(plan.clone());
                     self.slot_reset_handles = (0..config.inputs.len())
                         .map(|idx| processor.slot_reset_handle(idx))
+                        .collect();
+                    self.slot_enabled_handles = (0..config.inputs.len())
+                        .map(|idx| processor.slot_enabled_handle(idx))
                         .collect();
                     self.virtual_input_enabled = processor.virtual_input_enabled_handles();
                     self.direct_input_slots = plan.direct_input_slots;
@@ -2722,6 +2769,7 @@ impl PlatformAudioIoDriver {
             n,
             Arc::clone(&self.capture_counters),
         );
+        pool.enable_startup_gate();
         let graph_latency_frames = graph.latency_frames();
         let asrc_buffer_frames = pool.asrc_buffer_frames(&[]);
         self.input_configs = config.inputs.clone();
@@ -2735,6 +2783,9 @@ impl PlatformAudioIoDriver {
         });
         self.slot_reset_handles = (0..config.inputs.len())
             .map(|idx| pool.slot_reset_handle(idx))
+            .collect();
+        self.slot_enabled_handles = (0..config.inputs.len())
+            .map(|idx| pool.slot_enabled_handle(idx))
             .collect();
         #[cfg(any(unix, target_os = "windows"))]
         let virtual_input_enabled = build_virtual_input_enabled_flags(config);
@@ -2997,8 +3048,14 @@ impl AudioIoDriver for PlatformAudioIoDriver {
         };
         #[cfg(not(target_os = "macos"))]
         let (input_xruns, last_render_status) = (0, 0);
-        let (capture_xruns, capture_discard_events, capture_discard_frames) =
-            self.capture_counters.snapshot();
+        let (
+            capture_xruns,
+            capture_discard_events,
+            capture_discard_frames,
+            startup_capture_discard_events,
+            startup_capture_discard_frames,
+            inactive_capture_skips,
+        ) = self.capture_counters.snapshot_detailed();
         IoDriverStats {
             callbacks_processed: self.callbacks_processed.load(Ordering::Relaxed),
             input_xruns,
@@ -3006,6 +3063,9 @@ impl AudioIoDriver for PlatformAudioIoDriver {
             capture_xruns,
             capture_discard_events,
             capture_discard_frames,
+            startup_capture_discard_events,
+            startup_capture_discard_frames,
+            inactive_capture_skips,
             faulted_slots: self.faulted_slots,
             last_render_status,
             clock_mode: self.clock_mode,
