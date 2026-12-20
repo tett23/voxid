@@ -1,6 +1,6 @@
 # ADR 0212: BGM Deck の汎用 More メニュー廃止と遷移 4 操作の常時表示への復帰
 
-Status: accepted-pending {"depends":["docs/adr/0041-bgm-deck-se-queues-and-stream-deck-control.md","docs/adr/0058-disable-bgm-se-when-no-matching-input.md","docs/adr/0086-bottom-deck-two-column-mockup-layout.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md","docs/adr/0204-restore-top-bar-controls-from-more-menu.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 1.4 および境界表（bgm-deck-card 外枠の無条件 .overflow_y_scroll() 維持）","by":["docs/adr/0219-bottom-deck-card-scroll-and-overflow-clipping.md"],"kind":"replace"}],"depends":["docs/adr/0041-bgm-deck-se-queues-and-stream-deck-control.md","docs/adr/0058-disable-bgm-se-when-no-matching-input.md","docs/adr/0086-bottom-deck-two-column-mockup-layout.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md","docs/adr/0204-restore-top-bar-controls-from-more-menu.md"]}
 
 ## 文脈
 
