@@ -451,7 +451,7 @@ async fn adr0204_i3_a3_top_bar_density_budget_11_normal_and_14_with_bonus(
     assert_eq!(ne.max_selection_bonus, 3);
     assert_eq!(
         region_density_budget(UiRegionId::BgmDeckHeader).max_always_visible_controls,
-        2
+        5
     );
     assert_eq!(
         region_density_budget(UiRegionId::SeQueuesHeader).max_always_visible_controls,

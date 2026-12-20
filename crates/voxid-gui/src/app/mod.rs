@@ -940,9 +940,6 @@ impl Render for VoxidApp {
                 "sidebar-add-menu" => {
                     root = root.child(self.render_sidebar_add_menu(x, y, cx));
                 }
-                "bgm-more-menu" => {
-                    root = root.child(self.render_bgm_more_menu(x, y, cx));
-                }
                 "se-queues-more-menu" => {
                     root = root.child(self.render_se_queues_more_menu(x, y, cx));
                 }

@@ -208,7 +208,10 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
 
     for sel in [
         "bgm-deck-play",
-        "bgm-more-trigger",
+        "bgm-mode-instant",
+        "bgm-mode-fade",
+        "bgm-fade-dec",
+        "bgm-fade-inc",
         "se-panel-collapse",
         "se-queues-more-trigger",
         "se-filter-all",

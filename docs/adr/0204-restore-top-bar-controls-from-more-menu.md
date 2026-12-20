@@ -1,6 +1,6 @@
 # ADR 0204: トップバーの汎用 More メニュー廃止と各コントロールの元配置への復帰
 
-Status: accepted-pending {"depends":["docs/adr/0047-prominent-foley-rec-button-and-recorded-category.md","docs/adr/0096-top-bar-right-align-recording-transport.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
+Status: superseded-pending {"changes":[{"part":"調査した事項 (BgmDeckHeader: 2), 実装すること / 2. (BgmDeckHeader: 2 と他 7 リージョン不変宣言), 実装しないこと (BgmDeckHeader 上限緩和抑止および OverflowMenuFrame 継続使用対象への BgmDeckHeader 記載), 不変条件 / I3 (他 7 リージョン上限), 受けいれ条件 / A3 (他 7 リージョン予算不変前提), テスト設計 (adr0204_i3_a3_top_bar_density_budget_11_normal_and_14_with_bonus の BgmDeckHeader == 2 前提)","by":["docs/adr/0212-restore-bgm-deck-transition-controls.md"],"kind":"replace"}],"depends":["docs/adr/0047-prominent-foley-rec-button-and-recorded-category.md","docs/adr/0096-top-bar-right-align-recording-transport.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
 
 ## 文脈
 

@@ -588,35 +588,6 @@ impl VoxidApp {
             }
         }
 
-        let _ = (mode, fade_sec);
-        let bgm_more_open = matches!(
-            self.active_context_menu(),
-            Some(ContextMenuState::Overflow {
-                menu_id: "bgm-more-menu",
-                ..
-            })
-        );
-        let play_control = if bgm_enabled {
-            small_toggle(
-                "bgm-deck-play",
-                if is_playing { "Stop" } else { "Play" },
-                is_playing,
-            )
-            .debug_selector(|| "bgm-deck-play".to_string())
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.bgm_playing {
-                    this.bgm_stop();
-                } else {
-                    this.bgm_play();
-                }
-                cx.notify();
-            }))
-            .into_any_element()
-        } else {
-            small_toggle_disabled("bgm-deck-play", "Play")
-                .debug_selector(|| "bgm-deck-play".to_string())
-                .into_any_element()
-        };
         let header_row = div()
             .id("bgm-deck-header")
             .debug_selector(|| "bgm-deck-header".to_string())
@@ -627,64 +598,134 @@ impl VoxidApp {
             .gap_2()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(if bgm_enabled {
-                                TEXT_PRIMARY
-                            } else {
-                                TEXT_MUTED
-                            }))
-                            .child("BGM Deck"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(if is_playing && bgm_enabled {
-                                TEXT_INFO
-                            } else {
-                                TEXT_MUTED
-                            }))
-                            .child(if is_playing && bgm_enabled {
-                                "PLAYING"
-                            } else {
-                                "STOPPED"
-                            }),
-                    ),
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if bgm_enabled {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child("BGM Deck"),
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(play_control)
-                    .child(
-                        overflow_menu_trigger(
-                            OverflowMenuSpec {
-                                trigger_id: "bgm-more-trigger",
-                                trigger_label: "...",
-                                menu_id: "bgm-more-menu",
-                            },
-                            bgm_more_open,
-                        )
-                        .on_click(cx.listener(
-                            |this, ev: &ClickEvent, _, cx| {
-                                let pos = ev.position();
-                                let _ = this.toggle_overflow_menu(
-                                    "bgm-more-menu",
-                                    (f32::from(pos.x) - 160.0).max(8.0),
-                                    (f32::from(pos.y) - 140.0).max(8.0),
-                                );
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if is_playing && bgm_enabled {
+                        TEXT_INFO
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child(if is_playing && bgm_enabled {
+                        "PLAYING"
+                    } else {
+                        "STOPPED"
+                    }),
             );
+
+        let bgm_controls = if bgm_enabled {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    small_toggle(
+                        "bgm-deck-play",
+                        if is_playing { "Stop" } else { "Play" },
+                        is_playing,
+                    )
+                    .debug_selector(|| "bgm-deck-play".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.bgm_playing {
+                            this.bgm_stop();
+                        } else {
+                            this.bgm_play();
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle(
+                        "bgm-mode-instant",
+                        "Instant",
+                        mode == voxid::config::BgmTransitionMode::Instant,
+                    )
+                    .debug_selector(|| "bgm-mode-instant".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Instant);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle(
+                        "bgm-mode-fade",
+                        "Fade",
+                        mode == voxid::config::BgmTransitionMode::Fade,
+                    )
+                    .debug_selector(|| "bgm-mode-fade".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Fade);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    small_toggle("bgm-fade-dec", "-0.5s", false)
+                        .debug_selector(|| "bgm-fade-dec".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(format!("{fade_sec:.1}s")),
+                )
+                .child(
+                    small_toggle("bgm-fade-inc", "+0.5s", false)
+                        .debug_selector(|| "bgm-fade-inc".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
+                            cx.notify();
+                        })),
+                )
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    small_toggle_disabled("bgm-deck-play", "Play")
+                        .debug_selector(|| "bgm-deck-play".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-mode-instant", "Instant")
+                        .debug_selector(|| "bgm-mode-instant".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-mode-fade", "Fade")
+                        .debug_selector(|| "bgm-mode-fade".to_string()),
+                )
+                .child(
+                    small_toggle_disabled("bgm-fade-dec", "-0.5s")
+                        .debug_selector(|| "bgm-fade-dec".to_string()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(format!("{fade_sec:.1}s")),
+                )
+                .child(
+                    small_toggle_disabled("bgm-fade-inc", "+0.5s")
+                        .debug_selector(|| "bgm-fade-inc".to_string()),
+                )
+        };
 
         let status_row = if let Some(reason) = bgm_disabled_reason {
             div()
@@ -701,6 +742,7 @@ impl VoxidApp {
             };
             div()
                 .id("bgm-deck-track-summary")
+                .debug_selector(|| "bgm-deck-track-summary".to_string())
                 .w_full()
                 .flex()
                 .items_center()
@@ -747,6 +789,7 @@ impl VoxidApp {
             }))
             .child(header_row)
             .child(track_row)
+            .child(bgm_controls)
             .child(status_row);
 
         if two_columns {
@@ -1550,122 +1593,6 @@ impl VoxidApp {
         } else {
             deck.h(px(effective_h)).flex_shrink_0().overflow_hidden()
         }
-    }
-
-    /// Renders the `bgm-more-menu` overflow popover holding transition mode and fade duration
-    /// controls (root ADR 0201).
-    pub(in crate::app) fn render_bgm_more_menu(
-        &self,
-        x: f32,
-        y: f32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let bgm_enabled = self.is_bgm_deck_enabled();
-        let mode = self.bgm_transition_mode;
-        let fade_sec = self.bgm_fade_seconds;
-        let mut frame = OverflowMenuFrame::new("bgm-more-menu", x, y).min_width_px(210.0);
-        if bgm_enabled {
-            frame = frame
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            small_toggle(
-                                "bgm-mode-instant",
-                                "Instant",
-                                mode == voxid::config::BgmTransitionMode::Instant,
-                            )
-                            .debug_selector(|| "bgm-mode-instant".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.bgm_set_transition_mode(
-                                    voxid::config::BgmTransitionMode::Instant,
-                                );
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            small_toggle(
-                                "bgm-mode-fade",
-                                "Fade",
-                                mode == voxid::config::BgmTransitionMode::Fade,
-                            )
-                            .debug_selector(|| "bgm-mode-fade".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.bgm_set_transition_mode(
-                                    voxid::config::BgmTransitionMode::Fade,
-                                );
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            small_toggle("bgm-fade-dec", "-0.5s", false)
-                                .debug_selector(|| "bgm-fade-dec".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(format!("{fade_sec:.1}s")),
-                        )
-                        .child(
-                            small_toggle("bgm-fade-inc", "+0.5s", false)
-                                .debug_selector(|| "bgm-fade-inc".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
-                                    cx.notify();
-                                })),
-                        ),
-                );
-        } else {
-            frame = frame
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            small_toggle_disabled("bgm-mode-instant", "Instant")
-                                .debug_selector(|| "bgm-mode-instant".to_string()),
-                        )
-                        .child(
-                            small_toggle_disabled("bgm-mode-fade", "Fade")
-                                .debug_selector(|| "bgm-mode-fade".to_string()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            small_toggle_disabled("bgm-fade-dec", "-0.5s")
-                                .debug_selector(|| "bgm-fade-dec".to_string()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(format!("{fade_sec:.1}s")),
-                        )
-                        .child(
-                            small_toggle_disabled("bgm-fade-inc", "+0.5s")
-                                .debug_selector(|| "bgm-fade-inc".to_string()),
-                        ),
-                );
-        }
-        frame
     }
 
     /// Renders the `se-pad-context-menu` right-click popover for an SE pad button (ADR 0208).
