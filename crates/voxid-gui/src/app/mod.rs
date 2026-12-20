@@ -294,6 +294,17 @@ pub(crate) fn cpu_pct_tenths(pct: Option<f32>) -> Option<u32> {
 pub const UI_TICK_INTERVAL_MS: u64 = 33;
 
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub(crate) struct PendingSeAddRequest {
+    pub asset: AudioAssetEntry,
+    pub preferred_queue_id: Option<String>,
+}
+
+pub(crate) struct SeAddDecodeOutcome {
+    pub request: PendingSeAddRequest,
+    pub result: Result<voxid::file_source::DecodedAudioClip, String>,
+}
+
 pub struct VoxidApp {
     pub state: VoxidShellState,
     pub trial_banner: BrowserTrialBannerState,
@@ -382,6 +393,11 @@ pub struct VoxidApp {
         )>,
     >,
     pub asset_import_status: Option<String>,
+    pub se_add_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) se_add_rx: Option<std::sync::mpsc::Receiver<SeAddDecodeOutcome>>,
+    pub(crate) se_add_in_flight: Option<PendingSeAddRequest>,
+    pub(crate) se_add_queue: VecDeque<PendingSeAddRequest>,
     pub show_manual_asset_form: bool,
     pub manual_asset_name: String,
     pub manual_asset_path: String,
@@ -1476,6 +1492,11 @@ impl VoxidApp {
             #[cfg(not(target_family = "wasm"))]
             asset_import_rx: None,
             asset_import_status: None,
+            se_add_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            se_add_rx: None,
+            se_add_in_flight: None,
+            se_add_queue: VecDeque::new(),
             show_manual_asset_form: false,
             manual_asset_name: String::new(),
             manual_asset_path: String::new(),
@@ -1844,6 +1865,7 @@ impl VoxidApp {
         dirty |= self.poll_config_watch();
         dirty |= self.poll_asset_scan();
         dirty |= self.poll_external_asset_import();
+        dirty |= self.poll_se_add();
         dirty |= self.poll_driver_install();
         dirty |= self.poll_driver_uninstall();
         dirty |= self.poll_voice_calibration();

@@ -1735,6 +1735,14 @@ impl AudioGraph {
                         let _ = tx.push(old_clip);
                     }
                 }
+                EngineCommand::SeClearClip { clip_idx } => {
+                    if let Some(slot) = self.se_clips.get_mut(clip_idx)
+                        && let Some(old_clip) = slot.take()
+                        && let Some(tx) = &self.file_return_tx
+                    {
+                        let _ = tx.push(old_clip);
+                    }
+                }
                 EngineCommand::SeEnqueue {
                     queue_idx,
                     clip_idx,

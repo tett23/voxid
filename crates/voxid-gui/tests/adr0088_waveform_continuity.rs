@@ -48,6 +48,7 @@ const ALLOWED_STRUCTURAL_CALLERS: &[&str] = &[
     "add_bgm_track_from_asset",
     "add_se_queue_input",
     "add_se_button_from_asset",
+    "apply_predecoded_se_button",
     "apply_structural_config_for_test",
     "set_file_playback_loop_enabled",
     "add_output_device",

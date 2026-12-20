@@ -313,17 +313,11 @@ impl GuiEngineBridge {
         Ok(resolved_id)
     }
 
-    /// Registers an audio asset as an SE pad button, resolving or creating an enabled `SeQueue` input (ADR 0076).
-    pub fn add_se_button_from_asset(
-        &mut self,
+    fn build_se_button_config(
+        &self,
         asset: &AudioAssetEntry,
         preferred_queue_id: Option<&str>,
-    ) -> Result<SeButtonConfig, EngineError> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
-        }
-
+    ) -> Result<(VoxidConfig, SeButtonConfig), EngineError> {
         let mut next = self.config.clone();
         let target_queue_id = if let Some(qid) = preferred_queue_id
             && self.config.se_queues.iter().any(|q| q.id == qid)
@@ -368,8 +362,41 @@ impl GuiEngineBridge {
         };
         next = edit::add_se_button(&next, button.clone())
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        Ok((next, button))
+    }
+
+    /// Applies an SE pad button using a pre-decoded clip, avoiding duplicate decoding in-process (ADR 0210).
+    pub fn apply_predecoded_se_button(
+        &mut self,
+        asset: &AudioAssetEntry,
+        preferred_queue_id: Option<&str>,
+        clip: voxid::file_source::DecodedAudioClip,
+    ) -> Result<SeButtonConfig, EngineError> {
+        let (next, button) = self.build_se_button_config(asset, preferred_queue_id)?;
+        if let Some(rt) = &mut self.runtime {
+            rt.stage_predecoded_clip(Path::new(&asset.path), clip);
+        }
         self.apply_structural_config(next)?;
         Ok(button)
+    }
+
+    /// Registers an audio asset as an SE pad button, resolving or creating an enabled `SeQueue` input (ADR 0076).
+    pub fn add_se_button_from_asset(
+        &mut self,
+        asset: &AudioAssetEntry,
+        preferred_queue_id: Option<&str>,
+    ) -> Result<SeButtonConfig, EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let clip = SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
+            self.apply_predecoded_se_button(asset, preferred_queue_id, clip)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let (next, button) = self.build_se_button_config(asset, preferred_queue_id)?;
+            self.apply_structural_config(next)?;
+            Ok(button)
+        }
     }
 
     #[doc(hidden)]
@@ -939,6 +966,7 @@ impl GuiEngineBridge {
                     .iter()
                     .any(|btn| Path::new(&btn.asset_path) == source_path);
                 if references_source && let Some(rt) = &mut self.runtime {
+                    rt.invalidate_file_source_cache(Some(source_path));
                     for (id, err) in rt.load_file_sources(&SymphoniaAudioDecoder) {
                         let msg = format!("failed to load audio file for `{id}`: {err}");
                         crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, msg);

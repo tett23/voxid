@@ -993,6 +993,23 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
         .update(&mut vcx, |app, _, _| total_se_buttons(app))
         .unwrap();
     click_selector(&mut vcx, "asset-add-se-se-demo-1");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let done = window
+            .update(&mut vcx, |app, _, _| {
+                let _ = app.tick_loading();
+                !app.is_se_add_in_progress()
+            })
+            .unwrap();
+        if done {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for async SE pad add completion"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let (se_count_after, err) = window
         .update(&mut vcx, |app, _, _| {
             (total_se_buttons(app), app.last_error.clone())

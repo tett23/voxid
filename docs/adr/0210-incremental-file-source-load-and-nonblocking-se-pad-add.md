@@ -1,6 +1,6 @@
 # ADR 0210: ファイルソースの増分ロードキャッシュおよび SE パッド追加の非ブロック化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

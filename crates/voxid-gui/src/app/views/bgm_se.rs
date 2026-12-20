@@ -888,7 +888,7 @@ impl VoxidApp {
                     category: dragged.category,
                     is_manual: false,
                 };
-                this.add_asset_as_se_button(&entry);
+                this.start_add_asset_as_se_button(&entry);
                 cx.notify();
             }))
             .child(se_queues_header);
@@ -1004,7 +1004,10 @@ impl VoxidApp {
                                         category: dragged.category,
                                         is_manual: false,
                                     };
-                                    this.add_asset_as_se_button_in_queue(&entry, Some(&qid_drop));
+                                    this.start_add_asset_as_se_button_in_queue(
+                                        &entry,
+                                        Some(qid_drop.clone()),
+                                    );
                                     cx.notify();
                                 },
                             ))
@@ -1444,7 +1447,7 @@ impl VoxidApp {
                             .child(
                                 small_toggle(format!("se-oneshot-to-pad-{id}"), "+ Pad", false)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.add_oneshot_input_as_se_button(&pad_id);
+                                        this.start_add_oneshot_input_as_se_button(&pad_id);
                                         cx.notify();
                                     })),
                             ),

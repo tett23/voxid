@@ -1973,8 +1973,7 @@ impl VoxidApp {
         }
     }
 
-    /// Registers a `OneShotAudio` input's WAV source as a bottom SE pad button (ADR 0076).
-    pub fn add_oneshot_input_as_se_button(&mut self, input_id: &str) {
+    fn resolve_oneshot_input_asset(&self, input_id: &str) -> Result<AudioAssetEntry, String> {
         let Some(entry) = self.bridge.as_ref().and_then(|b| {
             b.config()
                 .inputs
@@ -1987,23 +1986,184 @@ impl VoxidApp {
                     )
                 })
         }) else {
-            self.last_error = Some(format!("OneShotAudio input `{input_id}` not found"));
-            return;
+            return Err(format!("OneShotAudio input `{input_id}` not found"));
         };
         let Some(path) = entry.1.filter(|p| !p.trim().is_empty()) else {
-            self.last_error = Some(format!(
+            return Err(format!(
                 "OneShotAudio input `{input_id}` has no audio file configured"
             ));
-            return;
         };
-        let asset = AudioAssetEntry {
+        Ok(AudioAssetEntry {
             id: input_id.to_string(),
             name: entry.0,
             path,
             category: AudioAssetCategory::Sfx,
             is_manual: false,
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn canonicalize_se_add_path(path: &str) -> PathBuf {
+        let raw = std::path::Path::new(path);
+        std::fs::canonicalize(raw).unwrap_or_else(|_| raw.to_path_buf())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn is_duplicate_pending_se_add(&self, candidate: &PendingSeAddRequest) -> bool {
+        let candidate_path = Self::canonicalize_se_add_path(&candidate.asset.path);
+        let matches_req = |existing: &PendingSeAddRequest| {
+            existing.preferred_queue_id == candidate.preferred_queue_id
+                && Self::canonicalize_se_add_path(&existing.asset.path) == candidate_path
         };
-        self.add_asset_as_se_button(&asset);
+        self.se_add_in_flight.as_ref().is_some_and(matches_req)
+            || self.se_add_queue.iter().any(matches_req)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_se_add_worker(&mut self, request: PendingSeAddRequest) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.se_add_rx = Some(rx);
+        self.se_add_in_flight = Some(request.clone());
+        std::thread::spawn(move || {
+            use voxid::file_source::AudioFileDecoder as _;
+            let result = voxid::file_source::SymphoniaAudioDecoder
+                .decode_stereo_48khz(std::path::Path::new(&request.asset.path))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(SeAddDecodeOutcome { request, result });
+        });
+    }
+
+    /// Starts adding an audio asset as an SE pad button without blocking the UI thread (ADR 0210).
+    pub fn start_add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
+        let preferred = self.se_selected_queue_id.clone();
+        self.start_add_asset_as_se_button_in_queue(entry, preferred);
+    }
+
+    /// Starts adding an audio asset as an SE pad button in `preferred_queue_id` asynchronously (ADR 0210).
+    pub fn start_add_asset_as_se_button_in_queue(
+        &mut self,
+        entry: &AudioAssetEntry,
+        preferred_queue_id: Option<String>,
+    ) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.add_asset_as_se_button_in_queue(entry, preferred_queue_id.as_deref());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let request = PendingSeAddRequest {
+                asset: entry.clone(),
+                preferred_queue_id,
+            };
+            if self.is_duplicate_pending_se_add(&request) {
+                return;
+            }
+            if self.se_add_op_id.is_none() {
+                let now_ms = self.now_ms();
+                let op_id = self
+                    .state
+                    .loading_tracker
+                    .start("Adding SE Pad...", now_ms, false);
+                self.se_add_op_id = Some(op_id);
+            }
+            if self.se_add_in_flight.is_none() {
+                self.spawn_se_add_worker(request);
+            } else {
+                self.se_add_queue.push_back(request);
+            }
+        }
+    }
+
+    /// Starts adding a `OneShotAudio` input's WAV source as an SE pad button asynchronously (ADR 0210).
+    pub fn start_add_oneshot_input_as_se_button(&mut self, input_id: &str) {
+        match self.resolve_oneshot_input_asset(input_id) {
+            Ok(asset) => self.start_add_asset_as_se_button(&asset),
+            Err(err) => self.last_error = Some(err),
+        }
+    }
+
+    /// Polls the background SE pad decode worker and applies completed additions on the UI thread (ADR 0210).
+    pub fn poll_se_add(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let outcome = match self
+                .se_add_rx
+                .as_ref()
+                .map(std::sync::mpsc::Receiver::try_recv)
+            {
+                Some(Ok(outcome)) => outcome,
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    self.se_add_rx = None;
+                    self.se_add_in_flight = None;
+                    self.last_error =
+                        Some("background SE pad decoder disconnected unexpectedly".to_string());
+                    if let Some(next_req) = self.se_add_queue.pop_front() {
+                        self.spawn_se_add_worker(next_req);
+                    } else if let Some(op_id) = self.se_add_op_id.take() {
+                        self.state.loading_tracker.finish(op_id);
+                    }
+                    return true;
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => return false,
+            };
+
+            self.se_add_rx = None;
+            self.se_add_in_flight = None;
+
+            match outcome.result {
+                Ok(clip) => {
+                    let prev = self.desired_config.clone();
+                    if let Some(bridge) = &mut self.bridge {
+                        match bridge.apply_predecoded_se_button(
+                            &outcome.request.asset,
+                            outcome.request.preferred_queue_id.as_deref(),
+                            clip,
+                        ) {
+                            Ok(_) => {
+                                self.sync_desired_from_bridge();
+                                self.se_panel_collapsed = false;
+                                self.persist_ui_layout();
+                                if prev != self.desired_config {
+                                    self.push_config_undo(prev);
+                                }
+                                self.last_error = None;
+                            }
+                            Err(err) => {
+                                self.last_error = Some(err.to_string());
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.last_error = Some(err);
+                }
+            }
+
+            if let Some(next_req) = self.se_add_queue.pop_front() {
+                self.spawn_se_add_worker(next_req);
+            } else if let Some(op_id) = self.se_add_op_id.take() {
+                self.state.loading_tracker.finish(op_id);
+            }
+            true
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
+    /// Returns `true` while an async SE pad addition is decoding or queued (ADR 0210).
+    #[must_use]
+    pub fn is_se_add_in_progress(&self) -> bool {
+        self.se_add_in_flight.is_some() || !self.se_add_queue.is_empty()
+    }
+
+    /// Registers a `OneShotAudio` input's WAV source as a bottom SE pad button (ADR 0076).
+    pub fn add_oneshot_input_as_se_button(&mut self, input_id: &str) {
+        match self.resolve_oneshot_input_asset(input_id) {
+            Ok(asset) => self.add_asset_as_se_button(&asset),
+            Err(err) => self.last_error = Some(err),
+        }
     }
 
     /// Triggers a `OneShotAudio` input by its string ID (ADR 0076).

@@ -427,7 +427,7 @@ impl VoxidApp {
                                                         )
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
-                                                                this.add_oneshot_input_as_se_button(
+                                                                this.start_add_oneshot_input_as_se_button(
                                                                     &id_for_pad,
                                                                 );
                                                                 cx.notify();
