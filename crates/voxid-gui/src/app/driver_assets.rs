@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// Picker label for a virtual input device, clarifying its OS-side playback direction (root ADR 0221).
+pub const VIRTUAL_INPUT_PICKER_LABEL: &str = "Virtual Input (OS Output)";
+/// Picker label for a virtual output device, clarifying its OS-side recording direction (root ADR 0221).
+pub const VIRTUAL_OUTPUT_PICKER_LABEL: &str = "Virtual Output (OS Input)";
+/// Picker label for adding a separated virtual input + virtual output pair in one action (root ADR 0221).
+pub const VIRTUAL_IO_PAIR_PICKER_LABEL: &str = "Virtual Input + Virtual Output Pair";
+
+/// Returns whether `query` matches the virtual I/O pair picker label or its aliases (root ADR 0221).
+#[must_use]
+pub fn matches_virtual_io_pair_query(query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    VIRTUAL_IO_PAIR_PICKER_LABEL
+        .to_ascii_lowercase()
+        .contains(&q)
+        || "virtual pair".contains(&q)
+        || "add virtual i/o pair".contains(&q)
+}
+
 /// バックグラウンドスレッドで実行した声質キャリブレーションの結果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoiceCalibrationOutcome {
@@ -1375,6 +1396,97 @@ impl VoxidApp {
         self.add_se_queue_input_inner(None, None, false);
     }
 
+    /// Adds one virtual input and one virtual output as separate unidirectional devices
+    /// with a single undo snapshot and no automatic routing edges (root ADR 0221).
+    ///
+    /// Returns `false` without closing the picker when replace mode is active or when
+    /// validation/commit fails (recording `self.last_error` on failure).
+    pub fn add_virtual_io_pair(&mut self) -> bool {
+        if self.active_picker_replace_channel.is_some() {
+            return false;
+        }
+        if let Some(bridge) = &mut self.bridge {
+            let prev = self.desired_config.clone();
+            let (in_id, _out_id) = match bridge.add_virtual_io_pair() {
+                Ok(ids) => ids,
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                    return false;
+                }
+            };
+            self.sync_desired_from_bridge();
+            if prev != self.desired_config {
+                self.push_config_undo(prev);
+            }
+            if let Some(cid) = self
+                .desired_config
+                .inputs
+                .iter()
+                .position(|d| d.id == in_id)
+                .map(|idx| ChannelId(idx as u32))
+            {
+                self.state.selected_target = Some(SelectionTarget::Channel(cid));
+            }
+            self.last_error = None;
+            self.drain_bridge_warnings();
+            self.close_picker();
+            return true;
+        }
+
+        let (in_id, _) = crate::bridge::next_unique_input_id_in(&self.desired_config);
+        let (out_id, _) = crate::bridge::next_unique_output_id_in(&self.desired_config);
+        let (in_name, out_name) =
+            crate::bridge::next_unique_virtual_io_pair_names_in(&self.desired_config);
+        let next = match voxid::catalog::add_input_from_catalog(
+            &self.desired_config,
+            &self.catalog_snapshot,
+            &in_id,
+            &in_name,
+            InputSourceKind::Virtual,
+            None,
+            None,
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+        };
+        let mut next = match voxid::catalog::add_output_from_catalog(
+            &next,
+            &self.catalog_snapshot,
+            &out_id,
+            &out_name,
+            OutputTargetKind::Virtual,
+            None,
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                return false;
+            }
+        };
+        if let Some(ref mut g) = next.graph {
+            crate::bridge::ensure_virtual_io_pair_graph_nodes(
+                g, &in_id, &in_name, &out_id, &out_name,
+            );
+        }
+        if self.commit_config_snapshot(next, true).is_err() {
+            return false;
+        }
+        if let Some(cid) = self
+            .desired_config
+            .inputs
+            .iter()
+            .position(|d| d.id == in_id)
+            .map(|idx| ChannelId(idx as u32))
+        {
+            self.state.selected_target = Some(SelectionTarget::Channel(cid));
+        }
+        self.close_picker();
+        true
+    }
+
     /// Returns visible option labels in `PickerKind::InputSource` for the current search query (ADR 0076).
     #[must_use]
     pub fn input_picker_visible_labels(&self) -> Vec<String> {
@@ -1383,8 +1495,11 @@ impl VoxidApp {
             query.is_empty() || label.to_ascii_lowercase().contains(&query)
         };
         let mut labels = Vec::new();
-        if matches_query("Virtual Input") {
-            labels.push("Virtual Input".to_string());
+        if matches_query(VIRTUAL_INPUT_PICKER_LABEL) {
+            labels.push(VIRTUAL_INPUT_PICKER_LABEL.to_string());
+        }
+        if self.active_picker_replace_channel.is_none() && matches_virtual_io_pair_query(&query) {
+            labels.push(VIRTUAL_IO_PAIR_PICKER_LABEL.to_string());
         }
         let caps = self.catalog_snapshot.capabilities;
         let is_browser = self.trial_banner.is_native_only_disabled();
@@ -1425,6 +1540,33 @@ impl VoxidApp {
             for q in bridge.unlinked_se_queues() {
                 let label = format!("Connect SE Queue: {}", q.name);
                 if matches_query("SE Queue (SFX / Foley)") || matches_query(&label) {
+                    labels.push(label);
+                }
+            }
+        }
+        labels
+    }
+
+    /// Returns visible option labels in `PickerKind::OutputTarget` for the current search query (root ADR 0221).
+    #[must_use]
+    pub fn output_picker_visible_labels(&self) -> Vec<String> {
+        let query = self.picker_search_query.trim().to_ascii_lowercase();
+        let matches_query = |label: &str| -> bool {
+            query.is_empty() || label.to_ascii_lowercase().contains(&query)
+        };
+        let mut labels = Vec::new();
+        if matches_query(VIRTUAL_OUTPUT_PICKER_LABEL) {
+            labels.push(VIRTUAL_OUTPUT_PICKER_LABEL.to_string());
+        }
+        if self.active_picker_replace_channel.is_none() && matches_virtual_io_pair_query(&query) {
+            labels.push(VIRTUAL_IO_PAIR_PICKER_LABEL.to_string());
+        }
+        let caps = self.catalog_snapshot.capabilities;
+        let is_browser = self.trial_banner.is_native_only_disabled();
+        if !is_browser && caps.supports_physical_outputs {
+            for dev in &self.catalog_snapshot.physical_outputs {
+                let label = format!("{} ({} Hz)", dev.name, dev.sample_rate_hz);
+                if matches_query(&label) {
                     labels.push(label);
                 }
             }

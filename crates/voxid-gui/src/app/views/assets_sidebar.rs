@@ -735,10 +735,11 @@ impl VoxidApp {
 
         match kind {
             PickerKind::InputSource => {
-                if matches_query("Virtual Input") {
+                if matches_query(VIRTUAL_INPUT_PICKER_LABEL) {
                     list_body = list_body.child(
-                        pill_button("pick-in-virtual", "Virtual Input", false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("pick-in-virtual", VIRTUAL_INPUT_PICKER_LABEL, false)
+                            .debug_selector(|| "pick-in-virtual".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.add_picked_input(
                                     "Virtual In",
                                     InputSourceKind::Virtual,
@@ -746,8 +747,19 @@ impl VoxidApp {
                                     None,
                                 );
                                 cx.notify();
-                            }),
-                        ),
+                            })),
+                    );
+                }
+                if self.active_picker_replace_channel.is_none()
+                    && matches_virtual_io_pair_query(&query)
+                {
+                    list_body = list_body.child(
+                        pill_button("pick-in-virtual-pair", VIRTUAL_IO_PAIR_PICKER_LABEL, false)
+                            .debug_selector(|| "pick-in-virtual-pair".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.add_virtual_io_pair();
+                                cx.notify();
+                            })),
                     );
                 }
 
@@ -994,18 +1006,30 @@ impl VoxidApp {
                 }
             }
             PickerKind::OutputTarget => {
-                if matches_query("Virtual Output") {
+                if matches_query(VIRTUAL_OUTPUT_PICKER_LABEL) {
                     list_body = list_body.child(
-                        pill_button("pick-out-virtual", "Virtual Output", false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("pick-out-virtual", VIRTUAL_OUTPUT_PICKER_LABEL, false)
+                            .debug_selector(|| "pick-out-virtual".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.add_picked_output(
                                     "Virtual Out",
                                     OutputTargetKind::Virtual,
                                     None,
                                 );
                                 cx.notify();
-                            }),
-                        ),
+                            })),
+                    );
+                }
+                if self.active_picker_replace_channel.is_none()
+                    && matches_virtual_io_pair_query(&query)
+                {
+                    list_body = list_body.child(
+                        pill_button("pick-out-virtual-pair", VIRTUAL_IO_PAIR_PICKER_LABEL, false)
+                            .debug_selector(|| "pick-out-virtual-pair".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.add_virtual_io_pair();
+                                cx.notify();
+                            })),
                     );
                 }
                 list_body = list_body.child(

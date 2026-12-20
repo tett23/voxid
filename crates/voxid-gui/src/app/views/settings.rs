@@ -1629,6 +1629,36 @@ impl VoxidApp {
             }
         }
 
+        let can_add_virtual_pair = !op_in_progress
+            && !self.trial_banner.is_native_only_disabled()
+            && self.bridge.is_some()
+            && (compat == Compatibility::Compatible
+                || (compat == Compatibility::NotApplicable
+                    && self.platform == Platform::Linux
+                    && matches!(
+                        self.driver_status.pipewire,
+                        Some(voxid::driver::PipeWireStatus::Connected { .. })
+                    )));
+        let pair_btn = if can_add_virtual_pair {
+            pill_button(
+                "settings-driver-add-virtual-pair-btn",
+                "Add Virtual I/O Pair",
+                false,
+            )
+            .debug_selector(|| "settings-driver-add-virtual-pair-btn".to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.add_virtual_io_pair();
+                cx.notify();
+            }))
+        } else {
+            pill_button_disabled(
+                "settings-driver-add-virtual-pair-btn",
+                "Add Virtual I/O Pair",
+            )
+            .debug_selector(|| "settings-driver-add-virtual-pair-btn".to_string())
+        };
+        actions = actions.child(pair_btn);
+
         let mut body = div()
             .id("settings-pane-driver")
             .debug_selector(|| "settings-pane-driver".to_string())
@@ -1697,6 +1727,33 @@ impl VoxidApp {
                                 .child("Uninstalling the driver here removes only DriverFeature and keeps the application."),
                         )
                     }),
+            )
+            .child(
+                div()
+                    .id("settings-driver-direction-guide")
+                    .debug_selector(|| "settings-driver-direction-guide".to_string())
+                    .w_full()
+                    .min_w(px(0.0))
+                    .p_3()
+                    .rounded_sm()
+                    .bg(rgb(BG_CARD))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Virtual Input (OS Output): playback destination for external apps into Voxid."),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Virtual Output (OS Input): microphone source sending mixed audio to OBS or other apps."),
+                    ),
             )
             .child(actions);
 

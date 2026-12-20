@@ -2,6 +2,45 @@
 
 use super::*;
 
+/// Appends isolated endpoint nodes `in-{in_id}` and `out-{out_id}` to `graph` without edges
+/// (root ADR 0221).
+pub fn ensure_virtual_io_pair_graph_nodes(
+    graph: &mut AudioGraphConfig,
+    in_id: &str,
+    in_name: &str,
+    out_id: &str,
+    out_name: &str,
+) {
+    let in_node_id = format!("in-{in_id}");
+    if !graph.nodes.iter().any(|n| n.id == in_node_id) {
+        let y = 80.0 + (graph.nodes.len() as f32) * 40.0;
+        graph.nodes.push(GraphNodeConfig {
+            id: in_node_id,
+            kind: GraphNodeKind::Input,
+            label: Some(in_name.to_string()),
+            device_id: Some(in_id.to_string()),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 80.0, y },
+            params: std::collections::BTreeMap::new(),
+        });
+    }
+    let out_node_id = format!("out-{out_id}");
+    if !graph.nodes.iter().any(|n| n.id == out_node_id) {
+        let y = 80.0 + (graph.nodes.len() as f32) * 40.0;
+        graph.nodes.push(GraphNodeConfig {
+            id: out_node_id,
+            kind: GraphNodeKind::Output,
+            label: Some(out_name.to_string()),
+            device_id: Some(out_id.to_string()),
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 560.0, y },
+            params: std::collections::BTreeMap::new(),
+        });
+    }
+}
+
 /// Resolves the target category for an external file drop from UI state (ADR 0020).
 #[must_use]
 pub const fn resolve_external_drop_category(
@@ -90,6 +129,42 @@ impl GuiEngineBridge {
             add_output_from_catalog(&self.config, &snap, id, name, target_kind, driver_device)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         self.apply_structural_config(next)
+    }
+
+    /// Adds a virtual input and a virtual output atomically in one structural config commit
+    /// and save without adding any sends or graph edges, returning `(in_id, out_id)` (root ADR 0221).
+    pub fn add_virtual_io_pair(&mut self) -> Result<(String, String), EngineError> {
+        let snap = match self.last_catalog.clone() {
+            Some(s) => s,
+            None => self.refresh_catalog()?,
+        };
+        let (in_id, _) = next_unique_input_id_in(&self.config);
+        let (out_id, _) = next_unique_output_id_in(&self.config);
+        let (in_name, out_name) = next_unique_virtual_io_pair_names_in(&self.config);
+        let next = add_input_from_catalog(
+            &self.config,
+            &snap,
+            &in_id,
+            &in_name,
+            InputSourceKind::Virtual,
+            None,
+            None,
+        )
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let mut next = add_output_from_catalog(
+            &next,
+            &snap,
+            &out_id,
+            &out_name,
+            OutputTargetKind::Virtual,
+            None,
+        )
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        if let Some(ref mut g) = next.graph {
+            ensure_virtual_io_pair_graph_nodes(g, &in_id, &in_name, &out_id, &out_name);
+        }
+        self.apply_structural_config(next)?;
+        Ok((in_id, out_id))
     }
 
     pub fn add_input_device(&mut self, id: &str, name: &str) -> Result<(), EngineError> {

@@ -82,7 +82,7 @@ mod startup;
 #[cfg(all(test, unix, not(target_family = "wasm")))]
 mod tests;
 
-pub use self::assets::resolve_external_drop_category;
+pub use self::assets::{ensure_virtual_io_pair_graph_nodes, resolve_external_drop_category};
 pub use self::audio_io::BufferSwitchPoll;
 #[cfg(all(unix, not(target_family = "wasm")))]
 pub use self::audio_io::{BufferSwitchOutcome, PendingBufferSwitch};
@@ -94,7 +94,10 @@ pub use self::config_store::{
 #[cfg(all(unix, not(target_family = "wasm")))]
 pub use self::ipc::CliDaemonRestartController;
 pub use self::ipc::{DaemonReconnectInfo, DaemonRestartController, DaemonRestartOutcome};
-pub use self::mixer::{config_pan_to_ui_pan, ui_pan_to_config_pan};
+pub use self::mixer::{
+    config_pan_to_ui_pan, next_unique_input_id_in, next_unique_output_id_in,
+    next_unique_virtual_io_pair_names_in, ui_pan_to_config_pan,
+};
 #[cfg(all(unix, not(target_family = "wasm")))]
 pub use self::startup::DaemonSpawnerFn;
 #[cfg(not(target_family = "wasm"))]
