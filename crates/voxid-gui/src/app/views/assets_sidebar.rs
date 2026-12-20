@@ -498,9 +498,11 @@ impl VoxidApp {
                     };
                     let ghost_label = entry.name.clone();
                     let ghost_cat = entry.category;
+                    let row_dbg = entry.id.clone();
                     panel = panel.child(
                         div()
                             .id(SharedString::from(format!("asset-row-{}", entry.id)))
+                            .debug_selector(move || format!("asset-row-{row_dbg}"))
                             .px_2()
                             .py_1()
                             .rounded_sm()

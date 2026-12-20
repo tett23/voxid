@@ -1917,17 +1917,54 @@ impl VoxidApp {
         }
     }
 
-    /// Registers an `SFX` or `Recorded` audio asset as a bottom SE pad button (ADR 0076).
-    pub fn add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
+    /// Adds an asset as a `LoopAudio` input, selects it on the BGM deck without auto-play,
+    /// and pushes an undo snapshot on success (ADR 0209).
+    pub fn add_asset_to_bgm_deck(&mut self, entry: &AudioAssetEntry) {
+        let prev = self.desired_config.clone();
         let Some(bridge) = &mut self.bridge else {
             return;
         };
+        match bridge.add_bgm_track_from_asset(entry) {
+            Ok(created_id) => {
+                self.file_loop_playing.insert(created_id.clone(), false);
+                self.sync_desired_from_bridge();
+                if prev != self.desired_config {
+                    self.push_config_undo(prev);
+                }
+                self.bgm_selected_track_id = Some(created_id);
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Registers an `SFX` or `Recorded` audio asset as a bottom SE pad button (ADR 0076).
+    pub fn add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
         let preferred = self.se_selected_queue_id.clone();
-        match bridge.add_se_button_from_asset(entry, preferred.as_deref()) {
+        self.add_asset_as_se_button_in_queue(entry, preferred.as_deref());
+    }
+
+    /// Registers an asset as an SE pad button targeting `preferred_queue_id` when enabled,
+    /// expanding the SE deck without triggering playback and pushing an undo snapshot (ADR 0209).
+    pub fn add_asset_as_se_button_in_queue(
+        &mut self,
+        entry: &AudioAssetEntry,
+        preferred_queue_id: Option<&str>,
+    ) {
+        let prev = self.desired_config.clone();
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        match bridge.add_se_button_from_asset(entry, preferred_queue_id) {
             Ok(_) => {
                 self.sync_desired_from_bridge();
                 self.se_panel_collapsed = false;
                 self.persist_ui_layout();
+                if prev != self.desired_config {
+                    self.push_config_undo(prev);
+                }
                 self.last_error = None;
             }
             Err(err) => {

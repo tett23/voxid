@@ -1,6 +1,6 @@
 # ADR 0209: アセットブラウザから BGM デッキおよび SE キューへのドラッグ＆ドロップ追加
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

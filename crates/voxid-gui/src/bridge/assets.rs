@@ -221,18 +221,17 @@ impl GuiEngineBridge {
         self.persist_metadata_only(next)
     }
 
-    /// Adds a file audio input from a catalog asset entry, validating the audio file before mutating state (ADR 0019, ADR 0126).
-    pub fn add_file_audio_input_from_asset(
+    fn prepare_file_audio_input_from_asset(
         &mut self,
         asset: &AudioAssetEntry,
         group_id: Option<&str>,
-        loop_override: Option<bool>,
-    ) -> Result<String, EngineError> {
+        source_kind: InputSourceKind,
+        auto_play: bool,
+    ) -> Result<(String, VoxidConfig), EngineError> {
         #[cfg(not(target_family = "wasm"))]
         {
             SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
         }
-        let (source_kind, auto_play) = resolve_drop_source_kind(asset.category, loop_override);
         let (id, _) = self.next_unique_input_id();
         let mut next = edit::add_file_audio_input(
             &self.config,
@@ -247,6 +246,34 @@ impl GuiEngineBridge {
             next = edit::assign_device_group(&next, Some(DeviceKind::Input), &id, Some(gid))
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         }
+        Ok((id, next))
+    }
+
+    /// Adds a file audio input from a catalog asset entry, validating the audio file before mutating state (ADR 0019, ADR 0126).
+    pub fn add_file_audio_input_from_asset(
+        &mut self,
+        asset: &AudioAssetEntry,
+        group_id: Option<&str>,
+        loop_override: Option<bool>,
+    ) -> Result<String, EngineError> {
+        let (source_kind, auto_play) = resolve_drop_source_kind(asset.category, loop_override);
+        let (id, next) =
+            self.prepare_file_audio_input_from_asset(asset, group_id, source_kind, auto_play)?;
+        self.apply_structural_config(next)?;
+        Ok(id)
+    }
+
+    /// Adds an asset as a `LoopAudio` input with `auto_play = false` for the BGM deck (ADR 0209).
+    pub fn add_bgm_track_from_asset(
+        &mut self,
+        asset: &AudioAssetEntry,
+    ) -> Result<String, EngineError> {
+        let (id, next) = self.prepare_file_audio_input_from_asset(
+            asset,
+            None,
+            InputSourceKind::LoopAudio,
+            false,
+        )?;
         self.apply_structural_config(next)?;
         Ok(id)
     }

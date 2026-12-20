@@ -45,6 +45,7 @@ const ALLOWED_STRUCTURAL_CALLERS: &[&str] = &[
     "add_input_device",
     "add_file_audio_input",
     "add_file_audio_input_from_asset",
+    "add_bgm_track_from_asset",
     "add_se_queue_input",
     "add_se_button_from_asset",
     "apply_structural_config_for_test",
