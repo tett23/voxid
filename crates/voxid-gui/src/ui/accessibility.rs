@@ -119,10 +119,34 @@ pub fn wcag_contrast_ratio(fg_rgb: u32, bg_rgb: u32) -> f64 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
+/// WCAG 2.2 AA minimum contrast ratio for non-text UI components and graphical objects (ADR 0198).
+pub const WCAG_AA_NON_TEXT_CONTRAST_RATIO: f64 = 3.0;
+
 /// Returns `true` when `fg_rgb` against `bg_rgb` satisfies WCAG 2.2 AA normal text contrast (`>= 4.5`).
 #[must_use]
 pub fn meets_wcag_aa(fg_rgb: u32, bg_rgb: u32) -> bool {
     wcag_contrast_ratio(fg_rgb, bg_rgb) >= WCAG_AA_MIN_CONTRAST_RATIO
+}
+
+/// Returns `true` when `fg_rgb` against `bg_rgb` satisfies WCAG 2.2 AA non-text contrast (`>= 3.0`).
+#[must_use]
+pub fn meets_wcag_aa_non_text(fg_rgb: u32, bg_rgb: u32) -> bool {
+    wcag_contrast_ratio(fg_rgb, bg_rgb) >= WCAG_AA_NON_TEXT_CONTRAST_RATIO
+}
+
+/// Alpha-composites a 24-bit sRGB foreground color over a background color using `f64` math and nearest-integer rounding.
+#[must_use]
+pub fn blend_srgb_over(fg_rgb: u32, bg_rgb: u32, alpha: u8) -> u32 {
+    let a = f64::from(alpha) / 255.0;
+    let blend = |fg: u8, bg: u8| -> u32 {
+        (f64::from(fg) * a + f64::from(bg) * (1.0 - a))
+            .round()
+            .clamp(0.0, 255.0) as u32
+    };
+    let r = blend(((fg_rgb >> 16) & 0xff) as u8, ((bg_rgb >> 16) & 0xff) as u8);
+    let g = blend(((fg_rgb >> 8) & 0xff) as u8, ((bg_rgb >> 8) & 0xff) as u8);
+    let b = blend((fg_rgb & 0xff) as u8, (bg_rgb & 0xff) as u8);
+    (r << 16) | (g << 8) | b
 }
 
 #[cfg(test)]

@@ -429,12 +429,12 @@ fn adr0086_i2_a2_stream_deck_bridge_presentation_states() {
 }
 
 #[test]
-fn adr0110_i1_i2_on_off_toggle_presentation_matches_enabled_state() {
+fn adr0110_i2_adr0198_i1_a1_on_off_toggle_presentation_matches_enabled_state() {
     let on = super::on_off_toggle_presentation(true);
     assert_eq!(on.label, "ON");
     assert!(on.active);
-    assert_eq!(on.bg_color, super::ACCENT_BLUE);
-    assert_eq!(on.hover_bg_color, super::ACCENT_BLUE);
+    assert_eq!(on.bg_color, crate::ui::tokens::BG_SELECTED);
+    assert_eq!(on.hover_bg_color, crate::ui::tokens::BG_SELECTED_HOVER);
     assert_eq!(on.border_color, super::ACCENT_BLUE);
     assert_eq!(on.text_color, super::TEXT_ON_ACCENT);
     assert_eq!(super::on_off_toggle_label(true), "ON");
@@ -450,12 +450,28 @@ fn adr0110_i1_i2_on_off_toggle_presentation_matches_enabled_state() {
 }
 
 #[test]
-fn adr0110_i3_active_toggle_hover_preserves_accent_blue() {
+fn adr0110_i2_adr0198_i1_on_off_toggle_hover_uses_bg_selected_hover() {
     let on = super::on_off_toggle_presentation(true);
-    assert_eq!(on.hover_bg_color, super::ACCENT_BLUE);
+    assert_eq!(on.hover_bg_color, crate::ui::tokens::BG_SELECTED_HOVER);
 
     let off = super::on_off_toggle_presentation(false);
     assert_eq!(off.hover_bg_color, 0x2d3544);
+}
+
+#[test]
+fn adr0198_i4_sanitize_pasted_single_line_text_strips_controls() {
+    assert_eq!(
+        super::driver_assets::sanitize_pasted_single_line_text(""),
+        ""
+    );
+    assert_eq!(
+        super::driver_assets::sanitize_pasted_single_line_text("ab\r\ncd\x00ef"),
+        "abcdef"
+    );
+    assert_eq!(
+        super::driver_assets::sanitize_pasted_single_line_text("p@ss word!\t123\x7f"),
+        "p@ss word!123"
+    );
 }
 
 fn adr0119_temp_dir(label: &str) -> std::path::PathBuf {

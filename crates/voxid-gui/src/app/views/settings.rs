@@ -1172,34 +1172,56 @@ impl VoxidApp {
                     )
                     .child(
                         div()
-                            .id("settings-obs-password-input")
-                            .debug_selector(|| "settings-obs-password-input".to_string())
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(rgb(BG_WINDOW))
-                            .border_1()
-                            .border_color(rgb(if pwd_focused {
-                                ACCENT_BLUE
-                            } else {
-                                BORDER_SUBTLE
-                            }))
-                            .text_xs()
-                            .text_color(rgb(if masked_pwd.is_empty() {
-                                TEXT_MUTED
-                            } else {
-                                TEXT_PRIMARY
-                            }))
-                            .child(if masked_pwd.is_empty() {
-                                "(unset)".to_string()
-                            } else {
-                                masked_pwd
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field = Some(AssetTextField::ObsPassword);
-                                this.asset_text_focus.focus(window, cx);
-                                cx.notify();
-                            })),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("settings-obs-password-input")
+                                    .debug_selector(|| "settings-obs-password-input".to_string())
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(rgb(BG_WINDOW))
+                                    .border_1()
+                                    .border_color(rgb(if pwd_focused {
+                                        ACCENT_BLUE
+                                    } else {
+                                        BORDER_SUBTLE
+                                    }))
+                                    .text_xs()
+                                    .text_color(rgb(if masked_pwd.is_empty() {
+                                        TEXT_MUTED
+                                    } else {
+                                        TEXT_PRIMARY
+                                    }))
+                                    .child(if masked_pwd.is_empty() {
+                                        "(unset)".to_string()
+                                    } else {
+                                        masked_pwd
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.active_asset_text_field =
+                                            Some(AssetTextField::ObsPassword);
+                                        this.asset_text_focus.focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill_button("settings-obs-password-paste", "Paste", false)
+                                    .flex_shrink_0()
+                                    .debug_selector(|| "settings-obs-password-paste".to_string())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.paste_clipboard_into_asset_field(
+                                            AssetTextField::ObsPassword,
+                                            window,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(

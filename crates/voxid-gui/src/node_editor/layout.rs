@@ -665,6 +665,57 @@ pub(super) fn rendered_group_bounds(
     compute_group_bounds(group, &graph.nodes)
 }
 
+/// Non-color text badge summarizing a node group frame's active state (root ADR 0198).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GroupStateBadge {
+    pub label: &'static str,
+    pub tone: BadgeTone,
+}
+
+/// Returns the non-color status badge for a node group frame (root ADR 0198).
+#[must_use]
+pub(crate) fn group_frame_state_badge(
+    drop_eval: Option<&DropTargetEvaluation>,
+    is_group_selected: bool,
+    group: &NodeGroupConfig,
+) -> Option<GroupStateBadge> {
+    if let Some(eval) = drop_eval {
+        match eval {
+            DropTargetEvaluation::Compatible(id) if id == &group.id => {
+                return Some(GroupStateBadge {
+                    label: "DROP OK",
+                    tone: BadgeTone::Success,
+                });
+            }
+            DropTargetEvaluation::Incompatible { group_id, .. } if group_id == &group.id => {
+                return Some(GroupStateBadge {
+                    label: "INCOMPATIBLE",
+                    tone: BadgeTone::Danger,
+                });
+            }
+            _ => {}
+        }
+    }
+    if is_group_selected {
+        Some(GroupStateBadge {
+            label: "SEL",
+            tone: BadgeTone::Info,
+        })
+    } else if !group.enabled {
+        Some(GroupStateBadge {
+            label: "OFF",
+            tone: BadgeTone::Neutral,
+        })
+    } else if group.bypass {
+        Some(GroupStateBadge {
+            label: "BYP",
+            tone: BadgeTone::Warning,
+        })
+    } else {
+        None
+    }
+}
+
 pub(super) fn group_frame_border_color(
     drop_eval: Option<&DropTargetEvaluation>,
     is_group_selected: bool,

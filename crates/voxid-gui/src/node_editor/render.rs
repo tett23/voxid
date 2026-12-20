@@ -21,18 +21,18 @@ impl crate::app::VoxidApp {
             ControlVisualPalette {
                 default: ControlVisualStyle {
                     bg_color: highlight_bg,
-                    border_color: Some(BORDER_SUBTLE),
-                    text_color: TEXT_PRIMARY,
+                    border_color: Some(highlight_bg),
+                    text_color: TEXT_ON_BRIGHT,
                 },
                 hover: ControlVisualStyle {
                     bg_color: highlight_bg,
                     border_color: Some(TEXT_ON_ACCENT),
-                    text_color: TEXT_PRIMARY,
+                    text_color: TEXT_ON_BRIGHT,
                 },
                 active: ControlVisualStyle {
                     bg_color: highlight_bg,
-                    border_color: Some(ACCENT_BLUE),
-                    text_color: TEXT_PRIMARY,
+                    border_color: Some(TEXT_ON_BRIGHT),
+                    text_color: TEXT_ON_BRIGHT,
                 },
                 is_disabled: false,
             }
@@ -66,7 +66,7 @@ impl crate::app::VoxidApp {
                 .child(render_svg_icon(
                     IconKind::PortPin,
                     layout.port_chip_icon_size,
-                    TEXT_PRIMARY,
+                    palette.default.text_color,
                 ))
                 .child(label.to_string())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -78,7 +78,7 @@ impl crate::app::VoxidApp {
                 .child(render_svg_icon(
                     IconKind::PortPin,
                     layout.port_chip_icon_size,
-                    TEXT_PRIMARY,
+                    palette.default.text_color,
                 ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pending_wire_from = Some(port_ref.clone());
@@ -836,8 +836,15 @@ impl crate::app::VoxidApp {
             let gw = gw_w * zoom;
             let gh = gh_w * zoom;
             let is_group_selected = self.selected_graph_group.as_deref() == Some(group.id.as_str());
+            let is_group_drop_target = drop_target_eval.as_ref().is_some_and(|eval| match eval {
+                DropTargetEvaluation::Compatible(id) => id == &group.id,
+                DropTargetEvaluation::Incompatible { group_id, .. } => group_id == &group.id,
+            });
+            let use_thick_group_border = is_group_selected || is_group_drop_target;
             let border_color =
                 group_frame_border_color(drop_target_eval.as_ref(), is_group_selected, group);
+            let group_state_badge =
+                group_frame_state_badge(drop_target_eval.as_ref(), is_group_selected, group);
             let group_kind = derive_group_kind(group, &graph.nodes);
             let (group_in_ports, group_out_ports) = group_kind.ports();
             let show_group_in = !group_in_ports.is_empty();
@@ -870,7 +877,8 @@ impl crate::app::VoxidApp {
                     .h(px(gh))
                     .overflow_hidden()
                     .rounded_md()
-                    .border_1()
+                    .when(use_thick_group_border, |el| el.border_2())
+                    .when(!use_thick_group_border, |el| el.border_1())
                     .border_color(rgb(border_color))
                     .bg(gpui::rgba(0x1f263344))
                     .on_mouse_down(
@@ -937,6 +945,19 @@ impl crate::app::VoxidApp {
                         false,
                         cx,
                     ))
+                    .when_some(group_state_badge, |el, st| {
+                        let st_dbg = format!("group-state-badge-{}", group.id);
+                        el.child(
+                            div()
+                                .id(SharedString::from(st_dbg.clone()))
+                                .debug_selector(move || st_dbg.clone())
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .pt(px(2.0 * zoom))
+                                .child(badge(st.label, st.tone)),
+                        )
+                    })
                     .when(show_group_in, |el| {
                         el.child(
                             Self::render_graph_port_chip(
@@ -1058,7 +1079,8 @@ impl crate::app::VoxidApp {
                 .w(px(NODE_WIDTH * zoom))
                 .overflow_hidden()
                 .rounded_md()
-                .border_1()
+                .when(is_selected, |el| el.border_2())
+                .when(!is_selected, |el| el.border_1())
                 .border_color(rgb(if is_selected {
                     ACCENT_BLUE
                 } else {
@@ -1127,18 +1149,40 @@ impl crate::app::VoxidApp {
                     !in_group,
                     cx,
                 ))
-                .when_some(param_badge, |d, badge| {
+                .when(is_selected || param_badge.is_some(), |d| {
                     let badge_id = badge_debug_id.clone();
+                    let sel_dbg = format!("node-selected-badge-{}", node.id);
                     d.child(
                         div()
-                            .id(badge_id.clone())
-                            .debug_selector(move || badge_id.clone())
                             .px(px(endpoint_layout.badge_pad_x))
                             .pb(px(endpoint_layout.badge_pad_bottom))
-                            .truncate()
-                            .text_size(px(endpoint_layout.badge_font_size))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(badge),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(div().flex_1().min_w(px(0.0)).when_some(
+                                param_badge,
+                                |p, param_text| {
+                                    p.child(
+                                        div()
+                                            .id(badge_id.clone())
+                                            .debug_selector(move || badge_id.clone())
+                                            .truncate()
+                                            .text_size(px(endpoint_layout.badge_font_size))
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child(param_text),
+                                    )
+                                },
+                            ))
+                            .when(is_selected, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(sel_dbg.clone()))
+                                        .debug_selector(move || sel_dbg.clone())
+                                        .flex_shrink_0()
+                                        .child(badge("SEL", BadgeTone::Info)),
+                                )
+                            }),
                     )
                 })
                 .when_some(ports_row, |d, row| d.child(row));

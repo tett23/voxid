@@ -82,12 +82,12 @@ pub fn recording_toggle_presentation(
             icon: Some(IconKind::StopSquare),
             label: format!("Stop ({})", VoxidApp::format_recording_elapsed(elapsed_ms)),
             style: RecordingToggleStyle::RecordingFilled,
-            bg_color: ACCENT_RED,
+            bg_color: BG_REC_ACTIVE_HOVER,
             border_color: BORDER_DANGER_HOVER,
             text_color: TEXT_ON_ACCENT,
-            hover_bg_color: BG_REC_ACTIVE_HOVER,
+            hover_bg_color: BG_DANGER_HOVER,
             hover_border_color: TEXT_REC_IDLE,
-            active_bg_color: BG_DANGER_HOVER,
+            active_bg_color: BG_DANGER,
             active_border_color: ACCENT_RED,
         };
     }
@@ -365,7 +365,7 @@ impl VoxidApp {
                         .border_1()
                         .border_color(rgb(ACCENT_RED))
                         .text_xs()
-                        .text_color(rgb(ACCENT_RED))
+                        .text_color(rgb(TEXT_DANGER))
                         .child(badge),
                 )
                 .child(
@@ -838,15 +838,16 @@ impl VoxidApp {
                             gpui::BorderStyle::Solid,
                         ));
 
-                        // Thumb handle
-                        let thumb_x = (origin_x + fill_w - 2.0)
-                            .clamp(origin_x, origin_x + (w - 4.0).max(0.0));
+                        // Thumb handle (ADR 0198: 6 px wide, white inner fill with 1 px dark outer border)
+                        let thumb_w = 6.0;
+                        let thumb_x = (origin_x + fill_w - thumb_w * 0.5)
+                            .clamp(origin_x, origin_x + (w - thumb_w).max(0.0));
                         window.paint_quad(quad(
-                            Bounds::new(point(px(thumb_x), px(origin_y)), size(px(4.0), px(h))),
+                            Bounds::new(point(px(thumb_x), px(origin_y)), size(px(thumb_w), px(h))),
                             gpui::Corners::default(),
-                            rgb(TEXT_PRIMARY),
-                            gpui::Edges::default(),
-                            rgb(TEXT_PRIMARY),
+                            rgb(TEXT_ON_ACCENT),
+                            gpui::Edges::all(px(1.0)),
+                            rgb(TEXT_ON_BRIGHT),
                             gpui::BorderStyle::Solid,
                         ));
                     },

@@ -2,6 +2,41 @@
 
 use crate::app::*;
 
+/// Visual specification for EQ band handles to avoid color-only selection cues (root ADR 0198).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EqBandHandleVisualSpec {
+    pub diameter_px: f32,
+    pub fill_color: u32,
+    pub outer_border_width_px: f32,
+    pub outer_border_color: Option<u32>,
+    pub inner_border_width_px: f32,
+    pub inner_border_color: Option<u32>,
+}
+
+/// Returns the size, fill, and double-border specification for an EQ band handle (root ADR 0198).
+#[must_use]
+pub const fn eq_band_handle_visual_spec(selected: bool) -> EqBandHandleVisualSpec {
+    if selected {
+        EqBandHandleVisualSpec {
+            diameter_px: 12.0,
+            fill_color: ACCENT_AMBER,
+            outer_border_width_px: 2.0,
+            outer_border_color: Some(TEXT_ON_ACCENT),
+            inner_border_width_px: 1.0,
+            inner_border_color: Some(TEXT_ON_BRIGHT),
+        }
+    } else {
+        EqBandHandleVisualSpec {
+            diameter_px: 8.0,
+            fill_color: 0xe2e8f0,
+            outer_border_width_px: 0.0,
+            outer_border_color: None,
+            inner_border_width_px: 0.0,
+            inner_border_color: None,
+        }
+    }
+}
+
 /// Minimum height of the EQ curve canvas container when paired with the frequency axis strip (ADR 0068).
 pub const EQ_CURVE_MIN_HEIGHT_PX: f32 = 48.0;
 
@@ -379,28 +414,51 @@ pub(in crate::app) fn paint_eq_curve_canvas(
         ));
     }
 
-    // Paint band handles as small quads
+    // Paint band handles as small quads (selected bands use enlarged diameter + double ring per ADR 0198).
     for (idx, band) in eq.bands.iter().take(MAX_EQ_BANDS).enumerate() {
         if !band.enabled {
             continue;
         }
+        let spec = eq_band_handle_visual_spec(idx == selected_band);
+        let half = spec.diameter_px / 2.0;
         let (ntx, nty) = eq_band_handle_norm_pos(*band);
-        let hx = (x0 + ntx * w - 4.0).clamp(x0, x0 + w - 8.0);
-        let hy = (y0 + nty * h - 4.0).clamp(y0, y0 + h - 8.0);
-        let handle_color = if idx == selected_band {
-            0xf59e0b
+        let hx = (x0 + ntx * w - half).clamp(x0, x0 + w - spec.diameter_px);
+        let hy = (y0 + nty * h - half).clamp(y0, y0 + h - spec.diameter_px);
+        if spec.outer_border_width_px > 0.0
+            && let Some(outer_color) = spec.outer_border_color
+        {
+            let ow = spec.outer_border_width_px;
+            let outer_d = spec.diameter_px + ow * 2.0;
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(px(hx - ow), px(hy - ow)),
+                    size: size(px(outer_d), px(outer_d)),
+                },
+                gpui::Corners::all(px(outer_d / 2.0)),
+                rgb(outer_color),
+                gpui::Edges::default(),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            ));
+        }
+        let (inner_bw, inner_bc) = if spec.inner_border_width_px > 0.0 {
+            (
+                spec.inner_border_width_px,
+                spec.inner_border_color
+                    .map_or_else(gpui::transparent_black, |c| rgb(c).into()),
+            )
         } else {
-            0xe2e8f0
+            (0.0, gpui::transparent_black())
         };
         window.paint_quad(quad(
             Bounds {
                 origin: point(px(hx), px(hy)),
-                size: size(px(8.0), px(8.0)),
+                size: size(px(spec.diameter_px), px(spec.diameter_px)),
             },
-            gpui::Corners::all(px(4.0)),
-            rgb(handle_color),
-            gpui::Edges::default(),
-            gpui::transparent_black(),
+            gpui::Corners::all(px(half)),
+            rgb(spec.fill_color),
+            gpui::Edges::all(px(inner_bw)),
+            inner_bc,
             gpui::BorderStyle::Solid,
         ));
     }

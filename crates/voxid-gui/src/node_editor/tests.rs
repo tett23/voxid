@@ -3519,6 +3519,46 @@ fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
         group_frame_border_color(Some(&bad_mix), false, &g_in),
         ACCENT_RED
     );
+    assert_eq!(
+        group_frame_state_badge(Some(&ok_eval), false, &g_in),
+        Some(super::layout::GroupStateBadge {
+            label: "DROP OK",
+            tone: crate::ui::primitives::BadgeTone::Success,
+        })
+    );
+    assert_eq!(
+        group_frame_state_badge(Some(&bad_mix), false, &g_in),
+        Some(super::layout::GroupStateBadge {
+            label: "INCOMPATIBLE",
+            tone: crate::ui::primitives::BadgeTone::Danger,
+        })
+    );
+    let mut g_byp = g_in.clone();
+    g_byp.bypass = true;
+    assert_eq!(
+        group_frame_state_badge(None, true, &g_byp),
+        Some(super::layout::GroupStateBadge {
+            label: "SEL",
+            tone: crate::ui::primitives::BadgeTone::Info,
+        })
+    );
+    assert_eq!(
+        group_frame_state_badge(None, false, &g_byp),
+        Some(super::layout::GroupStateBadge {
+            label: "BYP",
+            tone: crate::ui::primitives::BadgeTone::Warning,
+        })
+    );
+    let mut g_off = g_in.clone();
+    g_off.enabled = false;
+    assert_eq!(
+        group_frame_state_badge(None, false, &g_off),
+        Some(super::layout::GroupStateBadge {
+            label: "OFF",
+            tone: crate::ui::primitives::BadgeTone::Neutral,
+        })
+    );
+    assert_eq!(group_frame_state_badge(None, false, &g_in), None);
 
     // Splitter dropped into InputEndpoint -> Incompatible (find_drop_target wrapper still None)
     let bad_split =

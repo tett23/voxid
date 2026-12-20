@@ -20,8 +20,6 @@ use voxid_gui::ui::tokens::{
     PRIMARY_ACTION_MIN_HEIGHT_PX, TEXT_ON_ACCENT, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
 };
 
-const ACCENT_BLUE_HEX: u32 = 0x3b82f6;
-
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -82,13 +80,11 @@ fn adr0179_i1_i2_palettes_distinguish_states_and_freeze_disabled() {
             p.hover.bg_color != p.active.bg_color || p.hover.border_color != p.active.border_color,
             "{kind:?} hover and active must differ in bg or border (I1)"
         );
-        if kind != (ControlVisualKind::SmallToggle { active: true }) {
-            assert!(
-                p.default.bg_color != p.hover.bg_color
-                    || p.default.border_color != p.hover.border_color,
-                "{kind:?} default and hover must differ in bg or border (I1)"
-            );
-        }
+        assert!(
+            p.default.bg_color != p.hover.bg_color
+                || p.default.border_color != p.hover.border_color,
+            "{kind:?} default and hover must differ in bg or border (I1)"
+        );
     }
 
     // Spot-check exact token values from ADR 0179 palette table.
@@ -126,9 +122,9 @@ fn adr0179_i1_i2_palettes_distinguish_states_and_freeze_disabled() {
     assert_eq!(toggle_off.active.bg_color, BG_TOGGLE_OFF_ACTIVE);
 
     let toggle_on = control_visual_palette(ControlVisualKind::SmallToggle { active: true });
-    assert_eq!(toggle_on.default.bg_color, ACCENT_BLUE_HEX);
-    assert_eq!(toggle_on.hover.bg_color, ACCENT_BLUE_HEX);
-    assert_eq!(toggle_on.active.bg_color, BG_SELECTED_HOVER);
+    assert_eq!(toggle_on.default.bg_color, BG_SELECTED);
+    assert_eq!(toggle_on.hover.bg_color, BG_SELECTED_HOVER);
+    assert_eq!(toggle_on.active.bg_color, BG_SELECTED_ACTIVE);
 
     let menu = control_visual_palette(ControlVisualKind::MenuItem);
     assert_eq!(menu.hover.bg_color, BG_GHOST_HOVER);
@@ -146,7 +142,7 @@ fn adr0179_i1_i2_palettes_distinguish_states_and_freeze_disabled() {
 
     let rec = recording_toggle_presentation(false, true, 5_000);
     assert_eq!(rec.style, RecordingToggleStyle::RecordingFilled);
-    assert_eq!(rec.active_bg_color, BG_DANGER_HOVER);
+    assert_eq!(rec.active_bg_color, BG_DANGER);
     assert_eq!(rec.active_border_color, ACCENT_RED);
     assert_ne!(rec.bg_color, rec.active_bg_color);
 
@@ -161,16 +157,6 @@ fn adr0179_i1_i2_palettes_distinguish_states_and_freeze_disabled() {
 #[test]
 fn adr0179_i3_palettes_meet_wcag_aa_contrast() {
     for kind in all_variants() {
-        if kind == (ControlVisualKind::SmallToggle { active: true }) {
-            // ADR 0110 compatibility: ON toggle keeps ACCENT_BLUE on default/hover.
-            let p = control_visual_palette(kind);
-            let active_ratio = wcag_contrast_ratio(p.active.text_color, p.active.bg_color);
-            assert!(
-                active_ratio >= WCAG_AA_MIN_CONTRAST_RATIO,
-                "{kind:?} active contrast {active_ratio:.2} < {WCAG_AA_MIN_CONTRAST_RATIO} (I3)"
-            );
-            continue;
-        }
         let p = control_visual_palette(kind);
         for (state, style) in [
             ("default", p.default),

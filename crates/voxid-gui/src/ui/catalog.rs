@@ -37,9 +37,9 @@ use crate::ui::tokens::{
     BG_SELECTED_ACTIVE, BG_SELECTED_HOVER, BG_TOGGLE_OFF, BG_TRACK, BG_WARN_SURFACE, BG_WINDOW,
     BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_BYPASS, FONT_SIZE_MD_PX, FONT_SIZE_SM_PX,
     FONT_SIZE_XS_PX, PRIMARY_ACTION_MIN_HEIGHT_PX, RADIUS_LG_PX, RADIUS_MD_PX, RADIUS_SM_PX,
-    SPACE_LG_PX, SPACE_MD_PX, SPACE_SM_PX, SPACE_XS_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
-    TEXT_REC_DEMO, TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L, WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R,
-    WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+    SPACE_LG_PX, SPACE_MD_PX, SPACE_SM_PX, SPACE_XS_PX, TEXT_DANGER, TEXT_INFO, TEXT_MUTED,
+    TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_REC_DEMO, TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L,
+    WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
 };
 
 /// Canonical state filter labels showcased by [`UiCatalogView`] (root ADR 0178).
@@ -204,6 +204,16 @@ const ACCENT_CONTRAST_PAIRS: &[ContrastPair] = &[
         fg_rgb: TEXT_REC_IDLE,
         bg_rgb: BG_REC_IDLE_HOVER,
     },
+    ContrastPair {
+        name: "TEXT_DANGER / BG_CARD",
+        fg_rgb: TEXT_DANGER,
+        bg_rgb: BG_CARD,
+    },
+    ContrastPair {
+        name: "TEXT_INFO / BG_CARD",
+        fg_rgb: TEXT_INFO,
+        bg_rgb: BG_CARD,
+    },
 ];
 
 const BADGE_CONTRAST_PAIRS: &[ContrastPair] = &[
@@ -306,11 +316,26 @@ const GHOST_BUTTON_CONTRAST_PAIRS: &[ContrastPair] = &[
     },
 ];
 
-const TOGGLE_OFF_CONTRAST_PAIRS: &[ContrastPair] = &[
+const TOGGLE_CONTRAST_PAIRS: &[ContrastPair] = &[
     ContrastPair {
         name: "Toggle Off Default",
         fg_rgb: TEXT_PRIMARY,
         bg_rgb: BG_TOGGLE_OFF,
+    },
+    ContrastPair {
+        name: "Toggle On Default",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED,
+    },
+    ContrastPair {
+        name: "Toggle On Hover",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED_HOVER,
+    },
+    ContrastPair {
+        name: "Toggle On Active",
+        fg_rgb: TEXT_ON_ACCENT,
+        bg_rgb: BG_SELECTED_ACTIVE,
     },
     ContrastPair {
         name: "Row Selected",
@@ -537,7 +562,7 @@ pub const DEFAULT_CATALOG_ENTRIES: &[CatalogEntry] = &[
         layer: CatalogLayer::Controls,
         title: "SmallToggle & OnOffToggle",
         states: INTERACTIVE_STATES,
-        contrast_pairs: TOGGLE_OFF_CONTRAST_PAIRS,
+        contrast_pairs: TOGGLE_CONTRAST_PAIRS,
         min_target: Some(InteractiveButtonKind::SmallToggle),
     },
     CatalogEntry {
@@ -643,7 +668,7 @@ pub const DEFAULT_CATALOG_ENTRIES: &[CatalogEntry] = &[
         layer: CatalogLayer::DomainParts,
         title: "ChannelRow",
         states: &["Default", "Active", "Disabled", "LongText", "Narrow"],
-        contrast_pairs: TOGGLE_OFF_CONTRAST_PAIRS,
+        contrast_pairs: TOGGLE_CONTRAST_PAIRS,
         min_target: Some(InteractiveButtonKind::SmallToggle),
     },
     CatalogEntry {

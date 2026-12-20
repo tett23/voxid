@@ -40,10 +40,11 @@ use crate::ui::ia::{ADD_NODE_GROUP_ITEM_ID, NodePaletteCategory, add_node_item_i
 use crate::ui::icons::{ICON_SIZE_XS_PX, IconKind, render_close_icon, render_svg_icon};
 use crate::ui::overlay::ContextMenuFrame;
 use crate::ui::overlay::{AddNodePaletteMenuFrame, OverflowMenuFrame};
-use crate::ui::primitives::empty_state_card;
+use crate::ui::primitives::{BadgeTone, badge, empty_state_card};
 use crate::ui::tokens::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW,
-    BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, WCAG_TARGET_MIN_PX,
+    BINAURAL_GUIDE_COLOR, BINAURAL_RING_COLOR, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT,
+    TEXT_ON_BRIGHT, TEXT_PRIMARY, WCAG_TARGET_MIN_PX,
 };
 
 mod geometry;
@@ -80,8 +81,9 @@ pub(crate) use self::geometry::{
 pub(in crate::node_editor) use self::layout::{
     DropTargetEvaluation, EndpointZoomLayout, derive_group_kind, endpoint_position,
     evaluate_drop_target_group_at_with_groups, evaluate_group_drop_compatibility_with_groups,
-    group_frame_border_color, insert_node_into_group, make_intermediate_node, node_world_rect,
-    rects_intersect, rendered_group_bounds, reorder_group_members_by_y,
+    group_frame_border_color, group_frame_state_badge, insert_node_into_group,
+    make_intermediate_node, node_world_rect, rects_intersect, rendered_group_bounds,
+    reorder_group_members_by_y,
 };
 pub(crate) use self::layout::{EndpointDragTarget, PortChipDirection, layout_group_members};
 #[cfg(test)]

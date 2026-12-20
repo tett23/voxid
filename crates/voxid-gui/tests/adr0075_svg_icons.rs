@@ -10,7 +10,9 @@ use voxid_gui::app::{
 };
 use voxid_gui::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind};
 use voxid_gui::ui::accessibility::{InteractiveButtonKind, button_target_spec};
-use voxid_gui::ui::tokens::{ACCENT_RED, PRIMARY_ACTION_MIN_HEIGHT_PX, WCAG_TARGET_MIN_PX};
+use voxid_gui::ui::tokens::{
+    ACCENT_RED, BG_REC_ACTIVE_HOVER, PRIMARY_ACTION_MIN_HEIGHT_PX, WCAG_TARGET_MIN_PX,
+};
 
 fn non_test_source(src: &str) -> &str {
     src.split("#[cfg(test)]").next().unwrap_or(src)
@@ -177,7 +179,7 @@ fn adr0075_i1_i2_recording_and_right_pane_presentations_use_icon_kind() {
     assert_eq!(active.icon, Some(IconKind::StopSquare));
     assert_eq!(active.label, "Stop (01:05)");
     assert_eq!(active.style, RecordingToggleStyle::RecordingFilled);
-    assert_eq!(active.bg_color, ACCENT_RED);
+    assert_eq!(active.bg_color, BG_REC_ACTIVE_HOVER);
 
     let demo = recording_toggle_presentation(true, false, 0);
     assert_eq!(demo.icon, None);

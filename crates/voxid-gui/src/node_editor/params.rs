@@ -114,7 +114,7 @@ pub(super) fn paint_binaural_pad(
             }
         }
         if let Ok(path) = pb.build() {
-            window.paint_path(path, rgb(0x2a3242));
+            window.paint_path(path, rgb(BINAURAL_RING_COLOR));
         }
     }
 
@@ -127,7 +127,7 @@ pub(super) fn paint_binaural_pad(
         pb.move_to(point(px(cx - dx), px(cy + dy)));
         pb.line_to(point(px(cx + dx), px(cy - dy)));
         if let Ok(path) = pb.build() {
-            window.paint_path(path, rgb(0x232936));
+            window.paint_path(path, rgb(BINAURAL_GUIDE_COLOR));
         }
     }
 
@@ -185,7 +185,7 @@ pub(super) fn paint_binaural_elev_bar(bounds: Bounds<Pixels>, elev_deg: f32, win
     mid_pb.move_to(point(px(x0 + 2.0), px(mid_y)));
     mid_pb.line_to(point(px(x0 + w - 2.0), px(mid_y)));
     if let Ok(path) = mid_pb.build() {
-        window.paint_path(path, rgb(0x3a4356));
+        window.paint_path(path, rgb(BORDER_SUBTLE));
     }
 
     // Current elevation knob

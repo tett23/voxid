@@ -1,6 +1,6 @@
 # ADR 0179: UI コントロールのホバーとアクティブの視覚フィードバック統一
 
-Status: accepted-pending {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0075-design-principle-svg-icons-no-text-fallback.md","docs/adr/0102-center-pane-toggle-buttons-and-split-right.md","docs/adr/0110-unify-on-off-toggle-presentation-and-active-color.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること 1、不変条件 I3（SmallToggle { active: true } の 0110 互換配色制約）","by":["docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md"],"kind":"replace"},{"part":"実装すること 1、不変条件 I3（ハイライト中 render_graph_port_chip の文字色と枠線色）","by":["docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md"],"kind":"replace"},{"part":"実装すること 1、実装しないこと（RecordingTogglePresentation::RecordingFilled の録音中配色）","by":["docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md"],"kind":"replace"}],"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0075-design-principle-svg-icons-no-text-fallback.md","docs/adr/0102-center-pane-toggle-buttons-and-split-right.md","docs/adr/0110-unify-on-off-toggle-presentation-and-active-color.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md"]}
 
 ## 文脈
 
