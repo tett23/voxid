@@ -248,7 +248,6 @@ pub(in crate::app) fn gain_db_from_bar_x(x_rel: f32, width: f32) -> f32 {
 
 impl VoxidApp {
     pub(in crate::app) fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
         let profile_label = format!(
             "Profile: {}",
             self.bridge
@@ -256,7 +255,6 @@ impl VoxidApp {
                 .and_then(|b| b.active_profile_id())
                 .unwrap_or("(none)")
         );
-        let config_profile_label = format!("Config: {}", self.config_profile_label());
         let bypass_active = self.state.master_bypass;
         let status = &self.state.audio_status;
         let lm = status.latency_metrics;
@@ -269,11 +267,12 @@ impl VoxidApp {
         } else {
             "ACTIVE"
         };
-        let status_label = crate::cpu_usage::format_audio_status_label(
+        let status_label = crate::cpu_usage::format_compact_audio_status_label(
             status_state_label,
             status,
             self.state.cpu_usage_pct,
         );
+        let status_details = crate::cpu_usage::format_audio_status_details(status);
         let high_latency_warning = if lm.is_high_output_device_latency(status.sample_rate_hz) {
             let dev_ms = f64::from(lm.device_latency_frames) * 1000.0
                 / f64::from(status.sample_rate_hz.max(1));
@@ -288,17 +287,22 @@ impl VoxidApp {
             right_pane_toggle_presentation(self.state.right_pane_collapsed);
 
         let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
-        let source_label = match &self.trial_banner.active_source {
-            DemoAudioSource::Microphone => "Source: Mic",
-            DemoAudioSource::BundledSample { .. } => "Source: Sample",
-        };
         let audio_ctx_running = self.trial_banner.audio_context_running;
         let banner_notice = self.trial_banner.banner_notice();
 
-        let guard_label = self.state.howling_mode_label();
         let guard_tripped = self.state.audio_status.howling_tripped;
         let guard_badge = self.state.howling_tripped_badge_label();
+        let more_open = matches!(
+            self.active_context_menu(),
+            Some(ContextMenuState::Overflow {
+                menu_id: "top-bar-more-menu",
+                ..
+            })
+        );
 
+        // Always-visible primary controls capped at 8 total across top-bar (root ADR 0201):
+        // profile-cycle, master-bypass, os-output-mute-toggle, settings-toggle, toggle-right-pane,
+        // top-bar-more, recording-toggle (or demo-audio-toggle), audio-status-label.
         let mut left_controls = div()
             .flex()
             .flex_wrap()
@@ -314,15 +318,6 @@ impl VoxidApp {
                     .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child("voxid")),
             )
             .child(
-                pill_button("snapshot-cycle", snapshot_label, false)
-                    .px(px(6.0))
-                    .flex_shrink_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.cycle_snapshot();
-                        cx.notify();
-                    })),
-            )
-            .child(
                 pill_button("profile-cycle", profile_label, false)
                     .px(px(6.0))
                     .flex_shrink_0()
@@ -331,20 +326,6 @@ impl VoxidApp {
                         this.cycle_profile();
                         cx.notify();
                     })),
-            )
-            .child(
-                pill_button(
-                    "config-profile-selector",
-                    config_profile_label,
-                    self.config_profile_menu_open,
-                )
-                .px(px(6.0))
-                .flex_shrink_0()
-                .debug_selector(|| "config-profile-selector".to_string())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_config_profile_menu();
-                    cx.notify();
-                })),
             )
             .child(
                 pill_button(
@@ -373,15 +354,6 @@ impl VoxidApp {
                         cx.notify();
                     })),
             )
-            .child(
-                pill_button("howling-guard-mode", guard_label, guard_tripped)
-                    .px(px(6.0))
-                    .flex_shrink_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.apply_howling_protection_mode();
-                        cx.notify();
-                    })),
-            )
             .when_some(guard_badge, |row, badge| {
                 row.child(
                     div()
@@ -399,6 +371,7 @@ impl VoxidApp {
                 .child(
                     pill_button("howling-guard-reset", "Reset", true)
                         .flex_shrink_0()
+                        .debug_selector(|| "howling-guard-reset".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.apply_reset_howling_guard();
                             cx.notify();
@@ -443,6 +416,23 @@ impl VoxidApp {
                     this.persist_ui_layout();
                     cx.notify();
                 })),
+            )
+            .child(
+                overflow_menu_trigger(
+                    OverflowMenuSpec {
+                        trigger_id: "top-bar-more",
+                        trigger_label: "More",
+                        menu_id: "top-bar-more-menu",
+                    },
+                    more_open || self.config_profile_menu_open || guard_tripped,
+                )
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    let pos = ev.position();
+                    let x = f32::from(pos.x).max(16.0) - 80.0;
+                    let y = f32::from(pos.y) + 18.0;
+                    let _ = this.toggle_overflow_menu("top-bar-more-menu", x.max(8.0), y);
+                    cx.notify();
+                })),
             );
 
         if is_browser_demo {
@@ -466,39 +456,6 @@ impl VoxidApp {
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED))
                         .child(banner_notice),
-                )
-                .child(
-                    pill_button("demo-source-toggle", source_label, false)
-                        .flex_shrink_0()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let next = match this.trial_banner.active_source {
-                                DemoAudioSource::Microphone => DemoAudioSource::BundledSample {
-                                    preset_id: DEFAULT_BUNDLED_PRESET_ID.to_string(),
-                                },
-                                DemoAudioSource::BundledSample { .. } => {
-                                    DemoAudioSource::Microphone
-                                }
-                            };
-                            this.trial_banner.set_active_source(next);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    pill_button(
-                        "demo-audio-toggle",
-                        if audio_ctx_running {
-                            "Audio Running"
-                        } else {
-                            "Start Audio"
-                        },
-                        audio_ctx_running,
-                    )
-                    .flex_shrink_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let next = !this.trial_banner.audio_context_running;
-                        this.trial_banner.set_audio_context_running(next);
-                        cx.notify();
-                    })),
                 );
         }
 
@@ -507,7 +464,6 @@ impl VoxidApp {
             status.recording_active,
             status.recording_elapsed_ms,
         );
-        let target_summary = recording_target_summary(&self.current_recording_target());
         let recording_transport = div()
             .id("recording-transport")
             .debug_selector(|| "recording-transport".to_string())
@@ -521,41 +477,57 @@ impl VoxidApp {
             .flex()
             .items_center()
             .gap_2()
-            .child(with_abbreviated_tooltip(
-                {
-                    let rec_btn = div()
-                        .id("recording-toggle")
-                        .debug_selector(|| "recording-toggle".to_string())
-                        .flex_shrink_0()
-                        .min_w(px(WCAG_TARGET_MIN_PX))
-                        .min_h(px(PRIMARY_ACTION_MIN_HEIGHT_PX))
-                        .px_3()
-                        .py(px(5.0))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(rec_presentation.border_color))
-                        .bg(rgb(rec_presentation.bg_color))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(rec_presentation.text_color))
-                        .when_some(rec_presentation.icon, |btn, icon| {
-                            btn.child(render_svg_icon(
-                                icon,
-                                ICON_SIZE_SM_PX,
-                                rec_presentation.text_color,
-                            ))
-                        })
-                        .child(rec_presentation.label.clone())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_recording();
-                            cx.notify();
-                        }));
-                    if rec_presentation.style == RecordingToggleStyle::BrowserDemoDisabled {
-                        apply_disabled_feedback(rec_btn)
+            .child(if is_browser_demo {
+                pill_button(
+                    "demo-audio-toggle",
+                    if audio_ctx_running {
+                        "Audio Running"
                     } else {
+                        "Start Audio"
+                    },
+                    audio_ctx_running,
+                )
+                .flex_shrink_0()
+                .debug_selector(|| "demo-audio-toggle".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let next = !this.trial_banner.audio_context_running;
+                    this.trial_banner.set_audio_context_running(next);
+                    cx.notify();
+                }))
+                .into_any_element()
+            } else {
+                with_abbreviated_tooltip(
+                    {
+                        let rec_btn = div()
+                            .id("recording-toggle")
+                            .debug_selector(|| "recording-toggle".to_string())
+                            .flex_shrink_0()
+                            .min_w(px(WCAG_TARGET_MIN_PX))
+                            .min_h(px(PRIMARY_ACTION_MIN_HEIGHT_PX))
+                            .px_3()
+                            .py(px(5.0))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(rec_presentation.border_color))
+                            .bg(rgb(rec_presentation.bg_color))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(rec_presentation.text_color))
+                            .when_some(rec_presentation.icon, |btn, icon| {
+                                btn.child(render_svg_icon(
+                                    icon,
+                                    ICON_SIZE_SM_PX,
+                                    rec_presentation.text_color,
+                                ))
+                            })
+                            .child(rec_presentation.label.clone())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_recording();
+                                cx.notify();
+                            }));
                         let rec_palette = ControlVisualPalette {
                             default: ControlVisualStyle {
                                 bg_color: rec_presentation.bg_color,
@@ -575,58 +547,16 @@ impl VoxidApp {
                             is_disabled: false,
                         };
                         apply_interactive_feedback(rec_btn, rec_palette)
-                    }
-                },
-                "recording-toggle",
-                rec_presentation.label,
-                cx,
-            ))
-            .child({
-                let link_palette = control_visual_palette(ControlVisualKind::MenuItem);
-                apply_interactive_feedback(
-                    div()
-                        .id("recording-target-link")
-                        .debug_selector(|| "recording-target-link".to_string())
-                        .px_2()
-                        .py(px(4.0))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(rgb(link_palette
-                            .default
-                            .border_color
-                            .unwrap_or(BORDER_SUBTLE)))
-                        .bg(rgb(link_palette.default.bg_color))
-                        .text_xs()
-                        .text_color(rgb(link_palette.default.text_color))
-                        .child(target_summary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings_panel();
-                            cx.notify();
-                        })),
-                    link_palette,
+                    },
+                    "recording-toggle",
+                    rec_presentation.label,
+                    cx,
                 )
+                .into_any_element()
             })
             .when_some(self.recording_status_notice.clone(), |row, notice| {
                 row.child(div().text_xs().text_color(rgb(ACCENT_AMBER)).child(notice))
-            })
-            .when_some(
-                (!self.state.audio_status.recording_active)
-                    .then(|| self.state.audio_status.recording_output_path.clone())
-                    .flatten(),
-                |row, latest_path| {
-                    row.child(
-                        small_toggle("rec-edit-latest", "Edit Latest", false).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.open_foley_editor_for_path(
-                                    std::path::Path::new(&latest_path),
-                                    None,
-                                );
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                },
-            );
+            });
 
         div()
             .id("top-bar")
@@ -686,6 +616,7 @@ impl VoxidApp {
                                 "Click to inspect audio I/O mode, driver status, and diagnostic summary.",
                             )
                         };
+                        let tooltip_body_with_details = format!("{tooltip_body}\n{status_details}");
                         let pill = div()
                             .id("audio-status-label")
                             .debug_selector(|| "audio-status-label".to_string())
@@ -740,7 +671,7 @@ impl VoxidApp {
                                     let pos = window.mouse_position();
                                     let content = Some(crate::tooltip::TooltipContent {
                                         title: tooltip_title.to_string(),
-                                        description: tooltip_body.to_string(),
+                                        description: tooltip_body_with_details.clone(),
                                     });
                                     this.begin_tooltip_hover(
                                         "audio-status-label",
@@ -974,6 +905,126 @@ impl VoxidApp {
     }
 
     /// 同意取得が必要な操作でのみ背景操作を遮断するモーダルを描画する (ADR 0018 I1, A2)。
+    /// Renders the `top-bar-more` overflow menu holding lower-frequency top-bar controls
+    /// (root ADR 0201).
+    pub(in crate::app) fn render_top_bar_more_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
+        let config_profile_label = format!("Config: {}", self.config_profile_label());
+        let guard_label = self.state.howling_mode_label();
+        let guard_tripped = self.state.audio_status.howling_tripped;
+        let target_summary = recording_target_summary(&self.current_recording_target());
+        let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
+        let source_label = match &self.trial_banner.active_source {
+            DemoAudioSource::Microphone => "Source: Mic",
+            DemoAudioSource::BundledSample { .. } => "Source: Sample",
+        };
+        let latest_path = (!self.state.audio_status.recording_active)
+            .then(|| self.state.audio_status.recording_output_path.clone())
+            .flatten();
+        let link_palette = control_visual_palette(ControlVisualKind::MenuItem);
+
+        let mut frame = OverflowMenuFrame::new("top-bar-more-menu", x, y)
+            .min_width_px(230.0)
+            .child(
+                pill_button_menu_item("snapshot-cycle", snapshot_label)
+                    .debug_selector(|| "snapshot-cycle".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cycle_snapshot();
+                        this.close_all_context_menus();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_menu_item("config-profile-selector", config_profile_label)
+                    .debug_selector(|| "config-profile-selector".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_config_profile_menu();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_menu_item(
+                    "howling-guard-mode",
+                    if guard_tripped {
+                        format!("{guard_label} (Tripped)")
+                    } else {
+                        guard_label.to_string()
+                    },
+                )
+                .debug_selector(|| "howling-guard-mode".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.apply_howling_protection_mode();
+                    this.close_all_context_menus();
+                    cx.notify();
+                })),
+            )
+            .child(apply_interactive_feedback(
+                div()
+                    .id("recording-target-link")
+                    .debug_selector(|| "recording-target-link".to_string())
+                    .w_full()
+                    .min_h(px(WCAG_TARGET_MIN_PX))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(link_palette
+                        .default
+                        .border_color
+                        .unwrap_or(BORDER_SUBTLE)))
+                    .bg(rgb(link_palette.default.bg_color))
+                    .text_xs()
+                    .text_color(rgb(link_palette.default.text_color))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(target_summary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_settings_tab(SettingsTab::Recording);
+                        this.open_settings_panel();
+                        cx.notify();
+                    })),
+                link_palette,
+            ));
+
+        if let Some(path) = latest_path {
+            frame = frame.child(
+                pill_button_menu_item("rec-edit-latest", "Edit Latest Recording")
+                    .debug_selector(|| "rec-edit-latest".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_all_context_menus();
+                        this.open_foley_editor_for_path(std::path::Path::new(&path), None);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        if is_browser_demo {
+            frame = frame.child(
+                pill_button_menu_item("demo-source-toggle", source_label)
+                    .debug_selector(|| "demo-source-toggle".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next = match this.trial_banner.active_source {
+                            DemoAudioSource::Microphone => DemoAudioSource::BundledSample {
+                                preset_id: DEFAULT_BUNDLED_PRESET_ID.to_string(),
+                            },
+                            DemoAudioSource::BundledSample { .. } => DemoAudioSource::Microphone,
+                        };
+                        this.trial_banner.set_active_source(next);
+                        this.close_all_context_menus();
+                        cx.notify();
+                    })),
+            );
+        }
+
+        frame
+    }
+
     /// Returns the display label for the top bar `Config:` selector (`(inline)` when unset).
     #[must_use]
     pub fn config_profile_label(&self) -> String {

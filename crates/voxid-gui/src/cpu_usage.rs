@@ -110,17 +110,34 @@ pub fn compute_cpu_usage_pct(
     Some((pct.clamp(0.0, 100.0) as f32).clamp(0.0, 100.0))
 }
 
-/// Formats the top-bar audio status string, appending ` | CPU: X.X%` when finite.
+/// Formats the compact top-bar audio status string without internal latency abbreviations
+/// (root ADR 0201), appending ` | CPU: X.X%` when `cpu_usage_pct` is finite.
 #[must_use]
-pub fn format_audio_status_label(
+pub fn format_compact_audio_status_label(
     state_label: &str,
     status: &AudioEngineStatus,
     cpu_usage_pct: Option<f32>,
 ) -> String {
+    let sr_khz = if status.sample_rate_hz % 1000 == 0 {
+        format!("{} kHz", status.sample_rate_hz / 1000)
+    } else {
+        format!("{:.1} kHz", f64::from(status.sample_rate_hz) / 1000.0)
+    };
+    let latency_ms = status.estimated_latency_ms.round().max(0.0);
+    let base = format!("{state_label} | {sr_khz} | {latency_ms:.0} ms");
+    match cpu_usage_pct.filter(|pct| pct.is_finite()) {
+        Some(pct) => format!("{base} | CPU: {pct:.1}%"),
+        None => base,
+    }
+}
+
+/// Formats the detailed internal latency breakdown for hover tooltips and `Details / Advanced`
+/// disclosure panels (root ADR 0180, root ADR 0201).
+#[must_use]
+pub fn format_audio_status_details(status: &AudioEngineStatus) -> String {
     let lm = status.latency_metrics;
-    let base = format!(
-        "{} | {} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{} in_dev:{} asrc:{})",
-        state_label,
+    format!(
+        "{} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{} in_dev:{} asrc:{})",
         status.sample_rate_hz,
         status.block_size_frames,
         status.estimated_latency_ms,
@@ -130,11 +147,17 @@ pub fn format_audio_status_label(
         lm.graph_latency_frames,
         lm.input_device_latency_frames,
         lm.asrc_buffer_frames,
-    );
-    match cpu_usage_pct.filter(|pct| pct.is_finite()) {
-        Some(pct) => format!("{base} | CPU: {pct:.1}%"),
-        None => base,
-    }
+    )
+}
+
+/// Formats the top-bar audio status string using [`format_compact_audio_status_label`] (ADR 0201).
+#[must_use]
+pub fn format_audio_status_label(
+    state_label: &str,
+    status: &AudioEngineStatus,
+    cpu_usage_pct: Option<f32>,
+) -> String {
+    format_compact_audio_status_label(state_label, status, cpu_usage_pct)
 }
 
 /// Reads cumulative user+system CPU time for the current process in microseconds.
@@ -301,11 +324,17 @@ mod tests {
     fn adr0141_i4_format_audio_status_label_formats_and_omits_cpu() {
         let status = sample_status();
 
-        let without_cpu = format_audio_status_label("ACTIVE", &status, None);
+        let without_cpu = format_compact_audio_status_label("ACTIVE", &status, None);
         assert!(!without_cpu.contains("CPU:"));
+        assert_eq!(without_cpu, "ACTIVE | 48 kHz | 11 ms");
+        for abbr in ["buf:", "dev:", "safe:", "graph:", "in_dev:", "asrc:"] {
+            assert!(!without_cpu.contains(abbr), "compact label must omit {abbr}");
+        }
+
+        let details = format_audio_status_details(&status);
         assert_eq!(
-            without_cpu,
-            "ACTIVE | 48000 Hz | 512 frames | 10.7 ms (buf:0 dev:0 safe:0 graph:0 in_dev:0 asrc:0)"
+            details,
+            "48000 Hz | 512 frames | 10.7 ms (buf:0 dev:0 safe:0 graph:0 in_dev:0 asrc:0)"
         );
 
         let with_nan = format_audio_status_label("ACTIVE", &status, Some(f32::NAN));

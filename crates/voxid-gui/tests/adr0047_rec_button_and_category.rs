@@ -167,9 +167,6 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
     let rec_bounds = vcx
         .debug_bounds("recording-toggle")
         .expect("recording-toggle must be rendered");
-    let target_bounds = vcx
-        .debug_bounds("recording-target-link")
-        .expect("recording-target-link must be rendered");
     let pill_bounds = vcx
         .debug_bounds("profile-cycle")
         .expect("profile-cycle must be rendered");
@@ -181,10 +178,10 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
         rec_bounds.size.height,
         pill_bounds.size.height
     );
-    // recording-target-link is adjacent to recording-toggle inside recording-transport
     assert!(transport_bounds.contains(&rec_bounds.center()));
-    assert!(transport_bounds.contains(&target_bounds.center()));
-    assert!(target_bounds.origin.x >= rec_bounds.origin.x + rec_bounds.size.width);
+
+    // recording-target-link is progressively disclosed inside top-bar-more (ADR 0201).
+    assert!(vcx.debug_bounds("recording-target-link").is_none());
 
     // Click recording-toggle -> starts recording
     click_selector(&mut vcx, "recording-toggle");
@@ -202,7 +199,9 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
         })
         .unwrap();
 
-    // Click recording-target-link -> opens Settings panel
+    // Open top-bar-more and click recording-target-link -> opens Settings panel
+    click_selector(&mut vcx, "top-bar-more");
+    assert!(vcx.debug_bounds("recording-target-link").is_some());
     click_selector(&mut vcx, "recording-target-link");
     window
         .read_with(&vcx, |this, _cx| {
@@ -210,7 +209,8 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
         })
         .unwrap();
 
-    // Browser demo mode: clicking recording-toggle must not start recording
+    // Browser demo mode: recording-toggle yields its slot to demo-audio-toggle (ADR 0201),
+    // and calling toggle_recording() directly must still refuse to record.
     window
         .update(&mut vcx, |this, window, cx| {
             this.show_settings_panel = false;
@@ -221,7 +221,14 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
         .unwrap();
     vcx.run_until_parked();
 
-    click_selector(&mut vcx, "recording-toggle");
+    assert!(vcx.debug_bounds("demo-audio-toggle").is_some());
+    assert!(vcx.debug_bounds("recording-toggle").is_none());
+    window
+        .update(&mut vcx, |this, _window, cx| {
+            this.toggle_recording();
+            cx.notify();
+        })
+        .unwrap();
     window
         .read_with(&vcx, |this, _cx| {
             assert!(!this.state.audio_status.recording_active);

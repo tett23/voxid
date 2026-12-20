@@ -461,8 +461,8 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
 
     // Locate an interactive top-bar control covered by every full-screen modal backdrop.
     let selector_pos = vcx
-        .debug_bounds("config-profile-selector")
-        .expect("config-profile-selector must exist")
+        .debug_bounds("top-bar-more")
+        .expect("top-bar-more must exist")
         .center();
 
     type ModalSetup = (
@@ -621,8 +621,8 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                         "{name}: non-left-down events must not dismiss modal"
                     );
                     assert!(
-                        !app.config_profile_menu_open,
-                        "{name}: non-left-down events leaked to config-profile-selector"
+                        app.active_context_menu().is_none(),
+                        "{name}: non-left-down events leaked to top-bar-more"
                     );
                 })
                 .unwrap();
@@ -638,8 +638,8 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                 .read_with(&vcx, |app, _| {
                     assert!(!app.degraded_diagnosis_modal.open);
                     assert!(
-                        !app.config_profile_menu_open,
-                        "{name}: backdrop left click leaked to config-profile-selector beneath"
+                        app.active_context_menu().is_none(),
+                        "{name}: backdrop left click leaked to top-bar-more beneath"
                     );
                 })
                 .unwrap();
@@ -648,8 +648,8 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
             window
                 .read_with(&vcx, |app, _| {
                     assert!(
-                        !app.config_profile_menu_open,
-                        "{name}: backdrop events leaked to config-profile-selector beneath"
+                        app.active_context_menu().is_none(),
+                        "{name}: backdrop events leaked to top-bar-more beneath"
                     );
                 })
                 .unwrap();

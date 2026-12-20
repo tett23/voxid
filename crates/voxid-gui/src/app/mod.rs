@@ -28,14 +28,18 @@ pub(in crate::app) use crate::ui::accessibility::{InteractiveButtonKind, button_
 #[cfg(test)]
 pub(in crate::app) use crate::ui::controls::on_off_toggle_presentation;
 pub(in crate::app) use crate::ui::controls::{
-    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, ZoomControlIds,
-    audio_status_pill_palette, control_visual_palette, on_off_toggle_label,
+    AddNodePaletteMenuSpec, CollapsibleDetailsSpec, ControlVisualKind, ControlVisualPalette,
+    ControlVisualStyle, OverflowMenuSpec, ZoomControlIds, add_node_palette_trigger,
+    audio_status_pill_palette, collapsible_details_toggle, control_visual_palette,
+    on_off_toggle_label, overflow_menu_trigger,
 };
+pub(in crate::app) use crate::ui::ia::{ADD_NODE_GROUP_ITEM_ID, NodePaletteCategory, add_node_item_id};
 pub(in crate::app) use crate::ui::icons::{
     ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
 };
-use crate::ui::overlay::{
-    ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, TooltipCard,
+pub(in crate::app) use crate::ui::overlay::{
+    AddNodePaletteMenuFrame, ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec,
+    OverflowMenuFrame, TooltipCard,
 };
 pub(in crate::app) use crate::ui::primitives::empty_state_card;
 #[cfg(test)]
@@ -766,11 +770,15 @@ impl Render for VoxidApp {
                     root = root.child(menu);
                 }
             }
+            Some(ContextMenuState::Overflow { menu_id, x, y }) => {
+                if menu_id == "top-bar-more-menu" {
+                    root = root.child(self.render_top_bar_more_menu(x, y, cx));
+                }
+            }
             Some(
                 ContextMenuState::Node { .. }
                 | ContextMenuState::Edge { .. }
                 | ContextMenuState::Group { .. }
-                | ContextMenuState::Overflow { .. }
                 | ContextMenuState::AddNodePalette { .. },
             )
             | None => {}
