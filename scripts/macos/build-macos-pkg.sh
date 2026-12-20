@@ -1,7 +1,10 @@
 #!/bin/sh
 set -eu
 
-# Build macOS integrated installer package Voxid-macos-<arch>.pkg (root ADR 0202).
+export COPYFILE_DISABLE=1
+export COPY_EXTENDED_ATTRIBUTES_DISABLE=1
+
+# Build macOS integrated installer package Voxid-macos-<arch>.pkg (root ADR 0202, 0217).
 # Compatible with BSD sh/sed/grep.
 # Signing and notarization happen strictly at build time when configured.
 
@@ -96,9 +99,24 @@ mkdir -p \
   "$DAEMON_ROOT/Library/Application Support/voxid/pkg-markers" \
   "$DAEMON_SCRIPTS"
 
-cp -R "$APP_BUNDLE" "$APP_ROOT/Applications/Voxid.app"
-cp "$SCRIPT_DIR/uninstall-voxid.sh" "$APP_ROOT/Applications/Voxid.app/Contents/Resources/uninstall-voxid.sh"
-chmod 0755 "$APP_ROOT/Applications/Voxid.app/Contents/Resources/uninstall-voxid.sh"
+copy_tree() {
+  if [ "$(uname -s)" = "Darwin" ]; then
+    cp -R -X "$1" "$2"
+  else
+    cp -R "$1" "$2"
+  fi
+}
+
+copy_tree "$APP_BUNDLE" "$APP_ROOT/Applications/Voxid.app"
+# Preserve uninstall-voxid.sh already sealed inside signed Voxid.app (root ADR 0217).
+if [ ! -f "$APP_ROOT/Applications/Voxid.app/Contents/Resources/uninstall-voxid.sh" ]; then
+  mkdir -p "$APP_ROOT/Applications/Voxid.app/Contents/Resources"
+  cp "$SCRIPT_DIR/uninstall-voxid.sh" "$APP_ROOT/Applications/Voxid.app/Contents/Resources/uninstall-voxid.sh"
+  chmod 0755 "$APP_ROOT/Applications/Voxid.app/Contents/Resources/uninstall-voxid.sh"
+fi
+find "$APP_ROOT" -name '._*' -delete
+find "$DRIVER_ROOT" -name '._*' -delete
+find "$DAEMON_ROOT" -name '._*' -delete
 
 # Write runtime postinstall scripts.
 # IMPORTANT: root execution never reads $USER; console user is resolved strictly via stat -f %Su /dev/console.
@@ -187,8 +205,152 @@ if ! command -v pkgbuild >/dev/null 2>&1 || ! command -v productbuild >/dev/null
   exit 1
 fi
 
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/voxid-pkg.XXXXXX")"
+cleanup_work() {
+  rm -rf -- "$WORK_TMP"
+}
+trap cleanup_work EXIT
+
+normalize_odc_uid_gid() {
+  python3 -c '
+import sys
+
+inp = sys.stdin.buffer
+out = sys.stdout.buffer
+
+def read_exact(n):
+    chunks = []
+    rem = n
+    while rem > 0:
+        b = inp.read(rem)
+        if not b:
+            break
+        chunks.append(b)
+        rem -= len(b)
+    return b"".join(chunks)
+
+while True:
+    hdr = read_exact(76)
+    if not hdr:
+        break
+    if len(hdr) < 76 or hdr[:6] != b"070707":
+        out.write(hdr)
+        while True:
+            rest = inp.read(65536)
+            if not rest:
+                break
+            out.write(rest)
+        break
+    namesize = int(hdr[59:65], 8)
+    filesize = int(hdr[65:76], 8)
+    hdr_norm = hdr[:24] + b"000000000000" + hdr[36:]
+    name = read_exact(namesize)
+    out.write(hdr_norm)
+    out.write(name)
+    if name == b"TRAILER!!!\x00":
+        while True:
+            rest = inp.read(65536)
+            if not rest:
+                break
+            out.write(rest)
+        break
+    rem = filesize
+    while rem > 0:
+        chunk = inp.read(min(rem, 65536))
+        if not chunk:
+            break
+        out.write(chunk)
+        rem -= len(chunk)
+'
+}
+
+repack_component_pkg() {
+  comp_pkg="$1"
+  comp_name="$(basename -- "$comp_pkg")"
+  exp_dir="$WORK_TMP/exp-${comp_name}"
+  pay_dir="$WORK_TMP/pay-${comp_name}"
+  tmp_bom="$WORK_TMP/bom-${comp_name}.raw"
+  bom_list="$WORK_TMP/bom-${comp_name}.list"
+  clean_pkg="$WORK_TMP/clean-${comp_name}"
+
+  rm -rf -- "$exp_dir" "$pay_dir" "$tmp_bom" "$bom_list" "$clean_pkg"
+  mkdir -p "$pay_dir"
+
+  pkgutil --expand "$comp_pkg" "$exp_dir"
+
+  gzip -dc "$exp_dir/Payload" | (cd "$pay_dir" && cpio -idmu >/dev/null 2>&1)
+  find "$pay_dir" -name '._*' -delete
+
+  (cd "$pay_dir" && find . -print | COPYFILE_DISABLE=1 cpio -o --format odc 2>/dev/null) \
+    | normalize_odc_uid_gid \
+    | gzip -c > "$exp_dir/Payload"
+
+  mkbom "$pay_dir" "$tmp_bom"
+  lsbom "$tmp_bom" | awk -F'\t' 'BEGIN{OFS="\t"} NF>=3 {$3="0/0"} {print}' > "$bom_list"
+  mkbom -i "$bom_list" "$exp_dir/Bom"
+
+  if [ -f "$exp_dir/PackageInfo" ]; then
+    file_count="$(lsbom -p f "$exp_dir/Bom" | wc -l | tr -d ' ')"
+    sed -E "s/numberOfFiles=\"[0-9]+\"/numberOfFiles=\"${file_count}\"/" \
+      "$exp_dir/PackageInfo" > "$exp_dir/PackageInfo.tmp"
+    mv "$exp_dir/PackageInfo.tmp" "$exp_dir/PackageInfo"
+  fi
+
+  if [ -d "$exp_dir/Scripts" ]; then
+    find "$exp_dir/Scripts" -name '._*' -delete
+  fi
+
+  COPYFILE_DISABLE=1 pkgutil --flatten "$exp_dir" "$clean_pkg"
+  rm -rf -- "$comp_pkg"
+  mv "$clean_pkg" "$comp_pkg"
+}
+
+verify_final_pkg() {
+  pkg_file="$1"
+  payload_list="$WORK_TMP/final-payload-files.txt"
+  verify_exp="$WORK_TMP/verify-expanded"
+
+  pkgutil --payload-files "$pkg_file" > "$payload_list"
+  if ! grep -q "Contents/Resources/Voxid\.icns$" "$payload_list"; then
+    echo "error: final pkg payload is missing Contents/Resources/Voxid.icns" >&2
+    exit 1
+  fi
+  if grep -E '(^|/)\._' "$payload_list" >/dev/null 2>&1; then
+    echo "error: AppleDouble entry found in final pkg payload-files" >&2
+    grep -E '(^|/)\._' "$payload_list" >&2 || true
+    exit 1
+  fi
+
+  rm -rf -- "$verify_exp"
+  pkgutil --expand "$pkg_file" "$verify_exp"
+  for comp_dir in "$verify_exp"/*.pkg; do
+    [ -d "$comp_dir" ] || continue
+    if [ -f "$comp_dir/Bom" ]; then
+      if lsbom -p f "$comp_dir/Bom" | grep -E '(^|/)\._' >/dev/null 2>&1; then
+        echo "error: AppleDouble entry found in Bom of $comp_dir" >&2
+        exit 1
+      fi
+    fi
+    if [ -f "$comp_dir/Payload" ]; then
+      if gzip -dc "$comp_dir/Payload" | cpio -t 2>/dev/null | grep -E '(^|/)\._' >/dev/null 2>&1; then
+        echo "error: AppleDouble entry found in Payload of $comp_dir" >&2
+        exit 1
+      fi
+    fi
+    if [ -d "$comp_dir/Scripts" ]; then
+      if find "$comp_dir/Scripts" -name '._*' | grep -q .; then
+        echo "error: AppleDouble entry found in Scripts of $comp_dir" >&2
+        exit 1
+      fi
+    fi
+  done
+}
+
 touch "$DRIVER_ROOT/Library/Application Support/voxid/pkg-markers/driver.enabled"
 touch "$DAEMON_ROOT/Library/Application Support/voxid/pkg-markers/daemon.enabled"
+find "$APP_ROOT" -name '._*' -delete
+find "$DRIVER_ROOT" -name '._*' -delete
+find "$DAEMON_ROOT" -name '._*' -delete
 
 pkgbuild \
   --root "$APP_ROOT" \
@@ -196,7 +358,9 @@ pkgbuild \
   --identifier "$APP_PKG_ID" \
   --version "$VERSION" \
   --install-location "/" \
+  --compression legacy \
   "$STAGE_DIR/VoxidApp.pkg"
+repack_component_pkg "$STAGE_DIR/VoxidApp.pkg"
 
 pkgbuild \
   --root "$DRIVER_ROOT" \
@@ -204,7 +368,9 @@ pkgbuild \
   --identifier "$DRIVER_PKG_ID" \
   --version "$VERSION" \
   --install-location "/" \
+  --compression legacy \
   "$STAGE_DIR/VoxidHalDriver.pkg"
+repack_component_pkg "$STAGE_DIR/VoxidHalDriver.pkg"
 
 pkgbuild \
   --root "$DAEMON_ROOT" \
@@ -212,7 +378,9 @@ pkgbuild \
   --identifier "$DAEMON_PKG_ID" \
   --version "$VERSION" \
   --install-location "/" \
+  --compression legacy \
   "$STAGE_DIR/VoxidDaemon.pkg"
+repack_component_pkg "$STAGE_DIR/VoxidDaemon.pkg"
 
 productbuild \
   --distribution "$DIST_XML" \
@@ -227,6 +395,8 @@ if [ -n "$INSTALLER_IDENTITY" ]; then
 else
   mv "$UNSIGNED_PKG" "$FINAL_PKG"
 fi
+
+verify_final_pkg "$FINAL_PKG"
 
 if [ -n "$NOTARY_PROFILE" ]; then
   if [ -z "$INSTALLER_IDENTITY" ]; then

@@ -26,7 +26,8 @@
 | `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルド、および WASI テストを実行する CI ワークフロー |
 | `scripts/ci-docs-only.sh` | 文書のみの変更を判定するスクリプト |
 | `scripts/macos/build-driver-bundle.sh` | macOS 用の `Voxid.driver` バンドルを組み立てるスクリプト（`--target`、`--skip-build` 対応、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)） |
-| `scripts/macos/build-app-bundle.sh` | `voxid-gui`、`voxid`、`Voxid.driver`、`Contents/Info.plist` を内側から外側へ署名して `Voxid.app` を組み立てるスクリプト（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)） |
+| `scripts/macos/generate-icns.sh` | `assets/icon.svg` から 10 サイズ（`16, 32, 128, 256, 512` ポイントおよび各 `@2x`）の `assets/Voxid.icns` を再生成するスクリプト（[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)） |
+| `scripts/macos/build-app-bundle.sh` | `voxid-gui`、`voxid`、`Voxid.driver`、既定アイコン `assets/Voxid.icns`（優先順: `--icon` > `VOXID_MACOS_ICON` > `assets/Voxid.icns`、`CFBundleIconFile = Voxid.icns`）、`uninstall-voxid.sh`、および `Contents/Info.plist` を署名前に配置して内側から外側へ署名し `Voxid.app` を組み立てるスクリプト（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)、[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)） |
 | `scripts/serve-web-demo.sh` | ブラウザ試用版を `trunk serve` でローカル配信するスクリプト |
 
 ## コアライブラリ
@@ -585,7 +586,7 @@ GUI では `Settings -> Advanced`（`SettingsTab::Advanced`）の単一箇所の
 初回導入ウィザード（`OnboardingWizard`、`OverlayKind::OnboardingWizard`）は仮想 I/O 未準備かつ `<base_dir(config_path)>/onboarding-state.toml` 未記録のときのみ起動し、準備済みまたは完了・スキップ後はスキップする。
 Windows の `SettingsTab::Driver` によるドライバ単体削除（`ElevationAction::Uninstall`）は `msiexec /i "<path>" REMOVE=DriverFeature /passive /norestart` を生成し、製品全体削除（`ElevationAction::UninstallProduct`、`/x`）と分離する（[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md) の該当箇所を置換）。
 
-パッケージングスクリプトとして、macOS の `scripts/macos/build-macos-pkg.sh`（製品 ID `com.github.tett23.voxid.pkg`、コンポーネント ID `com.github.tett23.voxid.pkg.{app,driver,daemon}`、`postinstall` は `stat -f %Su /dev/console` 使用）、`scripts/macos/build-macos-dmg.sh`、`scripts/macos/uninstall-voxid.sh`（`pkgutil --pkgs='^com\.github\.tett23\.voxid\.'` 反復）、Linux の `scripts/linux/build-deb.sh`（`Depends: libc6, libpipewire-0.3-0`、`Recommends: pipewire, wireplumber, pipewire-pulse`）、`build-rpm.sh`、`build-tarball.sh`、および Windows の `packaging/windows/VoxidSetup.wxs`、`scripts/windows/build-msi.ps1` を提供する。
+パッケージングスクリプトとして、macOS の `scripts/macos/build-macos-pkg.sh`（製品 ID `com.github.tett23.voxid.pkg`、コンポーネント ID `com.github.tett23.voxid.pkg.{app,driver,daemon}`、`postinstall` は `stat -f %Su /dev/console` 使用、`--compression legacy` とコンポーネント再パックによる AppleDouble（`._*`）完全除外、`odc` および `Bom` 所有者の `0/0` 正規化、署名済み `uninstall-voxid.sh` の保持、ならびに最終 `.pkg` の `Voxid.icns` 含有と `._*` 0 件の自己検証、[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)）、`scripts/macos/build-macos-dmg.sh`（`COPYFILE_DISABLE=1` と `._*` 除去、`diskutil image create from` 優先移行および旧 macOS 向け `hdiutil create` フォールバック、[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)）、`scripts/macos/uninstall-voxid.sh`（`pkgutil --pkgs='^com\.github\.tett23\.voxid\.'` 反復）、Linux の `scripts/linux/build-deb.sh`（`Depends: libc6, libpipewire-0.3-0`、`Recommends: pipewire, wireplumber, pipewire-pulse`）、`build-rpm.sh`、`build-tarball.sh`、および Windows の `packaging/windows/VoxidSetup.wxs`、`scripts/windows/build-msi.ps1` を提供する。
 
 ## バージョニングとリリースの付け方
 

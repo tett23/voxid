@@ -1,7 +1,10 @@
 #!/bin/sh
 set -eu
 
-# Build macOS auxiliary drag-and-drop installer Voxid-macos-<arch>.dmg (root ADR 0202).
+export COPYFILE_DISABLE=1
+export COPY_EXTENDED_ATTRIBUTES_DISABLE=1
+
+# Build macOS auxiliary drag-and-drop installer Voxid-macos-<arch>.dmg (root ADR 0202, 0217).
 # Compatible with BSD sh/sed/grep.
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
@@ -71,7 +74,12 @@ FINAL_DMG="$OUT_DIR/Voxid-macos-${ARCH}.dmg"
 
 rm -rf -- "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
-cp -R "$APP_BUNDLE" "$STAGE_DIR/Voxid.app"
+if [ "$(uname -s)" = "Darwin" ]; then
+  cp -R -X "$APP_BUNDLE" "$STAGE_DIR/Voxid.app"
+else
+  cp -R "$APP_BUNDLE" "$STAGE_DIR/Voxid.app"
+fi
+find "$STAGE_DIR" -name '._*' -delete
 ln -s /Applications "$STAGE_DIR/Applications"
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -79,13 +87,15 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-if ! command -v hdiutil >/dev/null 2>&1; then
-  echo "error: hdiutil is required on macOS to build .dmg" >&2
+rm -f -- "$FINAL_DMG"
+if command -v diskutil >/dev/null 2>&1 && diskutil help image create from >/dev/null 2>&1; then
+  diskutil image create from --format UDZO --volumeName "$VOLNAME" "$STAGE_DIR" "$FINAL_DMG"
+elif command -v hdiutil >/dev/null 2>&1; then
+  hdiutil create -volname "$VOLNAME" -srcfolder "$STAGE_DIR" -ov -format UDZO "$FINAL_DMG"
+else
+  echo "error: diskutil image create from or hdiutil is required on macOS to build .dmg" >&2
   exit 1
 fi
-
-rm -f -- "$FINAL_DMG"
-hdiutil create -volname "$VOLNAME" -srcfolder "$STAGE_DIR" -ov -format UDZO "$FINAL_DMG"
 
 if [ -n "$SIGN_IDENTITY" ] && [ "$SIGN_IDENTITY" != "-" ]; then
   codesign --force --sign "$SIGN_IDENTITY" --timestamp "$FINAL_DMG"

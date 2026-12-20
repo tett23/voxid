@@ -79,9 +79,44 @@ jobs:
         if: matrix.target == 'aarch64-apple-darwin'
         run: |
           scripts/macos/build-app-bundle.sh --target aarch64-apple-darwin --profile release --skip-build
-          ditto -c -k --sequesterRsrc --keepParent target/aarch64-apple-darwin/release/Voxid.app target/Voxid-macos-aarch64.zip
-          scripts/macos/build-macos-pkg.sh --app target/aarch64-apple-darwin/release/Voxid.app --out-dir target/macos-pkg --arch aarch64
-          scripts/macos/build-macos-dmg.sh --app target/aarch64-apple-darwin/release/Voxid.app --out-dir target/macos-dmg --arch aarch64
+          app="target/aarch64-apple-darwin/release/Voxid.app"
+          test -f "$app/Contents/Resources/Voxid.icns"
+          grep -q "<key>CFBundleIconFile</key>" "$app/Contents/Info.plist"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" target/Voxid-macos-aarch64.zip
+          scripts/macos/build-macos-pkg.sh --app "$app" --out-dir target/macos-pkg --arch aarch64
+          pkg="target/macos-pkg/Voxid-macos-aarch64.pkg"
+          pkgutil --payload-files "$pkg" > target/macos-pkg-files.txt
+          grep -q "Contents/Resources/Voxid\.icns$" target/macos-pkg-files.txt
+          ! grep -E '(^|/)\._' target/macos-pkg-files.txt
+          rm -rf target/macos-pkg-expanded
+          pkgutil --expand-full "$pkg" target/macos-pkg-expanded
+          codesign --verify --deep --strict target/macos-pkg-expanded/VoxidApp.pkg/Payload/Applications/Voxid.app
+          rm -rf target/macos-pkg-expanded target/macos-pkg-files.txt
+          dmg_log="target/macos-dmg-build.log"
+          scripts/macos/build-macos-dmg.sh --app "$app" --out-dir target/macos-dmg --arch aarch64 > "$dmg_log" 2>&1
+          cat "$dmg_log"
+          if diskutil help image create from >/dev/null 2>&1; then
+            ! grep -q "hdiutil: WARNING:" "$dmg_log"
+          fi
+          dmg="target/macos-dmg/Voxid-macos-aarch64.dmg"
+          hdiutil verify "$dmg"
+          mkdir -p target/macos-dmg-mnt
+          if diskutil help image create from >/dev/null 2>&1; then
+            diskutil image attach --readOnly --mountPoint target/macos-dmg-mnt "$dmg"
+          else
+            hdiutil attach -readonly -nobrowse -mountpoint target/macos-dmg-mnt "$dmg"
+          fi
+          test -d target/macos-dmg-mnt/Voxid.app
+          test "$(readlink target/macos-dmg-mnt/Applications)" = "/Applications"
+          ! find target/macos-dmg-mnt -name '._*' | grep -q .
+          if diskutil help image create from >/dev/null 2>&1; then
+            diskutil eject target/macos-dmg-mnt
+          else
+            hdiutil detach target/macos-dmg-mnt
+          fi
+          rmdir target/macos-dmg-mnt
+          rm -f "$dmg_log"
           VOXID_APP_PATH="/tmp/adr0202-mock-Voxid.app" \
             VOXID_HAL_DIR="/tmp/adr0202-mock-hal" \
             VOXID_RUNTIME_DIR="/tmp/adr0202-mock-rt" \
