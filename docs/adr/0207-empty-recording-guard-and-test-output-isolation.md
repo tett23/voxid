@@ -1,6 +1,6 @@
 # ADR 0207: 0 フレーム録音 WAV の UI 非露出と明示エラー化、および統合テストの `~/Downloads` 汚染防止
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -624,7 +624,12 @@ impl crate::app::VoxidApp {
             self.recording_status_notice = Some("audio bridge is unavailable".to_string());
             return;
         };
+        const ZERO_FRAME_EDITOR_NOTICE: &str =
+            "波形エディタを開けません: 音声データが 0 フレームの空 WAV ファイルです";
         match bridge.decode_audio_file_for_editor(path) {
+            Ok(clip) if clip.frames.is_empty() => {
+                self.recording_status_notice = Some(ZERO_FRAME_EDITOR_NOTICE.to_string());
+            }
             Ok(clip) => {
                 let name = asset_name.unwrap_or_else(|| {
                     path.file_name().map_or_else(
@@ -643,7 +648,15 @@ impl crate::app::VoxidApp {
                     .open_overlay(crate::app::state::OverlayState::FoleyEditor);
             }
             Err(err) => {
-                self.recording_status_notice = Some(format!("波形エディタを開けません: {err}"));
+                #[cfg(not(target_family = "wasm"))]
+                let zero_frame_file = voxid::file_source::is_zero_frame_wav_file(path);
+                #[cfg(target_family = "wasm")]
+                let zero_frame_file = false;
+                if err.to_string().contains("0 frames") || zero_frame_file {
+                    self.recording_status_notice = Some(ZERO_FRAME_EDITOR_NOTICE.to_string());
+                } else {
+                    self.recording_status_notice = Some(format!("波形エディタを開けません: {err}"));
+                }
             }
         }
     }
