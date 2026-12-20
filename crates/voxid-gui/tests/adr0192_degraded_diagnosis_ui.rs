@@ -894,7 +894,7 @@ fn adr0192_i7_a4_recovery_actions_prevent_double_trigger_and_clear_on_success(
 fn adr0192_i8_a3_a5_top_bar_pill_modal_lifecycle_logs_and_clipboard(cx: &mut gpui::TestAppContext) {
     // Check exact ADR 0179 / ADR 0192 pill color palettes.
     const BG_TRACK: u32 = 0x14171d;
-    const BORDER_SUBTLE: u32 = 0x2c3240;
+    const BORDER_SUBTLE: u32 = voxid_gui::ui::tokens::BORDER_SUBTLE;
     const ACCENT_BLUE: u32 = 0x3b82f6;
     const ACCENT_GREEN: u32 = 0x22c55e;
     const ACCENT_AMBER: u32 = 0xf59e0b;

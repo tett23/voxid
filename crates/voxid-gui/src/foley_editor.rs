@@ -34,9 +34,10 @@ use crate::ui::icons::{
     ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_close_icon, render_svg_icon,
 };
 use crate::ui::overlay::{ModalFrame, ModalFrameSpec};
+use crate::ui::primitives::{BadgeTone, badge};
 use crate::ui::tokens::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_TRACK, BORDER_SUBTLE,
-    EQ_CURVE_STEP_PX, TEXT_MUTED, TEXT_PRIMARY, WAVE_PEAK_L, WAVE_PEAK_R,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_ROW_SELECTED, BG_TRACK,
+    BORDER_SUBTLE, EQ_CURVE_STEP_PX, TEXT_MUTED, TEXT_PRIMARY, WAVE_PEAK_L, WAVE_PEAK_R,
 };
 
 /// Maximum number of undo/redo snapshots retained by [`WaveformEditorSession`] (ADR 0063).
@@ -738,6 +739,7 @@ impl crate::app::VoxidApp {
             let b = *band;
             let mut band_palette = control_visual_palette(ControlVisualKind::MenuItem);
             if selected {
+                band_palette.default.bg_color = BG_ROW_SELECTED;
                 band_palette.default.border_color = Some(ACCENT_BLUE);
             }
             band_rows = band_rows.child(
@@ -747,7 +749,8 @@ impl crate::app::VoxidApp {
                         .px_2()
                         .py_1()
                         .rounded_sm()
-                        .border_1()
+                        .when(selected, |d| d.border_2())
+                        .when(!selected, |d| d.border_1())
                         .border_color(rgb(band_palette
                             .default
                             .border_color
@@ -765,6 +768,16 @@ impl crate::app::VoxidApp {
                     }
                     cx.notify();
                 }))
+                .when(selected, |d| {
+                    let sel_dbg = format!("foley-eq-band-sel-{idx}");
+                    d.child(
+                        div()
+                            .id(SharedString::from(sel_dbg.clone()))
+                            .debug_selector(move || sel_dbg.clone())
+                            .flex_shrink_0()
+                            .child(badge("SEL", BadgeTone::Info)),
+                    )
+                })
                 .child(
                     div()
                         .flex()

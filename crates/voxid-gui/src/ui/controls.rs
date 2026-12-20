@@ -186,18 +186,18 @@ pub const fn control_visual_palette(kind: ControlVisualKind) -> ControlVisualPal
         },
         ControlVisualKind::SmallToggle { active: true } => ControlVisualPalette {
             default: ControlVisualStyle {
-                bg_color: ACCENT_BLUE,
+                bg_color: BG_SELECTED,
                 border_color: Some(ACCENT_BLUE),
                 text_color: TEXT_ON_ACCENT,
             },
             hover: ControlVisualStyle {
-                bg_color: ACCENT_BLUE,
-                border_color: Some(ACCENT_BLUE),
+                bg_color: BG_SELECTED_HOVER,
+                border_color: Some(BORDER_SELECTED_HOVER),
                 text_color: TEXT_ON_ACCENT,
             },
             active: ControlVisualStyle {
-                bg_color: BG_SELECTED_HOVER,
-                border_color: Some(BORDER_SELECTED_HOVER),
+                bg_color: BG_SELECTED_ACTIVE,
+                border_color: Some(ACCENT_BLUE),
                 text_color: TEXT_ON_ACCENT,
             },
             is_disabled: false,

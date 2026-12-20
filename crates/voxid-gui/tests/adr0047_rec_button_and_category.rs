@@ -14,7 +14,7 @@ use voxid_gui::app::{
     recording_toggle_presentation,
 };
 use voxid_gui::icons::IconKind;
-use voxid_gui::ui::tokens::ACCENT_RED;
+use voxid_gui::ui::tokens::{ACCENT_RED, BG_REC_ACTIVE_HOVER};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -125,7 +125,7 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
     assert_eq!(active.icon, Some(IconKind::StopSquare));
     assert_eq!(active.label, "Stop (01:05)");
     assert_eq!(active.style, RecordingToggleStyle::RecordingFilled);
-    assert_eq!(active.bg_color, ACCENT_RED);
+    assert_eq!(active.bg_color, BG_REC_ACTIVE_HOVER);
 
     let demo = recording_toggle_presentation(true, false, 0);
     assert_eq!(demo.icon, None);

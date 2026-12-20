@@ -547,7 +547,7 @@ pub(in crate::app) fn paint_waveform_canvas(
                 size: size(px(bar_w), px(draw_peak_l)),
             },
             gpui::Corners::default(),
-            rgba((WAVE_PEAK_L << 8) | 0x70),
+            rgba((WAVE_PEAK_L << 8) | u32::from(WAVE_PEAK_ALPHA)),
             gpui::Edges::default(),
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,
@@ -558,7 +558,7 @@ pub(in crate::app) fn paint_waveform_canvas(
                 size: size(px(bar_w), px(draw_peak_r)),
             },
             gpui::Corners::default(),
-            rgba((WAVE_PEAK_R << 8) | 0x70),
+            rgba((WAVE_PEAK_R << 8) | u32::from(WAVE_PEAK_ALPHA)),
             gpui::Edges::default(),
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,
@@ -1615,17 +1615,24 @@ impl VoxidApp {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("clip-{}", cid.0)))
+                                    .debug_selector(move || format!("clip-{}", cid.0))
                                     .px_2()
                                     .py(px(1.0))
                                     .rounded_sm()
-                                    .bg(rgb(if clip_latched { ACCENT_RED } else { BG_CARD }))
+                                    .border_1()
+                                    .border_color(rgb(if clip_latched {
+                                        ACCENT_RED
+                                    } else {
+                                        BORDER_SUBTLE
+                                    }))
+                                    .bg(rgb(if clip_latched { BG_DANGER } else { BG_CARD }))
                                     .text_xs()
                                     .text_color(rgb(if clip_latched {
-                                        0xffffff
+                                        TEXT_ON_ACCENT
                                     } else {
                                         TEXT_MUTED
                                     }))
-                                    .child("CLIP")
+                                    .child(if clip_latched { "CLIP!" } else { "CLIP" })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.state.reset_clip(cid);
                                         cx.notify();

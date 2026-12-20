@@ -1,5 +1,5 @@
 //! Design tokens for colors, spacing, typography, radii, icon sizes, and WCAG thresholds
-//! (root ADR 0056, root ADR 0178, root ADR 0179).
+//! (root ADR 0056, root ADR 0178, root ADR 0179, root ADR 0198).
 
 pub use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX};
 
@@ -8,13 +8,16 @@ pub const BG_WINDOW: u32 = 0x111318;
 pub const BG_PANEL: u32 = 0x181b22;
 pub const BG_CARD: u32 = 0x20242e;
 pub const BG_TRACK: u32 = 0x14171d;
-pub const BORDER_SUBTLE: u32 = 0x2c3240;
+pub const BORDER_SUBTLE: u32 = 0x68768e;
 pub const BACKDROP_MODAL: u32 = 0x090d_16cc;
 
 // Text
 pub const TEXT_PRIMARY: u32 = 0xe6eaf2;
 pub const TEXT_MUTED: u32 = 0xa0a8bc;
 pub const TEXT_ON_ACCENT: u32 = 0xffffff;
+pub const TEXT_ON_BRIGHT: u32 = 0x0b0e14;
+pub const TEXT_DANGER: u32 = 0xf87171;
+pub const TEXT_INFO: u32 = 0x60a5fa;
 
 // Interactive control states (ADR 0179)
 pub const BG_CONTROL_HOVER: u32 = 0x2a303d;
@@ -31,7 +34,7 @@ pub const BG_TOGGLE_OFF: u32 = 0x262c38;
 pub const BG_TOGGLE_OFF_HOVER: u32 = 0x2d3544;
 pub const BG_TOGGLE_OFF_ACTIVE: u32 = 0x1f2530;
 pub const BG_REC_IDLE_ACTIVE: u32 = 0x2a1016;
-pub const BORDER_HOVER: u32 = 0x4b5563;
+pub const BORDER_HOVER: u32 = 0x8290a8;
 pub const BORDER_SELECTED_HOVER: u32 = 0x60a5fa;
 pub const BORDER_DANGER_HOVER: u32 = 0xf87171;
 
@@ -56,8 +59,11 @@ pub const BG_REC_ACTIVE_HOVER: u32 = 0xdc2626;
 // Waveform and EQ plot colors
 pub const WAVE_PEAK_L: u32 = 0x38bdf8;
 pub const WAVE_PEAK_R: u32 = 0x34d399;
+pub const WAVE_PEAK_ALPHA: u8 = 0x88;
 pub const WAVE_RMS_L: u32 = 0x0284c7;
 pub const WAVE_RMS_R: u32 = 0x059669;
+pub const BINAURAL_RING_COLOR: u32 = 0x606d85;
+pub const BINAURAL_GUIDE_COLOR: u32 = 0x58647c;
 pub const EQ_GRID_MINOR: u32 = 0x202530;
 pub const EQ_CURVE_STEP_PX: f32 = 4.0;
 pub const EQ_CURVE_BYPASS: u32 = 0x64748b;

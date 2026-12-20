@@ -42,13 +42,14 @@ pub(in crate::app) use crate::ui::primitives::empty_state_card;
 #[cfg(test)]
 pub(in crate::app) use crate::ui::tokens::WCAG_AA_MIN_CONTRAST_RATIO;
 pub(in crate::app) use crate::ui::tokens::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_DANGER_HOVER, BG_DROP_BLUE,
-    BG_DROP_GREEN, BG_PANEL, BG_REC_ACTIVE_HOVER, BG_REC_IDLE_ACTIVE, BG_REC_IDLE_HOVER,
-    BG_ROW_SELECTED, BG_TRACK, BG_WARN_SURFACE, BG_WINDOW, BORDER_DANGER_HOVER, BORDER_REC_DEMO,
-    BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_ACTIVE_FILL, EQ_CURVE_BYPASS, EQ_CURVE_BYPASS_FILL,
-    EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX, SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED,
-    TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_REC_DEMO, TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_L,
-    WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R, WCAG_TARGET_MIN_PX,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_DANGER, BG_DANGER_HOVER,
+    BG_DROP_BLUE, BG_DROP_GREEN, BG_PANEL, BG_REC_ACTIVE_HOVER, BG_REC_IDLE_ACTIVE,
+    BG_REC_IDLE_HOVER, BG_ROW_SELECTED, BG_TRACK, BG_WARN_SURFACE, BG_WINDOW, BORDER_DANGER_HOVER,
+    BORDER_REC_DEMO, BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_ACTIVE_FILL, EQ_CURVE_BYPASS,
+    EQ_CURVE_BYPASS_FILL, EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX, SE_SEARCH_BOX_MIN_WIDTH_PX,
+    TEXT_DANGER, TEXT_INFO, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_ON_BRIGHT, TEXT_PRIMARY,
+    TEXT_REC_DEMO, TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_ALPHA, WAVE_PEAK_L, WAVE_PEAK_R, WAVE_RMS_L,
+    WAVE_RMS_R, WCAG_TARGET_MIN_PX,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -140,9 +141,10 @@ pub use self::views::bgm_se::{
 };
 pub use self::views::degraded_modal::{DegradedDiagnosisModalState, DegradedRecoveryFeedback};
 pub use self::views::eq::{
-    EQ_FREQ_AXIS_TICKS, EqAxisLabelAlign, EqAxisTickPlacement, EqFreqTickSpec,
-    eq_band_handle_norm_pos, eq_curve_drag_params_from_norm, eq_freq_to_norm_x,
-    parse_eq_freq_input, plan_eq_freq_axis_labels,
+    EQ_FREQ_AXIS_TICKS, EqAxisLabelAlign, EqAxisTickPlacement, EqBandHandleVisualSpec,
+    EqFreqTickSpec, eq_band_handle_norm_pos, eq_band_handle_visual_spec,
+    eq_curve_drag_params_from_norm, eq_freq_to_norm_x, parse_eq_freq_input,
+    plan_eq_freq_axis_labels,
 };
 pub use self::views::inspector::{
     PaneHeightDragState, PaneHeightDragTarget, apply_pane_height_drag, clamp_deck_height,

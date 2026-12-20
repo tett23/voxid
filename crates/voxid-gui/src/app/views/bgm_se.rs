@@ -627,7 +627,7 @@ impl VoxidApp {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(if is_playing && bgm_enabled {
-                                ACCENT_BLUE
+                                TEXT_INFO
                             } else {
                                 TEXT_MUTED
                             }))

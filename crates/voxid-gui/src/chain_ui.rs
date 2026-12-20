@@ -18,7 +18,7 @@ use voxid::chain::{
 use crate::ui::controls::{pill_button, pill_button_disabled};
 use crate::ui::overlay::{ModalFrame, ModalFrameSpec, ToastBanner};
 use crate::ui::tokens::{
-    ACCENT_BLUE, ACCENT_RED, BG_CARD, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_BLUE, ACCENT_RED, BG_CARD, BORDER_SUBTLE, TEXT_DANGER, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 /// State for the Export Shareable TOML dialog (ADR 0170).
@@ -570,7 +570,7 @@ impl crate::app::VoxidApp {
                     .id("chain-export-error")
                     .debug_selector(|| "chain-export-error".to_string())
                     .text_xs()
-                    .text_color(rgb(ACCENT_RED))
+                    .text_color(rgb(TEXT_DANGER))
                     .child(err),
             )
         })
@@ -660,7 +660,7 @@ impl crate::app::VoxidApp {
                     .border_1()
                     .border_color(rgb(ACCENT_RED))
                     .text_xs()
-                    .text_color(rgb(ACCENT_RED))
+                    .text_color(rgb(TEXT_DANGER))
                     .child(err),
             )
         })

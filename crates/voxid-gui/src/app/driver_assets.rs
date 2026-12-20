@@ -1907,16 +1907,17 @@ impl VoxidApp {
             Err(err) => self.last_error = Some(err.to_string()),
         }
     }
+}
 
-    pub(crate) fn handle_asset_text_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(field) = self.active_asset_text_field else {
-            return;
-        };
-        let target = match field {
+/// Removes CR/LF and all Unicode control characters from single-line clipboard paste input (root ADR 0198).
+#[must_use]
+pub(crate) fn sanitize_pasted_single_line_text(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_control()).collect()
+}
+
+impl VoxidApp {
+    fn asset_text_field_mut(&mut self, field: AssetTextField) -> &mut String {
+        match field {
             AssetTextField::SearchQuery => &mut self.asset_filter.query,
             AssetTextField::ManualName => &mut self.manual_asset_name,
             AssetTextField::ManualPath => &mut self.manual_asset_path,
@@ -1930,8 +1931,51 @@ impl VoxidApp {
             AssetTextField::ObsBindingScene => &mut self.obs_binding_scene_input,
             AssetTextField::ObsBindingSnapshot => &mut self.obs_binding_snapshot_input,
             AssetTextField::ObsBindingProfile => &mut self.obs_binding_profile_input,
+        }
+    }
+
+    /// Focuses `field` and appends sanitized clipboard text without logging secrets (root ADR 0198).
+    pub(crate) fn paste_clipboard_into_asset_field(
+        &mut self,
+        field: AssetTextField,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.active_asset_text_field = Some(field);
+        self.asset_text_focus.focus(window, cx);
+        let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return false;
+        };
+        let sanitized = sanitize_pasted_single_line_text(&raw);
+        if sanitized.is_empty() {
+            return false;
+        }
+        self.asset_text_field_mut(field).push_str(&sanitized);
+        true
+    }
+
+    pub(crate) fn handle_asset_text_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.active_asset_text_field else {
+            return;
         };
         let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+        if key == "v" && !mods.alt && (mods.platform || mods.control) {
+            let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                return;
+            };
+            let sanitized = sanitize_pasted_single_line_text(&raw);
+            if !sanitized.is_empty() {
+                self.asset_text_field_mut(field).push_str(&sanitized);
+                cx.notify();
+            }
+            return;
+        }
+        let target = self.asset_text_field_mut(field);
         match key {
             "escape" => {
                 self.active_asset_text_field = None;
