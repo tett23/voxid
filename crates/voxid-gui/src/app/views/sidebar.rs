@@ -186,6 +186,11 @@ impl VoxidApp {
                                         TEXT_MUTED
                                     },
                                 ),
+                                if group.collapsed {
+                                    "Expand Group"
+                                } else {
+                                    "Collapse Group"
+                                },
                                 !group.collapsed,
                             )
                             .on_click(cx.listener(
@@ -297,6 +302,7 @@ impl VoxidApp {
                             small_icon_toggle(
                                 format!("grp-del-{}", gid.0),
                                 render_close_icon(TEXT_MUTED),
+                                "Delete Group",
                                 false,
                             )
                             .on_click(cx.listener(
@@ -1143,6 +1149,7 @@ impl VoxidApp {
                             small_icon_toggle(
                                 format!("ch-del-{}", cid.0),
                                 render_close_icon(TEXT_MUTED),
+                                "Delete Channel",
                                 false,
                             )
                             .on_click(cx.listener(
@@ -1273,82 +1280,144 @@ impl VoxidApp {
             .get(&cid)
             .copied()
             .unwrap_or(false);
+        let same_dir_groups: Vec<(GroupId, String)> = self
+            .state
+            .groups
+            .iter()
+            .filter(|g| g.direction == ch.direction && Some(g.id) != ch.group_id)
+            .map(|g| (g.id, g.name.clone()))
+            .collect();
+        let has_group = ch.group_id.is_some();
         let vp = window.viewport_size();
         let vw: f32 = vp.width.into();
         let vh: f32 = vp.height.into();
-        let menu_w = 156.0_f32;
-        let menu_h = if is_output { 200.0_f32 } else { 168.0_f32 };
+        let menu_w = 188.0_f32;
+        let item_count =
+            5usize + usize::from(is_output) + usize::from(has_group) + same_dir_groups.len();
+        let menu_h = (item_count as f32 * 34.0 + 16.0).min((vh - 8.0).max(64.0));
         let mx = x.clamp(4.0, (vw - menu_w - 4.0).max(4.0));
         let my = y.clamp(4.0, (vh - menu_h - 4.0).max(4.0));
 
-        Some(
-            ContextMenuFrame::new("channel-context-menu", mx, my)
-                .width_px(menu_w)
-                .child(
-                    pill_button_menu_item("ctx-ch-rename", "Rename")
-                        .debug_selector(|| "ctx-ch-rename".to_string())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_channel_context_menu();
-                            this.begin_inline_rename(SelectionTarget::Channel(cid), window, cx);
-                            cx.notify();
-                        })),
+        let mut menu = ContextMenuFrame::new("channel-context-menu", mx, my)
+            .width_px(menu_w)
+            .child(
+                pill_button_menu_item("ctx-ch-rename", "Rename")
+                    .debug_selector(|| "ctx-ch-rename".to_string())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_channel_context_menu();
+                        this.begin_inline_rename(SelectionTarget::Channel(cid), window, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_menu_item(
+                    "ctx-ch-enable",
+                    if ch.enabled {
+                        "Mute / Disable"
+                    } else {
+                        "Unmute / Enable"
+                    },
                 )
-                .child(
-                    pill_button_menu_item(
-                        "ctx-ch-enable",
-                        if ch.enabled {
-                            "Mute / Disable"
-                        } else {
-                            "Unmute / Enable"
-                        },
-                    )
-                    .debug_selector(|| "ctx-ch-enable".to_string())
+                .debug_selector(|| "ctx-ch-enable".to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
+                    this.apply_channel_enabled(cid, !cur);
+                    this.close_channel_context_menu();
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button_menu_item("ctx-ch-solo", if ch.solo { "Unsolo" } else { "Solo" })
+                    .debug_selector(|| "ctx-ch-solo".to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
-                        this.apply_channel_enabled(cid, !cur);
+                        let cur = this.state.channel(cid).is_some_and(|c| c.solo);
+                        this.apply_channel_solo(cid, !cur);
                         this.close_channel_context_menu();
                         cx.notify();
                     })),
-                )
-                .child(
-                    pill_button_menu_item("ctx-ch-solo", if ch.solo { "Unsolo" } else { "Solo" })
-                        .debug_selector(|| "ctx-ch-solo".to_string())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let cur = this.state.channel(cid).is_some_and(|c| c.solo);
-                            this.apply_channel_solo(cid, !cur);
-                            this.close_channel_context_menu();
-                            cx.notify();
-                        })),
-                )
-                .when(is_output, |menu| {
-                    menu.child(
-                        pill_button_menu_item(
-                            "ctx-ch-monitor",
-                            if is_mon { "Monitor (ON)" } else { "Monitor" },
-                        )
-                        .debug_selector(|| "ctx-ch-monitor".to_string())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let cur = this
-                                .output_monitor_enabled
-                                .get(&cid)
-                                .copied()
-                                .unwrap_or(false);
-                            this.apply_output_monitor(cid, !cur);
-                            this.close_channel_context_menu();
-                            cx.notify();
-                        })),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        pill_button_menu_item("ctx-ch-move-up", "Up")
+                            .debug_selector(|| "ctx-ch-move-up".to_string())
+                            .aria_label("Move Up")
+                            .flex_1()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_channel_step(cid, -1);
+                                this.close_channel_context_menu();
+                                cx.notify();
+                            })),
                     )
-                })
-                .child(
-                    pill_button_danger("ctx-ch-delete", "Delete")
-                        .debug_selector(|| "ctx-ch-delete".to_string())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_channel_context_menu();
-                            this.request_delete_channel_consent(cid);
-                            cx.notify();
-                        })),
-                ),
-        )
+                    .child(
+                        pill_button_menu_item("ctx-ch-move-down", "Down")
+                            .debug_selector(|| "ctx-ch-move-down".to_string())
+                            .aria_label("Move Down")
+                            .flex_1()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_channel_step(cid, 1);
+                                this.close_channel_context_menu();
+                                cx.notify();
+                            })),
+                    ),
+            );
+        if has_group {
+            menu = menu.child(
+                pill_button_menu_item("ctx-ch-ungroup", "Remove from Group")
+                    .debug_selector(|| "ctx-ch-ungroup".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.assign_channel_group(cid, None);
+                        this.close_channel_context_menu();
+                        cx.notify();
+                    })),
+            );
+        }
+        for (gid, gname) in same_dir_groups {
+            let btn_id = format!("ctx-ch-group-{}", gid.0);
+            let dbg = btn_id.clone();
+            menu = menu.child(
+                pill_button_menu_item(btn_id, format!("Move to Group: {gname}"))
+                    .debug_selector(move || dbg.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.assign_channel_group(cid, Some(gid));
+                        this.close_channel_context_menu();
+                        cx.notify();
+                    })),
+            );
+        }
+        if is_output {
+            menu = menu.child(
+                pill_button_menu_item(
+                    "ctx-ch-monitor",
+                    if is_mon { "Monitor (ON)" } else { "Monitor" },
+                )
+                .debug_selector(|| "ctx-ch-monitor".to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let cur = this
+                        .output_monitor_enabled
+                        .get(&cid)
+                        .copied()
+                        .unwrap_or(false);
+                    this.apply_output_monitor(cid, !cur);
+                    this.close_channel_context_menu();
+                    cx.notify();
+                })),
+            );
+        }
+        menu = menu.child(
+            pill_button_danger("ctx-ch-delete", "Delete")
+                .debug_selector(|| "ctx-ch-delete".to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_channel_context_menu();
+                    this.request_delete_channel_consent(cid);
+                    cx.notify();
+                })),
+        );
+        Some(menu)
     }
 
     /// Renders the `sidebar-add-menu` overflow popover holding Input, Output, Group, and Out Group

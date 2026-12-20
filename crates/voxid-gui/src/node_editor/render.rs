@@ -631,171 +631,207 @@ impl crate::app::VoxidApp {
         let edges_for_right_hit = edges_shared;
         let render_cache_for_right_hit = render_cache;
 
-        let mut canvas_area = div()
-            .id("node-editor-canvas")
-            .debug_selector(|| "node-editor-canvas".to_string())
-            .relative()
-            .flex_1()
-            .overflow_hidden()
-            .bg(rgb(BG_WINDOW))
-            .drag_over::<DraggedChannel>(|style, _, _, _| {
-                style.border_1().border_color(rgb(ACCENT_BLUE))
-            })
-            .on_drop(cx.listener(|this, dragged: &DraggedChannel, window, cx| {
-                let pos = this.canvas_drop_position(window);
-                this.drop_channel_on_node_editor(dragged.channel_id, pos);
-                cx.notify();
-            }))
-            .drag_over::<DraggedAsset>(|style, _, _, _| {
-                style.border_1().border_color(rgb(ACCENT_GREEN))
-            })
-            .on_drop(cx.listener(|this, dragged: &DraggedAsset, window, cx| {
-                let pos = this.canvas_drop_position(window);
-                this.drop_asset_on_node_editor(dragged, pos);
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                    this.node_context_menu = None;
-                    this.edge_context_menu = None;
-                    this.group_context_menu = None;
-                    if this.dragging_endpoint.is_none() {
-                        let px_x: f32 = ev.position.x.into();
-                        let px_y: f32 = ev.position.y.into();
-                        let (ox, oy) = this.graph_canvas_origin.get();
-                        if let Some((edge, _)) = hit_test_edge_with_cache(
-                            (px_x - ox, px_y - oy),
-                            &edges_for_left_hit,
-                            &render_cache_for_left_hit,
-                        ) {
-                            this.selected_graph_group = None;
-                            this.selected_graph_nodes.clear();
-                            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                                from: edge.from,
-                                to: edge.to,
-                            });
-                            cx.notify();
-                            return;
-                        }
-                        if ev.modifiers.shift {
-                            let lx = px_x - ox;
-                            let ly = px_y - oy;
-                            this.marquee_select = Some(((lx, ly), (lx, ly)));
-                        } else {
-                            this.panning_canvas = Some((px_x, px_y));
-                            this.pan_start_pos = Some((px_x, px_y));
-                        }
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                    this.node_context_menu = None;
-                    this.edge_context_menu = None;
-                    this.group_context_menu = None;
+        let mut canvas_area = crate::ui::apply_focus_ring(
+            div()
+                .id("node-editor-canvas")
+                .debug_selector(|| "node-editor-canvas".to_string())
+                .accessibility_id("node-editor-canvas")
+                .aria_label("Node Editor Canvas")
+                .relative()
+                .flex_1()
+                .overflow_hidden()
+                .bg(rgb(BG_WINDOW)),
+            true,
+            true,
+        )
+        .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            match ev.keystroke.key.as_str() {
+                "left" | "arrowleft" => {
+                    this.pan_graph_step(-64.0, 0.0, false);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "right" | "arrowright" => {
+                    this.pan_graph_step(64.0, 0.0, false);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "up" | "arrowup" => {
+                    this.pan_graph_step(0.0, -64.0, false);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "down" | "arrowdown" => {
+                    this.pan_graph_step(0.0, 64.0, false);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "home" => {
+                    this.pan_graph_step(0.0, 0.0, true);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+        }))
+        .drag_over::<DraggedChannel>(|style, _, _, _| {
+            style.border_1().border_color(rgb(ACCENT_BLUE))
+        })
+        .on_drop(cx.listener(|this, dragged: &DraggedChannel, window, cx| {
+            let pos = this.canvas_drop_position(window);
+            this.drop_channel_on_node_editor(dragged.channel_id, pos);
+            cx.notify();
+        }))
+        .drag_over::<DraggedAsset>(|style, _, _, _| {
+            style.border_1().border_color(rgb(ACCENT_GREEN))
+        })
+        .on_drop(cx.listener(|this, dragged: &DraggedAsset, window, cx| {
+            let pos = this.canvas_drop_position(window);
+            this.drop_asset_on_node_editor(dragged, pos);
+            cx.notify();
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                this.node_context_menu = None;
+                this.edge_context_menu = None;
+                this.group_context_menu = None;
+                if this.dragging_endpoint.is_none() {
                     let px_x: f32 = ev.position.x.into();
                     let px_y: f32 = ev.position.y.into();
                     let (ox, oy) = this.graph_canvas_origin.get();
-                    let lx = px_x - ox;
-                    let ly = px_y - oy;
                     if let Some((edge, _)) = hit_test_edge_with_cache(
-                        (lx, ly),
-                        &edges_for_right_hit,
-                        &render_cache_for_right_hit,
+                        (px_x - ox, px_y - oy),
+                        &edges_for_left_hit,
+                        &render_cache_for_left_hit,
                     ) {
+                        this.selected_graph_group = None;
+                        this.selected_graph_nodes.clear();
                         this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                            from: edge.from.clone(),
-                            to: edge.to.clone(),
+                            from: edge.from,
+                            to: edge.to,
                         });
-                        let (cw, ch) = this.canvas_bounds.get();
-                        let (cx_pos, cy_pos) = clamp_context_menu_position(
-                            lx,
-                            ly,
-                            cw,
-                            ch,
-                            EDGE_CONTEXT_MENU_WIDTH,
-                            EDGE_CONTEXT_MENU_HEIGHT,
-                        );
-                        let _ = this.open_edge_context_menu(edge.from, edge.to, cx_pos, cy_pos);
                         cx.notify();
+                        return;
                     }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                    let px_x: f32 = ev.position.x.into();
-                    let px_y: f32 = ev.position.y.into();
-                    this.panning_canvas = Some((px_x, px_y));
+                    if ev.modifiers.shift {
+                        let lx = px_x - ox;
+                        let ly = px_y - oy;
+                        this.marquee_select = Some(((lx, ly), (lx, ly)));
+                    } else {
+                        this.panning_canvas = Some((px_x, px_y));
+                        this.pan_start_pos = Some((px_x, px_y));
+                    }
                     cx.notify();
-                }),
-            )
-            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-                let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
-                if delta_y.abs() < 0.01 {
-                    return;
                 }
-                let old_zoom = this.graph_zoom;
-                let factor = if delta_y > 0.0 { 1.08 } else { 1.0 / 1.08 };
-                let new_zoom = (old_zoom * factor).clamp(0.5, 2.0);
-                if (new_zoom - old_zoom).abs() < 1e-4 {
-                    return;
-                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                this.node_context_menu = None;
+                this.edge_context_menu = None;
+                this.group_context_menu = None;
+                let px_x: f32 = ev.position.x.into();
+                let px_y: f32 = ev.position.y.into();
                 let (ox, oy) = this.graph_canvas_origin.get();
-                let cursor_x: f32 = ev.position.x.into();
-                let cursor_y: f32 = ev.position.y.into();
-                let world_x = (cursor_x - ox) / old_zoom - this.graph_pan.0;
-                let world_y = (cursor_y - oy) / old_zoom - this.graph_pan.1;
-                this.graph_zoom = new_zoom;
-                this.graph_pan = (
-                    (cursor_x - ox) / new_zoom - world_x,
-                    (cursor_y - oy) / new_zoom - world_y,
-                );
-                this.persist_ui_layout();
+                let lx = px_x - ox;
+                let ly = px_y - oy;
+                if let Some((edge, _)) = hit_test_edge_with_cache(
+                    (lx, ly),
+                    &edges_for_right_hit,
+                    &render_cache_for_right_hit,
+                ) {
+                    this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
+                        from: edge.from.clone(),
+                        to: edge.to.clone(),
+                    });
+                    let (cw, ch) = this.canvas_bounds.get();
+                    let (cx_pos, cy_pos) = clamp_context_menu_position(
+                        lx,
+                        ly,
+                        cw,
+                        ch,
+                        EDGE_CONTEXT_MENU_WIDTH,
+                        EDGE_CONTEXT_MENU_HEIGHT,
+                    );
+                    let _ = this.open_edge_context_menu(edge.from, edge.to, cx_pos, cy_pos);
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                let px_x: f32 = ev.position.x.into();
+                let px_y: f32 = ev.position.y.into();
+                this.panning_canvas = Some((px_x, px_y));
                 cx.notify();
-            }))
-            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                if this.pane_height_drag.is_some() || this.dragging_dsp_param.is_some() {
-                    return;
-                }
-                let cur_x: f32 = ev.position.x.into();
-                let cur_y: f32 = ev.position.y.into();
-                if this.dragging_endpoint.is_some() {
-                    // Handled at root level so drags continue even if the canvas hitbox lags or exits bounds.
-                } else if let Some((start, _)) = this.marquee_select {
-                    let (ox, oy) = this.graph_canvas_origin.get();
-                    this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
-                    cx.notify();
-                } else if let Some((last_x, last_y)) = this.panning_canvas {
-                    this.graph_pan.0 += (cur_x - last_x) / this.graph_zoom;
-                    this.graph_pan.1 += (cur_y - last_y) / this.graph_zoom;
-                    this.panning_canvas = Some((cur_x, cur_y));
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
-                    this.handle_node_canvas_mouse_up(ev, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
-                    this.handle_node_canvas_mouse_up(ev, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, _, _, cx| {
-                    this.panning_canvas = None;
-                    cx.notify();
-                }),
-            )
-            .child(bg_and_edges_canvas);
+            }),
+        )
+        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+            let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+            if delta_y.abs() < 0.01 {
+                return;
+            }
+            let old_zoom = this.graph_zoom;
+            let factor = if delta_y > 0.0 { 1.08 } else { 1.0 / 1.08 };
+            let new_zoom = (old_zoom * factor).clamp(0.5, 2.0);
+            if (new_zoom - old_zoom).abs() < 1e-4 {
+                return;
+            }
+            let (ox, oy) = this.graph_canvas_origin.get();
+            let cursor_x: f32 = ev.position.x.into();
+            let cursor_y: f32 = ev.position.y.into();
+            let world_x = (cursor_x - ox) / old_zoom - this.graph_pan.0;
+            let world_y = (cursor_y - oy) / old_zoom - this.graph_pan.1;
+            this.graph_zoom = new_zoom;
+            this.graph_pan = (
+                (cursor_x - ox) / new_zoom - world_x,
+                (cursor_y - oy) / new_zoom - world_y,
+            );
+            this.persist_ui_layout();
+            cx.notify();
+        }))
+        .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+            if this.pane_height_drag.is_some() || this.dragging_dsp_param.is_some() {
+                return;
+            }
+            let cur_x: f32 = ev.position.x.into();
+            let cur_y: f32 = ev.position.y.into();
+            if this.dragging_endpoint.is_some() {
+                // Handled at root level so drags continue even if the canvas hitbox lags or exits bounds.
+            } else if let Some((start, _)) = this.marquee_select {
+                let (ox, oy) = this.graph_canvas_origin.get();
+                this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
+                cx.notify();
+            } else if let Some((last_x, last_y)) = this.panning_canvas {
+                this.graph_pan.0 += (cur_x - last_x) / this.graph_zoom;
+                this.graph_pan.1 += (cur_y - last_y) / this.graph_zoom;
+                this.panning_canvas = Some((cur_x, cur_y));
+                cx.notify();
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                this.handle_node_canvas_mouse_up(ev, cx);
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
+                this.handle_node_canvas_mouse_up(ev, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Middle,
+            cx.listener(|this, _, _, cx| {
+                this.panning_canvas = None;
+                cx.notify();
+            }),
+        )
+        .child(bg_and_edges_canvas);
 
         // Render group frames behind node cards
         let endpoint_layout = EndpointZoomLayout::from_zoom(zoom);
@@ -1363,7 +1399,7 @@ impl crate::app::VoxidApp {
                     ),
                 );
             }
-            if let Some(gid) = member_group_id {
+            if let Some(gid) = member_group_id.clone() {
                 menu = menu.child(
                     pill_button("ctx-node-ungroup-member", "Remove from Group", false).on_click(
                         cx.listener(move |this, _, _, cx| {
@@ -1372,6 +1408,59 @@ impl crate::app::VoxidApp {
                             cx.notify();
                         }),
                     ),
+                );
+            }
+            if let Some(node_ref) = graph.nodes.iter().find(|n| n.id == ctx_node_id) {
+                for g in &graph.node_groups {
+                    if Some(&g.id) == member_group_id.as_ref() {
+                        continue;
+                    }
+                    if matches!(
+                        evaluate_group_drop_compatibility_with_groups(
+                            &graph,
+                            g,
+                            node_ref,
+                            &self.desired_config.groups,
+                        ),
+                        DropTargetEvaluation::Compatible(_)
+                    ) {
+                        let target_gid = g.id.clone();
+                        let target_nid = ctx_node_id.clone();
+                        let btn_id = format!("ctx-node-add-to-group-{}", g.id);
+                        let dbg = btn_id.clone();
+                        let label = if member_group_id.is_some() {
+                            format!("Move to Group: {}", g.name)
+                        } else {
+                            format!("Add to Group: {}", g.name)
+                        };
+                        menu = menu.child(
+                            pill_button_menu_item(btn_id, label)
+                                .debug_selector(move || dbg.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ =
+                                        this.add_node_to_group_with_undo(&target_gid, &target_nid);
+                                    this.node_context_menu = None;
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                }
+            }
+            for (btn_id, label, dx, dy) in [
+                ("ctx-node-move-left", "Move Left", -20.0_f32, 0.0_f32),
+                ("ctx-node-move-right", "Move Right", 20.0_f32, 0.0_f32),
+                ("ctx-node-move-up", "Move Up", 0.0_f32, -20.0_f32),
+                ("ctx-node-move-down", "Move Down", 0.0_f32, 20.0_f32),
+            ] {
+                let nid_mv = ctx_node_id.clone();
+                menu = menu.child(
+                    pill_button_menu_item(btn_id, label)
+                        .debug_selector(move || btn_id.to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.nudge_node_position_with_undo(&nid_mv, dx, dy);
+                            this.node_context_menu = None;
+                            cx.notify();
+                        })),
                 );
             }
             menu = menu.child(
@@ -1395,6 +1484,10 @@ impl crate::app::VoxidApp {
             let id_edit = ctx_group_id.clone();
             let id_rename = ctx_group_id.clone();
             let id_en = ctx_group_id.clone();
+            let id_mv_l = ctx_group_id.clone();
+            let id_mv_r = ctx_group_id.clone();
+            let id_mv_u = ctx_group_id.clone();
+            let id_mv_d = ctx_group_id.clone();
             let id_ungroup = ctx_group_id;
             canvas_area = canvas_area.child(
                 ContextMenuFrame::new("group-context-menu", mx, my)
@@ -1414,6 +1507,42 @@ impl crate::app::VoxidApp {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.group_context_menu = None;
                                 this.begin_group_rename(&id_rename, window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button_menu_item("ctx-group-move-left", "Move Left")
+                            .debug_selector(|| "ctx-group-move-left".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.nudge_group_position_with_undo(&id_mv_l, -20.0, 0.0);
+                                this.group_context_menu = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button_menu_item("ctx-group-move-right", "Move Right")
+                            .debug_selector(|| "ctx-group-move-right".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.nudge_group_position_with_undo(&id_mv_r, 20.0, 0.0);
+                                this.group_context_menu = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button_menu_item("ctx-group-move-up", "Move Up")
+                            .debug_selector(|| "ctx-group-move-up".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.nudge_group_position_with_undo(&id_mv_u, 0.0, -20.0);
+                                this.group_context_menu = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill_button_menu_item("ctx-group-move-down", "Move Down")
+                            .debug_selector(|| "ctx-group-move-down".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.nudge_group_position_with_undo(&id_mv_d, 0.0, 20.0);
+                                this.group_context_menu = None;
                                 cx.notify();
                             })),
                     )
@@ -1541,21 +1670,53 @@ impl crate::app::VoxidApp {
             )
     }
 
-    /// Renders the `View ▾` overflow menu for the node editor toolbar (root ADR 0201).
+    /// Renders the `View ▾` overflow menu for the node editor toolbar (root ADR 0200, ADR 0201).
     pub(crate) fn render_node_editor_view_menu(
         &self,
         x: f32,
         y: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        OverflowMenuFrame::new("node-editor-view-menu", x, y).child(
-            pill_button_menu_item("auto-align", "Auto Align")
-                .debug_selector(|| "auto-align".to_string())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let _ = this.auto_align_graph();
-                    this.close_all_context_menus();
-                    cx.notify();
-                })),
-        )
+        OverflowMenuFrame::new("node-editor-view-menu", x, y)
+            .min_width_px(260.0)
+            .child(
+                pill_button_menu_item("auto-align", "Auto Align")
+                    .debug_selector(|| "auto-align".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.auto_align_graph();
+                        this.close_all_context_menus();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .px_1()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Canvas Pan"),
+            )
+            .child(
+                div().flex().flex_wrap().items_center().gap_1().children(
+                    [
+                        ("ne-pan-left", "Left", -64.0_f32, 0.0_f32, false),
+                        ("ne-pan-up", "Up", 0.0_f32, -64.0_f32, false),
+                        ("ne-pan-down", "Down", 0.0_f32, 64.0_f32, false),
+                        ("ne-pan-right", "Right", 64.0_f32, 0.0_f32, false),
+                        ("ne-pan-reset", "Reset", 0.0_f32, 0.0_f32, true),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, dx, dy, reset)| {
+                        pill_button_menu_item(id, label)
+                            .debug_selector(move || id.to_string())
+                            .aria_label(format!("Pan Canvas {label}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pan_graph_step(dx, dy, reset);
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            )
+            .child(self.render_pane_split_menu_section(cx))
     }
 }

@@ -178,6 +178,9 @@ pub fn wcag_contrast_ratio(fg_rgb: u32, bg_rgb: u32) -> f64 {
 /// WCAG 2.2 AA minimum contrast ratio for non-text UI components and graphical objects (ADR 0198).
 pub const WCAG_AA_NON_TEXT_CONTRAST_RATIO: f64 = 3.0;
 
+/// WCAG 2.2 minimum non-text contrast ratio alias specified by root ADR 0200.
+pub const WCAG_NON_TEXT_MIN_CONTRAST_RATIO: f64 = WCAG_AA_NON_TEXT_CONTRAST_RATIO;
+
 /// Returns `true` when `fg_rgb` against `bg_rgb` satisfies WCAG 2.2 AA normal text contrast (`>= 4.5`).
 #[must_use]
 pub fn meets_wcag_aa(fg_rgb: u32, bg_rgb: u32) -> bool {
@@ -188,6 +191,12 @@ pub fn meets_wcag_aa(fg_rgb: u32, bg_rgb: u32) -> bool {
 #[must_use]
 pub fn meets_wcag_aa_non_text(fg_rgb: u32, bg_rgb: u32) -> bool {
     wcag_contrast_ratio(fg_rgb, bg_rgb) >= WCAG_AA_NON_TEXT_CONTRAST_RATIO
+}
+
+/// Returns `true` when `fg` against `bg` satisfies WCAG 2.2 non-text contrast (`>= 3.0`, root ADR 0200).
+#[must_use]
+pub fn meets_wcag_non_text_contrast(fg: u32, bg: u32) -> bool {
+    wcag_contrast_ratio(fg, bg) >= WCAG_NON_TEXT_MIN_CONTRAST_RATIO
 }
 
 /// Alpha-composites a 24-bit sRGB foreground color over a background color using `f64` math and nearest-integer rounding.

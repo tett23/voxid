@@ -598,15 +598,21 @@ impl VoxidApp {
             max_height_px: Some(640.0),
             border_color,
         })
+        .aria_label(diagnosis.headline.clone())
         .card_max_width_px(640.0)
         .on_backdrop_mouse_down(cx.listener(|this, _, _, cx| {
             this.close_degraded_diagnosis_modal();
             cx.notify();
         }))
-        .card_focus(&self.degraded_diagnosis_focus)
-        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-            if ev.keystroke.key.as_str() == "escape" {
-                this.close_degraded_diagnosis_modal();
+        .card_focus(&self.modal_focus.degraded_diagnosis)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.degraded_diagnosis.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -644,6 +650,7 @@ impl VoxidApp {
                     small_icon_toggle(
                         "degraded-diagnosis-close",
                         render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                        "Close Diagnosis",
                         false,
                     )
                     .debug_selector(|| "degraded-diagnosis-close".to_string())

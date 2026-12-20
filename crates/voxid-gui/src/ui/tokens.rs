@@ -103,6 +103,10 @@ pub const SHELL_NARROW_REFLOW_BREAKPOINT_PX: f32 = 640.0;
 pub const PANE_DIVIDER_VISUAL_HEIGHT_PX: f32 = 6.0;
 pub const PANE_DIVIDER_HIT_HEIGHT_PX: f32 = WCAG_TARGET_MIN_PX;
 
+// Focus indicator tokens (root ADR 0200, WCAG 2.2 SC 2.4.11 / 1.4.11)
+pub const FOCUS_RING_COLOR: u32 = TEXT_ON_ACCENT; // 0xffffff (>= 3.68:1 against all control bgs)
+pub const FOCUS_RING_WIDTH_PX: f32 = 2.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

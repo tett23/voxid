@@ -1004,6 +1004,11 @@ impl VoxidApp {
                     self.se_search_focused,
                 )
                 .debug_selector(|| "se-search-box".to_string())
+                .role(gpui::Role::SearchInput)
+                .accessibility_id("se-search-box")
+                .aria_label("Filter SE")
+                .aria_value(self.se_search_query.clone())
+                .aria_placeholder("Filter SE...")
                 .min_w(px(SE_SEARCH_BOX_MIN_WIDTH_PX))
                 .flex_shrink_0()
                 .justify_start()
@@ -1014,13 +1019,18 @@ impl VoxidApp {
             );
             if !self.se_search_query.is_empty() {
                 right_toolbar = right_toolbar.child(
-                    small_icon_toggle("se-search-clear", render_close_icon(TEXT_MUTED), false)
-                        .debug_selector(|| "se-search-clear".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.se_search_query.clear();
-                            this.se_page_index = 0;
-                            cx.notify();
-                        })),
+                    small_icon_toggle(
+                        "se-search-clear",
+                        render_close_icon(TEXT_MUTED),
+                        "Clear SE Search",
+                        false,
+                    )
+                    .debug_selector(|| "se-search-clear".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.se_search_query.clear();
+                        this.se_page_index = 0;
+                        cx.notify();
+                    })),
                 );
             }
             if compact_mode {
@@ -1029,6 +1039,7 @@ impl VoxidApp {
                         small_icon_toggle(
                             "se-page-prev",
                             render_svg_icon(IconKind::ChevronLeft, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "Previous SE Page",
                             false,
                         )
                         .debug_selector(|| "se-page-prev".to_string())
@@ -1046,6 +1057,7 @@ impl VoxidApp {
                         small_icon_toggle(
                             "se-page-next",
                             render_svg_icon(IconKind::ChevronRight, ICON_SIZE_SM_PX, TEXT_PRIMARY),
+                            "Next SE Page",
                             false,
                         )
                         .debug_selector(|| "se-page-next".to_string())

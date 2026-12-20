@@ -1841,6 +1841,7 @@ impl VoxidApp {
                                         crate::ui::ICON_SIZE_MD_PX,
                                         TEXT_PRIMARY,
                                     ),
+                                    "Decrease Text Scale",
                                     false,
                                 )
                                 .debug_selector(|| "ui-text-scale-out".to_string())
@@ -1871,6 +1872,7 @@ impl VoxidApp {
                                         crate::ui::ICON_SIZE_MD_PX,
                                         TEXT_PRIMARY,
                                     ),
+                                    "Increase Text Scale",
                                     false,
                                 )
                                 .debug_selector(|| "ui-text-scale-in".to_string())
@@ -2095,8 +2097,14 @@ impl VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .aria_label("Settings")
         .viewport_size(vp_w, vp_h)
         .backdrop_focus(&self.asset_text_focus)
+        .card_focus(&self.modal_focus.settings)
+        .on_card_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.settings.clone();
+            let _ = this.handle_modal_card_tab_key(event, &card, window, cx);
+        }))
         .on_backdrop_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
             if is_quit_shortcut(&event.keystroke) {
                 let outcome = this.request_quit(QuitRequestSource::CmdQ);
@@ -2144,6 +2152,7 @@ impl VoxidApp {
                     small_icon_toggle(
                         "settings-close",
                         render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                        "Close Settings",
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {

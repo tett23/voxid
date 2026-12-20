@@ -968,12 +968,107 @@ impl crate::app::VoxidApp {
 
         let gid = group_id.to_string();
         let nid = node_id.to_string();
-        let ok =
-            self.apply_graph_mutation_with_undo(|graph| insert_node_into_group(graph, &gid, &nid));
+        let ok = self.apply_graph_mutation_with_undo(|graph| {
+            let old_gids: Vec<String> = graph
+                .node_groups
+                .iter()
+                .filter(|g| g.id != gid && g.node_ids.iter().any(|id| id == &nid))
+                .map(|g| g.id.clone())
+                .collect();
+            for old_gid in old_gids {
+                if let Some(old_grp) = graph.node_groups.iter_mut().find(|g| g.id == old_gid) {
+                    old_grp.node_ids.retain(|id| id != &nid);
+                }
+                super::layout::rewire_group_edges(graph, &old_gid)?;
+                if let Some(old_grp) = graph.node_groups.iter().find(|g| g.id == old_gid).cloned() {
+                    layout_group_members(&old_grp, &mut graph.nodes);
+                }
+            }
+            insert_node_into_group(graph, &gid, &nid)
+        });
         if ok && let Some(snap) = self.current_graph_snapshot() {
             self.clear_pending_wire_if_grouped(&snap);
         }
         ok
+    }
+
+    /// Pans the node editor canvas by `(dx, dy)` world px (or resets to `(0, 0)`), clamped and persisted (root ADR 0200, SC 2.5.7).
+    pub fn pan_graph_step(&mut self, dx: f32, dy: f32, reset: bool) {
+        if reset {
+            self.graph_pan = (0.0, 0.0);
+        } else {
+            self.graph_pan = (
+                voxid::config::UiLayoutConfig::clamp_graph_pan(self.graph_pan.0 + dx),
+                voxid::config::UiLayoutConfig::clamp_graph_pan(self.graph_pan.1 + dy),
+            );
+        }
+        self.persist_ui_layout();
+    }
+
+    /// Moves a graph node by `(dx, dy)` world px with a single Undo snapshot (or moves parent group / member order when grouped) (root ADR 0200, SC 2.5.7).
+    pub fn nudge_node_position_with_undo(&mut self, node_id: &str, dx: f32, dy: f32) -> bool {
+        let nid = node_id.to_string();
+        self.apply_graph_mutation_with_undo(|graph| {
+            let parent_gid = graph
+                .node_groups
+                .iter()
+                .find(|g| g.node_ids.iter().any(|id| id == &nid))
+                .map(|g| g.id.clone());
+            if let Some(gid) = parent_gid {
+                let mut reordered = false;
+                if dx == 0.0
+                    && dy != 0.0
+                    && let Some(grp) = graph.node_groups.iter_mut().find(|g| g.id == gid)
+                    && grp.node_ids.len() > 1
+                    && let Some(pos) = grp.node_ids.iter().position(|id| id == &nid)
+                {
+                    if dy < 0.0 && pos > 0 {
+                        grp.node_ids.swap(pos, pos - 1);
+                        reordered = true;
+                    } else if dy > 0.0 && pos + 1 < grp.node_ids.len() {
+                        grp.node_ids.swap(pos, pos + 1);
+                        reordered = true;
+                    }
+                }
+                if !reordered && let Some(grp) = graph.node_groups.iter_mut().find(|g| g.id == gid)
+                {
+                    grp.position.x += dx;
+                    grp.position.y += dy;
+                }
+                if let Some(grp) = graph.node_groups.iter().find(|g| g.id == gid).cloned() {
+                    layout_group_members(&grp, &mut graph.nodes);
+                }
+                Ok(())
+            } else {
+                let node = graph
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == nid)
+                    .ok_or_else(|| format!("graph node `{nid}` not found"))?;
+                node.position.x += dx;
+                node.position.y += dy;
+                Ok(())
+            }
+        })
+    }
+
+    /// Moves a node group frame and its members by `(dx, dy)` world px with a single Undo snapshot (root ADR 0200, SC 2.5.7).
+    pub fn nudge_group_position_with_undo(&mut self, group_id: &str, dx: f32, dy: f32) -> bool {
+        let gid = group_id.to_string();
+        self.apply_graph_mutation_with_undo(|graph| {
+            let grp_clone = {
+                let grp = graph
+                    .node_groups
+                    .iter_mut()
+                    .find(|g| g.id == gid)
+                    .ok_or_else(|| format!("node group `{gid}` not found"))?;
+                grp.position.x += dx;
+                grp.position.y += dy;
+                grp.clone()
+            };
+            layout_group_members(&grp_clone, &mut graph.nodes);
+            Ok(())
+        })
     }
 
     pub fn remove_node_from_group_with_undo(&mut self, group_id: &str, node_id: &str) -> bool {

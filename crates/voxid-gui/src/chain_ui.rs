@@ -481,7 +481,21 @@ impl crate::app::VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .aria_label("Export Shareable TOML")
         .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.chain_export)
+        .on_card_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+            let card = this.modal_focus.chain_export.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != crate::app::EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
         .child(
             div()
                 .flex()
@@ -626,7 +640,21 @@ impl crate::app::VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .aria_label("Import Shareable TOML")
         .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.chain_import)
+        .on_card_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+            let card = this.modal_focus.chain_import.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != crate::app::EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
         .child(
             div()
                 .flex()
@@ -887,7 +915,21 @@ impl crate::app::VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .aria_label("Preview & Slot Mapping")
         .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.chain_preview)
+        .on_card_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+            let card = this.modal_focus.chain_preview.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != crate::app::EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
         .child(
                         div()
                             .flex()
@@ -995,11 +1037,15 @@ impl crate::app::VoxidApp {
                     )
     }
 
-    pub(crate) fn render_chain_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(crate) fn render_chain_toast(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let toast = self.chain_toast.as_ref()?;
-        let (vp_w, _) = self.last_viewport_size.get();
-        let mut banner =
-            ToastBanner::new("chain-toast", toast.message.clone()).viewport_width(vp_w);
+        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let mut banner = ToastBanner::new("chain-toast", toast.message.clone())
+            .placement(crate::ui::ToastPlacement::Inline)
+            .viewport_size(vp_w, vp_h);
         if toast.can_undo {
             banner = banner.action(
                 pill_button("chain-toast-undo", "Undo", true)

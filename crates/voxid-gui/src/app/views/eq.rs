@@ -846,6 +846,10 @@ impl VoxidApp {
             {
                 div()
                     .id("eq-freq-input")
+                    .role(gpui::Role::TextInput)
+                    .accessibility_id("eq-freq-input")
+                    .aria_label("EQ Frequency Hz")
+                    .aria_value(buf.clone())
                     .px_2()
                     .py(px(2.0))
                     .rounded_sm()
@@ -926,30 +930,30 @@ impl VoxidApp {
                         .items_center()
                         .gap_1()
                         .child(with_abbreviated_tooltip(
-                            small_toggle("eq-freq-dn", "Freq-", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            small_toggle("eq-freq-dn", "Freq-", false)
+                                .debug_selector(|| "eq-freq-dn".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.freq_hz = (b.freq_hz * 0.85)
                                             .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
                                     });
                                     cx.notify();
-                                },
-                            )),
+                                })),
                             "eq-freq-dn",
                             "Freq-",
                             cx,
                         ))
                         .child(freq_value_widget)
                         .child(with_abbreviated_tooltip(
-                            small_toggle("eq-freq-up", "Freq+", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            small_toggle("eq-freq-up", "Freq+", false)
+                                .debug_selector(|| "eq-freq-up".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.freq_hz = (b.freq_hz * 1.18)
                                             .clamp(EQ_MIN_FREQ_HZ, EQ_MAX_FREQ_HZ);
                                     });
                                     cx.notify();
-                                },
-                            )),
+                                })),
                             "eq-freq-up",
                             "Freq+",
                             cx,
@@ -962,15 +966,15 @@ impl VoxidApp {
                         .items_center()
                         .gap_1()
                         .child(with_abbreviated_tooltip(
-                            small_toggle("eq-gain-dn", "Gain-", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            small_toggle("eq-gain-dn", "Gain-", false)
+                                .debug_selector(|| "eq-gain-dn".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.gain_db =
                                             (b.gain_db - 1.5).clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
                                     });
                                     cx.notify();
-                                },
-                            )),
+                                })),
                             "eq-gain-dn",
                             "Gain-",
                             cx,
@@ -982,15 +986,15 @@ impl VoxidApp {
                                 .child(format!("{:+.1} dB", band.gain_db)),
                         )
                         .child(with_abbreviated_tooltip(
-                            small_toggle("eq-gain-up", "Gain+", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            small_toggle("eq-gain-up", "Gain+", false)
+                                .debug_selector(|| "eq-gain-up".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.gain_db =
                                             (b.gain_db + 1.5).clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
                                     });
                                     cx.notify();
-                                },
-                            )),
+                                })),
                             "eq-gain-up",
                             "Gain+",
                             cx,
@@ -1002,14 +1006,14 @@ impl VoxidApp {
                         .items_center()
                         .gap_1()
                         .child(with_abbreviated_tooltip(
-                            small_toggle("eq-q-dn", "Q-", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            small_toggle("eq-q-dn", "Q-", false)
+                                .debug_selector(|| "eq-q-dn".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.q = (b.q * 0.8).clamp(EQ_MIN_Q, EQ_MAX_Q);
                                     });
                                     cx.notify();
-                                },
-                            )),
+                                })),
                             "eq-q-dn",
                             "Q-",
                             cx,
@@ -1021,14 +1025,14 @@ impl VoxidApp {
                                 .child(format!("Q {:.2}", band.q)),
                         )
                         .child(with_abbreviated_tooltip(
-                            small_toggle("eq-q-up", "Q+", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            small_toggle("eq-q-up", "Q+", false)
+                                .debug_selector(|| "eq-q-up".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.update_active_eq_band(selected_band, |b| {
                                         b.q = (b.q * 1.25).clamp(EQ_MIN_Q, EQ_MAX_Q);
                                     });
                                     cx.notify();
-                                },
-                            )),
+                                })),
                             "eq-q-up",
                             "Q+",
                             cx,

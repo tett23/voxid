@@ -18,6 +18,68 @@ impl crate::app::VoxidApp {
         let nid_byp = node.id.clone();
         let enabled = node.enabled;
         let bypass = node.bypass;
+        let member_group_id = graph
+            .node_groups
+            .iter()
+            .find(|g| g.node_ids.iter().any(|id| id == &node.id))
+            .map(|g| g.id.clone());
+        let compatible_groups: Vec<(String, String, bool)> = graph
+            .node_groups
+            .iter()
+            .filter(|g| Some(&g.id) != member_group_id.as_ref())
+            .filter(|g| {
+                matches!(
+                    evaluate_group_drop_compatibility_with_groups(
+                        graph,
+                        g,
+                        &node,
+                        &self.desired_config.groups,
+                    ),
+                    DropTargetEvaluation::Compatible(_)
+                )
+            })
+            .map(|g| (g.id.clone(), g.name.clone(), member_group_id.is_some()))
+            .collect();
+        let node_id_for_pos = node.id.clone();
+        let node_id_for_grp = node.id.clone();
+        let pos_row = div().flex().flex_wrap().items_center().gap_1().children(
+            [
+                ("insp-node-move-left", "Left", -20.0_f32, 0.0_f32),
+                ("insp-node-move-right", "Right", 20.0_f32, 0.0_f32),
+                ("insp-node-move-up", "Up", 0.0_f32, -20.0_f32),
+                ("insp-node-move-down", "Down", 0.0_f32, 20.0_f32),
+            ]
+            .into_iter()
+            .map(|(id, label, dx, dy)| {
+                let nid_mv = node_id_for_pos.clone();
+                small_toggle(id, label, false)
+                    .debug_selector(move || id.to_string())
+                    .aria_label(format!("Move Node {label}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.nudge_node_position_with_undo(&nid_mv, dx, dy);
+                        cx.notify();
+                    }))
+            }),
+        );
+        let group_buttons: Vec<_> = compatible_groups
+            .into_iter()
+            .map(|(gid, gname, moving)| {
+                let nid_g = node_id_for_grp.clone();
+                let btn_id = format!("insp-node-add-to-group-{gid}");
+                let dbg = btn_id.clone();
+                let label = if moving {
+                    format!("Move to Group: {gname}")
+                } else {
+                    format!("Add to Group: {gname}")
+                };
+                small_toggle(btn_id, label, false)
+                    .debug_selector(move || dbg.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.add_node_to_group_with_undo(&gid, &nid_g);
+                        cx.notify();
+                    }))
+            })
+            .collect();
         let title = node
             .label
             .clone()
@@ -108,6 +170,7 @@ impl crate::app::VoxidApp {
                                     small_icon_toggle(
                                         "inline-graph-param-close",
                                         render_close_icon(TEXT_MUTED),
+                                        "Close Inspector",
                                         false,
                                     )
                                     .debug_selector(|| "inline-graph-param-close".to_string())
@@ -132,6 +195,29 @@ impl crate::app::VoxidApp {
                         .flex_col()
                         .gap_2()
                         .child(self.render_node_params_controls(&node, "inline-", cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child("Position / Group"),
+                                )
+                                .child(pos_row)
+                                .when(!group_buttons.is_empty(), |col| {
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_1()
+                                            .children(group_buttons),
+                                    )
+                                }),
+                        )
                         .child(
                             pill_button("inline-insp-del-node", "Delete Node", false).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -192,6 +278,7 @@ impl crate::app::VoxidApp {
                         small_icon_toggle(
                             "inline-graph-param-close",
                             render_close_icon(TEXT_MUTED),
+                            "Close Inspector",
                             false,
                         )
                         .debug_selector(|| "inline-graph-param-close".to_string())
@@ -294,6 +381,7 @@ impl crate::app::VoxidApp {
                                     small_icon_toggle(
                                         "inline-graph-param-close",
                                         render_close_icon(TEXT_MUTED),
+                                        "Close Inspector",
                                         false,
                                     )
                                     .debug_selector(|| "inline-graph-param-close".to_string())
@@ -317,6 +405,28 @@ impl crate::app::VoxidApp {
                                 .text_xs()
                                 .text_color(rgb(TEXT_MUTED))
                                 .child(format!("{member_count} member node(s)")),
+                        )
+                        .child(
+                            div().flex().flex_wrap().items_center().gap_1().children(
+                                [
+                                    ("insp-group-move-left", "Left", -20.0_f32, 0.0_f32),
+                                    ("insp-group-move-right", "Right", 20.0_f32, 0.0_f32),
+                                    ("insp-group-move-up", "Up", 0.0_f32, -20.0_f32),
+                                    ("insp-group-move-down", "Down", 0.0_f32, 20.0_f32),
+                                ]
+                                .into_iter()
+                                .map(|(id, label, dx, dy)| {
+                                    let gid_mv = group.id.clone();
+                                    small_toggle(id, label, false)
+                                        .debug_selector(move || id.to_string())
+                                        .aria_label(format!("Move Group {label}"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let _ = this
+                                                .nudge_group_position_with_undo(&gid_mv, dx, dy);
+                                            cx.notify();
+                                        }))
+                                }),
+                            ),
                         )
                         .child(
                             pill_button("inline-group-rename", "Rename Group", false)
@@ -1456,7 +1566,12 @@ impl crate::app::VoxidApp {
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(display))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(display.clone()),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1502,10 +1617,48 @@ impl crate::app::VoxidApp {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .id(SharedString::from(slider_id))
+            .child({
+                let weak_inc = cx.entity().downgrade();
+                let nid_inc = node_id.to_string();
+                let weak_dec = cx.entity().downgrade();
+                let nid_dec = node_id.to_string();
+                let slider_el = div()
+                    .id(SharedString::from(slider_id.clone()))
                     .debug_selector(move || dbg_s.clone())
+                    .role(gpui::Role::Slider)
+                    .accessibility_id(SharedString::from(slider_id))
+                    .aria_label(display)
+                    .aria_numeric_value(value)
+                    .aria_min_numeric_value(min)
+                    .aria_max_numeric_value(max)
+                    .aria_numeric_value_step(step)
+                    .on_a11y_action(gpui::AccessibleAction::Increment, move |_, _, cx| {
+                        if let Some(app) = weak_inc.upgrade() {
+                            app.update(cx, |this, cx| {
+                                let next = clamp_dsp_node_param(kind, key, value + step);
+                                this.set_graph_node_param_with_undo(
+                                    &nid_inc,
+                                    key,
+                                    toml::Value::Float(next),
+                                );
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .on_a11y_action(gpui::AccessibleAction::Decrement, move |_, _, cx| {
+                        if let Some(app) = weak_dec.upgrade() {
+                            app.update(cx, |this, cx| {
+                                let next = clamp_dsp_node_param(kind, key, value - step);
+                                this.set_graph_node_param_with_undo(
+                                    &nid_dec,
+                                    key,
+                                    toml::Value::Float(next),
+                                );
+                                cx.notify();
+                            });
+                        }
+                    });
+                crate::ui::apply_focus_ring(slider_el, true, true)
                     .w_full()
                     .h(px(DSP_SLIDER_HEIGHT_PX))
                     .min_h(px(DSP_SLIDER_HEIGHT_PX))
@@ -1617,7 +1770,7 @@ impl crate::app::VoxidApp {
                             },
                         )
                         .size_full(),
-                    ),
-            )
+                    )
+            })
     }
 }

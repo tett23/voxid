@@ -203,6 +203,11 @@ waveform_time_zoom = "bad-value"
         assert!((this.waveform_time_zoom - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
     });
     click_selector(&mut vcx, "waveform-zoom-reset");
+    app.update(cx, |this, cx| {
+        this.close_all_context_menus();
+        cx.notify();
+    });
+    vcx.run_until_parked();
 
     let first_cid = app.read_with(cx, |this, _| this.state.visible_waveform_channels()[0].id.0);
 

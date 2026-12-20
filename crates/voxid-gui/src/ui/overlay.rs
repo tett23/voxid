@@ -65,6 +65,8 @@ fn block_all_pointer_and_scroll(el: gpui::Stateful<gpui::Div>) -> gpui::Stateful
 /// propagation blockers on the backdrop (root ADR 0178, invariant `I2`).
 pub struct ModalFrame {
     spec: ModalFrameSpec,
+    role: gpui::Role,
+    aria_label: Option<SharedString>,
     card_max_width_px: Option<f32>,
     viewport_size: Option<(f32, f32)>,
     backdrop_left_down: Option<MouseDownHandler>,
@@ -81,6 +83,8 @@ impl ModalFrame {
     pub fn new(spec: ModalFrameSpec) -> Self {
         Self {
             spec,
+            role: gpui::Role::Dialog,
+            aria_label: None,
             card_max_width_px: None,
             viewport_size: None,
             backdrop_left_down: None,
@@ -90,6 +94,20 @@ impl ModalFrame {
             card_key_down: None,
             children: Vec::new(),
         }
+    }
+
+    /// Overrides the accessible role exposed on the modal card (default `Role::Dialog`).
+    #[must_use]
+    pub fn role(mut self, role: gpui::Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Sets the accessible label exposed on the modal card.
+    #[must_use]
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
     }
 
     /// Returns the underlying [`ModalFrameSpec`].
@@ -189,7 +207,11 @@ impl ModalFrame {
         };
         let mut card = div()
             .id(card_id)
-            .debug_selector(move || card_id.to_string());
+            .debug_selector(move || card_id.to_string())
+            .role(self.role)
+            .accessibility_id(card_id)
+            .when_some(self.aria_label, |el, label| el.aria_label(label))
+            .tab_group();
         card = match self.viewport_size {
             Some((vw, vh)) => {
                 let (clamped_w, clamped_max_h) = clamp_modal_card_bounds(effective_spec, vw, vh);
@@ -280,9 +302,12 @@ impl ConfirmDialogFrame {
     /// Creates a confirmation dialog backed by a [`ModalFrame`].
     #[must_use]
     pub fn new(spec: ModalFrameSpec, title: impl Into<SharedString>) -> Self {
+        let title: SharedString = title.into();
         Self {
-            frame: ModalFrame::new(spec),
-            title: title.into(),
+            frame: ModalFrame::new(spec)
+                .role(gpui::Role::AlertDialog)
+                .aria_label(title.clone()),
+            title,
             body_lines: Vec::new(),
             actions: Vec::new(),
         }
@@ -323,6 +348,40 @@ impl ConfirmDialogFrame {
     #[must_use]
     pub fn viewport_size(mut self, viewport_w: f32, viewport_h: f32) -> Self {
         self.frame = self.frame.viewport_size(viewport_w, viewport_h);
+        self
+    }
+
+    /// Tracks `focus_handle` on the dialog backdrop (root ADR 0200).
+    #[must_use]
+    pub fn backdrop_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.frame = self.frame.backdrop_focus(focus_handle);
+        self
+    }
+
+    /// Registers a key-down listener on the dialog backdrop (root ADR 0200).
+    #[must_use]
+    pub fn on_backdrop_key_down(
+        mut self,
+        handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.frame = self.frame.on_backdrop_key_down(handler);
+        self
+    }
+
+    /// Tracks `focus_handle` on the dialog card (root ADR 0200).
+    #[must_use]
+    pub fn card_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.frame = self.frame.card_focus(focus_handle);
+        self
+    }
+
+    /// Registers a key-down listener on the dialog card (root ADR 0200).
+    #[must_use]
+    pub fn on_card_key_down(
+        mut self,
+        handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.frame = self.frame.on_card_key_down(handler);
         self
     }
 
@@ -460,6 +519,8 @@ impl ContextMenuFrame {
         let el = div()
             .id(id)
             .debug_selector(move || id.to_string())
+            .role(gpui::Role::Menu)
+            .accessibility_id(id)
             .absolute()
             .left(px(self.left_px))
             .top(px(self.top_px))
@@ -488,12 +549,146 @@ impl IntoElement for ContextMenuFrame {
     }
 }
 
-/// Positioned non-modal toast notification banner (root ADR 0178).
+/// Placement strategy for [`ToastBanner`] preventing focus obscuration (root ADR 0200, WCAG 2.4.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToastPlacement {
+    #[default]
+    BottomRight,
+    TopRight,
+    BottomLeft,
+    TopLeft,
+    Inline,
+}
+
+/// Axis-aligned rectangle in logical pixels used for toast collision checks (root ADR 0200).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectF32 {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl RectF32 {
+    #[must_use]
+    pub fn right(self) -> f32 {
+        self.x + self.width.max(0.0)
+    }
+
+    #[must_use]
+    pub fn bottom(self) -> f32 {
+        self.y + self.height.max(0.0)
+    }
+
+    #[must_use]
+    pub fn overlap_area(self, other: Self) -> f32 {
+        let ox = (self.right().min(other.right()) - self.x.max(other.x)).max(0.0);
+        let oy = (self.bottom().min(other.bottom()) - self.y.max(other.y)).max(0.0);
+        ox * oy
+    }
+
+    #[must_use]
+    pub fn intersects(self, other: Self) -> bool {
+        self.overlap_area(other) > 0.0
+    }
+
+    #[must_use]
+    pub fn contains_rect(self, other: Self) -> bool {
+        other.x >= self.x
+            && other.y >= self.y
+            && other.right() <= self.right()
+            && other.bottom() <= self.bottom()
+    }
+}
+
+/// Chooses the first corner placement that does not intersect `focused_bounds`, falling back to
+/// the minimal-overlap corner that does not completely contain `focused_bounds` (root ADR 0200).
+#[must_use]
+pub fn resolve_toast_placement(
+    viewport: RectF32,
+    toast_size: (f32, f32),
+    focused_bounds: Option<RectF32>,
+) -> ToastPlacement {
+    let Some(focused) = focused_bounds else {
+        return ToastPlacement::BottomRight;
+    };
+    let vw = viewport.width.max(0.0);
+    let vh = viewport.height.max(0.0);
+    let tw = toast_size.0.max(0.0).min(vw);
+    let th = toast_size.1.max(0.0).min(vh);
+    let side_margin = if vw < 640.0 { 16.0 } else { 20.0 };
+    let v_margin = if vh < 320.0 { 12.0 } else { 56.0 };
+    let max_x = (vw - tw - side_margin).max(0.0);
+    let max_y = (vh - th - v_margin).max(0.0);
+    let min_x = side_margin.min(max_x);
+    let min_y = v_margin.min(max_y);
+
+    let candidates = [
+        (
+            ToastPlacement::BottomRight,
+            RectF32 {
+                x: viewport.x + max_x,
+                y: viewport.y + max_y,
+                width: tw,
+                height: th,
+            },
+        ),
+        (
+            ToastPlacement::TopRight,
+            RectF32 {
+                x: viewport.x + max_x,
+                y: viewport.y + min_y,
+                width: tw,
+                height: th,
+            },
+        ),
+        (
+            ToastPlacement::BottomLeft,
+            RectF32 {
+                x: viewport.x + min_x,
+                y: viewport.y + max_y,
+                width: tw,
+                height: th,
+            },
+        ),
+        (
+            ToastPlacement::TopLeft,
+            RectF32 {
+                x: viewport.x + min_x,
+                y: viewport.y + min_y,
+                width: tw,
+                height: th,
+            },
+        ),
+    ];
+
+    for (placement, rect) in candidates {
+        if !rect.intersects(focused) {
+            return placement;
+        }
+    }
+
+    candidates
+        .into_iter()
+        .filter(|(_, rect)| !rect.contains_rect(focused))
+        .min_by(|(_, a), (_, b)| a.overlap_area(focused).total_cmp(&b.overlap_area(focused)))
+        .or_else(|| {
+            candidates.into_iter().min_by(|(_, a), (_, b)| {
+                a.overlap_area(focused).total_cmp(&b.overlap_area(focused))
+            })
+        })
+        .map_or(ToastPlacement::BottomRight, |(p, _)| p)
+}
+
+/// Positioned non-modal toast notification banner (root ADR 0178, root ADR 0200).
 pub struct ToastBanner {
     id: &'static str,
+    placement: ToastPlacement,
     bottom_px: f32,
     right_px: f32,
     max_width_px: Option<f32>,
+    viewport_height_px: Option<f32>,
+    focused_bounds: Option<RectF32>,
     border_color: u32,
     message: SharedString,
     actions: Vec<AnyElement>,
@@ -505,13 +700,40 @@ impl ToastBanner {
     pub fn new(id: &'static str, message: impl Into<SharedString>) -> Self {
         Self {
             id,
+            placement: ToastPlacement::BottomRight,
             bottom_px: 56.0,
             right_px: 20.0,
             max_width_px: None,
+            viewport_height_px: None,
+            focused_bounds: None,
             border_color: ACCENT_BLUE,
             message: message.into(),
             actions: Vec::new(),
         }
+    }
+
+    /// Sets the placement strategy (`Inline` renders as a non-overlay flex row) (root ADR 0200).
+    #[must_use]
+    pub fn placement(mut self, placement: ToastPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// Supplies viewport `(width, height)` in logical pixels for clamping and collision checks (root ADR 0200).
+    #[must_use]
+    pub fn viewport_size(mut self, viewport_w: f32, viewport_h: f32) -> Self {
+        self = self.viewport_width(viewport_w);
+        if viewport_h.is_finite() && viewport_h > 0.0 {
+            self.viewport_height_px = Some(viewport_h);
+        }
+        self
+    }
+
+    /// Supplies focused element bounds so overlay toasts dodge the focused control (root ADR 0200).
+    #[must_use]
+    pub fn focused_bounds(mut self, focused_bounds: Option<RectF32>) -> Self {
+        self.focused_bounds = focused_bounds;
+        self
     }
 
     /// Clamps the toast width within the given viewport width (root ADR 0199).
@@ -558,14 +780,12 @@ impl ToastBanner {
     #[must_use]
     pub fn build(self) -> gpui::Stateful<gpui::Div> {
         let id = self.id;
-        div()
+        let base = div()
             .id(id)
             .debug_selector(move || id.to_string())
-            .absolute()
-            .bottom(px(self.bottom_px))
-            .right(px(self.right_px))
-            .max_w_full()
-            .when_some(self.max_width_px, |el, max_w| el.max_w(px(max_w)))
+            .role(gpui::Role::Status)
+            .accessibility_id(id)
+            .aria_label(self.message.clone())
             .occlude()
             .p_3()
             .rounded_md()
@@ -579,7 +799,43 @@ impl ToastBanner {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+
+        let positioned = if self.placement == ToastPlacement::Inline {
+            base.w_full().max_w_full().flex_shrink_0()
+        } else {
+            let effective = if self.focused_bounds.is_some()
+                && let Some(vw) = self.max_width_px.map(|m| m + 32.0)
+                && let Some(vh) = self.viewport_height_px
+            {
+                resolve_toast_placement(
+                    RectF32 {
+                        x: 0.0,
+                        y: 0.0,
+                        width: vw,
+                        height: vh,
+                    },
+                    (self.max_width_px.unwrap_or(320.0).min(360.0), 56.0),
+                    self.focused_bounds,
+                )
+            } else {
+                self.placement
+            };
+            let el = base
+                .absolute()
+                .max_w_full()
+                .when_some(self.max_width_px, |el, max_w| el.max_w(px(max_w)));
+            match effective {
+                ToastPlacement::BottomRight | ToastPlacement::Inline => {
+                    el.bottom(px(self.bottom_px)).right(px(self.right_px))
+                }
+                ToastPlacement::TopRight => el.top(px(self.bottom_px)).right(px(self.right_px)),
+                ToastPlacement::BottomLeft => el.bottom(px(self.bottom_px)).left(px(self.right_px)),
+                ToastPlacement::TopLeft => el.top(px(self.bottom_px)).left(px(self.right_px)),
+            }
+        };
+
+        positioned
             .child(
                 div()
                     .min_w(px(0.0))

@@ -501,6 +501,9 @@ impl VoxidApp {
                         let rec_btn = div()
                             .id("recording-toggle")
                             .debug_selector(|| "recording-toggle".to_string())
+                            .role(gpui::Role::Button)
+                            .accessibility_id("recording-toggle")
+                            .aria_label(rec_presentation.label.clone())
                             .flex_shrink_0()
                             .min_w(px(WCAG_TARGET_MIN_PX))
                             .min_h(px(PRIMARY_ACTION_MIN_HEIGHT_PX))
@@ -620,6 +623,9 @@ impl VoxidApp {
                         let pill = div()
                             .id("audio-status-label")
                             .debug_selector(|| "audio-status-label".to_string())
+                            .role(gpui::Role::Button)
+                            .accessibility_id("audio-status-label")
+                            .aria_label(status_label.clone())
                             .min_h(px(WCAG_TARGET_MIN_PX))
                             .max_w_full()
                             .flex()
@@ -688,7 +694,7 @@ impl VoxidApp {
                             }))
                             .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
                                 this.open_degraded_diagnosis_modal();
-                                window.focus(&this.degraded_diagnosis_focus, cx);
+                                window.focus(&this.modal_focus.degraded_diagnosis, cx);
                                 cx.notify();
                             }));
                         apply_interactive_feedback(pill, pill_palette)
@@ -720,7 +726,7 @@ impl VoxidApp {
                                 .child(format!("Group Sync: {count}"))
                                 .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
                                     this.open_group_sync_conflict_modal();
-                                    window.focus(&this.group_sync_conflict_focus, cx);
+                                    window.focus(&this.modal_focus.group_sync_conflict, cx);
                                     cx.notify();
                                 })),
                         )
@@ -913,6 +919,7 @@ impl VoxidApp {
                         small_icon_toggle(
                             "loading-cancel-btn",
                             render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                            "Cancel Loading",
                             false,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -987,6 +994,9 @@ impl VoxidApp {
                 div()
                     .id("recording-target-link")
                     .debug_selector(|| "recording-target-link".to_string())
+                    .role(gpui::Role::Link)
+                    .accessibility_id("recording-target-link")
+                    .aria_label(target_summary.clone())
                     .w_full()
                     .max_w_full()
                     .min_w(px(WCAG_TARGET_MIN_PX))

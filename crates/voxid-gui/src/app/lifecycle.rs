@@ -13,6 +13,7 @@ pub fn attach_window(app: &mut VoxidApp, window: &mut Window, cx: &mut Context<V
         return;
     }
     app.window_activation_observed = true;
+    window.set_window_title("Voxid");
     let weak_app = cx.entity().downgrade();
     window.on_window_should_close(cx, move |_window, cx| {
         let Some(app_entity) = weak_app.upgrade() else {

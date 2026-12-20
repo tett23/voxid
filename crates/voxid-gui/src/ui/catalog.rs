@@ -1218,6 +1218,7 @@ impl UiCatalogView {
                                         ICON_SIZE_SM_PX,
                                         TEXT_PRIMARY,
                                     ),
+                                    "Settings",
                                     if is_active {
                                         ButtonVariant::Primary
                                     } else {

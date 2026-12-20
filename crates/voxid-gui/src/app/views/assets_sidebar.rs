@@ -352,6 +352,7 @@ impl VoxidApp {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap_1()
@@ -509,6 +510,7 @@ impl VoxidApp {
                             .border_1()
                             .border_color(rgb(BORDER_SUBTLE))
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap_1()
@@ -543,6 +545,7 @@ impl VoxidApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap_1()
                                     .child(
@@ -581,16 +584,17 @@ impl VoxidApp {
                                         ),
                                         |actions| {
                                             let entry_se = entry.clone();
+                                            let btn_id = format!("asset-add-se-{}", entry.id);
+                                            let dbg = btn_id.clone();
                                             actions.child(
-                                                small_toggle(
-                                                    format!("asset-add-se-{}", entry.id),
-                                                    "+ SE",
-                                                    false,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.add_asset_as_se_button(&entry_se);
-                                                    cx.notify();
-                                                })),
+                                                small_toggle(btn_id, "+ SE", false)
+                                                    .debug_selector(move || dbg.clone())
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.add_asset_as_se_button(&entry_se);
+                                                            cx.notify();
+                                                        },
+                                                    )),
                                             )
                                         },
                                     )
@@ -602,6 +606,7 @@ impl VoxidApp {
                                                 ICON_SIZE_XS_PX,
                                                 TEXT_PRIMARY,
                                             ),
+                                            format!("Add {}", entry.name),
                                             false,
                                         )
                                         .on_click(
@@ -703,11 +708,16 @@ impl VoxidApp {
             )
             .when(!self.picker_search_query.is_empty(), |d| {
                 d.child(
-                    small_icon_toggle("picker-search-clear", render_close_icon(TEXT_MUTED), false)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.picker_search_query.clear();
-                            cx.notify();
-                        })),
+                    small_icon_toggle(
+                        "picker-search-clear",
+                        render_close_icon(TEXT_MUTED),
+                        "Clear Picker Search",
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.picker_search_query.clear();
+                        cx.notify();
+                    })),
                 )
             });
 
@@ -1162,11 +1172,16 @@ impl VoxidApp {
                             }),
                     )
                     .child(
-                        small_icon_toggle("picker-close", render_close_icon(TEXT_MUTED), false)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_picker();
-                                cx.notify();
-                            })),
+                        small_icon_toggle(
+                            "picker-close",
+                            render_close_icon(TEXT_MUTED),
+                            "Close Picker",
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_picker();
+                            cx.notify();
+                        })),
                     ),
             )
             .child(search_bar)
