@@ -50,6 +50,47 @@ pub fn clamp_inspector_height(height_px: f32) -> f32 {
     UiLayoutConfig::clamp_inspector_height_px(height_px)
 }
 
+/// Steps or resets a pane splitter value and clamps it to the domain range (root ADR 0200, SC 2.5.7).
+#[must_use]
+pub fn step_pane_height_value(
+    target: PaneHeightDragTarget,
+    current: f32,
+    delta_steps: i32,
+    reset: bool,
+) -> f32 {
+    let steps = delta_steps as f32;
+    match target {
+        PaneHeightDragTarget::SplitRatio => {
+            if reset {
+                voxid::config::SPLIT_RATIO_DEFAULT
+            } else {
+                clamp_split_ratio(current + steps * 0.10)
+            }
+        }
+        PaneHeightDragTarget::EqPanelHeight => {
+            if reset {
+                voxid::config::EQ_PANEL_HEIGHT_DEFAULT_PX
+            } else {
+                clamp_eq_panel_height(current + steps * 32.0)
+            }
+        }
+        PaneHeightDragTarget::BottomDeckHeight => {
+            if reset {
+                voxid::config::DECK_HEIGHT_DEFAULT_PX
+            } else {
+                clamp_deck_height(current + steps * 32.0)
+            }
+        }
+        PaneHeightDragTarget::InspectorHeight => {
+            if reset {
+                voxid::config::INSPECTOR_HEIGHT_DEFAULT_PX
+            } else {
+                clamp_inspector_height(current + steps * 40.0)
+            }
+        }
+    }
+}
+
 /// Computes the next clamped splitter value from a drag state and pointer Y coordinate (ADR 0060).
 #[must_use]
 pub fn apply_pane_height_drag(drag: PaneHeightDragState, current_mouse_y: f32) -> f32 {
@@ -231,6 +272,62 @@ impl VoxidApp {
                             )
                             .into_any_element()
                     };
+                    let same_dir_groups: Vec<(GroupId, String)> = self
+                        .state
+                        .groups
+                        .iter()
+                        .filter(|g| g.direction == ch.direction)
+                        .map(|g| (g.id, g.name.clone()))
+                        .collect();
+                    let cur_group_id = ch.group_id;
+                    let order_group_row = div()
+                        .id("insp-ch-order-group-row")
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            small_toggle("insp-ch-move-up", "Move Up", false)
+                                .debug_selector(|| "insp-ch-move-up".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_channel_step(cid, -1);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            small_toggle("insp-ch-move-down", "Move Down", false)
+                                .debug_selector(|| "insp-ch-move-down".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_channel_step(cid, 1);
+                                    cx.notify();
+                                })),
+                        )
+                        .when(cur_group_id.is_some(), |row| {
+                            row.child(
+                                small_toggle("insp-ch-ungroup", "Ungroup", false)
+                                    .debug_selector(|| "insp-ch-ungroup".to_string())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.assign_channel_group(cid, None);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .children(same_dir_groups.into_iter().filter_map(|(gid, gname)| {
+                            if cur_group_id == Some(gid) {
+                                return None;
+                            }
+                            let btn_id = format!("insp-ch-group-{}", gid.0);
+                            let dbg = btn_id.clone();
+                            Some(
+                                small_toggle(btn_id, format!("Group: {gname}"), false)
+                                    .debug_selector(move || dbg.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.assign_channel_group(cid, Some(gid));
+                                        cx.notify();
+                                    })),
+                            )
+                        }));
                     content = content
                         .child(header)
                         .when_some(
@@ -452,15 +549,17 @@ impl VoxidApp {
                                     div()
                                         .flex()
                                         .gap_1()
-                                        .child(small_toggle("insp-gain-m", "-3", false).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.state.channel(cid) {
-                                                    let v = c.gain_db - 3.0;
-                                                    this.apply_channel_gain_db(cid, v);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ))
+                                        .child(
+                                            small_toggle("insp-gain-m", "-3", false)
+                                                .debug_selector(|| "insp-gain-m".to_string())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(c) = this.state.channel(cid) {
+                                                        let v = c.gain_db - 3.0;
+                                                        this.apply_channel_gain_db(cid, v);
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
                                         .child(small_toggle("insp-gain-m1", "-1", false).on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(c) = this.state.channel(cid) {
@@ -485,15 +584,17 @@ impl VoxidApp {
                                                 }
                                             }),
                                         ))
-                                        .child(small_toggle("insp-gain-p", "+3", false).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.state.channel(cid) {
-                                                    let v = c.gain_db + 3.0;
-                                                    this.apply_channel_gain_db(cid, v);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        )),
+                                        .child(
+                                            small_toggle("insp-gain-p", "+3", false)
+                                                .debug_selector(|| "insp-gain-p".to_string())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(c) = this.state.channel(cid) {
+                                                        let v = c.gain_db + 3.0;
+                                                        this.apply_channel_gain_db(cid, v);
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        ),
                                 ),
                         )
                         .child(self.render_gain_bar(
@@ -1089,6 +1190,7 @@ impl VoxidApp {
                                                             ICON_SIZE_XS_PX,
                                                             TEXT_PRIMARY,
                                                         ),
+                                                        "Remove Ducking Rule",
                                                         false,
                                                     )
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1433,6 +1535,7 @@ impl VoxidApp {
                                 ),
                         );
                     }
+                    content = content.child(order_group_row);
                 }
             }
             Some(SelectionTarget::Group(gid)) => {
@@ -1719,49 +1822,202 @@ impl VoxidApp {
         true
     }
 
+    /// Steps or resets a pane splitter height/ratio and persists layout (root ADR 0200, SC 2.5.7).
+    pub(crate) fn step_pane_height(
+        &mut self,
+        target: PaneHeightDragTarget,
+        delta_steps: i32,
+        reset: bool,
+    ) {
+        match target {
+            PaneHeightDragTarget::SplitRatio => {
+                self.split_ratio =
+                    step_pane_height_value(target, self.split_ratio, delta_steps, reset);
+            }
+            PaneHeightDragTarget::EqPanelHeight => {
+                self.eq_panel_height_px =
+                    step_pane_height_value(target, self.eq_panel_height_px, delta_steps, reset);
+            }
+            PaneHeightDragTarget::BottomDeckHeight => {
+                self.deck_height_px =
+                    step_pane_height_value(target, self.deck_height_px, delta_steps, reset);
+            }
+            PaneHeightDragTarget::InspectorHeight => {
+                self.inspector_height_px =
+                    step_pane_height_value(target, self.inspector_height_px, delta_steps, reset);
+            }
+        }
+        self.persist_ui_layout();
+    }
+
+    /// Renders pane split step/reset menu rows inside `View ▾` popovers (root ADR 0200, ADR 0201).
+    pub(crate) fn render_pane_split_menu_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let specs = [
+            (
+                "Deck Height",
+                PaneHeightDragTarget::BottomDeckHeight,
+                "deck-height-down",
+                "deck-height-up",
+                "deck-height-reset",
+            ),
+            (
+                "Split Ratio",
+                PaneHeightDragTarget::SplitRatio,
+                "split-ratio-down",
+                "split-ratio-up",
+                "split-ratio-reset",
+            ),
+            (
+                "EQ Height",
+                PaneHeightDragTarget::EqPanelHeight,
+                "eq-height-down",
+                "eq-height-up",
+                "eq-height-reset",
+            ),
+            (
+                "Inspector Height",
+                PaneHeightDragTarget::InspectorHeight,
+                "inspector-height-down",
+                "inspector-height-up",
+                "inspector-height-reset",
+            ),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .px_1()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Pane Splits"),
+            )
+            .children(
+                specs
+                    .into_iter()
+                    .map(|(label, target, id_dn, id_up, id_rst)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(label))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        pill_button_menu_item(id_dn, "-")
+                                            .debug_selector(move || id_dn.to_string())
+                                            .aria_label(format!("Decrease {label}"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.step_pane_height(target, -1, false);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        pill_button_menu_item(id_up, "+")
+                                            .debug_selector(move || id_up.to_string())
+                                            .aria_label(format!("Increase {label}"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.step_pane_height(target, 1, false);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        pill_button_menu_item(id_rst, "Reset")
+                                            .debug_selector(move || id_rst.to_string())
+                                            .aria_label(format!("Reset {label}"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.step_pane_height(target, 0, true);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                    }),
+            )
+    }
+
     pub(in crate::app) fn render_pane_height_divider(
         &self,
         id: &'static str,
         target: PaneHeightDragTarget,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id(id)
-            .debug_selector(move || id.to_string())
-            .group(id)
-            .w_full()
-            .h(px(PANE_DIVIDER_HEIGHT_PX))
-            .min_h(px(WCAG_TARGET_MIN_PX))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_row_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.begin_pane_height_drag(target, event.position.y.into());
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(crate::ui::tokens::PANE_DIVIDER_VISUAL_HEIGHT_PX))
-                    .bg(rgb(BG_WINDOW))
-                    .group_hover(id, |s| s.bg(rgb(BORDER_SUBTLE)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(px(36.0))
-                            .h(px(2.0))
-                            .rounded_full()
-                            .bg(rgb(BORDER_SUBTLE)),
-                    ),
-            )
+        let label = match target {
+            PaneHeightDragTarget::SplitRatio => "Resize Split View",
+            PaneHeightDragTarget::EqPanelHeight => "Resize EQ Panel",
+            PaneHeightDragTarget::BottomDeckHeight => "Resize Bottom Deck",
+            PaneHeightDragTarget::InspectorHeight => "Resize Inspector Panel",
+        };
+        crate::ui::apply_focus_ring(
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .role(gpui::Role::Splitter)
+                .accessibility_id(id)
+                .aria_label(label)
+                .aria_orientation(gpui::Orientation::Horizontal)
+                .group(id)
+                .w_full()
+                .h(px(PANE_DIVIDER_HEIGHT_PX))
+                .min_h(px(WCAG_TARGET_MIN_PX))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_row_resize()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.begin_pane_height_drag(target, event.position.y.into());
+                        cx.notify();
+                    }),
+                )
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                    match ev.keystroke.key.as_str() {
+                        "up" | "arrowup" => {
+                            this.step_pane_height(target, 1, false);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                        "down" | "arrowdown" => {
+                            this.step_pane_height(target, -1, false);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                        "home" => {
+                            this.step_pane_height(target, 0, true);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                })),
+            true,
+            true,
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(crate::ui::tokens::PANE_DIVIDER_VISUAL_HEIGHT_PX))
+                .bg(rgb(BG_WINDOW))
+                .group_hover(id, |s| s.bg(rgb(BORDER_SUBTLE)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(36.0))
+                        .h(px(2.0))
+                        .rounded_full()
+                        .bg(rgb(BORDER_SUBTLE)),
+                ),
+        )
     }
 
     /// Returns the active states `(waveform, node_editor, eq_panel, split)` of the center toolbar buttons (ADR 0102).

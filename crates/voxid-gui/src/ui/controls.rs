@@ -19,8 +19,8 @@ use crate::ui::tokens::{
     BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER,
     BG_GHOST_ACTIVE, BG_GHOST_HOVER, BG_SELECTED, BG_SELECTED_ACTIVE, BG_SELECTED_HOVER,
     BG_TOGGLE_OFF, BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK, BORDER_DANGER_HOVER,
-    BORDER_HOVER, BORDER_SELECTED_HOVER, BORDER_SUBTLE, SPACE_XS_PX, TEXT_MUTED, TEXT_ON_ACCENT,
-    TEXT_PRIMARY, WCAG_TARGET_MIN_PX,
+    BORDER_HOVER, BORDER_SELECTED_HOVER, BORDER_SUBTLE, FOCUS_RING_COLOR, FOCUS_RING_WIDTH_PX,
+    SPACE_XS_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, WCAG_TARGET_MIN_PX,
 };
 
 /// Visual variant for standardized buttons (root ADR 0178).
@@ -339,6 +339,31 @@ pub const fn on_off_toggle_presentation(enabled: bool) -> OnOffTogglePresentatio
     }
 }
 
+/// Applies a high-contrast outer focus ring without changing layout dimensions
+/// (root ADR 0200, WCAG 2.2 SC 2.4.11 / 1.4.11).
+pub fn apply_focus_ring(
+    el: gpui::Stateful<gpui::Div>,
+    focusable: bool,
+    tab_stop: bool,
+) -> gpui::Stateful<gpui::Div> {
+    if !focusable {
+        return el;
+    }
+    if !tab_stop {
+        return el.tab_stop(false);
+    }
+    el.focusable().tab_stop(true).focus_visible(|s| {
+        s.border_color(rgb(FOCUS_RING_COLOR))
+            .shadow(vec![gpui::BoxShadow {
+                color: rgb(FOCUS_RING_COLOR).into(),
+                offset: gpui::point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(FOCUS_RING_WIDTH_PX),
+                inset: false,
+            }])
+    })
+}
+
 /// Applies standardized pointer, hover, and active feedback to a `ui::controls` element.
 pub fn apply_button_feedback(
     el: gpui::Stateful<gpui::Div>,
@@ -411,15 +436,21 @@ pub fn button_scaled(
     variant: ButtonVariant,
     scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let palette = control_visual_palette(variant.to_control_visual_kind());
     let el = button_shell(
-        id,
+        id.clone(),
         palette.default.border_color.unwrap_or(BORDER_SUBTLE),
         palette.default.bg_color,
         palette.default.text_color,
         scale,
     );
-    apply_button_feedback(el, palette).child(label.into())
+    apply_focus_ring(apply_button_feedback(el, palette), true, true)
+        .role(gpui::Role::Button)
+        .accessibility_id(id)
+        .aria_label(label.clone())
+        .child(label)
 }
 
 /// Builds a disabled button with frozen ADR 0179 feedback.
@@ -427,10 +458,12 @@ pub fn button_disabled(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let palette = control_visual_palette(ControlVisualKind::Disabled);
     apply_button_feedback(
         button_shell(
-            id,
+            id.clone(),
             palette.default.border_color.unwrap_or(BORDER_SUBTLE),
             palette.default.bg_color,
             palette.default.text_color,
@@ -438,35 +471,53 @@ pub fn button_disabled(
         ),
         palette,
     )
-    .child(label.into())
+    .role(gpui::Role::Button)
+    .accessibility_id(id)
+    .aria_label(label.clone())
+    .tab_stop(false)
+    .child(label)
 }
 
-/// Builds a compact icon-only button meeting ADR 0056 minimum target dimensions.
+/// Builds a compact icon-only button meeting ADR 0056 minimum target dimensions and ADR 0200 a11y label contract.
 pub fn icon_button(
     id: impl Into<SharedString>,
     icon: impl IntoElement,
+    label: impl Into<SharedString>,
     variant: ButtonVariant,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
+    debug_assert!(
+        !label.is_empty(),
+        "icon_button({id}) requires a non-empty accessibility label"
+    );
     let spec = button_target_spec(InteractiveButtonKind::SmallIconToggle);
     let palette = control_visual_palette(variant.to_control_visual_kind());
-    apply_button_feedback(
-        div()
-            .id(id.into())
-            .min_w(px(spec.min_width_px))
-            .min_h(px(spec.min_height_px))
-            .flex_shrink_0()
-            .px_1()
-            .py(px(3.0))
-            .rounded_sm()
-            .border_1()
-            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
-            .bg(rgb(palette.default.bg_color))
-            .text_color(rgb(palette.default.text_color))
-            .flex()
-            .items_center()
-            .justify_center(),
-        palette,
+    apply_focus_ring(
+        apply_button_feedback(
+            div()
+                .id(id.clone())
+                .min_w(px(spec.min_width_px))
+                .min_h(px(spec.min_height_px))
+                .flex_shrink_0()
+                .px_1()
+                .py(px(3.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+                .bg(rgb(palette.default.bg_color))
+                .text_color(rgb(palette.default.text_color))
+                .flex()
+                .items_center()
+                .justify_center(),
+            palette,
+        ),
+        true,
+        true,
     )
+    .role(gpui::Role::Button)
+    .accessibility_id(id)
+    .aria_label(label)
     .child(icon)
 }
 
@@ -477,17 +528,22 @@ pub fn button_with_icon(
     label: impl Into<SharedString>,
     variant: ButtonVariant,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let palette = control_visual_palette(variant.to_control_visual_kind());
     let el = button_shell(
-        id,
+        id.clone(),
         palette.default.border_color.unwrap_or(BORDER_SUBTLE),
         palette.default.bg_color,
         palette.default.text_color,
         1.0,
     );
-    apply_button_feedback(el, palette)
+    apply_focus_ring(apply_button_feedback(el, palette), true, true)
+        .role(gpui::Role::Button)
+        .accessibility_id(id)
+        .aria_label(label.clone())
         .child(icon)
-        .child(label.into())
+        .child(label)
 }
 
 /// Builds a zoom-scaled small toggle button styled by ADR 0179 `SmallToggle`.
@@ -497,28 +553,38 @@ pub fn toggle_button(
     active: bool,
     scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let m = scaled_button_metrics(InteractiveButtonKind::SmallToggle, scale);
     let palette = control_visual_palette(ControlVisualKind::SmallToggle { active });
-    apply_button_feedback(
-        div()
-            .id(id.into())
-            .min_w(px(m.min_width_px))
-            .min_h(px(m.min_height_px))
-            .px(px(m.pad_x_px))
-            .py(px(m.pad_y_px))
-            .rounded_sm()
-            .border_1()
-            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
-            .bg(rgb(palette.default.bg_color))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(m.gap_px))
-            .text_size(rems(m.font_size_rem))
-            .text_color(rgb(palette.default.text_color)),
-        palette,
+    apply_focus_ring(
+        apply_button_feedback(
+            div()
+                .id(id.clone())
+                .min_w(px(m.min_width_px))
+                .min_h(px(m.min_height_px))
+                .px(px(m.pad_x_px))
+                .py(px(m.pad_y_px))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+                .bg(rgb(palette.default.bg_color))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(m.gap_px))
+                .text_size(rems(m.font_size_rem))
+                .text_color(rgb(palette.default.text_color)),
+            palette,
+        ),
+        true,
+        true,
     )
-    .child(label.into())
+    .role(gpui::Role::Switch)
+    .accessibility_id(id)
+    .aria_label(label.clone())
+    .aria_toggled(gpui::Toggled::from(active))
+    .child(label)
 }
 
 /// Builds a binary `"ON"` / `"OFF"` toggle button with a matching `debug_selector`.
@@ -540,11 +606,15 @@ pub fn status_badge(
     tone: BadgeTone,
 ) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let dbg_id = id.to_string();
     let (bg, border, text) = badge_colors(tone);
     div()
-        .id(id)
+        .id(id.clone())
         .debug_selector(move || dbg_id.clone())
+        .role(gpui::Role::Status)
+        .accessibility_id(id)
+        .aria_label(label.clone())
         .px_1()
         .rounded_sm()
         .bg(rgb(bg))
@@ -552,7 +622,7 @@ pub fn status_badge(
         .border_color(rgb(border))
         .text_xs()
         .text_color(rgb(text))
-        .child(label.into())
+        .child(label)
 }
 
 /// Thin public alias for [`apply_button_feedback`] matching existing feature call sites (ADR 0179).
@@ -605,7 +675,7 @@ pub fn pill_button_menu_item(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
-    button(id, label, ButtonVariant::Ghost)
+    button(id, label, ButtonVariant::Ghost).role(gpui::Role::MenuItem)
 }
 
 /// Builds a pill button with a leading icon and text label.
@@ -631,10 +701,11 @@ pub fn pill_button_disabled(
     button_disabled(id, label)
 }
 
-/// Builds a compact icon-only toggle button meeting ADR 0056 minimum target dimensions.
+/// Builds a compact icon-only toggle button meeting ADR 0056 minimum target dimensions and ADR 0200 a11y label contract.
 pub fn small_icon_toggle(
     id: impl Into<SharedString>,
     icon: impl IntoElement,
+    label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let variant = if active {
@@ -642,7 +713,9 @@ pub fn small_icon_toggle(
     } else {
         ButtonVariant::Secondary
     };
-    icon_button(id, icon, variant)
+    icon_button(id, icon, label, variant)
+        .role(gpui::Role::Switch)
+        .aria_toggled(gpui::Toggled::from(active))
 }
 
 /// Builds a small toggle button at default scale (`1.0`).
@@ -671,29 +744,39 @@ pub fn small_toggle_with_icon(
     label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let m = scaled_button_metrics(InteractiveButtonKind::SmallToggle, 1.0);
     let palette = control_visual_palette(ControlVisualKind::SmallToggle { active });
-    apply_button_feedback(
-        div()
-            .id(id.into())
-            .min_w(px(m.min_width_px))
-            .min_h(px(m.min_height_px))
-            .px(px(m.pad_x_px))
-            .py(px(m.pad_y_px))
-            .rounded_sm()
-            .border_1()
-            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
-            .bg(rgb(palette.default.bg_color))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(m.gap_px))
-            .text_size(rems(m.font_size_rem))
-            .text_color(rgb(palette.default.text_color)),
-        palette,
+    apply_focus_ring(
+        apply_button_feedback(
+            div()
+                .id(id.clone())
+                .min_w(px(m.min_width_px))
+                .min_h(px(m.min_height_px))
+                .px(px(m.pad_x_px))
+                .py(px(m.pad_y_px))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+                .bg(rgb(palette.default.bg_color))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(m.gap_px))
+                .text_size(rems(m.font_size_rem))
+                .text_color(rgb(palette.default.text_color)),
+            palette,
+        ),
+        true,
+        true,
     )
+    .role(gpui::Role::Switch)
+    .accessibility_id(id)
+    .aria_label(label.clone())
+    .aria_toggled(gpui::Toggled::from(active))
     .child(icon)
-    .child(label.into())
+    .child(label)
 }
 
 /// Builds a binary `"ON"` / `"OFF"` toggle button at default scale (`1.0`).
@@ -710,30 +793,45 @@ pub fn on_off_toggle_scaled(
     on_off_toggle_button(id, enabled, scale)
 }
 
-/// Builds a pill-sized icon-only button matching the standardized button feedback palette.
+/// Builds a pill-sized icon-only button matching the standardized button feedback palette and ADR 0200 a11y label contract.
 pub fn pill_icon_button(
     id: impl Into<SharedString>,
     icon: impl IntoElement,
+    label: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
+    debug_assert!(
+        !label.is_empty(),
+        "pill_icon_button({id}) requires a non-empty accessibility label"
+    );
     let kind = if active {
         ControlVisualKind::Selected
     } else {
         ControlVisualKind::Secondary
     };
     let palette = control_visual_palette(kind);
-    apply_button_feedback(
-        button_shell(
-            id,
-            palette.default.border_color.unwrap_or(BORDER_SUBTLE),
-            palette.default.bg_color,
-            palette.default.text_color,
-            1.0,
-        )
-        .px_2()
-        .flex_shrink_0(),
-        palette,
+    apply_focus_ring(
+        apply_button_feedback(
+            button_shell(
+                id.clone(),
+                palette.default.border_color.unwrap_or(BORDER_SUBTLE),
+                palette.default.bg_color,
+                palette.default.text_color,
+                1.0,
+            )
+            .px_2()
+            .flex_shrink_0(),
+            palette,
+        ),
+        true,
+        true,
     )
+    .role(gpui::Role::Switch)
+    .accessibility_id(id)
+    .aria_label(label)
+    .aria_toggled(gpui::Toggled::from(active))
     .child(icon)
 }
 
@@ -742,9 +840,15 @@ pub fn small_toggle_disabled(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
     apply_disabled_feedback(
         div()
-            .id(id.into())
+            .id(id.clone())
+            .role(gpui::Role::Switch)
+            .accessibility_id(id)
+            .aria_label(label.clone())
+            .tab_stop(false)
             .px(px(5.0))
             .py(px(1.0))
             .rounded_sm()
@@ -754,7 +858,7 @@ pub fn small_toggle_disabled(
             .text_xs()
             .text_color(rgb(TEXT_MUTED)),
     )
-    .child(label.into())
+    .child(label)
 }
 
 /// Rem-scaled column widths and minimum sizes for aligned routing rows and readouts (root ADR 0199).
@@ -1021,6 +1125,7 @@ pub fn route_column_toggle(
     width_px: f32,
 ) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let dbg_id = id.to_string();
     let variant = if active {
         ButtonVariant::Primary
@@ -1028,29 +1133,37 @@ pub fn route_column_toggle(
         ButtonVariant::Secondary
     };
     let palette = control_visual_palette(variant.to_control_visual_kind());
-    apply_button_feedback(
-        div()
-            .id(id)
-            .debug_selector(move || dbg_id.clone())
-            .w(px(width_px))
-            .min_w(px(width_px))
-            .min_h(px(WCAG_TARGET_MIN_PX))
-            .px(px(SPACE_XS_PX))
-            .py(px(3.0))
-            .rounded_sm()
-            .border_1()
-            .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
-            .bg(rgb(palette.default.bg_color))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .text_xs()
-            .text_color(rgb(palette.default.text_color))
-            .whitespace_nowrap(),
-        palette,
+    apply_focus_ring(
+        apply_button_feedback(
+            div()
+                .id(id.clone())
+                .debug_selector(move || dbg_id.clone())
+                .w(px(width_px))
+                .min_w(px(width_px))
+                .min_h(px(WCAG_TARGET_MIN_PX))
+                .px(px(SPACE_XS_PX))
+                .py(px(3.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
+                .bg(rgb(palette.default.bg_color))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(rgb(palette.default.text_color))
+                .whitespace_nowrap(),
+            palette,
+        ),
+        true,
+        true,
     )
-    .child(label.into())
+    .role(gpui::Role::Switch)
+    .accessibility_id(id)
+    .aria_label(label.clone())
+    .aria_toggled(gpui::Toggled::from(active))
+    .child(label)
 }
 
 /// Renders the unified zoom control cluster (`-`, percentage readout, `+`, `Reset 100%`) (ADR 0144, ADR 0151, ADR 0195).
@@ -1072,6 +1185,7 @@ pub fn render_zoom_controls<V: 'static>(
             pill_icon_button(
                 ids.zoom_out,
                 render_svg_icon(IconKind::ZoomOut, ICON_SIZE_MD_PX, TEXT_PRIMARY),
+                "Zoom Out",
                 false,
             )
             .flex_shrink_0()
@@ -1101,6 +1215,7 @@ pub fn render_zoom_controls<V: 'static>(
             pill_icon_button(
                 ids.zoom_in,
                 render_svg_icon(IconKind::ZoomIn, ICON_SIZE_MD_PX, TEXT_PRIMARY),
+                "Zoom In",
                 false,
             )
             .flex_shrink_0()
@@ -1156,25 +1271,33 @@ pub fn overflow_menu_trigger(spec: OverflowMenuSpec, open: bool) -> gpui::Statef
     });
     let text_color = palette.default.text_color;
     let trigger_id = spec.trigger_id;
-    apply_interactive_feedback(
-        div()
-            .id(trigger_id)
-            .debug_selector(move || trigger_id.to_string())
-            .flex_shrink_0()
-            .min_w(px(WCAG_TARGET_MIN_PX))
-            .min_h(px(WCAG_TARGET_MIN_PX))
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .border_1()
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_xs()
-            .whitespace_nowrap()
-            .cursor_pointer(),
-        palette,
+    apply_focus_ring(
+        apply_interactive_feedback(
+            div()
+                .id(trigger_id)
+                .debug_selector(move || trigger_id.to_string())
+                .flex_shrink_0()
+                .min_w(px(WCAG_TARGET_MIN_PX))
+                .min_h(px(WCAG_TARGET_MIN_PX))
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .whitespace_nowrap()
+                .cursor_pointer(),
+            palette,
+        ),
+        true,
+        true,
     )
+    .role(gpui::Role::Button)
+    .accessibility_id(trigger_id)
+    .aria_label(spec.trigger_label)
+    .aria_expanded(open)
     .child(spec.trigger_label)
     .child(render_chevron_icon(!open, text_color))
 }
@@ -1184,25 +1307,33 @@ pub fn collapsible_details_toggle(spec: CollapsibleDetailsSpec) -> gpui::Statefu
     let palette = control_visual_palette(ControlVisualKind::Secondary);
     let text_color = palette.default.text_color;
     let toggle_id = spec.toggle_id;
-    apply_interactive_feedback(
-        div()
-            .id(toggle_id)
-            .debug_selector(move || toggle_id.to_string())
-            .flex_shrink_0()
-            .min_w(px(WCAG_TARGET_MIN_PX))
-            .min_h(px(WCAG_TARGET_MIN_PX))
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .border_1()
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_xs()
-            .whitespace_nowrap()
-            .cursor_pointer(),
-        palette,
+    apply_focus_ring(
+        apply_interactive_feedback(
+            div()
+                .id(toggle_id)
+                .debug_selector(move || toggle_id.to_string())
+                .flex_shrink_0()
+                .min_w(px(WCAG_TARGET_MIN_PX))
+                .min_h(px(WCAG_TARGET_MIN_PX))
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .whitespace_nowrap()
+                .cursor_pointer(),
+            palette,
+        ),
+        true,
+        true,
     )
+    .role(gpui::Role::Button)
+    .accessibility_id(toggle_id)
+    .aria_label(spec.summary_label)
+    .aria_expanded(spec.expanded)
     .child(render_chevron_icon(!spec.expanded, text_color))
     .child(spec.summary_label)
 }
@@ -1242,25 +1373,33 @@ pub fn add_node_palette_trigger(
     });
     let text_color = palette.default.text_color;
     let trigger_id = spec.trigger_id;
-    apply_interactive_feedback(
-        div()
-            .id(trigger_id)
-            .debug_selector(move || trigger_id.to_string())
-            .flex_shrink_0()
-            .min_w(px(WCAG_TARGET_MIN_PX))
-            .min_h(px(WCAG_TARGET_MIN_PX))
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .border_1()
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_xs()
-            .whitespace_nowrap()
-            .cursor_pointer(),
-        palette,
+    apply_focus_ring(
+        apply_interactive_feedback(
+            div()
+                .id(trigger_id)
+                .debug_selector(move || trigger_id.to_string())
+                .flex_shrink_0()
+                .min_w(px(WCAG_TARGET_MIN_PX))
+                .min_h(px(WCAG_TARGET_MIN_PX))
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .whitespace_nowrap()
+                .cursor_pointer(),
+            palette,
+        ),
+        true,
+        true,
     )
+    .role(gpui::Role::Button)
+    .accessibility_id(trigger_id)
+    .aria_label("Add Node")
+    .aria_expanded(open)
     .child(render_svg_icon(IconKind::Plus, ICON_SIZE_XS_PX, text_color))
     .child("Add Node")
     .child(render_chevron_icon(!open, text_color))

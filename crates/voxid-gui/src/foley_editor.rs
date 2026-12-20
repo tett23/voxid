@@ -57,6 +57,13 @@ pub struct WaveformEditSnapshot {
     pub eq_config: ParametricEqConfig,
 }
 
+/// Active numeric range input field in the Foley selection bar (root ADR 0200, SC 2.5.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoleyRangeField {
+    StartSec,
+    EndSec,
+}
+
 /// Non-destructive editing session for a single decoded foley WAV clip.
 #[derive(Debug, Clone)]
 pub struct WaveformEditorSession {
@@ -68,6 +75,9 @@ pub struct WaveformEditorSession {
     pub view_start: usize,
     pub view_end: usize,
     pub selection: Option<FrameRange>,
+    pub active_range_field: Option<FoleyRangeField>,
+    pub range_start_input: String,
+    pub range_end_input: String,
     pub eq_config: ParametricEqConfig,
     pub eq_preview_enabled: bool,
     pub selected_eq_band: usize,
@@ -102,6 +112,9 @@ impl WaveformEditorSession {
             view_start: 0,
             view_end: len,
             selection: None,
+            active_range_field: None,
+            range_start_input: "0.000".to_string(),
+            range_end_input: format!("{:.3}", len as f64 / f64::from(clip.sample_rate_hz.max(1))),
             eq_config: FoleyEqPreset::Flat.to_config(),
             eq_preview_enabled: true,
             selected_eq_band: 0,
@@ -257,6 +270,87 @@ impl WaveformEditorSession {
         self.selection = range
             .map(|r| r.normalized(self.working_frames.len()))
             .filter(|r| !r.is_empty());
+        self.sync_range_inputs();
+    }
+
+    /// Sets and normalizes selection bounds in frames clamped to `[0, working_frames.len()]`
+    /// (root ADR 0200, SC 2.5.7).
+    pub fn set_selection_bounds_frames(&mut self, start_frame: usize, end_frame: usize) {
+        let total = self.working_frames.len();
+        let a = start_frame.min(total);
+        let b = end_frame.min(total);
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        if start == end || total == 0 {
+            self.selection = None;
+        } else {
+            self.selection = Some(FrameRange { start, end });
+        }
+        self.sync_range_inputs();
+    }
+
+    /// Synchronizes the text input mirrors from the current selection and clip length.
+    pub fn sync_range_inputs(&mut self) {
+        let sr = f64::from(self.sample_rate_hz.max(1));
+        let (start, end) = match self.selection {
+            Some(sel) => (sel.start, sel.end),
+            None => (0, self.working_frames.len()),
+        };
+        self.range_start_input = format!("{:.3}", start as f64 / sr);
+        self.range_end_input = format!("{:.3}", end as f64 / sr);
+    }
+
+    /// Adjusts the selection start or end boundary by `delta_ms` milliseconds, clamped to clip bounds.
+    pub fn step_selection_ms(&mut self, field: FoleyRangeField, delta_ms: f64) {
+        let total = self.working_frames.len();
+        if total == 0 || !delta_ms.is_finite() {
+            return;
+        }
+        let delta_frames =
+            (f64::from(self.sample_rate_hz.max(1)) * (delta_ms / 1000.0)).round() as isize;
+        let (cur_start, cur_end) = match self.selection {
+            Some(sel) => (sel.start, sel.end),
+            None => (0, total),
+        };
+        let (next_start, next_end) = match field {
+            FoleyRangeField::StartSec => {
+                let s = (cur_start as isize + delta_frames).clamp(0, total as isize) as usize;
+                (s, cur_end.max(s))
+            }
+            FoleyRangeField::EndSec => {
+                let e = (cur_end as isize + delta_frames).clamp(0, total as isize) as usize;
+                (cur_start.min(e), e)
+            }
+        };
+        self.set_selection_bounds_frames(next_start, next_end);
+    }
+
+    /// Commits a parsed seconds string for `field` into the selection range.
+    pub fn commit_range_input(&mut self, field: FoleyRangeField) -> bool {
+        let raw = match field {
+            FoleyRangeField::StartSec => self.range_start_input.trim(),
+            FoleyRangeField::EndSec => self.range_end_input.trim(),
+        };
+        let Ok(secs) = raw.parse::<f64>() else {
+            self.sync_range_inputs();
+            return false;
+        };
+        if !secs.is_finite() {
+            self.sync_range_inputs();
+            return false;
+        }
+        let total = self.working_frames.len();
+        let frame = ((secs.max(0.0)) * f64::from(self.sample_rate_hz.max(1)))
+            .round()
+            .clamp(0.0, total as f64) as usize;
+        let (cur_start, cur_end) = match self.selection {
+            Some(sel) => (sel.start, sel.end),
+            None => (0, total),
+        };
+        match field {
+            FoleyRangeField::StartSec => self.set_selection_bounds_frames(frame, cur_end),
+            FoleyRangeField::EndSec => self.set_selection_bounds_frames(cur_start, frame),
+        }
+        true
     }
 
     /// Trims `working_frames` to the active selection range.
@@ -930,6 +1024,7 @@ impl crate::app::VoxidApp {
                             small_icon_toggle(
                                 format!("foley-eq-rm-{idx}"),
                                 render_close_icon(TEXT_PRIMARY),
+                                "Remove EQ Band",
                                 false,
                             )
                             .on_click(cx.listener(
@@ -945,6 +1040,9 @@ impl crate::app::VoxidApp {
             );
         }
 
+        let sel_start_input_val = session.range_start_input.clone();
+        let sel_end_input_val = session.range_end_input.clone();
+        let active_range_field = session.active_range_field;
         let (vp_w, vp_h) = self.last_viewport_size.get();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "foley-editor-overlay",
@@ -953,7 +1051,59 @@ impl crate::app::VoxidApp {
             max_height_px: Some(720.0),
             border_color: BORDER_SUBTLE,
         })
+        .aria_label(format!("Foley Editor — {}", session.asset_name))
         .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.foley_editor)
+        .on_card_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+            let card = this.modal_focus.foley_editor.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            let key = ev.keystroke.key.as_str();
+            if key == "escape" {
+                if this.active_context_menu().is_some() || this.active_picker.is_some() {
+                    if this.handle_escape_key() != crate::app::EscapeOutcome::None {
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if let Some(s) = &mut this.foley_editor
+                    && s.active_range_field.take().is_some()
+                {
+                    s.sync_range_inputs();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                this.request_close_foley_editor();
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(s) = &mut this.foley_editor
+                && let Some(field) = s.active_range_field
+            {
+                let buf = match field {
+                    FoleyRangeField::StartSec => &mut s.range_start_input,
+                    FoleyRangeField::EndSec => &mut s.range_end_input,
+                };
+                if key == "enter" {
+                    let _ = s.commit_range_input(field);
+                    s.active_range_field = None;
+                } else if key == "backspace" {
+                    buf.pop();
+                } else if let Some(ch) = &ev.keystroke.key_char
+                    && !ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.platform
+                    && ch.chars().all(|c| c.is_ascii_digit() || c == '.')
+                {
+                    buf.push_str(ch);
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
         // 1. Header
         .child(
             div()
@@ -1222,6 +1372,7 @@ impl crate::app::VoxidApp {
                                     ICON_SIZE_SM_PX,
                                     TEXT_PRIMARY,
                                 ),
+                                "Scroll Waveform Left",
                                 false,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1239,6 +1390,7 @@ impl crate::app::VoxidApp {
                                     ICON_SIZE_SM_PX,
                                     TEXT_PRIMARY,
                                 ),
+                                "Scroll Waveform Right",
                                 false,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1260,6 +1412,189 @@ impl crate::app::VoxidApp {
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED))
                         .child(sel_summary),
+                ),
+        )
+        // 4b. Single-pointer selection range bar (root ADR 0200, SC 2.5.7; scoped inside modal per ADR 0201)
+        .child(
+            div()
+                .id("foley-selection-bar")
+                .debug_selector(|| "foley-selection-bar".to_string())
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("Start (s):"),
+                )
+                .child(
+                    small_toggle("foley-sel-start-minus", "-100ms", false)
+                        .debug_selector(|| "foley-sel-start-minus".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.step_selection_ms(FoleyRangeField::StartSec, -100.0);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(crate::ui::apply_focus_ring(
+                    div()
+                        .id("foley-sel-start-input")
+                        .debug_selector(|| "foley-sel-start-input".to_string())
+                        .role(gpui::Role::TextInput)
+                        .accessibility_id("foley-sel-start-input")
+                        .aria_label("Selection Start Seconds")
+                        .aria_value(sel_start_input_val.clone())
+                        .min_w(px(64.0))
+                        .min_h(px(crate::ui::tokens::WCAG_TARGET_MIN_PX))
+                        .px_2()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(
+                            if active_range_field == Some(FoleyRangeField::StartSec) {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            },
+                        ))
+                        .bg(rgb(BG_TRACK))
+                        .flex()
+                        .items_center()
+                        .font_family("Menlo")
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.active_range_field = Some(FoleyRangeField::StartSec);
+                            }
+                            cx.notify();
+                        }))
+                        .child(sel_start_input_val),
+                    true,
+                    true,
+                ))
+                .child(
+                    small_toggle("foley-sel-start-plus", "+100ms", false)
+                        .debug_selector(|| "foley-sel-start-plus".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.step_selection_ms(FoleyRangeField::StartSec, 100.0);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    small_toggle("foley-set-start", "Set Start", false)
+                        .debug_selector(|| "foley-set-start".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                let start = s.view_start;
+                                let end = s.selection.map_or(s.working_frames.len(), |r| r.end);
+                                s.set_selection_bounds_frames(start, end.max(start));
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .ml_2()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("End (s):"),
+                )
+                .child(
+                    small_toggle("foley-sel-end-minus", "-100ms", false)
+                        .debug_selector(|| "foley-sel-end-minus".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.step_selection_ms(FoleyRangeField::EndSec, -100.0);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(crate::ui::apply_focus_ring(
+                    div()
+                        .id("foley-sel-end-input")
+                        .debug_selector(|| "foley-sel-end-input".to_string())
+                        .role(gpui::Role::TextInput)
+                        .accessibility_id("foley-sel-end-input")
+                        .aria_label("Selection End Seconds")
+                        .aria_value(sel_end_input_val.clone())
+                        .min_w(px(64.0))
+                        .min_h(px(crate::ui::tokens::WCAG_TARGET_MIN_PX))
+                        .px_2()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(
+                            if active_range_field == Some(FoleyRangeField::EndSec) {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            },
+                        ))
+                        .bg(rgb(BG_TRACK))
+                        .flex()
+                        .items_center()
+                        .font_family("Menlo")
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.active_range_field = Some(FoleyRangeField::EndSec);
+                            }
+                            cx.notify();
+                        }))
+                        .child(sel_end_input_val),
+                    true,
+                    true,
+                ))
+                .child(
+                    small_toggle("foley-sel-end-plus", "+100ms", false)
+                        .debug_selector(|| "foley-sel-end-plus".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.step_selection_ms(FoleyRangeField::EndSec, 100.0);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    small_toggle("foley-set-end", "Set End", false)
+                        .debug_selector(|| "foley-set-end".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                let start = s.selection.map_or(0, |r| r.start);
+                                let end = s.view_end;
+                                s.set_selection_bounds_frames(start.min(end), end);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    small_toggle("foley-sel-all", "Select All", false)
+                        .debug_selector(|| "foley-sel-all".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                let total = s.working_frames.len();
+                                s.set_selection_bounds_frames(0, total);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    small_toggle("foley-sel-clear", "Clear", false)
+                        .debug_selector(|| "foley-sel-clear".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(s) = &mut this.foley_editor {
+                                s.set_selection(None);
+                            }
+                            cx.notify();
+                        })),
                 ),
         )
         // 5. Editing toolbar

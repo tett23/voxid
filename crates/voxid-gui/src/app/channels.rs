@@ -554,6 +554,40 @@ impl VoxidApp {
         self.reorder_channel(cid, placement, target_group);
     }
 
+    /// Moves `cid` one slot up (`delta < 0`) or down (`delta > 0`) among siblings of the same
+    /// direction and group via [`Self::reorder_channel`] (root ADR 0200, SC 2.5.7).
+    pub fn move_channel_step(&mut self, cid: ChannelId, delta: isize) {
+        let Some(ch) = self.state.channel(cid) else {
+            return;
+        };
+        let dir = ch.direction;
+        let group_id = ch.group_id;
+        let siblings: Vec<ChannelId> = self
+            .state
+            .channels
+            .iter()
+            .filter(|c| c.direction == dir && c.group_id == group_id)
+            .map(|c| c.id)
+            .collect();
+        if siblings.len() <= 1 {
+            return;
+        }
+        let Some(pos) = siblings.iter().position(|&id| id == cid) else {
+            return;
+        };
+        if delta < 0 {
+            if pos == 0 {
+                return;
+            }
+            self.reorder_channel(cid, ReorderPlacement::Before(siblings[pos - 1]), None);
+        } else if delta > 0 {
+            if pos + 1 >= siblings.len() {
+                return;
+            }
+            self.reorder_channel(cid, ReorderPlacement::After(siblings[pos + 1]), None);
+        }
+    }
+
     pub fn begin_inline_rename(
         &mut self,
         target: SelectionTarget,

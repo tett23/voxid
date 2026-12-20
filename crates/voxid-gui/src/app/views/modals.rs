@@ -425,7 +425,21 @@ impl VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .aria_label("Manage Configuration Profiles")
         .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.config_profile_manage)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.config_profile_manage.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
         .child(
             div()
                 .flex()
@@ -547,6 +561,19 @@ impl VoxidApp {
             "Restart Daemon While Recording?",
         )
         .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.restart_confirmation)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.restart_confirmation.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
         .body(format!(
             "Recording is currently active ({mins:02}:{secs:02}). Restarting the daemon will stop the active recording."
         ))
@@ -591,6 +618,19 @@ impl VoxidApp {
             plan.title,
         )
         .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.quit_confirmation)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.quit_confirmation.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
         .body_lines(message_lines)
         .action(
             pill_button("quit-confirm-cancel-btn", plan.cancel_label, false).on_click(cx.listener(
@@ -652,6 +692,19 @@ impl VoxidApp {
             prompt.title.clone(),
         )
         .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.consent)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.consent.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
         .body(prompt.message.clone())
         .action(
             pill_button("consent-cancel-btn", prompt.cancel_label.clone(), false)

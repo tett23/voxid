@@ -10,8 +10,8 @@ pub use self::actions::{AppAction, AppEffect, BridgeEffect, SessionAudioState, S
 pub use self::driver_assets::{AudioFilePicker, SystemAudioFilePicker};
 pub use self::quit_controller::execute_quit_action;
 pub use self::state::{
-    ContextMenuState, EscapeOutcome, GroupSyncConflictModalState, OverlayKind, OverlayState,
-    TextFocusTarget, WorkspaceUiState,
+    ContextMenuState, EscapeOutcome, GroupSyncConflictModalState, ModalFocusHandles, OverlayKind,
+    OverlayState, TextFocusTarget, WorkspaceUiState, step_modal_focus,
 };
 use crate::degraded::redact_diagnostic_text;
 
@@ -149,6 +149,7 @@ pub use self::views::eq::{
 pub use self::views::inspector::{
     PaneHeightDragState, PaneHeightDragTarget, apply_pane_height_drag, clamp_deck_height,
     clamp_eq_panel_height, clamp_inspector_height, clamp_split_ratio, effective_panel_height,
+    step_pane_height_value,
 };
 pub use self::views::right_pane::{
     resolve_active_voice_conversion_node, right_pane_toggle_presentation,
@@ -491,9 +492,8 @@ pub struct VoxidApp {
     pub quit_confirmation: Option<QuitConfirmationState>,
     pub ui: WorkspaceUiState,
     pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
-    degraded_diagnosis_focus: gpui::FocusHandle,
     pub group_sync_conflict_modal: Option<GroupSyncConflictModalState>,
-    group_sync_conflict_focus: gpui::FocusHandle,
+    pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
     pub stop_engine_on_exit: bool,
     quit_committed: bool,
@@ -530,6 +530,7 @@ impl Render for VoxidApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_FRAME);
         self.attach_window(window, cx);
+        self.sync_modal_focus_transition(window, cx);
         let rem_px = crate::ui::rem_size_px_for_scale(self.ui_text_scale);
         window.set_rem_size(px(rem_px));
         let vp = window.viewport_size();
@@ -601,6 +602,27 @@ impl Render for VoxidApp {
                     return;
                 }
                 let key = event.keystroke.key.as_str();
+                if key == "tab"
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                {
+                    let reverse = event.keystroke.modifiers.shift;
+                    let overlay = this.active_overlay_kind();
+                    if overlay != OverlayKind::None {
+                        if let Some(card) = this.modal_focus.card_focus_for(overlay).cloned() {
+                            let ring = this.modal_focus.active_focus_ring.clone();
+                            step_modal_focus(&ring, &card, reverse, window, cx);
+                        }
+                    } else if reverse {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 let cmd_or_ctrl =
                     event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
                 if cmd_or_ctrl
@@ -774,9 +796,10 @@ impl Render for VoxidApp {
             .child(bounds_tracker(Rc::clone(&self.window_root_bounds)))
             .child(self.render_top_bar(cx));
 
+        let inline_toast = self.render_chain_toast(cx);
         root = match reflow.mode {
-            ReflowMode::ThreePane => root
-                .child(
+            ReflowMode::ThreePane => {
+                let mut next = root.child(
                     div()
                         .flex_1()
                         .min_h(px(0.0))
@@ -787,13 +810,17 @@ impl Render for VoxidApp {
                         .child(self.render_sidebar(cx))
                         .child(self.render_center_pane(cx))
                         .child(self.render_right_pane(cx)),
-                )
-                .child(self.render_pane_height_divider(
+                );
+                if let Some(toast) = inline_toast {
+                    next = next.child(toast);
+                }
+                next.child(self.render_pane_height_divider(
                     "deck-height-divider",
                     PaneHeightDragTarget::BottomDeckHeight,
                     cx,
                 ))
-                .child(self.render_bottom_bgm_se_deck(window, cx)),
+                .child(self.render_bottom_bgm_se_deck(window, cx))
+            }
             ReflowMode::SinglePane => {
                 let active_pane = self.narrow_reflow_pane;
                 let tabs = div()
@@ -845,7 +872,11 @@ impl Render for VoxidApp {
                         .render_bottom_bgm_se_deck_for_reflow(true, window, cx)
                         .into_any_element(),
                 };
-                root.child(tabs).child(
+                let mut next = root.child(tabs);
+                if let Some(toast) = inline_toast {
+                    next = next.child(toast);
+                }
+                next.child(
                     div()
                         .id("narrow-pane-body")
                         .debug_selector(|| "narrow-pane-body".to_string())
@@ -860,10 +891,6 @@ impl Render for VoxidApp {
                 )
             }
         };
-
-        if let Some(toast) = self.render_chain_toast(cx) {
-            root = root.child(toast);
-        }
 
         match self.active_context_menu() {
             Some(ContextMenuState::ConfigProfileMenu) => {
@@ -1547,9 +1574,8 @@ impl VoxidApp {
             quit_confirmation: None,
             ui: WorkspaceUiState::default(),
             degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
-            degraded_diagnosis_focus: cx.focus_handle(),
             group_sync_conflict_modal: None,
-            group_sync_conflict_focus: cx.focus_handle(),
+            modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
             stop_engine_on_exit: false,
             quit_committed: false,
@@ -1575,6 +1601,95 @@ impl VoxidApp {
         let _ = app.refresh_se_queue_statuses();
         app.refresh_group_sync_conflicts_on_load();
         app
+    }
+
+    /// Synchronizes modal focus trapping and nested restore stack when `active_overlay_kind()` changes (root ADR 0200).
+    pub(crate) fn sync_modal_focus_transition(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur = self.active_overlay_kind();
+        let prev = self.modal_focus.last_active_overlay;
+        if cur == prev {
+            return;
+        }
+        self.modal_focus.last_active_overlay = cur;
+        self.modal_focus.active_focus_ring.clear();
+
+        if cur == OverlayKind::None {
+            let mut restored = None;
+            while let Some(handle) = self.modal_focus.focus_restore_stack.pop() {
+                if handle.is_rendered(window) {
+                    restored = Some(handle);
+                    break;
+                }
+            }
+            self.modal_focus.overlay_restore_stack.clear();
+            let target = restored.unwrap_or_else(|| self.root_focus.clone());
+            window.focus(&target, cx);
+            return;
+        }
+
+        if let Some(pos) = self
+            .modal_focus
+            .overlay_restore_stack
+            .iter()
+            .rposition(|k| *k == cur)
+        {
+            self.modal_focus.overlay_restore_stack.truncate(pos);
+            let popped: Vec<gpui::FocusHandle> =
+                self.modal_focus.focus_restore_stack.drain(pos..).collect();
+            let mut restored = None;
+            for handle in popped.into_iter().rev() {
+                if handle.is_rendered(window) {
+                    restored = Some(handle);
+                    break;
+                }
+            }
+            if let Some(target) = restored {
+                window.focus(&target, cx);
+            } else if let Some(card) = self.modal_focus.card_focus_for(cur) {
+                window.focus(card, cx);
+            }
+            return;
+        }
+
+        let prev_focus = window
+            .focused(cx)
+            .unwrap_or_else(|| self.root_focus.clone());
+        self.modal_focus.overlay_restore_stack.push(prev);
+        self.modal_focus.focus_restore_stack.push(prev_focus);
+        if let Some(card) = self.modal_focus.card_focus_for(cur) {
+            window.focus(card, cx);
+        }
+    }
+
+    /// Handles `Tab` / `Shift+Tab` inside an active modal card to trap focus within the card (root ADR 0200).
+    pub(crate) fn handle_modal_card_tab_key(
+        &self,
+        event: &KeyDownEvent,
+        card_focus: &gpui::FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.key.as_str() == "tab"
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.alt
+        {
+            step_modal_focus(
+                &self.modal_focus.active_focus_ring,
+                card_focus,
+                event.keystroke.modifiers.shift,
+                window,
+                cx,
+            );
+            cx.notify();
+            cx.stop_propagation();
+            return true;
+        }
+        false
     }
 
     /// Applies [`UiLayoutConfig`] values to `VoxidApp` and `VoxidShellState`

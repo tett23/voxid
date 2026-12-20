@@ -229,6 +229,10 @@ pub fn wasm_main() {
         let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
         cx.open_window(
             WindowOptions {
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Voxid".into()),
+                    ..Default::default()
+                }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
@@ -480,6 +484,10 @@ fn main() {
                     gpui::Bounds::centered(None, gpui::size(gpui::px(1360.0), gpui::px(860.0)), cx);
                 cx.open_window(
                     WindowOptions {
+                        titlebar: Some(gpui::TitlebarOptions {
+                            title: Some("Voxid UI Catalog".into()),
+                            ..Default::default()
+                        }),
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         ..Default::default()
                     },
@@ -551,6 +559,10 @@ fn main() {
         let placement = resolve_initial_window_bounds(&config_path, cx);
         let window_handle = cx.open_window(
             WindowOptions {
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Voxid".into()),
+                    ..Default::default()
+                }),
                 window_bounds: Some(WindowBounds::Windowed(placement.bounds)),
                 display_id: placement.display_id,
                 ..Default::default()

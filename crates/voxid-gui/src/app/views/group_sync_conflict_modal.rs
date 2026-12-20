@@ -371,16 +371,24 @@ impl VoxidApp {
             max_height_px: Some(680.0),
             border_color: ACCENT_AMBER,
         })
+        .aria_label(format!(
+            "グループ設定の不整合を検出 ({conflict_count} 件)"
+        ))
         .card_max_width_px(880.0)
         .viewport_size(vp_w, vp_h)
         .on_backdrop_mouse_down(cx.listener(|this, _, _, cx| {
             this.close_group_sync_conflict_modal();
             cx.notify();
         }))
-        .card_focus(&self.group_sync_conflict_focus)
-        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-            if ev.keystroke.key.as_str() == "escape" {
-                this.close_group_sync_conflict_modal();
+        .card_focus(&self.modal_focus.group_sync_conflict)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.group_sync_conflict.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -429,6 +437,7 @@ impl VoxidApp {
                     small_icon_toggle(
                         "group-sync-conflict-close",
                         render_svg_icon(IconKind::Close, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                        "Close Conflict Dialog",
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {

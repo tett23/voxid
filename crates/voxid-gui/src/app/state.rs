@@ -9,6 +9,119 @@ use crate::chain_ui::{ChainExportDialogState, ChainImportDialogState, ChainImpor
 use crate::quit_guard::QuitConfirmationState;
 use crate::tray::RestartConfirmationState;
 
+/// Centralized focus handles, explicit ring, and nested restore stack for all modals (root ADR 0200).
+#[derive(Debug, Clone)]
+pub struct ModalFocusHandles {
+    pub settings: gpui::FocusHandle,
+    pub config_profile_manage: gpui::FocusHandle,
+    pub chain_export: gpui::FocusHandle,
+    pub chain_import: gpui::FocusHandle,
+    pub chain_preview: gpui::FocusHandle,
+    pub foley_editor: gpui::FocusHandle,
+    pub degraded_diagnosis: gpui::FocusHandle,
+    pub group_sync_conflict: gpui::FocusHandle,
+    pub consent: gpui::FocusHandle,
+    pub restart_confirmation: gpui::FocusHandle,
+    pub quit_confirmation: gpui::FocusHandle,
+    pub active_focus_ring: Vec<gpui::FocusHandle>,
+    pub last_active_overlay: OverlayKind,
+    pub focus_restore_stack: Vec<gpui::FocusHandle>,
+    pub overlay_restore_stack: Vec<OverlayKind>,
+}
+
+impl ModalFocusHandles {
+    /// Creates focus handles for every modal overlay in `VoxidApp`.
+    #[must_use]
+    pub fn new(cx: &mut gpui::App) -> Self {
+        Self {
+            settings: cx.focus_handle(),
+            config_profile_manage: cx.focus_handle(),
+            chain_export: cx.focus_handle(),
+            chain_import: cx.focus_handle(),
+            chain_preview: cx.focus_handle(),
+            foley_editor: cx.focus_handle(),
+            degraded_diagnosis: cx.focus_handle(),
+            group_sync_conflict: cx.focus_handle(),
+            consent: cx.focus_handle(),
+            restart_confirmation: cx.focus_handle(),
+            quit_confirmation: cx.focus_handle(),
+            active_focus_ring: Vec::new(),
+            last_active_overlay: OverlayKind::None,
+            focus_restore_stack: Vec::new(),
+            overlay_restore_stack: Vec::new(),
+        }
+    }
+
+    /// Returns the card [`gpui::FocusHandle`] corresponding to `kind`, if any.
+    #[must_use]
+    pub fn card_focus_for(&self, kind: OverlayKind) -> Option<&gpui::FocusHandle> {
+        match kind {
+            OverlayKind::None => None,
+            OverlayKind::Settings => Some(&self.settings),
+            OverlayKind::ConfigProfileManage => Some(&self.config_profile_manage),
+            OverlayKind::ChainExport => Some(&self.chain_export),
+            OverlayKind::ChainImport => Some(&self.chain_import),
+            OverlayKind::ChainPreview => Some(&self.chain_preview),
+            OverlayKind::FoleyEditor => Some(&self.foley_editor),
+            OverlayKind::DegradedDiagnosis => Some(&self.degraded_diagnosis),
+            OverlayKind::GroupSyncConflict => Some(&self.group_sync_conflict),
+            OverlayKind::Consent => Some(&self.consent),
+            OverlayKind::RestartConfirmation => Some(&self.restart_confirmation),
+            OverlayKind::QuitConfirmation => Some(&self.quit_confirmation),
+        }
+    }
+}
+
+/// Steps keyboard focus within a modal card without allowing focus to escape (root ADR 0200).
+pub fn step_modal_focus(
+    ring: &[gpui::FocusHandle],
+    card_focus: &gpui::FocusHandle,
+    reverse: bool,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let rendered: Vec<&gpui::FocusHandle> = ring.iter().filter(|h| h.is_rendered(window)).collect();
+    if !rendered.is_empty() {
+        let next = if let Some(idx) = rendered.iter().position(|h| h.is_focused(window)) {
+            if reverse {
+                rendered[idx.checked_sub(1).unwrap_or(rendered.len() - 1)]
+            } else {
+                rendered[(idx + 1) % rendered.len()]
+            }
+        } else if reverse {
+            rendered[rendered.len() - 1]
+        } else {
+            rendered[0]
+        };
+        window.focus(next, cx);
+        return;
+    }
+
+    if reverse {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    if !card_focus.contains_focused(window, cx) {
+        if !ring.is_empty() {
+            let fallback = if reverse {
+                &ring[ring.len() - 1]
+            } else {
+                &ring[0]
+            };
+            window.focus(fallback, cx);
+        } else {
+            window.focus(card_focus, cx);
+            if !reverse {
+                window.focus_next(cx);
+                if !card_focus.contains_focused(window, cx) {
+                    window.focus(card_focus, cx);
+                }
+            }
+        }
+    }
+}
+
 /// Zero-allocation discriminant mirroring [`OverlayState`] for frame rendering and transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OverlayKind {

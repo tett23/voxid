@@ -1573,6 +1573,7 @@ impl VoxidApp {
                     },
                 ),
             ))
+            .child(self.render_pane_split_menu_section(cx))
     }
 
     pub(in crate::app) fn render_waveform_track(
