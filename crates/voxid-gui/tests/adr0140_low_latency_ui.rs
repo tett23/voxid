@@ -101,15 +101,16 @@ async fn adr0140_i4_a2_low_latency_mode_selector(cx: &mut gpui::TestAppContext) 
 
     click_selector(&mut vcx, "vc-add-btn");
     assert!(
-        vcx.debug_bounds("vc-latency-standard").is_some(),
-        "expected vc-latency-standard selector"
+        vcx.debug_bounds("right-pane-vc-latency-standard").is_some(),
+        "expected right-pane-vc-latency-standard selector"
     );
     assert!(
-        vcx.debug_bounds("vc-latency-low-latency").is_some(),
-        "expected vc-latency-low-latency selector"
+        vcx.debug_bounds("right-pane-vc-latency-low-latency")
+            .is_some(),
+        "expected right-pane-vc-latency-low-latency selector"
     );
 
-    click_selector(&mut vcx, "vc-latency-low-latency");
+    click_selector(&mut vcx, "right-pane-vc-latency-low-latency");
 
     window
         .read_with(&vcx, |this, _| {

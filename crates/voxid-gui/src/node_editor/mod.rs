@@ -27,18 +27,19 @@ use voxid::ui_state::{
 };
 
 use crate::bridge::GuiEngineBridge;
+use crate::app::ContextMenuState;
 use crate::ui::accessibility::normalize_layout_scale;
 use crate::ui::controls::{
-    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, ZoomControlIds,
-    apply_interactive_feedback, control_visual_palette, labeled_toolbar_row, on_off_toggle,
-    on_off_toggle_label, on_off_toggle_scaled, pill_button, pill_button_danger,
-    pill_button_disabled, pill_button_menu_item, pill_button_scaled, pill_button_with_icon,
-    render_zoom_controls, small_icon_toggle, small_toggle, small_toggle_scaled, toolbar_divider,
-    toolbar_group,
+    AddNodePaletteMenuSpec, ControlVisualKind, ControlVisualPalette, ControlVisualStyle,
+    OverflowMenuSpec, ZoomControlIds, add_node_palette_trigger, apply_interactive_feedback,
+    control_visual_palette, labeled_toolbar_row, on_off_toggle, on_off_toggle_label,
+    on_off_toggle_scaled, overflow_menu_trigger, pill_button, pill_button_danger,
+    pill_button_disabled, pill_button_menu_item, pill_button_scaled, render_zoom_controls,
+    small_icon_toggle, small_toggle, small_toggle_scaled, toolbar_divider, toolbar_group,
 };
-use crate::ui::icons::{
-    ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_close_icon, render_svg_icon,
-};
+use crate::ui::ia::{ADD_NODE_GROUP_ITEM_ID, NodePaletteCategory, add_node_item_id};
+use crate::ui::icons::{ICON_SIZE_XS_PX, IconKind, render_close_icon, render_svg_icon};
+use crate::ui::overlay::{AddNodePaletteMenuFrame, OverflowMenuFrame};
 use crate::ui::overlay::ContextMenuFrame;
 use crate::ui::primitives::empty_state_card;
 use crate::ui::tokens::{

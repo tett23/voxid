@@ -183,14 +183,14 @@ async fn adr0046_i1_a1_right_pane_layout_and_add_vc(cx: &mut gpui::TestAppContex
 
     assert!(vcx.debug_bounds("vc-add-btn").is_none());
     for selector in [
-        "vc-mode-manual",
-        "vc-mode-sampled",
-        "vc-mode-live",
-        "dsp-pitch_semitones-plus",
-        "dsp-formant_shift_st-plus",
-        "dsp-stereo_width_pct-plus",
-        "dsp-mix_pct-plus",
-        "vc-calibrate-sample",
+        "right-pane-vc-mode-manual",
+        "right-pane-vc-mode-sampled",
+        "right-pane-vc-mode-live",
+        "right-pane-dsp-pitch_semitones-plus",
+        "right-pane-dsp-formant_shift_st-plus",
+        "right-pane-dsp-stereo_width_pct-plus",
+        "right-pane-dsp-mix_pct-plus",
+        "right-pane-vc-calibrate-sample",
     ] {
         assert!(
             vcx.debug_bounds(selector).is_some(),
@@ -199,8 +199,8 @@ async fn adr0046_i1_a1_right_pane_layout_and_add_vc(cx: &mut gpui::TestAppContex
     }
 
     // Adjust mode and pitch from right pane.
-    click_selector(&mut vcx, "vc-mode-live");
-    click_selector(&mut vcx, "dsp-pitch_semitones-plus");
+    click_selector(&mut vcx, "right-pane-vc-mode-live");
+    click_selector(&mut vcx, "right-pane-dsp-pitch_semitones-plus");
 
     window
         .read_with(&vcx, |this, _| {
@@ -224,7 +224,7 @@ async fn adr0046_i1_a1_right_pane_layout_and_add_vc(cx: &mut gpui::TestAppContex
             this.set_sync_voice_calibration_for_test(true);
         })
         .unwrap();
-    click_selector(&mut vcx, "vc-calibrate-sample");
+    click_selector(&mut vcx, "right-pane-vc-calibrate-sample");
     window
         .read_with(&vcx, |this, _| {
             let vc = this
@@ -277,7 +277,8 @@ async fn adr0046_i1_multi_vc_and_i2_left_inspector_separation(cx: &mut gpui::Tes
         })
         .unwrap();
 
-    // Verify VoiceConversion controls are NOT in the left sidebar inspector (x < 330).
+    // When VC node is selected in NodeEditor, right pane suppresses duplicate controls and
+    // inline-graph-param-panel is the single canonical editing surface (ADR 0201).
     let left_insp_bounds = vcx
         .debug_bounds("inspector-scroll")
         .expect("left sidebar inspector should be rendered");
@@ -286,17 +287,13 @@ async fn adr0046_i1_multi_vc_and_i2_left_inspector_separation(cx: &mut gpui::Tes
         "expected left inspector in left sidebar, got {:?}",
         left_insp_bounds.origin.x
     );
-    let right_vc_bounds = vcx
-        .debug_bounds("vc-mode-manual")
-        .expect("right pane VC mode button should be rendered");
-    assert!(
-        f32::from(right_vc_bounds.origin.x) > 330.0,
-        "expected VC mode button outside left sidebar, got {:?}",
-        right_vc_bounds.origin.x
-    );
+    assert!(vcx.debug_bounds("right-pane-vc-editing-hint").is_some());
+    assert!(vcx.debug_bounds("right-pane-vc-mode-manual").is_none());
+    assert!(vcx.debug_bounds("vc-mode-manual").is_none());
+    assert!(vcx.debug_bounds("inline-vc-mode-manual").is_some());
 
-    // Edit pitch via right pane -> updates vc-2, not vc-1.
-    click_selector(&mut vcx, "dsp-pitch_semitones-plus");
+    // Edit pitch via single canonical node inspector -> updates vc-2, not vc-1.
+    click_selector(&mut vcx, "inline-dsp-pitch_semitones-plus");
     window
         .read_with(&vcx, |this, _| {
             assert_eq!(

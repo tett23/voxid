@@ -82,8 +82,22 @@ fn adr0091_i4_a3_add_empty_group_toolbar_and_wire_ports_with_undo(cx: &mut gpui:
         .unwrap();
     vcx.run_until_parked();
 
-    // + Group button must be present even with no selected nodes
-    assert!(vcx.debug_bounds("add-empty-group").is_some());
+    // Group button lives inside the + Add Node palette popover (ADR 0201).
+    assert!(vcx.debug_bounds("add-empty-group").is_none());
+    let trigger_pos = vcx
+        .debug_bounds("add-node-palette-trigger")
+        .expect("add-node-palette-trigger must be rendered")
+        .center();
+    vcx.simulate_click(trigger_pos, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("add-node-group").is_some());
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.close_all_context_menus();
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
 
     window
         .update(&mut vcx, |this, _, cx| {
