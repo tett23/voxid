@@ -6,6 +6,7 @@ mod daemon_cmd;
 mod driver_cmd;
 mod engine_cmd;
 mod help_cmd;
+mod install_cmd;
 mod mixer_cmd;
 mod obs_cmd;
 mod perf_cmd;
@@ -28,7 +29,8 @@ use voxid::engine::{IpcRequest, IpcResponse};
 use voxid::fs as vfs;
 use voxid::ui_state::AudioEngineStatus;
 
-/// Config file used when neither `--config` nor `VOXID_CONFIG` is given.
+/// Deprecated fallback constant; actual default resolution uses `vfs::resolve_default_config_path` (root ADR 0202).
+#[allow(dead_code)]
 const DEFAULT_CONFIG: &str = "config.toml";
 
 #[derive(Debug, Parser)]
@@ -119,6 +121,15 @@ enum Command {
         #[command(subcommand)]
         command: driver_cmd::DriverCommand,
     },
+    #[command(about = "Inspect and verify Voxid installation and virtual audio I/O readiness")]
+    Install {
+        #[command(subcommand)]
+        command: install_cmd::InstallCommand,
+    },
+    #[command(
+        about = "Uninstall Voxid, its virtual audio driver, and user-level daemon registration"
+    )]
+    Uninstall(install_cmd::UninstallArgs),
     #[command(
         about = "Manage the unprivileged user-level voxid audio daemon service",
         long_about = "Manage the unprivileged user-level voxid audio daemon service\n\nInstalls, removes, starts, stops, and inspects the resident audio engine\ndaemon for the current user (LaunchAgent on macOS, systemd --user on Linux,\nor user-level Task Scheduler on Windows). Never requires root and refuses to\nrun install/start as root on Unix."
@@ -445,15 +456,14 @@ type CliResultAlias<T> = CliResult<T>;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let path = cli
-        .config
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
+    let path = vfs::resolve_default_config_path(cli.config.as_deref(), None);
     match cli.command {
         None => help_cmd::run_root_human_help(&mut Cli::command()),
         Some(Command::Help(args)) => help_cmd::run_help(&mut Cli::command(), args),
         Some(Command::Daemon { command }) => daemon_cmd::run_daemon_cli(&path, command),
         Some(Command::Driver { command }) => driver_cmd::run_driver(command),
+        Some(Command::Install { command }) => install_cmd::run_install(&path, command),
+        Some(Command::Uninstall(args)) => install_cmd::run_uninstall(&path, args),
         Some(Command::Service { command }) => driver_cmd::run_service(&path, command),
         Some(other) => match run_command(&path, other) {
             Ok(()) => ExitCode::SUCCESS,
@@ -494,7 +504,10 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Bgm { command } => run_bgm(path, command),
         Command::Se { command } => run_se(path, command),
         Command::Obs { command } => obs_cmd::run_obs(path, command),
-        Command::Driver { .. } | Command::Service { .. } => unreachable!(),
+        Command::Driver { .. }
+        | Command::Install { .. }
+        | Command::Uninstall(_)
+        | Command::Service { .. } => unreachable!(),
     }
 }
 

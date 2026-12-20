@@ -1688,7 +1688,15 @@ impl VoxidApp {
                         self.platform.as_str(),
                         self.driver_status.engine_version,
                         self.driver_status.engine_protocol_version
-                    ))),
+                    )))
+                    .when(self.platform == Platform::Windows, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Uninstalling the driver here removes only DriverFeature and keeps the application."),
+                        )
+                    }),
             )
             .child(actions);
 
@@ -1946,7 +1954,7 @@ impl VoxidApp {
 
     pub(in crate::app) fn render_settings_advanced_tab(
         &mut self,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (bridge_enabled, bridge_port, bridge_addr) = self.bridge.as_ref().map_or_else(
             || (false, voxid::config::DEFAULT_LOCAL_BRIDGE_PORT, None),
@@ -2019,6 +2027,49 @@ impl VoxidApp {
                     .child("Bridge connections, diagnostics, and advanced options."),
             )
             .child(bridge_status)
+            .child(
+                div()
+                    .id("settings-app-uninstall-section")
+                    .debug_selector(|| "settings-app-uninstall-section".to_string())
+                    .p_3()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_TRACK))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("Uninstall Application"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Remove Voxid, its virtual audio driver, and user-level daemon registration. Your settings and recordings are preserved unless you opt in."),
+                            ),
+                    )
+                    .child(
+                        pill_button_danger("settings-app-uninstall-btn", "Uninstall Voxid...")
+                            .debug_selector(|| "settings-app-uninstall-btn".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.request_uninstall_application_consent();
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     pub(in crate::app) fn render_settings_panel(

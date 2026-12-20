@@ -681,7 +681,7 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (vp_w, vp_h) = self.last_viewport_size.get();
-        ConfirmDialogFrame::new(
+        let mut dialog = ConfirmDialogFrame::new(
             ModalFrameSpec {
                 backdrop_id: "consent-modal-backdrop",
                 card_id: "consent-modal-card",
@@ -705,22 +705,189 @@ impl VoxidApp {
                 cx.stop_propagation();
             }
         }))
-        .body(prompt.message.clone())
-        .action(
-            pill_button("consent-cancel-btn", prompt.cancel_label.clone(), false)
-                .debug_selector(|| "consent-cancel-btn".to_string())
+        .body(prompt.message.clone());
+
+        if let ConsentAction::UninstallApplication { remove_user_data } = prompt.action {
+            let box_marker = if remove_user_data { "[x]" } else { "[ ]" };
+            let checkbox = div()
+                .id("consent-remove-user-data-checkbox")
+                .debug_selector(|| "consent-remove-user-data-checkbox".to_string())
+                .cursor_pointer()
+                .w_full()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if remove_user_data {
+                    ACCENT_RED
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .bg(rgb(BG_TRACK))
+                .flex()
+                .items_start()
+                .gap_2()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.cancel_consent_prompt();
+                    this.toggle_uninstall_remove_user_data();
                     cx.notify();
-                })),
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(if remove_user_data {
+                            ACCENT_RED
+                        } else {
+                            TEXT_MUTED
+                        }))
+                        .child(box_marker),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Also delete my settings, voice/config profiles, and Voxid-managed audio assets"),
+                );
+            dialog = dialog.checkbox(checkbox);
+        }
+
+        dialog
+            .action(
+                pill_button("consent-cancel-btn", prompt.cancel_label.clone(), false)
+                    .debug_selector(|| "consent-cancel-btn".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cancel_consent_prompt();
+                        cx.notify();
+                    })),
+            )
+            .action(
+                pill_button_danger("consent-confirm-btn", prompt.confirm_label.clone())
+                    .debug_selector(|| "consent-confirm-btn".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_consent_prompt();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    pub(in crate::app) fn render_onboarding_wizard_modal(
+        &self,
+        wizard: &OnboardingWizardState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (title, body_text, next_label) = match wizard.step {
+            OnboardingStep::WelcomeAndDriver => (
+                "Welcome to Voxid",
+                match self.platform {
+                    Platform::MacOs => {
+                        "Set up the virtual audio driver to route audio to OBS Studio and other apps. No terminal steps are required."
+                    }
+                    Platform::Windows => {
+                        "Complete virtual audio driver setup to expose Voxid devices in Windows audio settings. No console window is required."
+                    }
+                    Platform::Linux | Platform::Other => {
+                        "Voxid uses your user PipeWire session for dynamic virtual audio devices. Start PipeWire if unavailable and refresh."
+                    }
+                }
+                .to_string(),
+                "Continue",
+            ),
+            OnboardingStep::ResidentDaemonOption => (
+                "Background Audio Engine",
+                if wizard.install_daemon {
+                    "User-level background startup is enabled for your login session."
+                } else {
+                    "You can optionally keep the Voxid audio engine running in the background for your user account."
+                }
+                .to_string(),
+                "Next",
+            ),
+            OnboardingStep::HealthCheckResult => {
+                let summary = match &wizard.health_report {
+                    Some(report) if report.virtual_io_ready => {
+                        "Virtual audio I/O is ready. You can start routing audio right away."
+                    }
+                    Some(_) => {
+                        "Setup can continue in degraded mode. Check Settings -> Driver or Settings -> Advanced for details."
+                    }
+                    None => {
+                        "Finish setup now. You can revisit audio driver status at any time in Settings -> Driver."
+                    }
+                };
+                ("Setup Summary", summary.to_string(), "Finish")
+            }
+        };
+
+        let mut dialog = ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "onboarding-wizard-backdrop",
+                card_id: "onboarding-wizard-card",
+                width_px: 440.0,
+                max_height_px: None,
+                border_color: BORDER_SUBTLE,
+            },
+            title,
         )
-        .action(
-            pill_button_danger("consent-confirm-btn", prompt.confirm_label.clone())
-                .debug_selector(|| "consent-confirm-btn".to_string())
+        .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.onboarding_wizard)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.onboarding_wizard.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
+        .body(body_text);
+
+        if wizard.step == OnboardingStep::ResidentDaemonOption {
+            let marker = if wizard.install_daemon { "[x]" } else { "[ ]" };
+            let toggle = div()
+                .id("onboarding-daemon-toggle")
+                .debug_selector(|| "onboarding-daemon-toggle".to_string())
+                .cursor_pointer()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_TRACK))
+                .flex()
+                .items_center()
+                .gap_2()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.confirm_consent_prompt();
+                    this.toggle_onboarding_install_daemon();
                     cx.notify();
-                })),
-        )
+                }))
+                .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(marker))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Start background audio engine automatically on login"),
+                );
+            dialog = dialog.checkbox(toggle);
+        }
+
+        dialog
+            .action(
+                pill_button("onboarding-skip-btn", "Skip", false)
+                    .debug_selector(|| "onboarding-skip-btn".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.skip_onboarding_wizard();
+                        cx.notify();
+                    })),
+            )
+            .action(
+                pill_button("onboarding-next-btn", next_label, true)
+                    .debug_selector(|| "onboarding-next-btn".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.advance_onboarding_step();
+                        cx.notify();
+                    })),
+            )
     }
 }

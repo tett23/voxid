@@ -404,14 +404,18 @@ pub fn build_windows_elevation_request(
 
     let (executable, arguments) = if is_msi {
         let quoted = quote_windows_arg(&path_str)?;
-        let flag = match action {
-            ElevationAction::Install | ElevationAction::Update => "/i",
-            ElevationAction::Uninstall => "/x",
+        let args = match action {
+            ElevationAction::Install | ElevationAction::Update => {
+                format!("/i {quoted} /passive /norestart")
+            }
+            ElevationAction::Uninstall => {
+                format!("/i {quoted} REMOVE=DriverFeature /passive /norestart")
+            }
+            ElevationAction::UninstallProduct => {
+                format!("/x {quoted} /passive /norestart")
+            }
         };
-        (
-            windows_msiexec_path(),
-            format!("{flag} {quoted} /passive /norestart"),
-        )
+        (windows_msiexec_path(), args)
     } else {
         if path_str.contains('\0') || path_str.contains('\r') || path_str.contains('\n') {
             return Err("Windows helper path contains forbidden control character".to_string());
@@ -420,6 +424,7 @@ pub fn build_windows_elevation_request(
             ElevationAction::Install => "--install",
             ElevationAction::Update => "--update",
             ElevationAction::Uninstall => "--uninstall",
+            ElevationAction::UninstallProduct => "--uninstall-product",
         };
         (installer_path.to_path_buf(), flag.to_string())
     };

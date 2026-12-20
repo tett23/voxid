@@ -21,6 +21,7 @@ pub struct ModalFocusHandles {
     pub degraded_diagnosis: gpui::FocusHandle,
     pub group_sync_conflict: gpui::FocusHandle,
     pub consent: gpui::FocusHandle,
+    pub onboarding_wizard: gpui::FocusHandle,
     pub restart_confirmation: gpui::FocusHandle,
     pub quit_confirmation: gpui::FocusHandle,
     pub active_focus_ring: Vec<gpui::FocusHandle>,
@@ -43,6 +44,7 @@ impl ModalFocusHandles {
             degraded_diagnosis: cx.focus_handle(),
             group_sync_conflict: cx.focus_handle(),
             consent: cx.focus_handle(),
+            onboarding_wizard: cx.focus_handle(),
             restart_confirmation: cx.focus_handle(),
             quit_confirmation: cx.focus_handle(),
             active_focus_ring: Vec::new(),
@@ -66,6 +68,7 @@ impl ModalFocusHandles {
             OverlayKind::DegradedDiagnosis => Some(&self.degraded_diagnosis),
             OverlayKind::GroupSyncConflict => Some(&self.group_sync_conflict),
             OverlayKind::Consent => Some(&self.consent),
+            OverlayKind::OnboardingWizard => Some(&self.onboarding_wizard),
             OverlayKind::RestartConfirmation => Some(&self.restart_confirmation),
             OverlayKind::QuitConfirmation => Some(&self.quit_confirmation),
         }
@@ -136,6 +139,7 @@ pub enum OverlayKind {
     DegradedDiagnosis,
     GroupSyncConflict,
     Consent,
+    OnboardingWizard,
     RestartConfirmation,
     QuitConfirmation,
 }
@@ -167,10 +171,30 @@ pub struct GroupSyncConflictModalState {
     pub error: Option<String>,
 }
 
+/// Active step in the first-run onboarding wizard (root ADR 0202).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnboardingStep {
+    #[default]
+    WelcomeAndDriver,
+    ResidentDaemonOption,
+    HealthCheckResult,
+}
+
+/// First-run onboarding wizard state (root ADR 0202).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OnboardingWizardState {
+    pub step: OnboardingStep,
+    pub install_daemon: bool,
+    pub in_progress: bool,
+    pub health_report: Option<voxid::install::InstallHealthReport>,
+    pub last_error: Option<String>,
+}
+
 /// Exclusive modal/panel overlay state for `VoxidApp` (root ADR 0178, invariant `I1`).
 ///
-/// Includes [`OverlayState::DegradedDiagnosis`] from ADR 0192 and
-/// [`OverlayState::GroupSyncConflict`] from ADR 0196.
+/// Includes [`OverlayState::DegradedDiagnosis`] from ADR 0192,
+/// [`OverlayState::GroupSyncConflict`] from ADR 0196, and
+/// [`OverlayState::OnboardingWizard`] from ADR 0202.
 #[derive(Debug, Clone, Default)]
 pub enum OverlayState {
     #[default]
@@ -186,6 +210,7 @@ pub enum OverlayState {
     DegradedDiagnosis,
     GroupSyncConflict(GroupSyncConflictModalState),
     Consent(ConsentPromptState),
+    OnboardingWizard(OnboardingWizardState),
     RestartConfirmation(RestartConfirmationState),
     QuitConfirmation(QuitConfirmationState),
 }
@@ -205,6 +230,7 @@ impl OverlayState {
             Self::DegradedDiagnosis => OverlayKind::DegradedDiagnosis,
             Self::GroupSyncConflict(_) => OverlayKind::GroupSyncConflict,
             Self::Consent(_) => OverlayKind::Consent,
+            Self::OnboardingWizard(_) => OverlayKind::OnboardingWizard,
             Self::RestartConfirmation(_) => OverlayKind::RestartConfirmation,
             Self::QuitConfirmation(_) => OverlayKind::QuitConfirmation,
         }

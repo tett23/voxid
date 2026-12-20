@@ -18,6 +18,9 @@ impl VoxidApp {
         {
             return OverlayKind::Consent;
         }
+        if self.onboarding_wizard.is_some() {
+            return OverlayKind::OnboardingWizard;
+        }
         if self.group_sync_conflict_modal.is_some() {
             return OverlayKind::GroupSyncConflict;
         }
@@ -72,6 +75,10 @@ impl VoxidApp {
                 .consent_prompt
                 .clone()
                 .map_or(OverlayState::None, OverlayState::Consent),
+            OverlayKind::OnboardingWizard => self
+                .onboarding_wizard
+                .clone()
+                .map_or(OverlayState::None, OverlayState::OnboardingWizard),
             OverlayKind::RestartConfirmation => self
                 .restart_confirmation
                 .map_or(OverlayState::None, OverlayState::RestartConfirmation),
@@ -310,6 +317,9 @@ impl VoxidApp {
         if keep != OverlayKind::Consent {
             self.state.consent_prompt = None;
         }
+        if keep != OverlayKind::OnboardingWizard {
+            self.onboarding_wizard = None;
+        }
         if keep.is_high_priority_confirmation() {
             if keep != OverlayKind::RestartConfirmation {
                 self.restart_confirmation = None;
@@ -458,6 +468,10 @@ impl VoxidApp {
             }
             OverlayKind::Consent => {
                 self.cancel_consent_prompt();
+                EscapeOutcome::ClosedOverlay
+            }
+            OverlayKind::OnboardingWizard => {
+                self.skip_onboarding_wizard();
                 EscapeOutcome::ClosedOverlay
             }
             OverlayKind::FoleyEditor => {
