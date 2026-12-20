@@ -764,6 +764,96 @@ pub fn base_dir(config_path: &Path) -> &Path {
     }
 }
 
+/// Resolves the default `config.toml` path while preserving `./config.toml` compatibility
+/// in development directories and otherwise using the OS user config directory (root ADR 0202).
+///
+/// Priority:
+/// 1. CLI `--config <PATH>`
+/// 2. `VOXID_CONFIG` (when non-empty)
+/// 3. `./config.toml` when it already exists
+/// 4. OS standard user config directory (`~/Library/Application Support/voxid/config.toml`
+///    on macOS, `$XDG_CONFIG_HOME/voxid/config.toml` or `~/.config/voxid/config.toml` on
+///    Linux, `%APPDATA%\voxid\config.toml` on Windows)
+#[must_use]
+pub fn resolve_default_config_path_for(
+    platform: crate::driver::Platform,
+    cli_arg: Option<&Path>,
+    env_config: Option<&str>,
+    cwd_config_exists: bool,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+    appdata: Option<&str>,
+) -> PathBuf {
+    fn non_empty(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    if let Some(p) = cli_arg {
+        return p.to_path_buf();
+    }
+    if let Some(s) = non_empty(env_config) {
+        return PathBuf::from(s);
+    }
+    if cwd_config_exists {
+        return PathBuf::from("config.toml");
+    }
+
+    match platform {
+        crate::driver::Platform::MacOs => match non_empty(home) {
+            Some(h) => PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+                .join("voxid")
+                .join("config.toml"),
+            None => PathBuf::from("config.toml"),
+        },
+        crate::driver::Platform::Windows => match non_empty(appdata) {
+            Some(a) => {
+                if std::path::MAIN_SEPARATOR == '\\' {
+                    PathBuf::from(a).join("voxid").join("config.toml")
+                } else {
+                    PathBuf::from(format!(
+                        "{}\\voxid\\config.toml",
+                        a.trim_end_matches(['\\', '/'])
+                    ))
+                }
+            }
+            None => PathBuf::from("config.toml"),
+        },
+        crate::driver::Platform::Linux | crate::driver::Platform::Other => {
+            if let Some(xdg) = non_empty(xdg_config_home) {
+                PathBuf::from(xdg).join("voxid").join("config.toml")
+            } else if let Some(h) = non_empty(home) {
+                PathBuf::from(h)
+                    .join(".config")
+                    .join("voxid")
+                    .join("config.toml")
+            } else {
+                PathBuf::from("config.toml")
+            }
+        }
+    }
+}
+
+/// Resolves the default `config.toml` path from process environment variables and
+/// whether `./config.toml` exists in the current working directory (root ADR 0202).
+#[must_use]
+pub fn resolve_default_config_path(cli_arg: Option<&Path>, env_config: Option<&str>) -> PathBuf {
+    let cwd_config_exists = Path::new("config.toml").is_file();
+    let xdg_config_home = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let appdata = std::env::var("APPDATA").ok();
+    resolve_default_config_path_for(
+        crate::driver::Platform::current(),
+        cli_arg,
+        env_config,
+        cwd_config_exists,
+        xdg_config_home.as_deref(),
+        home.as_deref(),
+        appdata.as_deref(),
+    )
+}
+
 /// Target platform used when resolving the default recording output directory (ADR 0026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingPlatform {

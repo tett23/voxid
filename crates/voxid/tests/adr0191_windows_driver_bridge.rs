@@ -128,7 +128,19 @@ fn adr0191_i6_a3_windows_driver_installer_handles_launch_cancel_and_missing() {
     let uninstall_req =
         build_windows_elevation_request(ElevationAction::Uninstall, &msi_path).unwrap();
     assert!(uninstall_req.hide_window);
-    assert!(uninstall_req.arguments.starts_with("/x \""));
+    assert!(uninstall_req.arguments.starts_with("/i \""));
+    assert!(uninstall_req.arguments.contains("REMOVE=DriverFeature"));
+    assert!(uninstall_req.arguments.contains("/passive /norestart"));
+
+    let uninstall_product_req =
+        build_windows_elevation_request(ElevationAction::UninstallProduct, &msi_path).unwrap();
+    assert!(uninstall_product_req.hide_window);
+    assert!(uninstall_product_req.arguments.starts_with("/x \""));
+    assert!(
+        uninstall_product_req
+            .arguments
+            .contains("/passive /norestart")
+    );
 
     // Helper fallback when MSI is absent.
     let helper_dir = dir.join("helper");

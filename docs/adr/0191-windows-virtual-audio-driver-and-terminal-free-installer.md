@@ -1,6 +1,6 @@
 # ADR 0191: Windows 仮想オーディオドライバおよびターミナル非表示インストーラの設計
 
-Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0050-sync-virtual-device-name-to-os.md","docs/adr/0107-sync-virtual-devices-linux-and-windows-ci.md","docs/adr/0121-ci-verify-windows-linux-audio-devices.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 3. ターミナル非表示の導入、更新、削除および voxid-gui 要件","by":["docs/adr/0202-cross-platform-installer-and-uninstaller.md"],"kind":"replace","note":"Windows driver-only uninstall uses msiexec /i <path> REMOVE=DriverFeature /passive /norestart; /x is reserved for full product uninstall (Settings -> Advanced and ARP)."}],"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0050-sync-virtual-device-name-to-os.md","docs/adr/0107-sync-virtual-devices-linux-and-windows-ci.md","docs/adr/0121-ci-verify-windows-linux-audio-devices.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md"]}
 
 ## 文脈
 

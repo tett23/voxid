@@ -24,6 +24,7 @@ pub enum ConsentAction {
     OverwritePreset { name: String },
     PrivilegedDriverInstall,
     UninstallDriver,
+    UninstallApplication { remove_user_data: bool },
     RequestPermission { target: String },
 }
 
@@ -92,6 +93,42 @@ impl ConsentPromptState {
             action: ConsentAction::UninstallDriver,
             title: "Uninstall Driver".to_string(),
             message: message.to_string(),
+            confirm_label: "Uninstall".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+
+    /// 統合アプリケーションアンインストールの同意確認プロンプトを生成する (root ADR 0202)。
+    #[must_use]
+    pub fn uninstall_application(
+        platform: crate::driver::Platform,
+        recording_active: bool,
+        remove_user_data: bool,
+    ) -> Self {
+        let recording_note = if recording_active {
+            " Active recording will be finalized and stopped before uninstalling."
+        } else {
+            ""
+        };
+        let target_summary = match platform {
+            crate::driver::Platform::MacOs => {
+                "Removes /Applications/Voxid.app, /Library/Audio/Plug-Ins/HAL/Voxid.driver, the user-level LaunchAgent, installer receipts, logs, and runtime files."
+            }
+            crate::driver::Platform::Windows => {
+                "Removes Voxid from Program Files, the virtual audio driver, the VoxidEngine startup task, logs, and runtime files."
+            }
+            crate::driver::Platform::Linux | crate::driver::Platform::Other => {
+                "Removes the Voxid binaries, desktop entry, systemd --user unit, logs, and runtime files."
+            }
+        };
+        let message = format!(
+            "{target_summary}{recording_note} Your Downloads folder and custom recording directories are never deleted automatically."
+        );
+        Self {
+            reason: UiBlockingReason::UserConsentRequired,
+            action: ConsentAction::UninstallApplication { remove_user_data },
+            title: "Uninstall Voxid".to_string(),
+            message,
             confirm_label: "Uninstall".to_string(),
             cancel_label: "Cancel".to_string(),
         }

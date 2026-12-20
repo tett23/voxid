@@ -430,6 +430,119 @@ impl VoxidApp {
         self.ui.open_overlay(OverlayState::Consent(prompt));
     }
 
+    /// Opens the integrated application uninstall confirmation modal from Settings -> Advanced (root ADR 0202).
+    pub fn request_uninstall_application_consent(&mut self) {
+        if self.is_driver_operation_in_progress() || !self.can_open_non_confirmation_overlay() {
+            return;
+        }
+        let recording_active = self.state.audio_status.recording_active;
+        let prompt =
+            ConsentPromptState::uninstall_application(self.platform, recording_active, false);
+        if !self.show_settings_panel {
+            self.clear_other_overlays_for(OverlayKind::Consent);
+        } else {
+            self.close_all_context_menus();
+            self.close_picker();
+        }
+        self.state.consent_prompt = Some(prompt.clone());
+        self.ui.open_overlay(OverlayState::Consent(prompt));
+    }
+
+    /// Triggers the integrated uninstall flow with user-data retention policy (root ADR 0202).
+    pub fn handle_uninstall_application(&mut self, remove_user_data: bool) {
+        let msg = if remove_user_data {
+            "Uninstall plan prepared (app, driver, daemon, runtime files, and Voxid-managed user data). Downloads and custom recording folders are protected."
+        } else {
+            "Uninstall plan prepared (app, driver, daemon, and runtime files). Your settings, profiles, and recordings are preserved."
+        };
+        self.preflight_status_message = Some(msg.to_string());
+    }
+
+    /// Opens the first-run onboarding wizard only when virtual I/O is not ready and
+    /// no completion/skip marker has been recorded (root ADR 0202).
+    pub fn maybe_open_onboarding_wizard(
+        &mut self,
+        virtual_io_ready: bool,
+        marker: Option<&voxid::install::OnboardingCompletionMarker>,
+    ) -> bool {
+        if !voxid::install::should_open_onboarding_wizard(virtual_io_ready, marker) {
+            return false;
+        }
+        if !self.can_open_non_confirmation_overlay() {
+            return false;
+        }
+        let wizard = OnboardingWizardState::default();
+        self.clear_other_overlays_for(OverlayKind::OnboardingWizard);
+        self.onboarding_wizard = Some(wizard.clone());
+        self.ui.open_overlay(OverlayState::OnboardingWizard(wizard));
+        true
+    }
+
+    /// Advances the onboarding wizard to the next step (root ADR 0202).
+    pub fn advance_onboarding_step(&mut self) {
+        let Some(wizard) = &mut self.onboarding_wizard else {
+            return;
+        };
+        match wizard.step {
+            OnboardingStep::WelcomeAndDriver => {
+                wizard.step = OnboardingStep::ResidentDaemonOption;
+            }
+            OnboardingStep::ResidentDaemonOption => {
+                wizard.step = OnboardingStep::HealthCheckResult;
+            }
+            OnboardingStep::HealthCheckResult => {
+                self.complete_onboarding_wizard();
+                return;
+            }
+        }
+        let updated = wizard.clone();
+        self.ui.overlay = OverlayState::OnboardingWizard(updated);
+    }
+
+    /// Toggles the optional user-level resident daemon choice in the onboarding wizard (root ADR 0202).
+    pub fn toggle_onboarding_install_daemon(&mut self) {
+        if let Some(wizard) = &mut self.onboarding_wizard {
+            wizard.install_daemon = !wizard.install_daemon;
+            let updated = wizard.clone();
+            self.ui.overlay = OverlayState::OnboardingWizard(updated);
+        }
+    }
+
+    fn persist_onboarding_marker(&mut self, completed: bool, skipped: bool) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(config_path) = self.bridge.as_ref().map(|b| b.config_path().to_path_buf()) {
+            let marker = voxid::install::OnboardingCompletionMarker {
+                completed,
+                skipped,
+                engine_version: voxid::VERSION.to_string(),
+            };
+            if let Err(err) = voxid::install::save_onboarding_marker(&config_path, &marker) {
+                self.preflight_status_message =
+                    Some(format!("Failed to save onboarding state: {err}"));
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = (completed, skipped);
+    }
+
+    /// Marks onboarding complete and closes the wizard (root ADR 0202).
+    pub fn complete_onboarding_wizard(&mut self) {
+        self.persist_onboarding_marker(true, false);
+        self.onboarding_wizard = None;
+        if matches!(self.ui.overlay, OverlayState::OnboardingWizard(_)) {
+            self.ui.close_overlay();
+        }
+    }
+
+    /// Marks onboarding skipped and closes the wizard (root ADR 0202).
+    pub fn skip_onboarding_wizard(&mut self) {
+        self.persist_onboarding_marker(false, true);
+        self.onboarding_wizard = None;
+        if matches!(self.ui.overlay, OverlayState::OnboardingWizard(_)) {
+            self.ui.close_overlay();
+        }
+    }
+
     pub fn handle_install_or_update_driver(&mut self) {
         if self.is_driver_operation_in_progress() || self.bridge.is_none() {
             return;

@@ -10,8 +10,9 @@ pub use self::actions::{AppAction, AppEffect, BridgeEffect, SessionAudioState, S
 pub use self::driver_assets::{AudioFilePicker, SystemAudioFilePicker};
 pub use self::quit_controller::execute_quit_action;
 pub use self::state::{
-    ContextMenuState, EscapeOutcome, GroupSyncConflictModalState, ModalFocusHandles, OverlayKind,
-    OverlayState, TextFocusTarget, WorkspaceUiState, step_modal_focus,
+    ContextMenuState, EscapeOutcome, GroupSyncConflictModalState, ModalFocusHandles,
+    OnboardingStep, OnboardingWizardState, OverlayKind, OverlayState, TextFocusTarget,
+    WorkspaceUiState, step_modal_focus,
 };
 use crate::degraded::redact_diagnostic_text;
 
@@ -493,6 +494,7 @@ pub struct VoxidApp {
     pub ui: WorkspaceUiState,
     pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
     pub group_sync_conflict_modal: Option<GroupSyncConflictModalState>,
+    pub onboarding_wizard: Option<OnboardingWizardState>,
     pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
     pub stop_engine_on_exit: bool,
@@ -971,11 +973,20 @@ impl Render for VoxidApp {
             OverlayKind::Consent => {
                 if let Some(prompt) = self.state.consent_prompt.clone() {
                     if self.show_settings_panel
-                        && matches!(prompt.action, ConsentAction::UninstallDriver)
+                        && matches!(
+                            prompt.action,
+                            ConsentAction::UninstallDriver
+                                | ConsentAction::UninstallApplication { .. }
+                        )
                     {
                         root = root.child(self.render_settings_panel(cx));
                     }
                     root = root.child(self.render_consent_modal(&prompt, cx));
+                }
+            }
+            OverlayKind::OnboardingWizard => {
+                if let Some(wizard) = self.onboarding_wizard.clone() {
+                    root = root.child(self.render_onboarding_wizard_modal(&wizard, cx));
                 }
             }
             OverlayKind::RestartConfirmation => {
@@ -1575,6 +1586,7 @@ impl VoxidApp {
             ui: WorkspaceUiState::default(),
             degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
             group_sync_conflict_modal: None,
+            onboarding_wizard: None,
             modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
             stop_engine_on_exit: false,

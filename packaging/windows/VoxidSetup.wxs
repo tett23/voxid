@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WiX Toolset v4/v5 integrated Windows installer manifest for VoxidSetup.msi (root ADR 0202).
+  Separates AppFeature (required) from DriverFeature (optional / independently removable via
+  REMOVE=DriverFeature), while ARP / msiexec /x removes the full product.
+  Never invokes console executables; kernel driver actions run via native DLL custom actions.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Voxid"
+    Manufacturer="Voxid Project"
+    Version="$(var.ProductVersion)"
+    UpgradeCode="9A1A2B7E-4D5F-4C8A-9C3B-2E6F8D019102"
+    Scope="perMachine"
+    InstallerVersion="500">
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of Voxid is already installed."
+      Schedule="afterInstallInitialize" />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Add/Remove Programs (ARP) metadata -->
+    <Property Id="ARPPRODUCTICON" Value="VoxidIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/tett23/voxid" />
+    <Property Id="VOXID_REMOVE_USER_DATA" Value="0" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Voxid" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Voxid" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
+      <Component Id="VoxidGuiExe" Guid="A2C7411E-8C2E-4A91-9A30-8A0202000001">
+        <File Id="voxid_gui.exe" Source="$(var.BinDir)\voxid-gui.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="VoxidCliExe" Guid="A2C7411E-8C2E-4A91-9A30-8A0202000002">
+        <File Id="voxid.exe" Source="$(var.BinDir)\voxid.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents" Directory="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="A2C7411E-8C2E-4A91-9A30-8A0202000003">
+        <Shortcut
+          Id="VoxidStartMenuShortcut"
+          Name="Voxid"
+          Description="Virtual audio device and DSP mixer"
+          Target="[INSTALLFOLDER]voxid-gui.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Voxid\Installer"
+          Name="installed"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!--
+      DriverFeature holds signed VoxidAudio.sys/.inf/.cat (Phase 2 gated).
+      SettingsTab::Driver removes ONLY this feature via:
+        msiexec /i VoxidSetup.msi REMOVE=DriverFeature /passive /norestart
+      SettingsTab::Advanced and ARP remove the entire product via:
+        msiexec /x VoxidSetup.msi /passive /norestart
+    -->
+    <ComponentGroup Id="DriverComponents" Directory="INSTALLFOLDER">
+      <?if $(var.IncludeDriver) = 1 ?>
+      <Component Id="VoxidAudioDriverPackage" Guid="A2C7411E-8C2E-4A91-9A30-8A0202000010">
+        <File Id="VoxidAudio.sys" Source="$(var.DriverDir)\VoxidAudio.sys" KeyPath="yes" />
+        <File Id="VoxidAudio.inf" Source="$(var.DriverDir)\VoxidAudio.inf" />
+        <File Id="VoxidAudio.cat" Source="$(var.DriverDir)\VoxidAudio.cat" />
+      </Component>
+      <?endif ?>
+    </ComponentGroup>
+
+    <Feature Id="AppFeature" Title="Voxid Application" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="AppComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+
+    <Feature Id="DriverFeature" Title="Voxid Virtual Audio Driver" Level="1" AllowAbsent="yes">
+      <ComponentGroupRef Id="DriverComponents" />
+    </Feature>
+  </Package>
+</Wix>

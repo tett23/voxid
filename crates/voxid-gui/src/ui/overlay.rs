@@ -295,6 +295,7 @@ pub struct ConfirmDialogFrame {
     frame: ModalFrame,
     title: SharedString,
     body_lines: Vec<SharedString>,
+    checkbox: Option<AnyElement>,
     actions: Vec<AnyElement>,
 }
 
@@ -309,8 +310,16 @@ impl ConfirmDialogFrame {
                 .aria_label(title.clone()),
             title,
             body_lines: Vec::new(),
+            checkbox: None,
             actions: Vec::new(),
         }
+    }
+
+    /// Appends an optional consent checkbox above the action row (root ADR 0202).
+    #[must_use]
+    pub fn checkbox(mut self, checkbox: impl IntoElement) -> Self {
+        self.checkbox = Some(checkbox.into_any_element());
+        self
     }
 
     /// Appends a body paragraph line.
@@ -417,6 +426,7 @@ impl ConfirmDialogFrame {
                     .child(self.title),
             )
             .child(body)
+            .when_some(self.checkbox, |el, cb| el.child(cb))
             .child(
                 div()
                     .w_full()

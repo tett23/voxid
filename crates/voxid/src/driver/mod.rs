@@ -55,7 +55,8 @@ pub const EXIT_PROTOCOL: u8 = 76;
 pub const EXIT_NOPERM: u8 = 77;
 
 /// Target operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Platform {
     MacOs,
     Linux,
@@ -476,12 +477,15 @@ pub fn driver_install_state_from_version(
     }
 }
 
-/// Action requested through Windows UAC elevation (ADR 0191).
+/// Action requested through Windows UAC elevation (ADR 0191, root ADR 0202).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElevationAction {
     Install,
     Update,
+    /// Uninstalls only the virtual audio driver feature (`REMOVE=DriverFeature`) while keeping the app.
     Uninstall,
+    /// Uninstalls the entire Voxid product (`/x`).
+    UninstallProduct,
 }
 
 /// Sanitized request passed to [`WindowsElevationLauncher`] (ADR 0191).

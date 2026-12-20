@@ -222,12 +222,31 @@ impl VoxidApp {
         }
     }
 
+    pub(super) fn is_settings_backed_consent(action: &ConsentAction) -> bool {
+        matches!(
+            action,
+            ConsentAction::UninstallDriver | ConsentAction::UninstallApplication { .. }
+        )
+    }
+
+    pub fn toggle_uninstall_remove_user_data(&mut self) {
+        if let Some(prompt) = &mut self.state.consent_prompt
+            && let ConsentAction::UninstallApplication { remove_user_data } = &mut prompt.action
+        {
+            *remove_user_data = !*remove_user_data;
+            let updated = prompt.clone();
+            if matches!(self.ui.overlay, OverlayState::Consent(_)) {
+                self.ui.overlay = OverlayState::Consent(updated);
+            }
+        }
+    }
+
     pub(super) fn confirm_consent_prompt(&mut self) {
         let Some(action) = self.state.confirm_consent() else {
             return;
         };
         if matches!(self.ui.overlay, OverlayState::Consent(_)) {
-            if self.show_settings_panel && matches!(action, ConsentAction::UninstallDriver) {
+            if self.show_settings_panel && Self::is_settings_backed_consent(&action) {
                 self.ui.open_overlay(OverlayState::Settings {
                     tab: self.active_settings_tab,
                 });
@@ -239,6 +258,9 @@ impl VoxidApp {
             ConsentAction::DeleteChannel { channel_id, .. } => self.remove_channel(channel_id),
             ConsentAction::DeleteGroup { group_id, .. } => self.remove_group(group_id),
             ConsentAction::UninstallDriver => self.handle_uninstall_driver(),
+            ConsentAction::UninstallApplication { remove_user_data } => {
+                self.handle_uninstall_application(remove_user_data);
+            }
             ConsentAction::OverwritePreset { .. }
             | ConsentAction::PrivilegedDriverInstall
             | ConsentAction::RequestPermission { .. } => {}
@@ -246,13 +268,14 @@ impl VoxidApp {
     }
 
     pub(super) fn cancel_consent_prompt(&mut self) {
-        let was_uninstall = matches!(
-            self.state.consent_prompt.as_ref().map(|p| &p.action),
-            Some(ConsentAction::UninstallDriver)
-        );
+        let was_settings_backed = self
+            .state
+            .consent_prompt
+            .as_ref()
+            .is_some_and(|p| Self::is_settings_backed_consent(&p.action));
         self.state.cancel_consent();
         if matches!(self.ui.overlay, OverlayState::Consent(_)) {
-            if self.show_settings_panel && was_uninstall {
+            if self.show_settings_panel && was_settings_backed {
                 self.ui.open_overlay(OverlayState::Settings {
                     tab: self.active_settings_tab,
                 });

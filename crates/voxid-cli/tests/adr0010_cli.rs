@@ -135,6 +135,8 @@ Commands:
   monitor         Manage physical monitor output device
   run             Run the headless audio routing daemon
   driver          Install, update, and remove the native virtual audio driver
+  install         Inspect and verify Voxid installation and virtual audio I/O readiness
+  uninstall       Uninstall Voxid, its virtual audio driver, and user-level daemon registration
   daemon          Manage the unprivileged user-level voxid audio daemon service
   engine          Low-level audio engine runtime commands
   service         Manage the systemd user unit for `voxid run` (Linux)

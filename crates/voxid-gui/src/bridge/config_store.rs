@@ -6,18 +6,26 @@ use super::*;
 #[cfg(not(target_family = "wasm"))]
 pub const SAVE_DEBOUNCE: Duration = Duration::from_secs(5);
 
-/// Resolves the `config.toml` path in order: CLI `--config`, `VOXID_CONFIG`, `./config.toml`.
+/// Resolves the `config.toml` path in order: CLI `--config`, `VOXID_CONFIG`,
+/// existing `./config.toml`, then OS standard user config directory (root ADR 0202).
 #[must_use]
 pub fn resolve_config_path(cli_arg: Option<&Path>, env_val: Option<&str>) -> PathBuf {
-    if let Some(p) = cli_arg {
-        return p.to_path_buf();
-    }
-    if let Some(s) = env_val
-        && !s.is_empty()
+    #[cfg(not(target_family = "wasm"))]
     {
-        return PathBuf::from(s);
+        voxid::fs::resolve_default_config_path(cli_arg, env_val)
     }
-    PathBuf::from("config.toml")
+    #[cfg(target_family = "wasm")]
+    {
+        if let Some(p) = cli_arg {
+            return p.to_path_buf();
+        }
+        if let Some(s) = env_val
+            && !s.is_empty()
+        {
+            return PathBuf::from(s);
+        }
+        PathBuf::from("config.toml")
+    }
 }
 
 /// 外部ファイル変更検知後のデバウンス時間（エディタの原子的保存や連続書き込みの安定待ち）。
