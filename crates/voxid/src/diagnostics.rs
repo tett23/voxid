@@ -116,18 +116,46 @@ impl IoRecoveryTrigger {
 pub struct CaptureDiagnosticCounters {
     pub discard_events: AtomicU64,
     pub discard_frames: AtomicU64,
+    pub startup_discard_events: AtomicU64,
+    pub startup_discard_frames: AtomicU64,
     pub xruns: AtomicU64,
+    pub inactive_skips: AtomicU64,
 }
 
 impl CaptureDiagnosticCounters {
-    /// Records a single ASRC high-watermark discard event without allocating or locking.
+    /// Records a single steady-state ASRC high-watermark discard event without allocating or locking.
     #[inline]
-    pub fn record_discard(&self, discarded_frames: usize) {
+    pub fn record_steady_discard(&self, discarded_frames: usize) {
         if discarded_frames > 0 {
             self.discard_events.fetch_add(1, Ordering::Relaxed);
             self.discard_frames
                 .fetch_add(discarded_frames as u64, Ordering::Relaxed);
         }
+    }
+
+    /// Records a single startup priming ASRC discard event in both total and startup counters.
+    #[inline]
+    pub fn record_startup_discard(&self, discarded_frames: usize) {
+        if discarded_frames > 0 {
+            self.discard_events.fetch_add(1, Ordering::Relaxed);
+            self.discard_frames
+                .fetch_add(discarded_frames as u64, Ordering::Relaxed);
+            self.startup_discard_events.fetch_add(1, Ordering::Relaxed);
+            self.startup_discard_frames
+                .fetch_add(discarded_frames as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Records a single ASRC high-watermark discard event without allocating or locking.
+    #[inline]
+    pub fn record_discard(&self, discarded_frames: usize) {
+        self.record_steady_discard(discarded_frames);
+    }
+
+    /// Records a single skip of an active-configured but unfed idle capture slot (ADR 0203).
+    #[inline]
+    pub fn record_inactive_skip(&self) {
+        self.inactive_skips.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Updates the latest summed capture xrun count without allocating or locking.
@@ -145,6 +173,19 @@ impl CaptureDiagnosticCounters {
             self.discard_frames.load(Ordering::Relaxed),
         )
     }
+
+    /// Loads `(xruns, discard_events, discard_frames, startup_discard_events, startup_discard_frames, inactive_skips)`.
+    #[must_use]
+    pub fn snapshot_detailed(&self) -> (u64, u64, u64, u64, u64, u64) {
+        (
+            self.xruns.load(Ordering::Relaxed),
+            self.discard_events.load(Ordering::Relaxed),
+            self.discard_frames.load(Ordering::Relaxed),
+            self.startup_discard_events.load(Ordering::Relaxed),
+            self.startup_discard_frames.load(Ordering::Relaxed),
+            self.inactive_skips.load(Ordering::Relaxed),
+        )
+    }
 }
 
 /// Snapshot evaluated periodically by the non-RT daemon control loop.
@@ -156,6 +197,9 @@ pub struct IoDiagnosticSnapshot {
     pub capture_xruns: u64,
     pub capture_discard_events: u64,
     pub capture_discard_frames: u64,
+    pub startup_capture_discard_events: u64,
+    pub startup_capture_discard_frames: u64,
+    pub inactive_capture_skips: u64,
     pub faulted_slots: u32,
     pub last_render_status: i32,
     pub clock_mode: IoClockMode,
@@ -172,6 +216,9 @@ impl IoDiagnosticSnapshot {
             capture_xruns: stats.capture_xruns,
             capture_discard_events: stats.capture_discard_events,
             capture_discard_frames: stats.capture_discard_frames,
+            startup_capture_discard_events: stats.startup_capture_discard_events,
+            startup_capture_discard_frames: stats.startup_capture_discard_frames,
+            inactive_capture_skips: stats.inactive_capture_skips,
             faulted_slots: stats.faulted_slots,
             last_render_status: stats.last_render_status,
             clock_mode: stats.clock_mode,
@@ -198,6 +245,7 @@ impl DiagnosticMetricsTracker {
     ///
     /// Returns `Some((level, message))` only when a diagnostic counter delta is non-zero
     /// or `clock_mode` / `faulted_slots` / `last_render_status` changed.
+    /// Startup-only priming discards log at `INFO`; `inactive_capture_skips`-only cycles emit `None`.
     pub fn evaluate(&mut self, current: IoDiagnosticSnapshot) -> Option<(DiagLogLevel, String)> {
         let Some(prev) = self.previous else {
             self.previous = Some(current);
@@ -212,6 +260,14 @@ impl DiagnosticMetricsTracker {
         let d_discard_frames = current
             .capture_discard_frames
             .saturating_sub(prev.capture_discard_frames);
+        let d_startup_discard_events = current
+            .startup_capture_discard_events
+            .saturating_sub(prev.startup_capture_discard_events);
+        let d_startup_discard_frames = current
+            .startup_capture_discard_frames
+            .saturating_sub(prev.startup_capture_discard_frames);
+        let d_steady_discard_events = d_discard_events.saturating_sub(d_startup_discard_events);
+        let d_steady_discard_frames = d_discard_frames.saturating_sub(d_startup_discard_frames);
         let d_callbacks = current
             .callbacks_processed
             .saturating_sub(prev.callbacks_processed);
@@ -220,27 +276,40 @@ impl DiagnosticMetricsTracker {
         let faulted_changed = current.faulted_slots != prev.faulted_slots;
         let status_changed = current.last_render_status != prev.last_render_status;
 
-        let any_error_delta = d_input_xruns > 0
+        let any_steady_error_delta = d_input_xruns > 0
             || d_output_xruns > 0
             || d_capture_xruns > 0
-            || d_discard_events > 0
-            || d_discard_frames > 0;
+            || d_steady_discard_events > 0
+            || d_steady_discard_frames > 0;
+        let has_startup_discard = d_startup_discard_events > 0 || d_startup_discard_frames > 0;
 
         self.previous = Some(current);
 
-        if !any_error_delta && !clock_changed && !faulted_changed && !status_changed {
+        if !any_steady_error_delta
+            && !has_startup_discard
+            && !clock_changed
+            && !faulted_changed
+            && !status_changed
+        {
             return None;
         }
 
-        let level = if any_error_delta || current.faulted_slots > prev.faulted_slots {
+        let level = if any_steady_error_delta || current.faulted_slots > prev.faulted_slots {
             DiagLogLevel::Warn
         } else {
             DiagLogLevel::Info
         };
-        let msg = format!(
-            "clock_mode={:?} delta_callbacks={d_callbacks} delta_input_xruns={d_input_xruns} delta_output_xruns={d_output_xruns} delta_capture_xruns={d_capture_xruns} delta_discard_events={d_discard_events} delta_discard_frames={d_discard_frames} faulted_slots={} last_render_status={}",
-            current.clock_mode, current.faulted_slots, current.last_render_status
-        );
+        let msg = if has_startup_discard {
+            format!(
+                "clock_mode={:?} delta_callbacks={d_callbacks} delta_input_xruns={d_input_xruns} delta_output_xruns={d_output_xruns} delta_capture_xruns={d_capture_xruns} delta_discard_events={d_steady_discard_events} delta_discard_frames={d_steady_discard_frames} startup_discard_events={d_startup_discard_events} startup_discard_frames={d_startup_discard_frames} faulted_slots={} last_render_status={}",
+                current.clock_mode, current.faulted_slots, current.last_render_status
+            )
+        } else {
+            format!(
+                "clock_mode={:?} delta_callbacks={d_callbacks} delta_input_xruns={d_input_xruns} delta_output_xruns={d_output_xruns} delta_capture_xruns={d_capture_xruns} delta_discard_events={d_steady_discard_events} delta_discard_frames={d_steady_discard_frames} faulted_slots={} last_render_status={}",
+                current.clock_mode, current.faulted_slots, current.last_render_status
+            )
+        };
         Some((level, msg))
     }
 }

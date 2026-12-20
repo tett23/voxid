@@ -1,6 +1,6 @@
 # ADR 0197: 非 IT ユーザー向けの DEGRADED 診断表示とワンクリック復旧アクションおよびトップバー発見性改善
 
-Status: accepted-pending {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0192-degraded-status-diagnosis-and-recovery-ui.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 3.（BufferOrSampleRateMismatch 導出条件から capture_block_policy 短周期通知を除外し Details / Advanced 案内へ整理）","by":["docs/adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md"],"kind":"supplement"}],"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0192-degraded-status-diagnosis-and-recovery-ui.md"]}
 
 ## 文脈
 

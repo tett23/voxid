@@ -1713,6 +1713,12 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let current_frames = self.state.audio_status.block_size_frames;
+        let current_policy = self
+            .bridge
+            .as_ref()
+            .map_or(self.desired_config.audio.capture_block_policy, |b| {
+                b.config().audio.capture_block_policy
+            });
         let switching = self.is_buffer_switch_in_progress();
         let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
         let mut preset_buttons = div().max_w_full().flex().flex_wrap().items_center().gap_1();
@@ -1742,6 +1748,43 @@ impl VoxidApp {
                 );
             }
         }
+        let policy_options = [
+            (
+                voxid::config::CaptureBlockPolicy::MatchOutput,
+                "Match Output (Safe Default)",
+                "capture-block-policy-match-output",
+            ),
+            (
+                voxid::config::CaptureBlockPolicy::Decoupled128,
+                "Low Latency (128 frames)",
+                "capture-block-policy-decoupled-128",
+            ),
+        ];
+        let mut policy_buttons = div().max_w_full().flex().flex_wrap().items_center().gap_1();
+        for (policy, label, id) in policy_options {
+            let active = current_policy == policy;
+            if switching || is_browser_demo {
+                policy_buttons = policy_buttons.child(
+                    pill_button_disabled(id, label)
+                        .px(px(8.0))
+                        .flex_shrink_0()
+                        .debug_selector(move || id.to_string()),
+                );
+            } else {
+                policy_buttons = policy_buttons.child(
+                    pill_button(id, label, active)
+                        .px(px(8.0))
+                        .flex_shrink_0()
+                        .debug_selector(move || id.to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.dispatch_action(StateAction::SetCaptureBlockPolicy { policy }) {
+                                let _ = this.dispatch_effect(BridgeEffect::SaveConfigNow);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
         div()
             .id("settings-tab-audio")
             .debug_selector(|| "settings-tab-audio".to_string())
@@ -1766,6 +1809,11 @@ impl VoxidApp {
                     toolbar_group("Buffer (frames):", preset_buttons)
                         .id("waveform-buffer-presets")
                         .debug_selector(|| "waveform-buffer-presets".to_string()),
+                )
+                .child(
+                    toolbar_group("Capture Block Policy:", policy_buttons)
+                        .id("settings-capture-block-policy")
+                        .debug_selector(|| "settings-capture-block-policy".to_string()),
                 )
             })
     }

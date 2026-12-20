@@ -2,9 +2,9 @@
 //! `VoxidApp` (docs/adr/0158-declarative-state-reconciler-architecture.md).
 
 use voxid::config::{
-    AudioGraphConfig, ChannelGroup, GraphNodeKind, GroupKind, HowlingProtectionMode,
-    InputChannelMode, InputSoloMode, MixerSend, ParametricEqConfig, SendTap as ConfigSendTap,
-    VoxidConfig,
+    AudioGraphConfig, CaptureBlockPolicy, ChannelGroup, GraphNodeKind, GroupKind,
+    HowlingProtectionMode, InputChannelMode, InputSoloMode, MixerSend, ParametricEqConfig,
+    SendTap as ConfigSendTap, VoxidConfig,
 };
 use voxid::edit::{self, ChannelReorderTarget, DeviceKind, EditError};
 use voxid::engine::EngineError;
@@ -188,6 +188,10 @@ pub enum StateAction {
     },
     SetHowlingProtectionMode {
         mode: HowlingProtectionMode,
+    },
+    /// Sets non-direct capture callback block size policy (root ADR 0203).
+    SetCaptureBlockPolicy {
+        policy: CaptureBlockPolicy,
     },
     SetSend {
         input_id: String,
@@ -640,6 +644,11 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
         StateAction::SetHowlingProtectionMode { mode } => {
             let mut next = current.clone();
             next.howling_guard.mode = mode;
+            validate_and_normalize(next)
+        }
+        StateAction::SetCaptureBlockPolicy { policy } => {
+            let mut next = current.clone();
+            next.audio.capture_block_policy = policy;
             validate_and_normalize(next)
         }
         StateAction::SetSend {

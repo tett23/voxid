@@ -225,7 +225,9 @@ fn adr0112_i1_i2_a1_asrc_config_caps_target_fill_frames_at_256() {
     // ADR 0123: PlatformAudioIoDriver non-direct input path decouples capture block to 128 frames at Buf = 512
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let cfg = make_non_direct_config(512);
+        let mut cfg = make_non_direct_config(512);
+        // ADR 0203 changed default policy to MatchOutput; explicitly select Decoupled128 for ADR 0123 decoupling check.
+        cfg.audio.capture_block_policy = voxid::config::CaptureBlockPolicy::Decoupled128;
         let (_tx, rx) = EngineCommandQueue::new(64);
         let (wf_tx, _wf_rx) = WaveformRing::new(16);
         let graph = AudioGraph::from_config(&cfg, rx, wf_tx).expect("graph");
