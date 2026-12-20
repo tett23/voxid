@@ -637,8 +637,11 @@ impl VoxidApp {
         (filtered[start..end].to_vec(), page, total_pages)
     }
 
-    pub(in crate::app) fn deck_card_container(id: &'static str) -> gpui::Stateful<gpui::Div> {
-        div()
+    pub(in crate::app) fn deck_card_container(
+        id: &'static str,
+        internal_scroll: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let base = div()
             .id(id)
             .debug_selector(move || id.to_string())
             .bg(rgb(BG_CARD))
@@ -651,13 +654,19 @@ impl VoxidApp {
             .flex_col()
             .gap(px(6.0))
             .min_w(px(0.0))
-            .min_h(px(0.0))
+            .min_h(px(0.0));
+        if internal_scroll {
+            base.h_full().overflow_y_scroll()
+        } else {
+            base
+        }
     }
 
     pub(in crate::app) fn render_bgm_deck_card(
         &self,
         two_columns: bool,
         left_card_width_px: f32,
+        internal_scroll: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let bgm_enabled = self.is_bgm_deck_enabled();
@@ -914,8 +923,7 @@ impl VoxidApp {
                 )
         };
 
-        let card = Self::deck_card_container("bgm-deck-card")
-            .overflow_y_scroll()
+        let card = Self::deck_card_container("bgm-deck-card", internal_scroll)
             .drag_over::<DraggedAsset>(|style, _, _, _| {
                 style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
             })
@@ -945,6 +953,7 @@ impl VoxidApp {
     pub(in crate::app) fn render_foley_loops_card(
         &self,
         fixed_width_px: Option<f32>,
+        internal_scroll: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tracks = self.foley_loop_tracks();
@@ -1089,8 +1098,7 @@ impl VoxidApp {
             }
         }
 
-        let card = Self::deck_card_container("foley-loops-card")
-            .overflow_y_scroll()
+        let card = Self::deck_card_container("foley-loops-card", internal_scroll)
             .drag_over::<DraggedAsset>(|style, _, _, _| {
                 style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
             })
@@ -1118,6 +1126,7 @@ impl VoxidApp {
     pub(in crate::app) fn render_se_queues_card(
         &mut self,
         two_columns: bool,
+        internal_scroll: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let se_any_enabled = self.is_se_deck_enabled();
@@ -1235,7 +1244,7 @@ impl VoxidApp {
                     ),
             );
 
-        let mut card = Self::deck_card_container("se-queues-card")
+        let mut card = Self::deck_card_container("se-queues-card", internal_scroll)
             .drag_over::<DraggedAsset>(|style, _, _, _| {
                 style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
             })
@@ -1534,13 +1543,13 @@ impl VoxidApp {
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_2()
-                            .py_1()
+                            .gap(px(6.0))
                             .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
                                 "No SE queues yet. Add an SE Queue to trigger soundboard pads.",
                             ))
                             .child(
                                 small_toggle("se-empty-add-queue", "+ Add SE Queue", false)
+                                    .debug_selector(|| "se-empty-add-queue".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.add_se_queue_from_deck();
                                         cx.notify();
@@ -1548,6 +1557,7 @@ impl VoxidApp {
                             )
                             .child(
                                 small_toggle("se-empty-open-assets", "Open Assets", false)
+                                    .debug_selector(|| "se-empty-open-assets".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sidebar_tab = SidebarTab::Assets;
                                         this.persist_ui_layout();
@@ -1565,8 +1575,7 @@ impl VoxidApp {
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_2()
-                            .py_1()
+                            .gap(px(6.0))
                             .child(
                                 div()
                                     .text_xs()
@@ -1574,13 +1583,13 @@ impl VoxidApp {
                                     .child("No SE pads yet. Click + SE on SFX or Recorded items in the Assets tab."),
                             )
                             .child(
-                                small_toggle("se-empty-open-assets", "Open Assets", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                small_toggle("se-empty-open-assets", "Open Assets", false)
+                                    .debug_selector(|| "se-empty-open-assets".to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.sidebar_tab = SidebarTab::Assets;
                                         this.persist_ui_layout();
                                         cx.notify();
-                                    }),
-                                ),
+                                    })),
                             ),
                     );
                 }
@@ -1592,8 +1601,7 @@ impl VoxidApp {
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .py_1()
+                            .gap(px(6.0))
                             .child(
                                 div()
                                     .text_xs()
@@ -1601,15 +1609,15 @@ impl VoxidApp {
                                     .child("No matching SE buttons."),
                             )
                             .child(
-                                small_toggle("se-filter-reset", "Reset Filter", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                small_toggle("se-filter-reset", "Reset Filter", false)
+                                    .debug_selector(|| "se-filter-reset".to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.se_selected_queue_id = None;
                                         this.se_search_query.clear();
                                         this.se_page_index = 0;
                                         this.persist_ui_layout();
                                         cx.notify();
-                                    }),
-                                ),
+                                    })),
                             ),
                     );
                 }
@@ -1618,9 +1626,7 @@ impl VoxidApp {
                         .id("se-pad-list")
                         .debug_selector(|| "se-pad-list".to_string())
                         .w_full()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_y_scroll()
+                        .flex_shrink_0()
                         .flex()
                         .flex_wrap()
                         .gap(px(5.0));
@@ -1862,69 +1868,96 @@ impl VoxidApp {
             None => desired_h,
         };
 
-        let cards_grid = match deck_layout.mode {
-            BottomDeckCardsMode::ThreeColumns => {
-                let bgm_card = self.render_bgm_deck_card(true, deck_layout.bgm_card_width_px, cx);
-                let foley_card =
-                    self.render_foley_loops_card(Some(deck_layout.foley_card_width_px), cx);
-                let se_card = self.render_se_queues_card(true, cx);
-                div()
-                    .id("deck-cards-grid")
-                    .debug_selector(|| "deck-cards-grid".to_string())
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
-                    .gap(px(DECK_COLUMN_GAP_PX))
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(bgm_card)
-                    .child(foley_card)
-                    .child(se_card)
-            }
-            BottomDeckCardsMode::TwoColumnsStackedLeft => {
-                let bgm_card = self.render_bgm_deck_card(false, 0.0, cx);
-                let foley_card = self.render_foley_loops_card(None, cx);
-                let se_card = self.render_se_queues_card(true, cx);
-                let left_col = div()
-                    .id("deck-left-stacked-col")
-                    .debug_selector(|| "deck-left-stacked-col".to_string())
-                    .w(px(deck_layout.bgm_card_width_px))
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .child(bgm_card)
-                    .child(foley_card);
-                div()
-                    .id("deck-cards-grid")
-                    .debug_selector(|| "deck-cards-grid".to_string())
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
-                    .gap(px(DECK_COLUMN_GAP_PX))
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(left_col)
-                    .child(se_card)
-            }
-            BottomDeckCardsMode::SingleColumn => {
-                let bgm_card = self.render_bgm_deck_card(false, 0.0, cx);
-                let foley_card = self.render_foley_loops_card(None, cx);
-                let se_card = self.render_se_queues_card(false, cx);
-                div()
-                    .id("deck-cards-grid")
-                    .debug_selector(|| "deck-cards-grid".to_string())
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .child(bgm_card)
-                    .child(foley_card)
-                    .child(se_card)
+        let cards_grid = if narrow {
+            let bgm_card = self.render_bgm_deck_card(false, 0.0, false, cx);
+            let foley_card = self.render_foley_loops_card(None, false, cx);
+            let se_card = self.render_se_queues_card(false, false, cx);
+            div()
+                .id("deck-cards-grid")
+                .debug_selector(|| "deck-cards-grid".to_string())
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(bgm_card)
+                .child(foley_card)
+                .child(se_card)
+        } else {
+            match deck_layout.mode {
+                BottomDeckCardsMode::ThreeColumns => {
+                    let bgm_card =
+                        self.render_bgm_deck_card(true, deck_layout.bgm_card_width_px, true, cx);
+                    let foley_card = self.render_foley_loops_card(
+                        Some(deck_layout.foley_card_width_px),
+                        true,
+                        cx,
+                    );
+                    let se_card = self.render_se_queues_card(true, true, cx);
+                    div()
+                        .id("deck-cards-grid")
+                        .debug_selector(|| "deck-cards-grid".to_string())
+                        .flex()
+                        .flex_row()
+                        .items_stretch()
+                        .gap(px(DECK_COLUMN_GAP_PX))
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .h_full()
+                        .overflow_hidden()
+                        .child(bgm_card)
+                        .child(foley_card)
+                        .child(se_card)
+                }
+                BottomDeckCardsMode::TwoColumnsStackedLeft => {
+                    let bgm_card = self.render_bgm_deck_card(false, 0.0, false, cx);
+                    let foley_card = self.render_foley_loops_card(None, false, cx);
+                    let se_card = self.render_se_queues_card(true, true, cx);
+                    let left_col = div()
+                        .id("deck-left-stacked-col")
+                        .debug_selector(|| "deck-left-stacked-col".to_string())
+                        .w(px(deck_layout.bgm_card_width_px))
+                        .flex_shrink_0()
+                        .h_full()
+                        .min_h(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .overflow_y_scroll()
+                        .child(bgm_card)
+                        .child(foley_card);
+                    div()
+                        .id("deck-cards-grid")
+                        .debug_selector(|| "deck-cards-grid".to_string())
+                        .flex()
+                        .flex_row()
+                        .items_stretch()
+                        .gap(px(DECK_COLUMN_GAP_PX))
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .h_full()
+                        .overflow_hidden()
+                        .child(left_col)
+                        .child(se_card)
+                }
+                BottomDeckCardsMode::SingleColumn => {
+                    let bgm_card = self.render_bgm_deck_card(false, 0.0, false, cx);
+                    let foley_card = self.render_foley_loops_card(None, false, cx);
+                    let se_card = self.render_se_queues_card(false, false, cx);
+                    div()
+                        .id("deck-cards-grid")
+                        .debug_selector(|| "deck-cards-grid".to_string())
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .h_full()
+                        .overflow_y_scroll()
+                        .child(bgm_card)
+                        .child(foley_card)
+                        .child(se_card)
+                }
             }
         };
 

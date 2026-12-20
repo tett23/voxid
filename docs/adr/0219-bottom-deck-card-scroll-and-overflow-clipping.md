@@ -1,6 +1,6 @@
 # ADR 0219: 下部デッキ各カードのボーダー内側クリッピング、縦スクロール、および狭幅二重スクロール防止
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
