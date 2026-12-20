@@ -768,7 +768,69 @@ pub(super) fn reorder_group_members_by_y(
     Ok(())
 }
 
-/// Clamps context menu coordinates `(raw_x, raw_y)` to stay inside the canvas bounds.
+/// Estimates the rendered height (px) of a vertical context menu with `item_count` button rows.
+pub(super) const fn context_menu_height_for_items(item_count: usize) -> f32 {
+    let gaps = if item_count > 1 {
+        (item_count - 1) as f32 * CONTEXT_MENU_ITEM_GAP_PX
+    } else {
+        0.0
+    };
+    CONTEXT_MENU_CHROME_Y_PX + item_count as f32 * CONTEXT_MENU_ITEM_HEIGHT_PX + gaps
+}
+
+/// Counts the menu rows rendered inside `node-context-menu` for a given node state.
+pub(super) fn node_context_menu_item_count(
+    in_group: bool,
+    has_selection: bool,
+    compatible_group_count: usize,
+) -> usize {
+    // Base rows: Edit Parameters, Enable/Disable, Move Left/Right/Up/Down, Delete Node.
+    let base = 7;
+    let bypass_row = usize::from(!in_group);
+    let group_sel_row = usize::from(has_selection);
+    let remove_row = usize::from(in_group);
+    base + bypass_row + group_sel_row + remove_row + compatible_group_count
+}
+
+/// Estimates the rendered height (px) of `node-context-menu` for the given node state.
+pub(super) fn node_context_menu_height(
+    in_group: bool,
+    has_selection: bool,
+    compatible_group_count: usize,
+) -> f32 {
+    context_menu_height_for_items(node_context_menu_item_count(
+        in_group,
+        has_selection,
+        compatible_group_count,
+    ))
+}
+
+/// Returns `(group_id, group_name)` pairs for groups compatible with adding/moving `node_id`.
+pub(super) fn compatible_groups_for_node_menu(
+    graph: &AudioGraphConfig,
+    channel_groups: &[voxid::config::ChannelGroup],
+    node_id: &str,
+    member_group_id: Option<&str>,
+) -> Vec<(String, String)> {
+    let Some(node_ref) = graph.nodes.iter().find(|n| n.id == node_id) else {
+        return Vec::new();
+    };
+    graph
+        .node_groups
+        .iter()
+        .filter(|g| member_group_id != Some(g.id.as_str()))
+        .filter(|g| {
+            matches!(
+                evaluate_group_drop_compatibility_with_groups(graph, g, node_ref, channel_groups),
+                DropTargetEvaluation::Compatible(_)
+            )
+        })
+        .map(|g| (g.id.clone(), g.name.clone()))
+        .collect()
+}
+
+/// Positions context menu coordinates `(raw_x, raw_y)` inside the canvas bounds,
+/// flipping above/left of the pointer when extending past the bottom/right edges.
 pub fn clamp_context_menu_position(
     raw_x: f32,
     raw_y: f32,
@@ -777,17 +839,48 @@ pub fn clamp_context_menu_position(
     menu_w: f32,
     menu_h: f32,
 ) -> (f32, f32) {
-    let max_x = (canvas_w - menu_w - 4.0).max(4.0);
-    let max_y = (canvas_h - menu_h - 4.0).max(4.0);
-    let x = if raw_x.is_finite() {
-        raw_x.clamp(4.0, max_x)
+    const MARGIN: f32 = 4.0;
+    let cw = if canvas_w.is_finite() {
+        canvas_w.max(0.0)
     } else {
-        4.0
+        0.0
+    };
+    let ch = if canvas_h.is_finite() {
+        canvas_h.max(0.0)
+    } else {
+        0.0
+    };
+    let mw = if menu_w.is_finite() {
+        menu_w.max(0.0)
+    } else {
+        0.0
+    };
+    let mh = if menu_h.is_finite() {
+        menu_h.max(0.0)
+    } else {
+        0.0
+    };
+    let max_x = (cw - mw - MARGIN).max(MARGIN);
+    let max_y = (ch - mh - MARGIN).max(MARGIN);
+    let x = if raw_x.is_finite() {
+        let candidate = if raw_x + mw + MARGIN > cw {
+            raw_x - mw
+        } else {
+            raw_x
+        };
+        candidate.clamp(MARGIN, max_x)
+    } else {
+        MARGIN
     };
     let y = if raw_y.is_finite() {
-        raw_y.clamp(4.0, max_y)
+        let candidate = if raw_y + mh + MARGIN > ch {
+            raw_y - mh
+        } else {
+            raw_y
+        };
+        candidate.clamp(MARGIN, max_y)
     } else {
-        4.0
+        MARGIN
     };
     (x, y)
 }

@@ -458,6 +458,7 @@ pub struct ContextMenuFrame {
     width_px: Option<f32>,
     min_width_px: Option<f32>,
     padding_px: f32,
+    max_height_px: Option<f32>,
     bg_color: u32,
     border_color: u32,
     children: Vec<AnyElement>,
@@ -474,6 +475,7 @@ impl ContextMenuFrame {
             width_px: None,
             min_width_px: None,
             padding_px: 4.0,
+            max_height_px: None,
             bg_color: BG_CARD,
             border_color: ACCENT_BLUE,
             children: Vec::new(),
@@ -498,6 +500,13 @@ impl ContextMenuFrame {
     #[must_use]
     pub fn padding_px(mut self, padding_px: f32) -> Self {
         self.padding_px = padding_px;
+        self
+    }
+
+    /// Caps menu height in logical pixels and enables vertical scrolling when content exceeds it.
+    #[must_use]
+    pub fn max_height_px(mut self, max_height_px: f32) -> Self {
+        self.max_height_px = Some(max_height_px);
         self
     }
 
@@ -537,6 +546,9 @@ impl ContextMenuFrame {
             .occlude()
             .when_some(self.width_px, |el, w| el.w(px(w)))
             .when_some(self.min_width_px, |el, w| el.min_w(px(w)))
+            .when_some(self.max_height_px.filter(|h| h.is_finite()), |el, h| {
+                el.max_h(px(h.max(0.0))).overflow_y_scroll()
+            })
             .p(px(self.padding_px))
             .rounded_md()
             .bg(rgb(self.bg_color))

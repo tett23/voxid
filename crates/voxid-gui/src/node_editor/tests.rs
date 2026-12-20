@@ -1,5 +1,7 @@
 use super::geometry::{edge_bezier_geometry, eval_cubic_bezier};
-use super::layout::{find_drop_target_group_id, find_drop_target_group_id_at};
+use super::layout::{
+    find_drop_target_group_id, find_drop_target_group_id_at, node_context_menu_item_count,
+};
 use super::*;
 
 fn test_node(id: &str, x: f32, y: f32) -> GraphNodeConfig {
@@ -3678,4 +3680,416 @@ fn adr0194_i6_a3_rewire_endpoint_groups_and_deduplicate() {
     assert_eq!(graph.edges[0].to.node_id, "n-gain");
     assert_eq!(graph.edges[1].from.node_id, "n-gain");
     assert_eq!(graph.edges[1].to.node_id, "g-out");
+}
+
+#[test]
+fn adr0206_i1_a1_clamp_context_menu_flips_above_and_left_on_overflow() {
+    // Bottom-right overflow flips above and left of pointer while staying in [4.0, max].
+    assert_eq!(
+        clamp_context_menu_position(780.0, 580.0, 800.0, 600.0, 196.0, 140.0),
+        (584.0, 440.0)
+    );
+
+    // Bottom overflow only flips y and preserves x.
+    assert_eq!(
+        clamp_context_menu_position(100.0, 500.0, 800.0, 600.0, 156.0, 278.0),
+        (100.0, 222.0)
+    );
+
+    // Exact fit boundary does not flip; 1.0 px past boundary flips both axes.
+    assert_eq!(
+        clamp_context_menu_position(640.0, 318.0, 800.0, 600.0, 156.0, 278.0),
+        (640.0, 318.0)
+    );
+    assert_eq!(
+        clamp_context_menu_position(641.0, 319.0, 800.0, 600.0, 156.0, 278.0),
+        (485.0, 41.0)
+    );
+
+    // Flipping past top or left margin clamps back to 4.0.
+    assert_eq!(
+        clamp_context_menu_position(100.0, 200.0, 800.0, 400.0, 156.0, 278.0),
+        (100.0, 4.0)
+    );
+    assert_eq!(
+        clamp_context_menu_position(150.0, 100.0, 300.0, 600.0, 156.0, 278.0),
+        (4.0, 100.0)
+    );
+
+    // Negative and non-finite coordinates clamp to 4.0.
+    assert_eq!(
+        clamp_context_menu_position(-10.0, -5.0, 800.0, 600.0, 196.0, 140.0),
+        (4.0, 4.0)
+    );
+    assert_eq!(
+        clamp_context_menu_position(f32::NAN, f32::INFINITY, 800.0, 600.0, 196.0, 140.0),
+        (4.0, 4.0)
+    );
+    assert_eq!(
+        clamp_context_menu_position(f32::NEG_INFINITY, f32::NAN, 800.0, 600.0, 196.0, 140.0),
+        (4.0, 4.0)
+    );
+
+    // Non-finite and negative canvas/menu sizes normalize to 0.0 without NaN propagation.
+    assert_eq!(
+        clamp_context_menu_position(50.0, 50.0, f32::NAN, -100.0, f32::INFINITY, -20.0),
+        (4.0, 4.0)
+    );
+    assert_eq!(
+        clamp_context_menu_position(50.0, 50.0, -100.0, f32::NEG_INFINITY, -20.0, f32::NAN),
+        (4.0, 4.0)
+    );
+
+    // Tiny canvas smaller than menu clamps cleanly without inverting bounds.
+    assert_eq!(
+        clamp_context_menu_position(50.0, 50.0, 150.0, 100.0, 196.0, 140.0),
+        (4.0, 4.0)
+    );
+
+    // Re-clamping with identical canvas and menu sizes is idempotent.
+    let (cw, ch) = (800.0, 600.0);
+    let mw = NODE_CONTEXT_MENU_WIDTH;
+    let mh = node_context_menu_height(false, true, 2);
+    let bot = clamp_context_menu_position(120.0, 540.0, cw, ch, mw, mh);
+    assert_eq!(
+        clamp_context_menu_position(bot.0, bot.1, cw, ch, mw, mh),
+        bot
+    );
+    let right = clamp_context_menu_position(760.0, 120.0, cw, ch, mw, mh);
+    assert_eq!(
+        clamp_context_menu_position(right.0, right.1, cw, ch, mw, mh),
+        right
+    );
+}
+
+#[test]
+fn adr0206_i2_a2_dynamic_context_menu_heights_match_item_counts() {
+    assert_eq!(context_menu_height_for_items(0), 10.0);
+    assert_eq!(context_menu_height_for_items(1), 40.0);
+    assert_eq!(context_menu_height_for_items(8), 278.0);
+    for n in 1..=10 {
+        let diff = context_menu_height_for_items(n + 1) - context_menu_height_for_items(n);
+        assert_eq!(diff, 34.0, "expected +34.0px step for n={n}");
+    }
+
+    assert_eq!(node_context_menu_item_count(false, false, 0), 8);
+    assert_eq!(node_context_menu_height(false, false, 0), 278.0);
+    assert_eq!(node_context_menu_item_count(false, true, 3), 12);
+    assert_eq!(node_context_menu_height(false, true, 3), 414.0);
+    assert_eq!(node_context_menu_item_count(true, false, 0), 8);
+    assert_eq!(node_context_menu_item_count(true, true, 2), 11);
+    assert_eq!(node_context_menu_height(true, true, 2), 380.0);
+
+    const {
+        assert!(GROUP_CONTEXT_MENU_HEIGHT == 278.0);
+        assert!(EDGE_CONTEXT_MENU_HEIGHT == 301.0);
+        assert!(EDGE_CONTEXT_MENU_WIDTH == 180.0);
+    }
+
+    let graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-in", GraphNodeKind::Input, 0.0, 0.0),
+            test_node_with_kind("n-g1", GraphNodeKind::GainPan, 100.0, 0.0),
+            test_node_with_kind("n-g2", GraphNodeKind::GainPan, 200.0, 0.0),
+            test_node_with_kind("n-g3", GraphNodeKind::GainPan, 300.0, 0.0),
+        ],
+        edges: Vec::new(),
+        node_groups: vec![
+            voxid::graph::NodeGroupConfig {
+                id: "grp-self".to_string(),
+                name: "Self".to_string(),
+                node_ids: vec!["n-g1".to_string()],
+                enabled: true,
+                bypass: false,
+                position: voxid::config::NodePosition { x: 80.0, y: 0.0 },
+            },
+            voxid::graph::NodeGroupConfig {
+                id: "grp-c1".to_string(),
+                name: "Compat 1".to_string(),
+                node_ids: vec!["n-g2".to_string()],
+                enabled: true,
+                bypass: false,
+                position: voxid::config::NodePosition { x: 180.0, y: 0.0 },
+            },
+            voxid::graph::NodeGroupConfig {
+                id: "grp-c2".to_string(),
+                name: "Compat 2".to_string(),
+                node_ids: vec!["n-g3".to_string()],
+                enabled: true,
+                bypass: false,
+                position: voxid::config::NodePosition { x: 280.0, y: 0.0 },
+            },
+            voxid::graph::NodeGroupConfig {
+                id: "grp-in".to_string(),
+                name: "Input Only".to_string(),
+                node_ids: vec!["n-in".to_string()],
+                enabled: true,
+                bypass: false,
+                position: voxid::config::NodePosition { x: 0.0, y: 0.0 },
+            },
+        ],
+    };
+    let compat = compatible_groups_for_node_menu(&graph, &[], "n-g1", Some("grp-self"));
+    assert_eq!(
+        compat,
+        vec![
+            ("grp-c1".to_string(), "Compat 1".to_string()),
+            ("grp-c2".to_string(), "Compat 2".to_string()),
+        ]
+    );
+    assert!(compatible_groups_for_node_menu(&graph, &[], "missing", None).is_empty());
+
+    let mod_rs = include_str!("mod.rs");
+    assert!(
+        !mod_rs.contains("NODE_CONTEXT_MENU_HEIGHT"),
+        "NODE_CONTEXT_MENU_HEIGHT must be removed from node_editor/mod.rs"
+    );
+}
+
+#[gpui::test]
+fn adr0206_i3_a3_context_menu_frame_max_height_applies_scroll_safety_valve(
+    cx: &mut gpui::TestAppContext,
+) {
+    struct Harness {
+        max_h: Option<f32>,
+    }
+
+    impl gpui::Render for Harness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut menu = ContextMenuFrame::new("test-max-h-menu", 16.0, 16.0).width_px(180.0);
+            if let Some(h) = self.max_h {
+                menu = menu.max_height_px(h);
+            }
+            for i in 0..12 {
+                menu = menu.child(
+                    div()
+                        .id(SharedString::from(format!("item-{i}")))
+                        .h(px(30.0))
+                        .child(format!("Item {i}")),
+                );
+            }
+            div().relative().size_full().child(menu)
+        }
+    }
+
+    let window = cx.open_window(gpui::size(px(640.0), px(640.0)), |_w, _cx| Harness {
+        max_h: Some(120.0),
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    let h_capped: f32 = vcx
+        .debug_bounds("test-max-h-menu")
+        .expect("capped menu bounds")
+        .size
+        .height
+        .into();
+    assert!(
+        h_capped <= 120.5 && h_capped > 0.0,
+        "expected finite max_height_px(120.0) to cap height, got {h_capped}"
+    );
+
+    for (label, max_h, expect_unbounded, expect_zero) in [
+        ("none", None, true, false),
+        ("nan", Some(f32::NAN), true, false),
+        ("inf", Some(f32::INFINITY), true, false),
+        ("zero", Some(0.0), false, true),
+        ("neg", Some(-12.0), false, true),
+    ] {
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.max_h = max_h;
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        let actual_h: f32 = vcx
+            .debug_bounds("test-max-h-menu")
+            .unwrap_or_else(|| panic!("menu bounds for {label}"))
+            .size
+            .height
+            .into();
+        if expect_unbounded {
+            assert!(
+                actual_h > 300.0,
+                "expected {label} max_height_px to stay unbounded, got {actual_h}"
+            );
+        }
+        if expect_zero {
+            // In border-box layout, clamping content max-height to 0.0 px leaves only chrome (padding 4*2 + border 1*2 = 10.0 px).
+            assert!(
+                (actual_h - CONTEXT_MENU_CHROME_Y_PX).abs() <= 0.5,
+                "expected {label} max_height_px to clamp content to 0.0 (border-box chrome {CONTEXT_MENU_CHROME_Y_PX} px), got {actual_h}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = adr0119_temp_dir("ctx-menu-flip");
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = adr0119_test_app_config();
+    if let Some(graph) = cfg.graph.as_mut() {
+        for idx in 1..=3 {
+            let nid = format!("n-compat-{idx}");
+            let gid = format!("grp-compat-{idx}");
+            graph.nodes.push(test_node_with_kind(
+                &nid,
+                GraphNodeKind::GainPan,
+                260.0 + idx as f32 * 40.0,
+                160.0,
+            ));
+            graph.node_groups.push(voxid::graph::NodeGroupConfig {
+                id: gid,
+                name: format!("Compat Group {idx}"),
+                node_ids: vec![nid],
+                enabled: true,
+                bypass: false,
+                position: voxid::config::NodePosition {
+                    x: 240.0 + idx as f32 * 40.0,
+                    y: 140.0,
+                },
+            });
+        }
+    }
+    voxid::fs::save_config(&cfg_path, &cfg.normalized()).unwrap();
+    let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), |_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+            this.state.right_pane_collapsed = true;
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    let canvas_bounds = vcx
+        .debug_bounds("node-editor-canvas")
+        .expect("node-editor-canvas bounds");
+    let cw: f32 = canvas_bounds.size.width.into();
+    let canvas_left: f32 = canvas_bounds.left().into();
+    let canvas_top: f32 = canvas_bounds.top().into();
+
+    let edge_from = GraphPortRef {
+        node_id: "n-in".to_string(),
+        port: "out".to_string(),
+    };
+    let edge_to = GraphPortRef {
+        node_id: "grp-1".to_string(),
+        port: "in".to_string(),
+    };
+
+    for (label, test_ch, expected_cap) in [
+        ("low-240", 240.0_f32, 232.0_f32),
+        ("shrunk-120", 120.0_f32, 112.0_f32),
+    ] {
+        let raw_x = cw - 20.0;
+        let raw_y = test_ch - 20.0;
+
+        for (menu_id, item_id, mode) in [
+            ("edge-context-menu", "ctx-edge-delete", 0usize),
+            ("node-context-menu", "ctx-node-delete", 1usize),
+            ("group-context-menu", "ctx-group-ungroup", 2usize),
+        ] {
+            let ef = edge_from.clone();
+            let et = edge_to.clone();
+            window
+                .update(&mut vcx, |this, _, cx| {
+                    this.canvas_bounds.set((cw, test_ch));
+                    this.edge_context_menu = None;
+                    this.node_context_menu = None;
+                    this.group_context_menu = None;
+                    match mode {
+                        0 => this.edge_context_menu = Some((ef, et, raw_x, raw_y)),
+                        1 => this.node_context_menu = Some(("n-gain".to_string(), raw_x, raw_y)),
+                        _ => this.group_context_menu = Some(("grp-1".to_string(), raw_x, raw_y)),
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+            vcx.run_until_parked();
+
+            let bounds = vcx
+                .debug_bounds(menu_id)
+                .unwrap_or_else(|| panic!("{label}: missing bounds for {menu_id}"));
+            let rel_left = f32::from(bounds.left()) - canvas_left;
+            let rel_top = f32::from(bounds.top()) - canvas_top;
+            let actual_h: f32 = bounds.size.height.into();
+            assert!(
+                rel_left < raw_x && rel_top < raw_y,
+                "{label} {menu_id} should flip left/above: rel=({rel_left}, {rel_top}), raw=({raw_x}, {raw_y})"
+            );
+            assert!(
+                rel_top >= 0.0 && rel_top + actual_h <= test_ch + 0.5,
+                "{label} {menu_id} overflows vertical canvas bounds: rel_top={rel_top}, h={actual_h}, ch={test_ch}"
+            );
+            assert!(
+                actual_h <= expected_cap + 0.5,
+                "{label} {menu_id} exceeded max_height_px cap: h={actual_h}, cap={expected_cap}"
+            );
+            assert!(
+                vcx.debug_bounds(item_id).is_some(),
+                "{label} {menu_id} missing required item {item_id}"
+            );
+        }
+    }
+
+    // Re-render shrinking canvas_bounds while edge menu stays open to confirm follow-up clamping.
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.edge_context_menu = Some((edge_from.clone(), edge_to.clone(), cw - 20.0, 220.0));
+            this.node_context_menu = None;
+            this.group_context_menu = None;
+            this.canvas_bounds.set((cw, 240.0));
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.canvas_bounds.set((cw, 110.0));
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    let shrunk_edge = vcx
+        .debug_bounds("edge-context-menu")
+        .expect("shrunk edge-context-menu bounds");
+    let shrunk_edge_top = f32::from(shrunk_edge.top()) - canvas_top;
+    let shrunk_edge_h: f32 = shrunk_edge.size.height.into();
+    assert!(
+        shrunk_edge_top >= 0.0
+            && shrunk_edge_top + shrunk_edge_h <= 110.5
+            && shrunk_edge_h <= 102.5,
+        "shrunk edge menu failed to follow canvas_bounds: top={shrunk_edge_top}, h={shrunk_edge_h}"
+    );
+
+    // Very short canvas (ch = 70.0) floors max_height_px at 80.0 px.
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.edge_context_menu = None;
+            this.group_context_menu = Some(("grp-1".to_string(), 100.0, 50.0));
+            this.canvas_bounds.set((cw, 70.0));
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    let tiny_group = vcx
+        .debug_bounds("group-context-menu")
+        .expect("tiny group-context-menu bounds");
+    let tiny_group_h: f32 = tiny_group.size.height.into();
+    assert!(
+        (79.5..=80.5).contains(&tiny_group_h),
+        "expected ch=70.0 to floor group menu max_height_px at 80.0, got {tiny_group_h}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
