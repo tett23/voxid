@@ -215,6 +215,72 @@ impl AudioFileDecoder for WavFileDecoder {
     }
 }
 
+/// Returns `true` if `bytes` is a valid RIFF WAVE container with a parseable `fmt ` chunk
+/// and a `data` chunk containing less than one complete audio frame (e.g. 0 bytes) (ADR 0207).
+///
+/// Returns `false` for truncated headers, non-WAV bytes, or files containing at least 1 frame.
+#[must_use]
+pub fn is_zero_frame_wav_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return false;
+    }
+
+    let mut offset = 12usize;
+    let mut fmt: Option<WavFmt> = None;
+    let mut data_len: Option<usize> = None;
+
+    while offset + 8 <= bytes.len() {
+        let chunk_id = &bytes[offset..offset + 4];
+        let chunk_size = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]) as usize;
+        let Some(payload_start) = offset.checked_add(8) else {
+            return false;
+        };
+        let Some(payload_end) = payload_start.checked_add(chunk_size) else {
+            return false;
+        };
+        if payload_end > bytes.len() {
+            return false;
+        }
+
+        if chunk_id == b"fmt " {
+            let Ok(parsed) = parse_fmt_chunk(&bytes[payload_start..payload_end]) else {
+                return false;
+            };
+            fmt = Some(parsed);
+        } else if chunk_id == b"data" {
+            data_len = Some(chunk_size);
+        }
+
+        let Some(next_offset) = payload_end.checked_add(chunk_size & 1) else {
+            return false;
+        };
+        offset = next_offset;
+    }
+
+    let (Some(fmt), Some(data_len)) = (fmt, data_len) else {
+        return false;
+    };
+    let frame_bytes =
+        usize::from(fmt.bits_per_sample / 8).saturating_mul(usize::from(fmt.channels));
+    if frame_bytes == 0 {
+        return false;
+    }
+    data_len < frame_bytes
+}
+
+/// Reads `path` and returns `true` when [`is_zero_frame_wav_bytes`] identifies it as a
+/// 0-frame WAV file (ADR 0207). Returns `false` if reading fails.
+#[cfg(feature = "fs")]
+#[must_use]
+pub fn is_zero_frame_wav_file(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| is_zero_frame_wav_bytes(&bytes))
+}
+
 /// Pure-Rust multi-format audio decoder backed by `symphonia` (ADR 0126).
 ///
 /// Supports WAV, FLAC, MP3, Ogg Vorbis, and AAC/M4A across all targets including `wasm32`.
@@ -231,6 +297,11 @@ impl SymphoniaAudioDecoder {
         if bytes.is_empty() {
             return Err(EngineError::InvalidConfig(
                 "audio input is empty".to_string(),
+            ));
+        }
+        if matches!(format_hint, None | Some(AudioFormat::Wav)) && is_zero_frame_wav_bytes(bytes) {
+            return Err(EngineError::InvalidConfig(
+                "audio file contains 0 frames of audio data".to_string(),
             ));
         }
 
@@ -338,6 +409,12 @@ impl SymphoniaAudioDecoder {
                     )));
                 }
             }
+        }
+
+        if raw_stereo.is_empty() {
+            return Err(EngineError::InvalidConfig(
+                "audio file contains 0 frames of audio data".to_string(),
+            ));
         }
 
         let src_rate = detected_rate.filter(|&r| r > 0).ok_or_else(|| {

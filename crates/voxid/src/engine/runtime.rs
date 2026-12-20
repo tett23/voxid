@@ -200,6 +200,9 @@ pub struct AudioEngineRuntime {
     #[cfg(feature = "fs")]
     recording_writer: Option<RecordingWriter>,
     recording_output_path: Option<String>,
+    /// 録音開始前に保持していた直近の有効録音パス（0 フレーム停止時の復元用、ADR 0207）。
+    #[cfg_attr(not(feature = "fs"), allow(dead_code))]
+    prev_recording_output_path: Option<String>,
     profiler_aggregator: ProfilerAggregator,
     virtual_backend: Option<Box<dyn AudioBackend>>,
     virtual_backend_devices: BTreeMap<(DeviceDirection, String), DeviceId>,
@@ -266,6 +269,7 @@ impl AudioEngineRuntime {
             #[cfg(feature = "fs")]
             recording_writer: None,
             recording_output_path: None,
+            prev_recording_output_path: None,
             profiler_aggregator,
             virtual_backend: None,
             virtual_backend_devices: BTreeMap::new(),
@@ -972,7 +976,7 @@ impl AudioEngineRuntime {
             return Err(err);
         }
         self.recording_writer = Some(writer);
-        self.recording_output_path = Some(path_str.clone());
+        self.prev_recording_output_path = self.recording_output_path.replace(path_str.clone());
         Ok(path_str)
     }
 
@@ -999,7 +1003,12 @@ impl AudioEngineRuntime {
         let _ = self.send_command(EngineCommand::StopRecording);
         let (consumer, summary) = writer.stop()?;
         self.recording_consumer = Some(consumer);
-        self.recording_output_path = Some(summary.path.display().to_string());
+        if summary.frames_written == 0 {
+            self.recording_output_path = self.prev_recording_output_path.take();
+        } else {
+            self.prev_recording_output_path = None;
+            self.recording_output_path = Some(summary.path.display().to_string());
+        }
         Ok(summary)
     }
 

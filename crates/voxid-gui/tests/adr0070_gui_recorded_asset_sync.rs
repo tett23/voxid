@@ -67,6 +67,20 @@ fn canonical(path: &Path) -> String {
         .into_owned()
 }
 
+fn wait_for_recorded_frames(app: &VoxidApp) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if app
+            .bridge_for_test()
+            .is_some_and(|bridge| bridge.status().recording_elapsed_ms > 0)
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out waiting for at least one recorded audio block");
+}
+
 #[gpui::test]
 async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_allows_playback_and_add(
     cx: &mut gpui::TestAppContext,
@@ -95,6 +109,7 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
     window
         .update(&mut vcx, |this, _, _| {
             assert!(this.state.audio_status.recording_active);
+            wait_for_recorded_frames(this);
         })
         .unwrap();
 
@@ -159,6 +174,7 @@ fn adr0070_i4_stale_async_scan_does_not_overwrite_new_recording(cx: &mut gpui::T
         // Start recording
         this.toggle_recording();
         assert!(this.state.audio_status.recording_active);
+        wait_for_recorded_frames(this);
 
         let stale_gen = this.asset_scan_generation;
 
@@ -222,6 +238,7 @@ fn adr0070_i5_a2_external_drop_import_preserves_recording_output_dir_assets(
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
     app.update(cx, |this, _| {
         this.toggle_recording();
+        wait_for_recorded_frames(this);
         this.toggle_recording();
         let rec_path = this
             .state
@@ -276,6 +293,7 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
         assert!(matches!(start_resp, IpcResponse::Status(_)));
         assert!(this.tick_ui());
         assert!(this.state.audio_status.recording_active);
+        wait_for_recorded_frames(this);
 
         let stop_resp = this
             .bridge_mut()

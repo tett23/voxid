@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -219,10 +219,22 @@ fn adr0156_a5_i5_bridge_and_runtime_config_stay_synchronized() {
     assert!(bridge.config().inputs[0].enabled);
     assert_eq!(bridge.runtime_config(), Some(bridge.config()));
 
+    let rec_dir = dir.join("rec");
+    fs::create_dir_all(&rec_dir).unwrap();
+    let default_dir = vfs::default_recording_dir();
+    let default_existed_before = default_dir.exists();
+    let default_entries_before: BTreeSet<String> = fs::read_dir(&default_dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+
     // Disable output bus and toggle graph node -> bridge.config() and runtime.config() stay synced.
     bridge
         .save_recording_settings(
-            None,
+            Some(rec_dir.display().to_string()),
             RecordingTarget::OutputBus {
                 id: "stream".to_string(),
             },
@@ -244,11 +256,110 @@ fn adr0156_a5_i5_bridge_and_runtime_config_stay_synchronized() {
     assert_eq!(bridge.runtime_config(), Some(bridge.config()));
 
     // Recording on the re-enabled OutputBus target succeeds with the synced runtime config.
+    let started = bridge
+        .start_recording()
+        .expect("start_recording must succeed when recording target output bus is enabled");
+    let rec_path = started
+        .recording_output_path
+        .as_deref()
+        .expect("started recording must report output path");
     assert!(
-        bridge.start_recording().is_ok(),
-        "start_recording must succeed when recording target output bus is enabled"
+        Path::new(rec_path).starts_with(&rec_dir),
+        "recording output path `{rec_path}` must stay inside `{}`",
+        rec_dir.display()
     );
     let _ = bridge.stop_recording();
+    if default_existed_before {
+        let default_entries_after: BTreeSet<String> = fs::read_dir(&default_dir)
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let added: Vec<&String> = default_entries_after
+            .difference(&default_entries_before)
+            .collect();
+        assert!(
+            added.is_empty(),
+            "test must not create files in default_recording_dir `{}`: {added:?}",
+            default_dir.display()
+        );
+    } else {
+        assert!(
+            !default_dir.exists(),
+            "test must not create default_recording_dir `{}`",
+            default_dir.display()
+        );
+    }
     let _ = bridge.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0207_i1_a1_adr0156_test_config_isolates_recording_output_from_downloads() {
+    let dir = temp_dir("adr0207-isolation");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("rt");
+    let rec_dir = dir.join("rec");
+    fs::create_dir_all(&rt_dir).unwrap();
+    fs::create_dir_all(&rec_dir).unwrap();
+
+    let cfg = make_test_config();
+    vfs::save_config(&cfg_path, &cfg).unwrap();
+
+    let default_dir = vfs::default_recording_dir();
+    let default_entries_before: BTreeSet<String> = fs::read_dir(&default_dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
+    bridge
+        .save_recording_settings(
+            Some(rec_dir.display().to_string()),
+            RecordingTarget::OutputBus {
+                id: "stream".to_string(),
+            },
+        )
+        .unwrap();
+
+    let started = bridge
+        .start_recording()
+        .expect("start_recording must succeed in isolated rec_dir");
+    let rec_path = PathBuf::from(
+        started
+            .recording_output_path
+            .expect("started recording must expose output path"),
+    );
+    assert!(
+        rec_path.starts_with(&rec_dir),
+        "recording path `{}` must be under `{}`",
+        rec_path.display(),
+        rec_dir.display()
+    );
+    assert!(rec_path.exists());
+    let _ = bridge.stop_recording().unwrap();
+    let _ = bridge.shutdown();
+
+    let default_entries_after: BTreeSet<String> = fs::read_dir(&default_dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let added: Vec<&String> = default_entries_after
+        .difference(&default_entries_before)
+        .collect();
+    assert!(
+        added.is_empty(),
+        "isolated recording test must not pollute default_recording_dir `{}`: {added:?}",
+        default_dir.display()
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

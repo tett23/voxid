@@ -1787,12 +1787,25 @@ impl VoxidApp {
         }
     }
 
+    #[doc(hidden)]
+    pub fn handle_recording_stopped_for_test(&mut self, status: AudioEngineStatus) {
+        self.handle_recording_stopped(status);
+    }
+
     pub(super) fn handle_recording_stopped(&mut self, status: AudioEngineStatus) {
+        let prev_output_path = self.state.audio_status.recording_output_path.clone();
         self.state.audio_status = status;
         self.recording_status_notice = None;
         if let Some(path_str) = self.state.audio_status.recording_output_path.as_deref() {
             let path = PathBuf::from(path_str);
-            if self.asset_catalog.upsert_recorded_path(&path).is_some() {
+            #[cfg(not(target_family = "wasm"))]
+            let is_zero_frame = voxid::file_source::is_zero_frame_wav_file(&path);
+            #[cfg(target_family = "wasm")]
+            let is_zero_frame = false;
+            if is_zero_frame {
+                self.state.audio_status.recording_output_path =
+                    prev_output_path.filter(|prev| prev != path_str);
+            } else if self.asset_catalog.upsert_recorded_path(&path).is_some() {
                 self.push_pending_recorded_path(path);
             }
         }
