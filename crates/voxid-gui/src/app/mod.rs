@@ -330,6 +330,11 @@ pub struct VoxidApp {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) bridge_reinit_rx:
         Option<std::sync::mpsc::Receiver<Result<crate::bridge::PreparedBridgeReinit, String>>>,
+    disconnected_daemon_lifecycle: crate::tray::DaemonLifecycleState,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    bridge_reinit_spawner: Option<crate::bridge::DaemonSpawnerFn>,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    bridge_isolate_shm_on_policy_reinit: bool,
     daemon_log_opener_override: Option<Box<dyn crate::bridge::DaemonLogOpener>>,
     pub last_error: Option<String>,
     pub graph_pan: (f32, f32),
@@ -1165,6 +1170,10 @@ impl VoxidApp {
             false,
             #[cfg(all(unix, not(target_family = "wasm")))]
             Some(policy),
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            false,
         )
     }
 
@@ -1180,6 +1189,10 @@ impl VoxidApp {
             false,
             #[cfg(all(unix, not(target_family = "wasm")))]
             None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            false,
         )
     }
 
@@ -1197,6 +1210,31 @@ impl VoxidApp {
             true,
             #[cfg(all(unix, not(target_family = "wasm")))]
             None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            None,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            false,
+        )
+    }
+
+    /// Test-friendly constructor with explicit [`crate::bridge::DaemonAttachPolicy`] and optional
+    /// daemon auto-start spawner while isolating `runtime_dir` and SHM (root ADR 0220).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub fn new_with_config_and_runtime_dir_and_policy_for_test(
+        cx: &mut Context<Self>,
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        policy: crate::bridge::DaemonAttachPolicy,
+        spawner: Option<crate::bridge::DaemonSpawnerFn>,
+    ) -> Self {
+        Self::new_with_config_and_runtime_dir_inner(
+            cx,
+            config_path,
+            runtime_dir,
+            false,
+            Some(policy),
+            spawner,
+            true,
         )
     }
 
@@ -1208,6 +1246,10 @@ impl VoxidApp {
         #[cfg(all(unix, not(target_family = "wasm")))] attach_policy: Option<
             crate::bridge::DaemonAttachPolicy,
         >,
+        #[cfg(all(unix, not(target_family = "wasm")))] reinit_spawner: Option<
+            crate::bridge::DaemonSpawnerFn,
+        >,
+        #[cfg(all(unix, not(target_family = "wasm")))] isolate_shm_on_policy_reinit: bool,
     ) -> Self {
         voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         let mut state = VoxidShellState::new(
@@ -1268,6 +1310,10 @@ impl VoxidApp {
         let bridge_explicit_isolated_shm = explicit_isolated_shm;
         #[cfg(all(unix, not(target_family = "wasm")))]
         let bridge_attach_policy = attach_policy;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let bridge_reinit_spawner = reinit_spawner;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let bridge_isolate_shm_on_policy_reinit = isolate_shm_on_policy_reinit;
 
         let mut last_error = None;
         #[cfg(not(target_family = "wasm"))]
@@ -1276,7 +1322,17 @@ impl VoxidApp {
         } else {
             #[cfg(all(unix, not(target_family = "wasm")))]
             if let Some(policy) = attach_policy {
-                GuiEngineBridge::startup_with_policy(config_path, runtime_dir, policy)
+                if isolate_shm_on_policy_reinit || reinit_spawner.is_some() {
+                    GuiEngineBridge::startup_with_policy_and_spawner_isolated_for_test(
+                        config_path,
+                        runtime_dir,
+                        policy,
+                        Duration::from_secs(5),
+                        reinit_spawner,
+                    )
+                } else {
+                    GuiEngineBridge::startup_with_policy(config_path, runtime_dir, policy)
+                }
             } else {
                 GuiEngineBridge::startup(config_path, runtime_dir)
             }
@@ -1462,6 +1518,11 @@ impl VoxidApp {
             bridge_reinit_op_id: None,
             #[cfg(not(target_family = "wasm"))]
             bridge_reinit_rx: None,
+            disconnected_daemon_lifecycle: crate::tray::DaemonLifecycleState::Disconnected,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            bridge_reinit_spawner,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            bridge_isolate_shm_on_policy_reinit,
             daemon_log_opener_override: None,
             last_error,
             graph_pan: (ui_layout.graph_pan_x, ui_layout.graph_pan_y),
@@ -1999,6 +2060,136 @@ impl VoxidApp {
         }
     }
 
+    /// Returns the expected [`voxid::engine::RuntimeMode`] when `self.bridge` is `None` (root ADR 0220).
+    #[must_use]
+    pub fn disconnected_runtime_mode(&self) -> voxid::engine::RuntimeMode {
+        #[cfg(target_family = "wasm")]
+        {
+            voxid::engine::RuntimeMode::WasmInProcess
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if self.bridge_explicit_isolated_shm
+                || self.bridge_attach_policy
+                    == Some(crate::bridge::DaemonAttachPolicy::EmbeddedOnly)
+            {
+                voxid::engine::RuntimeMode::EmbeddedInGui
+            } else {
+                voxid::engine::RuntimeMode::AttachedClient
+            }
+        }
+        #[cfg(not(any(unix, target_family = "wasm")))]
+        {
+            voxid::engine::RuntimeMode::EmbeddedInGui
+        }
+    }
+
+    /// Starts bridge reinitialization using the single shared path for both the diagnosis
+    /// modal (`RetryAudioIo`) and tray/modal `RestartDaemon` when `self.bridge` is `None`
+    /// (root ADR 0218, root ADR 0220).
+    pub(crate) fn start_bridge_reinit(
+        &mut self,
+        active_action: Option<DegradedAction>,
+        in_progress_message: Option<&str>,
+    ) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if self.is_bridge_reinit_in_progress() {
+                return false;
+            }
+            let op_id =
+                self.state
+                    .loading_tracker
+                    .start("Reconnecting audio engine", self.now_ms(), false);
+            self.bridge_reinit_op_id = Some(op_id);
+            if let Some(action) = active_action {
+                self.degraded_diagnosis_modal.active_action = Some(action);
+            }
+            if let Some(message) = in_progress_message {
+                self.degraded_diagnosis_modal.feedback =
+                    Some(DegradedRecoveryFeedback::InProgress {
+                        message: message.to_string(),
+                    });
+            }
+            let config_path = self.bridge_config_path.clone();
+            let runtime_dir = self.bridge_runtime_dir.clone();
+            let explicit_isolated_shm = self.bridge_explicit_isolated_shm;
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            let attach_policy = self.bridge_attach_policy;
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            let reinit_spawner = self.bridge_reinit_spawner;
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            let isolate_shm = self.bridge_isolate_shm_on_policy_reinit;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.bridge_reinit_rx = Some(rx);
+            std::thread::spawn(move || {
+                let res = if explicit_isolated_shm {
+                    GuiEngineBridge::prepare_reinit(config_path, runtime_dir, true)
+                } else {
+                    #[cfg(all(unix, not(target_family = "wasm")))]
+                    {
+                        if let Some(policy) = attach_policy {
+                            GuiEngineBridge::prepare_reinit_with_policy_and_spawner(
+                                config_path,
+                                runtime_dir,
+                                policy,
+                                Duration::from_secs(5),
+                                isolate_shm,
+                                reinit_spawner,
+                            )
+                        } else {
+                            GuiEngineBridge::prepare_reinit(config_path, runtime_dir, false)
+                        }
+                    }
+                    #[cfg(not(all(unix, not(target_family = "wasm"))))]
+                    {
+                        GuiEngineBridge::prepare_reinit(config_path, runtime_dir, false)
+                    }
+                };
+                let _ = tx.send(res.map_err(|e| e.to_string()));
+            });
+            true
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let update_modal = active_action.is_some() || in_progress_message.is_some();
+            if let Some(action) = active_action {
+                self.degraded_diagnosis_modal.active_action = Some(action);
+            }
+            match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
+                Ok(new_bridge) => {
+                    self.disconnected_daemon_lifecycle =
+                        crate::tray::DaemonLifecycleState::Disconnected;
+                    self.apply_reinitialized_bridge(new_bridge);
+                    if update_modal {
+                        self.finalize_degraded_recovery_action(
+                            "Audio engine reconnected.",
+                            "Audio engine bridge is unavailable",
+                        );
+                    }
+                    true
+                }
+                Err(err) => {
+                    let detail = err.to_string();
+                    if update_modal {
+                        self.degraded_diagnosis_modal.active_action = None;
+                    }
+                    self.last_error = Some(detail.clone());
+                    self.disconnected_daemon_lifecycle = crate::tray::DaemonLifecycleState::Error {
+                        message: detail.clone(),
+                    };
+                    if update_modal {
+                        self.degraded_diagnosis_modal.feedback =
+                            Some(DegradedRecoveryFeedback::Failed {
+                                message: format!("Audio engine bridge is unavailable: {detail}"),
+                            });
+                    }
+                    false
+                }
+            }
+        }
+    }
+
     pub(crate) fn poll_bridge_reinit(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         {
@@ -2017,22 +2208,33 @@ impl VoxidApp {
             if let Some(op_id) = self.bridge_reinit_op_id.take() {
                 self.state.loading_tracker.finish(op_id);
             }
+            let should_update_modal = self.degraded_diagnosis_modal.open
+                || self.degraded_diagnosis_modal.active_action.is_some();
             match outcome {
                 Ok(prepared) => {
+                    self.disconnected_daemon_lifecycle =
+                        crate::tray::DaemonLifecycleState::Disconnected;
                     let new_bridge = GuiEngineBridge::finish_reinit(prepared);
                     self.apply_reinitialized_bridge(new_bridge);
-                    self.finalize_degraded_recovery_action(
-                        "Audio engine reconnected.",
-                        "Audio engine bridge is unavailable",
-                    );
+                    if should_update_modal {
+                        self.finalize_degraded_recovery_action(
+                            "Audio engine reconnected.",
+                            "Audio engine bridge is unavailable",
+                        );
+                    }
                 }
                 Err(detail) => {
                     self.degraded_diagnosis_modal.active_action = None;
                     self.last_error = Some(detail.clone());
-                    self.degraded_diagnosis_modal.feedback =
-                        Some(DegradedRecoveryFeedback::Failed {
-                            message: format!("Audio engine bridge is unavailable: {detail}"),
-                        });
+                    self.disconnected_daemon_lifecycle = crate::tray::DaemonLifecycleState::Error {
+                        message: detail.clone(),
+                    };
+                    if should_update_modal {
+                        self.degraded_diagnosis_modal.feedback =
+                            Some(DegradedRecoveryFeedback::Failed {
+                                message: format!("Audio engine bridge is unavailable: {detail}"),
+                            });
+                    }
                 }
             }
             true
@@ -2073,6 +2275,7 @@ impl VoxidApp {
     /// and returns `true` when the view should be redrawn (`cx.notify()`).
     pub fn tick_ui(&mut self) -> bool {
         if !self.window_visible {
+            let _ = self.poll_bridge_reinit();
             let _ = self.poll_daemon_restart();
             let _ = self.poll_config_watch();
             let _ = self.dispatch_effect(BridgeEffect::FlushDebouncedSave);
