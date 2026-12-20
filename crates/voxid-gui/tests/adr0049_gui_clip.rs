@@ -12,6 +12,7 @@ fn test_channel(id: ChannelId, enabled: bool, gain_db: f32) -> ChannelMixerState
         direction: IoDirection::Input,
         group_id: None,
         enabled,
+        has_graph_node: true,
         solo: false,
         gain_db,
         pan: 0.0,

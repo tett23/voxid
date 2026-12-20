@@ -387,7 +387,8 @@ pub struct VoxidApp {
     pub manual_asset_category: AudioAssetCategory,
     pub active_asset_text_field: Option<AssetTextField>,
     pub asset_text_focus: gpui::FocusHandle,
-    pub previewing_asset_input: Option<(String, String)>,
+    /// Asset ID currently loaded for non-persistent preview in the preview slot (ADR 0205).
+    pub previewing_asset_input: Option<String>,
     pub show_settings_panel: bool,
     pub active_settings_tab: SettingsTab,
     pub settings_asset_category: AudioAssetCategory,

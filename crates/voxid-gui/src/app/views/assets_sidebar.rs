@@ -488,10 +488,8 @@ impl VoxidApp {
                     let entry_add = entry.clone();
                     let entry_preview = entry.clone();
                     let entry_edit = entry.clone();
-                    let is_previewing = self
-                        .previewing_asset_input
-                        .as_ref()
-                        .is_some_and(|(aid, _)| aid == &entry.id);
+                    let is_previewing =
+                        self.previewing_asset_input.as_deref() == Some(entry.id.as_str());
                     let drag_payload = DraggedAsset {
                         asset_id: entry.id.clone(),
                         name: entry.name.clone(),

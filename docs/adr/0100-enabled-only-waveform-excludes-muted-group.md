@@ -1,6 +1,6 @@
 # ADR 0100: Enabled Only 時の波形リストからのミュート済みグループ除外
 
-Status: accepted
+Status: superseded [{"part":"不変条件 / I1, I3（visible_waveform_channels に !c.has_graph_node の除外条件を追加）","by":["docs/adr/0205-waveform-excludes-removed-graph-nodes-and-nonpersistent-preview.md"],"kind":"supplement"}]
 
 ## 文脈
 
