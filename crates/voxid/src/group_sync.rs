@@ -1368,3 +1368,314 @@ pub fn resolve_group_sync_conflicts(
     validate_group_sync_invariants(&next)?;
     Ok(next)
 }
+
+fn project_single_channel_group(
+    config: &mut VoxidConfig,
+    group_id: &str,
+    preserve_meta: bool,
+) -> Result<(), GroupSyncError> {
+    let Some(cg) = config.groups.iter().find(|g| g.id == group_id).cloned() else {
+        return Ok(());
+    };
+    let Some(ref mut graph) = config.graph else {
+        return Ok(());
+    };
+    let is_output = cg.kind.is_output();
+    let expected_node_kind = if is_output {
+        GraphNodeKind::Output
+    } else {
+        GraphNodeKind::Input
+    };
+    let member_dev_set: BTreeSet<&str> = cg.member_ids.iter().map(String::as_str).collect();
+    let mut matching_nodes: Vec<(String, NodePosition)> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == expected_node_kind)
+        .filter(|n| {
+            n.device_id
+                .as_deref()
+                .is_some_and(|did| member_dev_set.contains(did))
+        })
+        .map(|n| (n.id.clone(), n.position))
+        .collect();
+    matching_nodes.sort_by(|a, b| {
+        a.1.y
+            .total_cmp(&b.1.y)
+            .then_with(|| a.1.x.total_cmp(&b.1.x))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let matching_id_set: BTreeSet<String> =
+        matching_nodes.iter().map(|(id, _)| id.clone()).collect();
+    let existing_idx = graph.node_groups.iter().position(|ng| ng.id == cg.id);
+    let projected_enabled = channel_group_effective_enabled(&cg);
+
+    if let Some(idx) = existing_idx {
+        {
+            let node_map = node_map_of(graph);
+            let existing = &graph.node_groups[idx];
+            let existing_kind = classify_node_group(existing, &node_map)
+                .map_err(|e| GroupSyncError::ValidationFailed(e.to_string()))?;
+            let expected_group_kind = if is_output {
+                NodeGroupKind::OutputEndpoint
+            } else {
+                NodeGroupKind::InputEndpoint
+            };
+            if existing_kind != NodeGroupKind::Empty && existing_kind != expected_group_kind {
+                return Err(GroupSyncError::InvalidGroupKindForNodeSync {
+                    group_id: cg.id.clone(),
+                });
+            }
+        }
+        let existing_ids = graph.node_groups[idx].node_ids.clone();
+        let mut next_node_ids: Vec<String> = existing_ids
+            .into_iter()
+            .filter(|id| matching_id_set.contains(id))
+            .collect();
+        let already_present: BTreeSet<String> = next_node_ids.iter().cloned().collect();
+        for (nid, _) in &matching_nodes {
+            if !already_present.contains(nid) {
+                next_node_ids.push(nid.clone());
+            }
+        }
+        let ng = &mut graph.node_groups[idx];
+        if !preserve_meta {
+            ng.name = cg.name.clone();
+            ng.enabled = projected_enabled;
+        }
+        ng.node_ids = next_node_ids;
+        if !matching_id_set.is_empty() {
+            rewire_endpoint_group_edges(graph, &cg.id, is_output, &matching_id_set)?;
+        }
+    } else if !matching_nodes.is_empty() {
+        let min_x = matching_nodes
+            .iter()
+            .map(|(_, p)| p.x)
+            .fold(f32::INFINITY, f32::min);
+        let min_y = matching_nodes
+            .iter()
+            .map(|(_, p)| p.y)
+            .fold(f32::INFINITY, f32::min);
+        let position = if min_x.is_finite() && min_y.is_finite() {
+            NodePosition {
+                x: min_x - GROUP_PAD_X,
+                y: min_y - GROUP_PAD_TOP,
+            }
+        } else {
+            default_group_position()
+        };
+        let node_ids: Vec<String> = matching_nodes.into_iter().map(|(id, _)| id).collect();
+        graph.node_groups.push(NodeGroupConfig {
+            id: cg.id.clone(),
+            name: cg.name.clone(),
+            node_ids,
+            enabled: projected_enabled,
+            bypass: false,
+            position,
+        });
+        rewire_endpoint_group_edges(graph, &cg.id, is_output, &matching_id_set)?;
+    }
+    Ok(())
+}
+
+/// Resolves a single conflict identified by `conflict_id` without modifying unrelated conflicts.
+///
+/// Other unresolved conflicts may remain in the returned configuration so callers can resolve
+/// conflicts one click at a time and re-run [`detect_group_sync_conflicts`].
+pub fn resolve_single_group_sync_conflict(
+    config: &VoxidConfig,
+    conflict_id: &str,
+    resolution: ConflictResolution,
+) -> Result<VoxidConfig, GroupSyncError> {
+    let conflicts = detect_group_sync_conflicts(config);
+    let Some(conflict) = conflicts.iter().find(|c| c.conflict_id == conflict_id) else {
+        return Ok(config.clone());
+    };
+    let mut next = config.clone();
+
+    match conflict.kind {
+        GroupSyncConflictKind::IdCollisionWithDspGroup => {
+            if let Some(ref ng) = conflict.node_group {
+                let new_id = next_unique_group_id(&next, "grp-");
+                if let Some(ref mut graph) = next.graph {
+                    rewrite_graph_group_id(graph, &ng.id, &new_id);
+                }
+            }
+        }
+        GroupSyncConflictKind::DuplicateGroupName => {
+            if let Some(ref ng) = conflict.node_group {
+                // Check whether both colliding entries live in the graph namespace.
+                let new_name = next_unique_group_name(&next, "Group");
+                if let Some(ref mut graph) = next.graph
+                    && let Some(target) = graph.node_groups.iter_mut().find(|g| g.id == ng.id)
+                {
+                    target.name = new_name;
+                }
+            } else if let Some(ref sg) = conflict.sidebar_group {
+                let prefix = next
+                    .groups
+                    .iter()
+                    .find(|g| g.id == sg.id)
+                    .map(|g| group_name_prefix_for_kind(g.kind))
+                    .unwrap_or("Group");
+                let new_name = next_unique_group_name(&next, prefix);
+                if let Some(target) = next.groups.iter_mut().find(|g| g.id == sg.id) {
+                    target.name = new_name;
+                }
+            }
+        }
+        GroupSyncConflictKind::MissingEndpointProjection => {
+            if let Some(ref sg) = conflict.sidebar_group {
+                // If a colliding Series node group still occupies this ID, reassign it first.
+                let has_series_collision = next.graph.as_ref().is_some_and(|graph| {
+                    let node_map = node_map_of(graph);
+                    graph.node_groups.iter().any(|ng| {
+                        ng.id == sg.id
+                            && classify_node_group(ng, &node_map).ok()
+                                == Some(NodeGroupKind::Series)
+                    })
+                });
+                if has_series_collision {
+                    let new_id = next_unique_group_id(&next, "grp-");
+                    if let Some(ref mut graph) = next.graph {
+                        rewrite_graph_group_id(graph, &sg.id, &new_id);
+                    }
+                }
+                // If a paired orphan endpoint node group already holds this sidebar group's nodes,
+                // absorb it under `sg.id` instead of creating a duplicate-membership group.
+                let paired_orphan_id = next.graph.as_ref().and_then(|graph| {
+                    let cg = next.groups.iter().find(|g| g.id == sg.id)?;
+                    let node_map = node_map_of(graph);
+                    let ng_by_id: BTreeMap<&str, &NodeGroupConfig> = graph
+                        .node_groups
+                        .iter()
+                        .map(|ng| (ng.id.as_str(), ng))
+                        .collect();
+                    let cg_ids: BTreeSet<&str> =
+                        next.groups.iter().map(|g| g.id.as_str()).collect();
+                    graph.node_groups.iter().find_map(|ng| {
+                        if cg_ids.contains(ng.id.as_str()) {
+                            return None;
+                        }
+                        let kind = classify_node_group(ng, &node_map).ok()?;
+                        if !matches!(
+                            kind,
+                            NodeGroupKind::InputEndpoint | NodeGroupKind::OutputEndpoint
+                        ) {
+                            return None;
+                        }
+                        let candidate = find_pair_candidate_channel_group(
+                            &next, graph, ng, kind, &node_map, &ng_by_id,
+                        )?;
+                        (candidate.id == cg.id).then(|| ng.id.clone())
+                    })
+                });
+                if let Some(orphan_id) = paired_orphan_id
+                    && let Some(ref mut graph) = next.graph
+                {
+                    rewrite_graph_group_id(graph, &orphan_id, &sg.id);
+                }
+                project_single_channel_group(&mut next, &sg.id, false)?;
+            }
+        }
+        GroupSyncConflictKind::OrphanEndpointNodeGroup => {
+            if let Some(ref ng) = conflict.node_group {
+                match resolution {
+                    ConflictResolution::UseNodeEditor => {
+                        import_orphan_node_group_into_sidebar(&mut next, &ng.id, false);
+                        let target_cg_id = next
+                            .graph
+                            .as_ref()
+                            .and_then(|g| g.node_groups.iter().find(|g| g.id == ng.id))
+                            .map(|g| g.id.clone());
+                        if let Some(gid) = target_cg_id {
+                            project_single_channel_group(&mut next, &gid, true)?;
+                        }
+                    }
+                    ConflictResolution::UseSidebar
+                    | ConflictResolution::ReassignCollidingDspOrNodeGroup => {
+                        if let Some(ref mut graph) = next.graph {
+                            let orphan_id = ng.id.clone();
+                            graph.node_groups.retain(|g| g.id != orphan_id);
+                            graph.edges.retain(|e| {
+                                e.from.node_id != orphan_id && e.to.node_id != orphan_id
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        GroupSyncConflictKind::MembershipMismatch => {
+            if let Some(ref sg) = conflict.sidebar_group {
+                match resolution {
+                    ConflictResolution::UseNodeEditor => {
+                        apply_same_id_node_editor_membership(&mut next, &sg.id, false);
+                        project_single_channel_group(&mut next, &sg.id, true)?;
+                    }
+                    ConflictResolution::UseSidebar
+                    | ConflictResolution::ReassignCollidingDspOrNodeGroup => {
+                        project_single_channel_group(&mut next, &sg.id, true)?;
+                    }
+                }
+            }
+        }
+        GroupSyncConflictKind::EnabledMismatch => {
+            if let (Some(sg), Some(ng)) = (&conflict.sidebar_group, &conflict.node_group) {
+                match resolution {
+                    ConflictResolution::UseNodeEditor => {
+                        if let Some(enabled) = ng.enabled
+                            && let Some(cg) = next.groups.iter_mut().find(|g| g.id == sg.id)
+                        {
+                            cg.enabled = enabled;
+                            if enabled {
+                                cg.mute = false;
+                            }
+                        }
+                    }
+                    ConflictResolution::UseSidebar
+                    | ConflictResolution::ReassignCollidingDspOrNodeGroup => {
+                        let desired_enabled = next
+                            .groups
+                            .iter()
+                            .find(|g| g.id == sg.id)
+                            .map(channel_group_effective_enabled);
+                        if let (Some(enabled), Some(graph)) = (desired_enabled, next.graph.as_mut())
+                            && let Some(target) =
+                                graph.node_groups.iter_mut().find(|g| g.id == ng.id)
+                        {
+                            target.enabled = enabled;
+                        }
+                    }
+                }
+            }
+        }
+        GroupSyncConflictKind::NameMismatch => {
+            if let (Some(sg), Some(ng)) = (&conflict.sidebar_group, &conflict.node_group) {
+                let chosen_name = match resolution {
+                    ConflictResolution::UseNodeEditor => ng.name.clone(),
+                    ConflictResolution::UseSidebar
+                    | ConflictResolution::ReassignCollidingDspOrNodeGroup => next
+                        .groups
+                        .iter()
+                        .find(|g| g.id == sg.id)
+                        .map(|g| g.name.clone())
+                        .unwrap_or_else(|| sg.name.clone()),
+                };
+                if let Some(cg) = next.groups.iter_mut().find(|g| g.id == sg.id) {
+                    cg.name = chosen_name.clone();
+                }
+                if let Some(graph) = next.graph.as_mut() {
+                    if let Some(target) = graph.node_groups.iter_mut().find(|g| g.id == ng.id) {
+                        target.name = chosen_name;
+                    }
+                    // If this was a paired orphan (different IDs), merge its ID into `sg.id`
+                    // so the matching name forms a valid 1:1 projection instead of `DuplicateGroupName`.
+                    if sg.id != ng.id {
+                        rewrite_graph_group_id(graph, &ng.id, &sg.id);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(next)
+}

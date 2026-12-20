@@ -116,6 +116,50 @@ impl VoxidApp {
         }
     }
 
+    /// Applies a single row's resolution immediately as an Undo-able transaction,
+    /// saves `config.toml`, and removes any resolved conflict rows from the modal.
+    /// Closes the modal automatically when no conflicts remain.
+    pub fn apply_single_group_sync_conflict(
+        &mut self,
+        conflict_id: &str,
+        resolution: ConflictResolution,
+    ) -> bool {
+        let ok = self.dispatch_with_undo(
+            crate::state_actions::StateAction::ResolveSingleGroupSyncConflict {
+                conflict_id: conflict_id.to_string(),
+                resolution,
+            },
+        );
+        if !ok {
+            if let Some(ref mut modal) = self.group_sync_conflict_modal {
+                modal.error = self.last_error.clone();
+            }
+            return false;
+        }
+        let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
+        let remaining = detect_group_sync_conflicts(&self.desired_config);
+        if remaining.is_empty() {
+            self.close_group_sync_conflict_modal();
+            self.last_error = None;
+        } else {
+            let mut choices = BTreeMap::new();
+            for c in &remaining {
+                choices.insert(c.conflict_id.clone(), default_choice_for_kind(c.kind));
+            }
+            let modal_state = GroupSyncConflictModalState {
+                conflicts: remaining,
+                per_conflict_choices: choices,
+                error: None,
+            };
+            self.group_sync_conflict_modal = Some(modal_state.clone());
+            if matches!(self.ui.overlay, OverlayState::GroupSyncConflict(_)) {
+                self.ui.overlay = OverlayState::GroupSyncConflict(modal_state);
+            }
+            self.last_error = None;
+        }
+        true
+    }
+
     /// Applies `plan` as a single Undo-able transaction and immediately saves `config.toml`.
     pub fn apply_group_sync_resolution(&mut self, plan: GroupConflictResolutionPlan) -> bool {
         let resolved = match resolve_group_sync_conflicts(&self.desired_config, &plan) {
@@ -188,11 +232,6 @@ impl VoxidApp {
 
         for (idx, conflict) in modal.conflicts.iter().enumerate() {
             let cid = conflict.conflict_id.clone();
-            let chosen = modal
-                .per_conflict_choices
-                .get(&cid)
-                .copied()
-                .unwrap_or_else(|| default_choice_for_kind(conflict.kind));
             let waveform_impact = if conflict.affected_waveform_channels.is_empty() {
                 "-".to_string()
             } else {
@@ -261,15 +300,17 @@ impl VoxidApp {
                             .gap_1()
                             .when(is_collision, |el| {
                                 el.child(
-                                    small_toggle(
+                                    button(
                                         format!("group-sync-choice-reassign-{idx}"),
                                         "再採番",
-                                        chosen
-                                            == ConflictResolution::ReassignCollidingDspOrNodeGroup,
+                                        ButtonVariant::Secondary,
                                     )
+                                    .debug_selector(move || {
+                                        format!("group-sync-choice-reassign-{idx}")
+                                    })
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            this.set_group_sync_conflict_choice(
+                                            this.apply_single_group_sync_conflict(
                                                 &cid_reassign,
                                                 ConflictResolution::ReassignCollidingDspOrNodeGroup,
                                             );
@@ -280,14 +321,17 @@ impl VoxidApp {
                             })
                             .when(!is_collision, |el| {
                                 el.child(
-                                    small_toggle(
+                                    button(
                                         format!("group-sync-choice-sidebar-{idx}"),
                                         "Sidebar",
-                                        chosen == ConflictResolution::UseSidebar,
+                                        ButtonVariant::Secondary,
                                     )
+                                    .debug_selector(move || {
+                                        format!("group-sync-choice-sidebar-{idx}")
+                                    })
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            this.set_group_sync_conflict_choice(
+                                            this.apply_single_group_sync_conflict(
                                                 &cid_sidebar,
                                                 ConflictResolution::UseSidebar,
                                             );
@@ -296,14 +340,15 @@ impl VoxidApp {
                                     )),
                                 )
                                 .child(
-                                    small_toggle(
+                                    button(
                                         format!("group-sync-choice-node-{idx}"),
                                         "Node",
-                                        chosen == ConflictResolution::UseNodeEditor,
+                                        ButtonVariant::Secondary,
                                     )
+                                    .debug_selector(move || format!("group-sync-choice-node-{idx}"))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            this.set_group_sync_conflict_choice(
+                                            this.apply_single_group_sync_conflict(
                                                 &cid_node,
                                                 ConflictResolution::UseNodeEditor,
                                             );
@@ -315,9 +360,6 @@ impl VoxidApp {
                     ),
             );
         }
-
-        let per_conflict_entries: Vec<(String, ConflictResolution)> =
-            modal.per_conflict_choices.into_iter().collect();
 
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "group-sync-conflict-backdrop",
@@ -441,22 +483,6 @@ impl VoxidApp {
                     .debug_selector(|| "group-sync-dismiss-later".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_group_sync_conflict_modal();
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    button(
-                        "group-sync-apply-per-conflict",
-                        "項目ごとに適用",
-                        ButtonVariant::Secondary,
-                    )
-                    .debug_selector(|| "group-sync-apply-per-conflict".to_string())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_group_sync_resolution(
-                            GroupConflictResolutionPlan::ApplyPerConflict(
-                                per_conflict_entries.clone(),
-                            ),
-                        );
                         cx.notify();
                     })),
                 )
