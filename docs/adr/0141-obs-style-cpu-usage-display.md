@@ -1,6 +1,6 @@
 # ADR 0141: OBS 方式のプロセス CPU 使用率の計測とステータスバー表示
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 2., I4（内部メトリクス併記前提のみを詳細モーダルとホバーへ移動）","by":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}]
 
 ## 文脈
 

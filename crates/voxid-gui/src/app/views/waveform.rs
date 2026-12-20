@@ -1152,265 +1152,36 @@ impl VoxidApp {
 
             let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
             let current_frames = self.active_buffer_preset_frames();
-            // Compact horizontal padding on row-1 pills keeps Channels/Range/Buffer on one row at 1360x860
-            // so Split mode preserves enough scroll height for waveform tracks (ADR 0165, ADR 0195).
-            let compact_px = px(6.0);
-            let channels_group = toolbar_group(
-                "Channels:",
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        pill_button(
-                            "waveform-enabled-only",
-                            "Enabled Only",
-                            scope == WaveformScope::EnabledOnly,
-                        )
-                        .px(compact_px)
-                        .flex_shrink_0()
-                        .debug_selector(|| "waveform-enabled-only".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.toggle_waveform_enabled_only();
-                            this.persist_ui_layout();
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        pill_button("scope-all", "All", scope == WaveformScope::All)
-                            .px(compact_px)
-                            .flex_shrink_0()
-                            .debug_selector(|| "scope-all".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.waveform_scope = WaveformScope::All;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button(
-                            "scope-selected",
-                            "Selected",
-                            scope == WaveformScope::SelectedOnly,
-                        )
-                        .px(compact_px)
-                        .flex_shrink_0()
-                        .debug_selector(|| "scope-selected".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.waveform_scope = WaveformScope::SelectedOnly;
-                            this.persist_ui_layout();
-                            cx.notify();
-                        })),
-                    ),
+            // Single-row compact waveform toolbar capped at <= 8 controls (root ADR 0201).
+            // Channels, Range, and View (Time/Amp Zoom) open exclusive overflow popovers;
+            // Buffer size presets moved to Settings -> Audio.
+            let channels_open = matches!(
+                self.active_context_menu(),
+                Some(ContextMenuState::Overflow {
+                    menu_id: "waveform-channels-menu",
+                    ..
+                })
             );
-            let range_group = toolbar_group(
-                "Range:",
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        pill_button("tb-100ms", "100 ms", timebase == Timebase::Ms100)
-                            .px(compact_px)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-100ms".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Ms100;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-250ms", "250 ms", timebase == Timebase::Ms250)
-                            .px(compact_px)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-250ms".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Ms250;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-500ms", "500 ms", timebase == Timebase::Ms500)
-                            .px(compact_px)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-500ms".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Ms500;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-2s", "2 s", timebase == Timebase::Sec2)
-                            .px(compact_px)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-2s".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Sec2;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("tb-10s", "10 s", timebase == Timebase::Sec10)
-                            .px(compact_px)
-                            .flex_shrink_0()
-                            .debug_selector(|| "tb-10s".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.timebase = Timebase::Sec10;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button(
-                            "freeze-toggle",
-                            if frozen { "FROZEN" } else { "Freeze" },
-                            frozen,
-                        )
-                        .px(compact_px)
-                        .flex_shrink_0()
-                        .debug_selector(|| "freeze-toggle".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.toggle_freeze();
-                            cx.notify();
-                        })),
-                    ),
+            let range_open = matches!(
+                self.active_context_menu(),
+                Some(ContextMenuState::Overflow {
+                    menu_id: "waveform-range-menu",
+                    ..
+                })
             );
-            let top_row = labeled_toolbar_row()
-                .child(channels_group)
-                .child(toolbar_divider())
-                .child(range_group)
-                .when(!is_browser_demo, |row| {
-                    let mut preset_buttons =
-                        div().max_w_full().flex().flex_wrap().items_center().gap_1();
-                    let switching = self.is_buffer_switch_in_progress();
-                    for preset in voxid::config::BUFFER_FRAME_PRESETS {
-                        let active = current_frames == preset;
-                        if switching {
-                            preset_buttons = preset_buttons.child(
-                                pill_button_disabled(
-                                    format!("buffer-preset-{preset}"),
-                                    format!("{preset}"),
-                                )
-                                .px(compact_px)
-                                .flex_shrink_0()
-                                .debug_selector(move || format!("buffer-preset-{preset}")),
-                            );
-                        } else {
-                            preset_buttons = preset_buttons.child(
-                                pill_button(
-                                    format!("buffer-preset-{preset}"),
-                                    format!("{preset}"),
-                                    active,
-                                )
-                                .px(compact_px)
-                                .flex_shrink_0()
-                                .debug_selector(move || format!("buffer-preset-{preset}"))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.apply_buffer_frames(preset);
-                                        cx.notify();
-                                    },
-                                )),
-                            );
-                        }
-                    }
-                    row.child(toolbar_divider()).child(
-                        toolbar_group("Buffer:", preset_buttons)
-                            .id("waveform-buffer-presets")
-                            .debug_selector(|| "waveform-buffer-presets".to_string()),
-                    )
-                });
-            let time_zoom_group = toolbar_group(
-                "Time Zoom:",
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(render_zoom_controls(
-                        ZoomControlIds {
-                            zoom_out: "waveform-time-zoom-out",
-                            label: "waveform-time-zoom-label",
-                            zoom_in: "waveform-time-zoom-in",
-                            reset: "waveform-time-zoom-reset",
-                        },
-                        waveform_time_zoom,
-                        cx,
-                        |this, _, cx| {
-                            this.waveform_time_zoom =
-                                step_waveform_time_zoom(this.waveform_time_zoom, -1.0);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                        |this, _, cx| {
-                            this.waveform_time_zoom =
-                                step_waveform_time_zoom(this.waveform_time_zoom, 1.0);
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                        |this, _, cx| {
-                            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
-                            this.persist_ui_layout();
-                            cx.notify();
-                        },
-                    ))
-                    .child(
-                        div()
-                            .id("waveform-time-window-readout")
-                            .debug_selector(|| "waveform-time-window-readout".to_string())
-                            .flex_shrink_0()
-                            .font_family("Menlo")
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format_waveform_time_window(timebase, waveform_time_zoom)),
-                    ),
+            let view_open = matches!(
+                self.active_context_menu(),
+                Some(ContextMenuState::Overflow {
+                    menu_id: "waveform-view-menu",
+                    ..
+                })
             );
-            let amp_zoom_group = toolbar_group(
-                "Amp Zoom:",
-                render_zoom_controls(
-                    ZoomControlIds {
-                        zoom_out: "waveform-zoom-out",
-                        label: "waveform-zoom-label",
-                        zoom_in: "waveform-zoom-in",
-                        reset: "waveform-zoom-reset",
-                    },
-                    waveform_zoom,
-                    cx,
-                    |this, _, cx| {
-                        this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, -0.25);
-                        this.persist_ui_layout();
-                        cx.notify();
-                    },
-                    |this, _, cx| {
-                        this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, 0.25);
-                        this.persist_ui_layout();
-                        cx.notify();
-                    },
-                    |this, _, cx| {
-                        this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
-                        this.persist_ui_layout();
-                        cx.notify();
-                    },
-                ),
-            );
-            let bottom_row = labeled_toolbar_row()
-                .child(time_zoom_group)
-                .child(toolbar_divider())
-                .child(amp_zoom_group);
+            let _ = (current_frames, is_browser_demo, scope, timebase, waveform_time_zoom, waveform_zoom);
             let waveform_toolbar = div()
                 .id("waveform-toolbar")
                 .debug_selector(|| "waveform-toolbar".to_string())
                 .w_full()
-                .min_h(px(40.0))
+                .min_h(px(36.0))
                 .flex_shrink_0()
                 .px_3()
                 .py_1()
@@ -1418,10 +1189,79 @@ impl VoxidApp {
                 .border_color(rgb(BORDER_SUBTLE))
                 .bg(rgb(BG_PANEL))
                 .flex()
-                .flex_col()
+                .items_center()
                 .gap_1()
-                .child(top_row)
-                .child(bottom_row);
+                .child(
+                    overflow_menu_trigger(
+                        OverflowMenuSpec {
+                            trigger_id: "waveform-channels-trigger",
+                            trigger_label: "Channels",
+                            menu_id: "waveform-channels-menu",
+                        },
+                        channels_open,
+                    )
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        let pos = ev.position();
+                        let _ = this.toggle_overflow_menu(
+                            "waveform-channels-menu",
+                            f32::from(pos.x).max(8.0),
+                            f32::from(pos.y) + 18.0,
+                        );
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    overflow_menu_trigger(
+                        OverflowMenuSpec {
+                            trigger_id: "waveform-range-trigger",
+                            trigger_label: "Range",
+                            menu_id: "waveform-range-menu",
+                        },
+                        range_open,
+                    )
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        let pos = ev.position();
+                        let _ = this.toggle_overflow_menu(
+                            "waveform-range-menu",
+                            f32::from(pos.x).max(8.0),
+                            f32::from(pos.y) + 18.0,
+                        );
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    pill_button(
+                        "freeze-toggle",
+                        if frozen { "FROZEN" } else { "Freeze" },
+                        frozen,
+                    )
+                    .px(px(6.0))
+                    .flex_shrink_0()
+                    .debug_selector(|| "freeze-toggle".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.toggle_freeze();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    overflow_menu_trigger(
+                        OverflowMenuSpec {
+                            trigger_id: "waveform-view-trigger",
+                            trigger_label: "View",
+                            menu_id: "waveform-view-menu",
+                        },
+                        view_open,
+                    )
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        let pos = ev.position();
+                        let _ = this.toggle_overflow_menu(
+                            "waveform-view-menu",
+                            f32::from(pos.x).max(8.0),
+                            f32::from(pos.y) + 18.0,
+                        );
+                        cx.notify();
+                    })),
+                );
             (Some(tracks), Some(waveform_toolbar))
         } else {
             (None, None)
@@ -1533,6 +1373,172 @@ impl VoxidApp {
                 .child(self.render_eq_panel(cx));
         }
         root_col
+    }
+
+    /// Renders the `waveform-channels-menu` overflow popover (root ADR 0201).
+    pub(in crate::app) fn render_waveform_channels_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let scope = self.state.waveform_scope;
+        OverflowMenuFrame::new("waveform-channels-menu", x, y)
+            .child(
+                pill_button(
+                    "waveform-enabled-only",
+                    "Enabled Only",
+                    scope == WaveformScope::EnabledOnly,
+                )
+                .debug_selector(|| "waveform-enabled-only".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.toggle_waveform_enabled_only();
+                    this.persist_ui_layout();
+                    this.close_all_context_menus();
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button("scope-all", "All", scope == WaveformScope::All)
+                    .debug_selector(|| "scope-all".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.waveform_scope = WaveformScope::All;
+                        this.persist_ui_layout();
+                        this.close_all_context_menus();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button(
+                    "scope-selected",
+                    "Selected",
+                    scope == WaveformScope::SelectedOnly,
+                )
+                .debug_selector(|| "scope-selected".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.waveform_scope = WaveformScope::SelectedOnly;
+                    this.persist_ui_layout();
+                    this.close_all_context_menus();
+                    cx.notify();
+                })),
+            )
+    }
+
+    /// Renders the `waveform-range-menu` overflow popover (root ADR 0201).
+    pub(in crate::app) fn render_waveform_range_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let timebase = self.state.timebase;
+        let mut frame = OverflowMenuFrame::new("waveform-range-menu", x, y);
+        for (id, label, tb) in [
+            ("tb-100ms", "100 ms", Timebase::Ms100),
+            ("tb-250ms", "250 ms", Timebase::Ms250),
+            ("tb-500ms", "500 ms", Timebase::Ms500),
+            ("tb-2s", "2 s", Timebase::Sec2),
+            ("tb-10s", "10 s", Timebase::Sec10),
+        ] {
+            frame = frame.child(
+                pill_button(id, label, timebase == tb)
+                    .debug_selector(move || id.to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.timebase = tb;
+                        this.persist_ui_layout();
+                        this.close_all_context_menus();
+                        cx.notify();
+                    })),
+            );
+        }
+        frame
+    }
+
+    /// Renders the `waveform-view-menu` overflow popover holding Time Zoom and Amp Zoom (root ADR 0201).
+    pub(in crate::app) fn render_waveform_view_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let timebase = self.state.timebase;
+        let waveform_time_zoom = self.waveform_time_zoom;
+        let waveform_zoom = self.waveform_zoom;
+        OverflowMenuFrame::new("waveform-view-menu", x, y)
+            .min_width_px(260.0)
+            .child(toolbar_group(
+                "Time Zoom:",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(render_zoom_controls(
+                        ZoomControlIds {
+                            zoom_out: "waveform-time-zoom-out",
+                            label: "waveform-time-zoom-label",
+                            zoom_in: "waveform-time-zoom-in",
+                            reset: "waveform-time-zoom-reset",
+                        },
+                        waveform_time_zoom,
+                        cx,
+                        |this, _, cx| {
+                            this.waveform_time_zoom =
+                                step_waveform_time_zoom(this.waveform_time_zoom, -1.0);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                        |this, _, cx| {
+                            this.waveform_time_zoom =
+                                step_waveform_time_zoom(this.waveform_time_zoom, 1.0);
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                        |this, _, cx| {
+                            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id("waveform-time-window-readout")
+                            .debug_selector(|| "waveform-time-window-readout".to_string())
+                            .flex_shrink_0()
+                            .font_family("Menlo")
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format_waveform_time_window(timebase, waveform_time_zoom)),
+                    ),
+            ))
+            .child(toolbar_group(
+                "Amp Zoom:",
+                render_zoom_controls(
+                    ZoomControlIds {
+                        zoom_out: "waveform-zoom-out",
+                        label: "waveform-zoom-label",
+                        zoom_in: "waveform-zoom-in",
+                        reset: "waveform-zoom-reset",
+                    },
+                    waveform_zoom,
+                    cx,
+                    |this, _, cx| {
+                        this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, -0.25);
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                    |this, _, cx| {
+                        this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, 0.25);
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                    |this, _, cx| {
+                        this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+                        this.persist_ui_layout();
+                        cx.notify();
+                    },
+                ),
+            ))
     }
 
     pub(in crate::app) fn render_waveform_track(

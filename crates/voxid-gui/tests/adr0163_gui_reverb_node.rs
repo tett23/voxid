@@ -136,6 +136,7 @@ fn adr0163_a4_gui_reverb_toolbar_summary_slider_clamp_and_drag_undo(cx: &mut gpu
     vcx.run_until_parked();
 
     // Click + Reverb button
+    click_selector(&mut vcx, "add-node-palette-trigger");
     click_selector(&mut vcx, "add-node-reverb");
 
     let node_id = window
@@ -155,14 +156,14 @@ fn adr0163_a4_gui_reverb_toolbar_summary_slider_clamp_and_drag_undo(cx: &mut gpu
         })
         .unwrap();
 
-    // Verify all 6 sliders exist in the inline inspector
+    // Verify all 6 sliders exist in the single canonical inline inspector (ADR 0201)
     for sel in [
-        "dsp-room_size-slider",
-        "dsp-damping-slider",
-        "dsp-pre_delay_ms-slider",
-        "dsp-low_cut_hz-slider",
-        "dsp-stereo_width-slider",
-        "dsp-mix_pct-slider",
+        "inline-dsp-room_size-slider",
+        "inline-dsp-damping-slider",
+        "inline-dsp-pre_delay_ms-slider",
+        "inline-dsp-low_cut_hz-slider",
+        "inline-dsp-stereo_width-slider",
+        "inline-dsp-mix_pct-slider",
     ] {
         assert!(
             vcx.debug_bounds(sel).is_some(),
@@ -175,8 +176,8 @@ fn adr0163_a4_gui_reverb_toolbar_summary_slider_clamp_and_drag_undo(cx: &mut gpu
         .read_with(&vcx, |app, _| app.undo_stack.len())
         .unwrap();
     let slider_bounds = vcx
-        .debug_bounds("dsp-room_size-slider")
-        .expect("dsp-room_size-slider bounds");
+        .debug_bounds("inline-dsp-room_size-slider")
+        .expect("inline-dsp-room_size-slider bounds");
     let start_pt = point(
         slider_bounds.origin.x + slider_bounds.size.width * 0.50,
         slider_bounds.center().y,

@@ -1688,8 +1688,38 @@ impl VoxidApp {
 
     pub(in crate::app) fn render_settings_audio_tab(
         &mut self,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let current_frames = self.state.audio_status.block_size_frames;
+        let switching = self.is_buffer_switch_in_progress();
+        let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
+        let mut preset_buttons = div().max_w_full().flex().flex_wrap().items_center().gap_1();
+        for preset in voxid::config::BUFFER_FRAME_PRESETS {
+            let active = current_frames == preset;
+            if switching || is_browser_demo {
+                preset_buttons = preset_buttons.child(
+                    pill_button_disabled(format!("buffer-preset-{preset}"), format!("{preset}"))
+                        .px(px(8.0))
+                        .flex_shrink_0()
+                        .debug_selector(move || format!("buffer-preset-{preset}")),
+                );
+            } else {
+                preset_buttons = preset_buttons.child(
+                    pill_button(
+                        format!("buffer-preset-{preset}"),
+                        format!("{preset}"),
+                        active,
+                    )
+                    .px(px(8.0))
+                    .flex_shrink_0()
+                    .debug_selector(move || format!("buffer-preset-{preset}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_buffer_frames(preset);
+                        cx.notify();
+                    })),
+                );
+            }
+        }
         div()
             .id("settings-tab-audio")
             .debug_selector(|| "settings-tab-audio".to_string())
@@ -1709,6 +1739,13 @@ impl VoxidApp {
                     .text_color(rgb(TEXT_MUTED))
                     .child("Audio buffer size and device performance controls."),
             )
+            .when(!is_browser_demo, |col| {
+                col.child(
+                    toolbar_group("Buffer (frames):", preset_buttons)
+                        .id("waveform-buffer-presets")
+                        .debug_selector(|| "waveform-buffer-presets".to_string()),
+                )
+            })
     }
 
     pub(in crate::app) fn render_settings_appearance_tab(
@@ -1740,6 +1777,57 @@ impl VoxidApp {
         &mut self,
         _cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let (bridge_enabled, bridge_port, bridge_addr) = self.bridge.as_ref().map_or_else(
+            || (false, voxid::config::DEFAULT_LOCAL_BRIDGE_PORT, None),
+            |b| {
+                let cfg = &b.config().local_bridge;
+                (cfg.enabled, cfg.port, b.local_bridge_addr())
+            },
+        );
+        let bridge_pres = stream_deck_bridge_presentation(bridge_enabled, bridge_port, bridge_addr);
+        let mut bridge_status = div()
+            .id("se-bridge-status")
+            .debug_selector(|| "se-bridge-status".to_string())
+            .p_2()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_TRACK))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Stream Deck Bridge"),
+            );
+        if let Some(endpoint) = bridge_pres.endpoint_label {
+            bridge_status =
+                bridge_status.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(endpoint));
+        }
+        bridge_status = bridge_status.child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if bridge_pres.is_active {
+                    ACCENT_GREEN
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .bg(rgb(BG_CARD))
+                .text_xs()
+                .text_color(rgb(if bridge_pres.is_active {
+                    ACCENT_GREEN
+                } else {
+                    TEXT_MUTED
+                }))
+                .child(bridge_pres.badge_label),
+        );
+
         div()
             .id("settings-tab-advanced")
             .debug_selector(|| "settings-tab-advanced".to_string())
@@ -1759,6 +1847,7 @@ impl VoxidApp {
                     .text_color(rgb(TEXT_MUTED))
                     .child("Bridge connections, diagnostics, and advanced options."),
             )
+            .child(bridge_status)
     }
 
     pub(in crate::app) fn render_settings_panel(

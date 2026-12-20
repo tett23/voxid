@@ -639,18 +639,6 @@ impl VoxidApp {
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
                             .child("Virtual Outputs"),
-                    )
-                    .child(
-                        pill_button_with_icon(
-                            "add-out-grp",
-                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-                            "Out Group",
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.add_new_output_group();
-                            cx.notify();
-                        })),
                     ),
             );
 
@@ -676,14 +664,49 @@ impl VoxidApp {
                 cx,
             ));
 
+            let add_menu_open = matches!(
+                self.active_context_menu(),
+                Some(ContextMenuState::Overflow {
+                    menu_id: "sidebar-add-menu",
+                    ..
+                })
+            );
             let mut header_col = div()
+                .id("sidebar-header")
+                .debug_selector(|| "sidebar-header".to_string())
                 .p_2()
                 .border_b_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(tab_bar);
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(tab_bar)
+                        .child(
+                            overflow_menu_trigger(
+                                OverflowMenuSpec {
+                                    trigger_id: "sidebar-add-trigger",
+                                    trigger_label: "+ Add",
+                                    menu_id: "sidebar-add-menu",
+                                },
+                                add_menu_open,
+                            )
+                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                let _ = this.toggle_overflow_menu(
+                                    "sidebar-add-menu",
+                                    (f32::from(pos.x) - 60.0).max(8.0),
+                                    f32::from(pos.y) + 18.0,
+                                );
+                                cx.notify();
+                            })),
+                        ),
+                );
             if !query.is_empty() || enabled_only {
                 let filter_label = match (query.is_empty(), enabled_only) {
                     (false, true) => format!("Filter: {query} (enabled only)"),
@@ -700,79 +723,12 @@ impl VoxidApp {
                     ),
                 );
             }
-            let header = header_col.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        pill_button_with_icon(
-                            "add-in",
-                            render_svg_icon(
-                                IconKind::Plus,
-                                ICON_SIZE_SM_PX,
-                                if self.active_picker == Some(PickerKind::InputSource) {
-                                    TEXT_ON_ACCENT
-                                } else {
-                                    TEXT_PRIMARY
-                                },
-                            ),
-                            "Input",
-                            self.active_picker == Some(PickerKind::InputSource),
-                        )
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_picker(PickerKind::InputSource);
-                            if this.active_picker.is_some() {
-                                window.focus(&this.picker_focus, cx);
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        pill_button_with_icon(
-                            "add-out",
-                            render_svg_icon(
-                                IconKind::Plus,
-                                ICON_SIZE_SM_PX,
-                                if self.active_picker == Some(PickerKind::OutputTarget) {
-                                    TEXT_ON_ACCENT
-                                } else {
-                                    TEXT_PRIMARY
-                                },
-                            ),
-                            "Output",
-                            self.active_picker == Some(PickerKind::OutputTarget),
-                        )
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_picker(PickerKind::OutputTarget);
-                            if this.active_picker.is_some() {
-                                window.focus(&this.picker_focus, cx);
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        pill_button_with_icon(
-                            "add-grp",
-                            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-                            "Group",
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.add_new_group();
-                            cx.notify();
-                        })),
-                    ),
-            );
+            let header = header_col;
             (header, list.into_any_element())
         } else {
             let header = div()
+                .id("sidebar-header")
+                .debug_selector(|| "sidebar-header".to_string())
                 .p_2()
                 .border_b_1()
                 .border_color(rgb(BORDER_SUBTLE))
@@ -1306,22 +1262,13 @@ impl VoxidApp {
                 .child(
                     pill_button_menu_item(
                         "ctx-ch-enable",
-                        if ch.enabled { "Disable" } else { "Enable" },
+                        if ch.enabled {
+                            "Mute / Disable"
+                        } else {
+                            "Unmute / Enable"
+                        },
                     )
                     .debug_selector(|| "ctx-ch-enable".to_string())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
-                        this.apply_channel_enabled(cid, !cur);
-                        this.close_channel_context_menu();
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    pill_button_menu_item(
-                        "ctx-ch-mute",
-                        if ch.enabled { "Mute" } else { "Unmute" },
-                    )
-                    .debug_selector(|| "ctx-ch-mute".to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let cur = this.state.channel(cid).is_some_and(|c| c.enabled);
                         this.apply_channel_enabled(cid, !cur);
@@ -1368,5 +1315,58 @@ impl VoxidApp {
                         })),
                 ),
         )
+    }
+
+    /// Renders the `sidebar-add-menu` overflow popover holding Input, Output, Group, and Out Group
+    /// creation actions (root ADR 0201).
+    pub(in crate::app) fn render_sidebar_add_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        OverflowMenuFrame::new("sidebar-add-menu", x.max(8.0), y)
+            .child(
+                pill_button_menu_item("add-in", "Add Input")
+                    .debug_selector(|| "add-in".to_string())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_all_context_menus();
+                        this.toggle_picker(PickerKind::InputSource);
+                        if this.active_picker.is_some() {
+                            window.focus(&this.picker_focus, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_menu_item("add-out", "Add Output")
+                    .debug_selector(|| "add-out".to_string())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_all_context_menus();
+                        this.toggle_picker(PickerKind::OutputTarget);
+                        if this.active_picker.is_some() {
+                            window.focus(&this.picker_focus, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_menu_item("add-grp", "Add Group")
+                    .debug_selector(|| "add-grp".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_all_context_menus();
+                        this.add_new_group();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_menu_item("add-out-grp", "Add Out Group")
+                    .debug_selector(|| "add-out-grp".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_all_context_menus();
+                        this.add_new_output_group();
+                        cx.notify();
+                    })),
+            )
     }
 }

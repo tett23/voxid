@@ -94,6 +94,15 @@ fn adr0087_i1_a1_async_buffer_switch_nonblocking_and_double_click_guard(
         .unwrap();
 
     vcx.run_until_parked();
+    // Buffer presets live in Settings -> Audio (ADR 0201).
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_settings_panel();
+            app.set_settings_tab(voxid_gui::app::SettingsTab::Audio);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
     // All buffer-preset-* buttons are disabled while in progress; clicking does nothing.
     for selector in [
         "buffer-preset-64",
@@ -140,6 +149,14 @@ fn adr0087_i1_i2_a1_a2_real_worker_switch_and_adr0072_persistence(cx: &mut gpui:
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_settings_panel();
+            app.set_settings_tab(voxid_gui::app::SettingsTab::Audio);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
     click_selector(&mut vcx, "buffer-preset-128");
 
     // Edit another setting while switch is in flight (or immediately) so pending_save == true.

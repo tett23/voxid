@@ -1,6 +1,6 @@
 # ADR 0180: バッファサイズ切替時のノイズ発生、`DEGRADED` 誤表示、および遅延指標ゼロ化の修正
 
-Status: accepted-pending {"depends":["docs/adr/0022-callback-driven-low-latency-audio-io.md","docs/adr/0023-hardware-buffer-size-and-latency-metrics.md","docs/adr/0025-adaptive-asrc-for-async-inputs.md","docs/adr/0087-nonblocking-buffer-frame-switch.md","docs/adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md","docs/adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0173-daemon-realtime-audio-io-startup.md"]}
+Status: superseded-pending {"changes":[{"part":"I6, A4, テスト設計 (adr0180_i6_a4_attached_status_formats_latency_breakdown_in_top_bar)","by":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}],"depends":["docs/adr/0022-callback-driven-low-latency-audio-io.md","docs/adr/0023-hardware-buffer-size-and-latency-metrics.md","docs/adr/0025-adaptive-asrc-for-async-inputs.md","docs/adr/0087-nonblocking-buffer-frame-switch.md","docs/adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md","docs/adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0173-daemon-realtime-audio-io-startup.md"]}
 
 ## 文脈
 

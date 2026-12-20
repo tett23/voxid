@@ -166,7 +166,7 @@ fn adr0104_i4_a2_hide_byp_in_group_and_restore_on_ungroup(cx: &mut gpui::TestApp
     vcx.run_until_parked();
 
     assert!(vcx.debug_bounds("inline-node-byp").is_some());
-    assert!(vcx.debug_bounds("node-byp").is_some());
+    assert!(vcx.debug_bounds("node-byp").is_none());
 
     let free_bounds = vcx
         .debug_bounds("graph-node-n-free")
@@ -193,7 +193,7 @@ fn adr0104_i4_a2_hide_byp_in_group_and_restore_on_ungroup(cx: &mut gpui::TestApp
 
     assert!(vcx.debug_bounds("card-byp-n-grouped").is_some());
     assert!(vcx.debug_bounds("inline-node-byp").is_some());
-    assert!(vcx.debug_bounds("node-byp").is_some());
+    assert!(vcx.debug_bounds("node-byp").is_none());
 
     let grouped_bounds_after = vcx
         .debug_bounds("graph-node-n-grouped")

@@ -153,10 +153,8 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
         .unwrap();
     vcx.run_until_parked();
 
-    // 1. Both right-pane ("") and inline ("inline-") sliders are rendered.
+    // 1. Single canonical inline inspector renders VC sliders; right pane suppresses duplicate (ADR 0201).
     for sel in [
-        "dsp-breathiness_pct-slider",
-        "dsp-spectral_tilt_db-slider",
         "inline-dsp-breathiness_pct-slider",
         "inline-dsp-spectral_tilt_db-slider",
     ] {
@@ -165,9 +163,11 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
             "expected `{sel}` to be rendered"
         );
     }
+    assert!(vcx.debug_bounds("dsp-breathiness_pct-slider").is_none());
+    assert!(vcx.debug_bounds("right-pane-vc-editing-hint").is_some());
 
     // 2. Drag breathiness slider to ~50%
-    let breath_bounds = vcx.debug_bounds("dsp-breathiness_pct-slider").unwrap();
+    let breath_bounds = vcx.debug_bounds("inline-dsp-breathiness_pct-slider").unwrap();
     let start_pt = point(breath_bounds.origin.x + px(4.0), breath_bounds.center().y);
     let mid_pt = breath_bounds.center();
     vcx.simulate_event(MouseDownEvent {
@@ -203,7 +203,7 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
     );
 
     // 3. +/- and Reset buttons work for spectral_tilt_db
-    click_selector(&mut vcx, "dsp-spectral_tilt_db-plus");
+    click_selector(&mut vcx, "inline-dsp-spectral_tilt_db-plus");
     window
         .update(&mut vcx, |app, _, _| {
             app.flush_pending_save().unwrap();
@@ -212,7 +212,7 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
     let after_plus = vfs::load_config(&cfg_path).unwrap().unwrap();
     assert!((node_param_f64(&after_plus, "spectral_tilt_db").unwrap() - 0.5).abs() < 1e-4);
 
-    click_selector(&mut vcx, "dsp-spectral_tilt_db-minus");
+    click_selector(&mut vcx, "inline-dsp-spectral_tilt_db-minus");
     window
         .update(&mut vcx, |app, _, _| {
             app.flush_pending_save().unwrap();
@@ -226,7 +226,7 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
             < 1e-4
     );
 
-    click_selector(&mut vcx, "dsp-breathiness_pct-reset");
+    click_selector(&mut vcx, "inline-dsp-breathiness_pct-reset");
     window
         .update(&mut vcx, |app, _, _| {
             app.flush_pending_save().unwrap();

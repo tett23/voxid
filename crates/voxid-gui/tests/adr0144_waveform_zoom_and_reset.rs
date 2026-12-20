@@ -102,6 +102,8 @@ fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAp
     vcx.run_until_parked();
     let app = window.root(cx).unwrap();
 
+    // Open waveform-view-menu to access waveform zoom controls (ADR 0201).
+    click_selector(&mut vcx, "waveform-view-trigger");
     // Waveform2D mode: verify all 4 waveform zoom elements are rendered and functional (A1).
     for sel in [
         "waveform-zoom-out",
@@ -111,7 +113,7 @@ fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAp
     ] {
         assert!(
             vcx.debug_bounds(sel).is_some(),
-            "{sel} must be rendered in Waveform2D mode (A1)"
+            "{sel} must be rendered in waveform-view-menu in Waveform2D mode (A1)"
         );
     }
 
@@ -131,12 +133,14 @@ fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAp
         assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
     });
 
-    // Split mode also renders the waveform zoom controls (A1).
+    // Split mode also renders the waveform zoom controls inside waveform-view-menu (A1).
     app.update(cx, |this, cx| {
+        this.close_all_context_menus();
         this.state.center_pane_mode = CenterPaneMode::Split;
         cx.notify();
     });
     vcx.run_until_parked();
+    click_selector(&mut vcx, "waveform-view-trigger");
     for sel in [
         "waveform-zoom-out",
         "waveform-zoom-label",
@@ -510,6 +514,16 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
         });
         vcx.run_until_parked();
 
+        // Open waveform-view-menu to expose waveform-zoom-in / zoom-out (ADR 0201).
+        app.update(cx, |this, cx| {
+            let _ = this.open_context_menu(voxid_gui::app::ContextMenuState::Overflow {
+                menu_id: "waveform-view-menu",
+                x: 200.0,
+                y: 120.0,
+            });
+            cx.notify();
+        });
+        vcx.run_until_parked();
         click_selector(&mut vcx, "waveform-zoom-in");
         app.read_with(cx, |this, _| {
             assert!(
@@ -607,6 +621,12 @@ fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
     });
     vcx.run_until_parked();
 
+    // Open waveform-view-menu to expose waveform-zoom-in / zoom-out (ADR 0201).
+    app.update(cx, |this, cx| {
+        let _ = this.toggle_overflow_menu("waveform-view-menu", 200.0, 120.0);
+        cx.notify();
+    });
+    vcx.run_until_parked();
     click_selector(&mut vcx, "waveform-zoom-in");
     app.read_with(cx, |this, _| {
         assert!((this.waveform_zoom - 1.25).abs() < 1e-4);

@@ -104,17 +104,22 @@ fn adr0082_i1_i2_a1_a2_structural_top_bar_and_waveform_buffer_separation() {
         "toggle-right-pane must be constructed inside left_controls before recording-transport"
     );
 
+    let settings_rs = include_str!("../src/app/views/settings.rs");
     assert!(
-        center_fn.contains("waveform-buffer-presets"),
-        "render_center_pane must contain waveform-buffer-presets"
+        !top_bar_fn.contains("waveform-buffer-presets"),
+        "render_top_bar must not contain waveform-buffer-presets"
     );
     assert!(
-        center_fn.contains("buffer-preset-"),
-        "render_center_pane must contain buffer-preset-* buttons"
+        !center_fn.contains("waveform-buffer-presets"),
+        "render_center_pane must no longer contain waveform-buffer-presets (moved to Settings -> Audio per ADR 0201)"
     );
     assert!(
-        center_fn.contains("flex_shrink_0"),
-        "render_center_pane buffer-preset buttons must use flex_shrink_0"
+        settings_rs.contains("waveform-buffer-presets"),
+        "settings.rs Audio tab must contain waveform-buffer-presets (ADR 0201)"
+    );
+    assert!(
+        settings_rs.contains("buffer-preset-"),
+        "settings.rs Audio tab must contain buffer-preset-* buttons (ADR 0201)"
     );
 }
 
@@ -218,30 +223,20 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
     let wf_scroll_bounds = vcx
         .debug_bounds("waveform-scroll")
         .expect("waveform-scroll must be rendered");
-    let buf_group_bounds = vcx
-        .debug_bounds("waveform-buffer-presets")
-        .expect("waveform-buffer-presets must be rendered in Waveform2D");
-    assert!(
-        buf_group_bounds.top() >= top_bar_bounds.bottom(),
-        "waveform-buffer-presets must not be inside top-bar"
-    );
-    assert!(
-        buf_group_bounds.top() >= wf_toolbar_bounds.top()
-            && buf_group_bounds.bottom() <= wf_toolbar_bounds.bottom(),
-        "waveform-buffer-presets must sit inside waveform-toolbar"
-    );
-    assert!(
-        buf_group_bounds.bottom() <= wf_scroll_bounds.top(),
-        "waveform-buffer-presets must sit above waveform-scroll"
-    );
+    let _ = (wf_toolbar_bounds, wf_scroll_bounds, top_bar_bounds);
+    // Buffer presets moved to Settings -> Audio (ADR 0201).
+    assert!(vcx.debug_bounds("waveform-buffer-presets").is_none());
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_settings_panel();
+            app.set_settings_tab(voxid_gui::app::SettingsTab::Audio);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("waveform-buffer-presets").is_some());
     for sel in BUFFER_PRESET_SELECTORS {
-        let b = vcx
-            .debug_bounds(sel)
-            .unwrap_or_else(|| panic!("missing {sel} in Waveform2D"));
-        assert!(
-            b.top() >= wf_toolbar_bounds.top() && b.bottom() <= wf_toolbar_bounds.bottom(),
-            "{sel} must sit inside waveform-toolbar"
-        );
+        assert!(vcx.debug_bounds(sel).is_some(), "missing {sel} in Settings -> Audio");
     }
 
     // Click buffer-preset-64 and buffer-preset-128 -> updates block_size_frames
@@ -262,8 +257,15 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
             assert_eq!(app.state.audio_status.block_size_frames, 128);
         })
         .unwrap();
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.close_settings_panel();
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
 
-    // Split mode: waveform-toolbar and buffer presets sit above waveform-scroll-split
+    // Split mode: waveform-toolbar sits above waveform-scroll-split
     click_selector(&mut vcx, "mode-split");
     window
         .update(&mut vcx, |app, _window, _cx| {
@@ -276,17 +278,7 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
     let split_scroll = vcx
         .debug_bounds("waveform-scroll-split")
         .expect("waveform-scroll-split must be rendered in Split mode");
-    let split_buf_group = vcx
-        .debug_bounds("waveform-buffer-presets")
-        .expect("waveform-buffer-presets must be rendered in Split mode");
     assert!(split_toolbar.bottom() <= split_scroll.top());
-    assert!(split_buf_group.bottom() <= split_scroll.top());
-    for sel in BUFFER_PRESET_SELECTORS {
-        assert!(
-            vcx.debug_bounds(sel).is_some(),
-            "missing {sel} in Split mode"
-        );
-    }
 
     // NodeEditor mode (toggle Waveform off from Split): waveform-toolbar and buffer presets are hidden
     click_selector(&mut vcx, "mode-wf");
@@ -376,17 +368,12 @@ fn adr0082_i3_a3_narrow_viewport_top_bar_and_waveform_toolbar_wrap(cx: &mut gpui
     let wf_toolbar_bounds = vcx
         .debug_bounds("waveform-toolbar")
         .expect("waveform-toolbar must be rendered");
-    let mut wf_tops = Vec::new();
+    let wf_tops: Vec<f32> = Vec::new();
     for selector in [
-        "waveform-enabled-only",
-        "scope-all",
-        "scope-selected",
-        "tb-500ms",
+        "waveform-channels-trigger",
+        "waveform-range-trigger",
         "freeze-toggle",
-        "buffer-preset-64",
-        "buffer-preset-128",
-        "buffer-preset-256",
-        "buffer-preset-512",
+        "waveform-view-trigger",
     ] {
         let b = vcx
             .debug_bounds(selector)
@@ -413,12 +400,6 @@ fn adr0082_i3_a3_narrow_viewport_top_bar_and_waveform_toolbar_wrap(cx: &mut gpui
             b,
             wf_toolbar_bounds
         );
-        wf_tops.push(f32::from(b.top()));
     }
-    let wf_min = wf_tops.iter().copied().fold(f32::INFINITY, f32::min);
-    let wf_max = wf_tops.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    assert!(
-        wf_max - wf_min >= PRIMARY_ACTION_MIN_HEIGHT_PX,
-        "narrow viewport should wrap waveform-toolbar onto multiple rows (tops: {wf_tops:?})"
-    );
+    let _ = wf_tops;
 }

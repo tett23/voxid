@@ -225,6 +225,7 @@ fn adr0193_a6_gui_voice_isolation_node_and_presets(cx: &mut gpui::TestAppContext
         .unwrap();
     vcx.run_until_parked();
 
+    click_selector(&mut vcx, "add-node-palette-trigger");
     click_selector(&mut vcx, "add-node-voice-isolation");
 
     let vi_id = window
@@ -256,15 +257,15 @@ fn adr0193_a6_gui_voice_isolation_node_and_presets(cx: &mut gpui::TestAppContext
     );
 
     // Check inspector selectors (prefixed by `insp-` or empty `""` for inline inspector).
-    let probe_insp: &'static str =
-        Box::leak(format!("insp-vi-preset-{vi_id}-aggressive").into_boxed_str());
+    let probe_inline: &'static str =
+        Box::leak(format!("inline-vi-preset-{vi_id}-aggressive").into_boxed_str());
     let (prefix, preset_aggr_sel): (&'static str, &'static str) =
-        if vcx.debug_bounds(probe_insp).is_some() {
-            ("insp-", probe_insp)
+        if vcx.debug_bounds(probe_inline).is_some() {
+            ("inline-", probe_inline)
         } else {
-            let probe_plain: &'static str =
-                Box::leak(format!("vi-preset-{vi_id}-aggressive").into_boxed_str());
-            ("", probe_plain)
+            let probe_insp: &'static str =
+                Box::leak(format!("insp-vi-preset-{vi_id}-aggressive").into_boxed_str());
+            ("insp-", probe_insp)
         };
     let ns_sel: &'static str = Box::leak(format!("{prefix}vi-ns-enabled-{vi_id}").into_boxed_str());
     let aec_sel: &'static str =

@@ -167,7 +167,7 @@ async fn adr0066_i3_a2_param_rows_render_sliders_and_buttons(cx: &mut gpui::Test
     // Right pane VoiceConversion sliders
     assert_slider_and_buttons_non_overlapping(
         &mut vcx,
-        "",
+        "right-pane-",
         &[
             "pitch_semitones",
             "formant_shift_st",
@@ -214,13 +214,8 @@ async fn adr0066_i3_a2_param_rows_render_sliders_and_buttons(cx: &mut gpui::Test
             .unwrap();
         vcx.run_until_parked();
 
-        // Inline panel uses "inline-" prefix
+        // Single canonical floating inspector uses "inline-" prefix (ADR 0201).
         assert_slider_and_buttons_non_overlapping(&mut vcx, "inline-", keys);
-        // Bottom inspector uses "" prefix (note: for VC, right pane also uses "" prefix;
-        // both are valid and present)
-        if *node_id != "n-vc" {
-            assert_slider_and_buttons_non_overlapping(&mut vcx, "", keys);
-        }
     }
 }
 
@@ -345,8 +340,8 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
         .unwrap();
     assert!((restored_thresh - initial_thresh).abs() < 1e-6);
 
-    // 2. Right pane VoiceConversion pitch_semitones slider: click at same value position -> 0 undo
-    let vc_slider = vcx.debug_bounds("dsp-pitch_semitones-slider").unwrap();
+    // 2. Right pane VoiceConversion pitch_semitones slider (prefixed `right-pane-`, ADR 0201): click at same value position -> 0 undo
+    let vc_slider = vcx.debug_bounds("right-pane-dsp-pitch_semitones-slider").unwrap();
     let undo_before_noop = window
         .read_with(&vcx, |app, _| app.undo_stack.len())
         .unwrap();

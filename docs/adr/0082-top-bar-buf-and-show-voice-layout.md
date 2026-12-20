@@ -1,6 +1,6 @@
 # ADR 0082: トップバーの Buf 切替の波形ツールバー移動と左寄せ配置への整理
 
-Status: superseded [{"part":"実装すること / 2. トップバーのステータス表示の左詰め配置と toggle-right-pane の左側移動 (top-bar-controls の justify_start), 型とデータ構造 (TopBarLayoutPlan.controls_justify_start)","by":["docs/adr/0096-top-bar-right-align-recording-transport.md"],"kind":"replace"},{"part":"I1","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]}]
+Status: superseded [{"part":"実装すること / 2. トップバーのステータス表示の左詰め配置と toggle-right-pane の左側移動 (top-bar-controls の justify_start), 型とデータ構造 (TopBarLayoutPlan.controls_justify_start)","by":["docs/adr/0096-top-bar-right-align-recording-transport.md"],"kind":"replace"},{"part":"I1","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]},{"part":"実装すること / 1. Buf: バッファサイズ切替ボタン群の waveform-toolbar への移動, I1","by":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}]
 
 ## 文脈
 

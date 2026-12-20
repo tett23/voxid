@@ -271,18 +271,18 @@ impl crate::app::VoxidApp {
         // Single-row compact toolbar capped at 8 always-visible controls (+3 on selection/wire) (root ADR 0201).
         let palette_open = matches!(
             self.active_context_menu(),
-            Some(ContextMenuState::AddNodePalette { .. })
+            Some(crate::app::ContextMenuState::AddNodePalette { .. })
         );
         let chain_menu_open = matches!(
             self.active_context_menu(),
-            Some(ContextMenuState::Overflow {
+            Some(crate::app::ContextMenuState::Overflow {
                 menu_id: "node-editor-chain-menu",
                 ..
             })
         );
         let view_menu_open = matches!(
             self.active_context_menu(),
-            Some(ContextMenuState::Overflow {
+            Some(crate::app::ContextMenuState::Overflow {
                 menu_id: "node-editor-view-menu",
                 ..
             })
