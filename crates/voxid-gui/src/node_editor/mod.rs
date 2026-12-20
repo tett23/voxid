@@ -79,11 +79,12 @@ pub(crate) use self::geometry::{
     GraphRenderCache, NodeGraphCacheKey, hit_test_edge_with_cache, is_canvas_empty_click,
 };
 pub(in crate::node_editor) use self::layout::{
-    DropTargetEvaluation, EndpointZoomLayout, derive_group_kind, endpoint_position,
+    DropTargetEvaluation, EndpointZoomLayout, compatible_groups_for_node_menu,
+    context_menu_height_for_items, derive_group_kind, endpoint_position,
     evaluate_drop_target_group_at_with_groups, evaluate_group_drop_compatibility_with_groups,
     group_frame_border_color, group_frame_state_badge, insert_node_into_group,
-    make_intermediate_node, node_world_rect, rects_intersect, rendered_group_bounds,
-    reorder_group_members_by_y,
+    make_intermediate_node, node_context_menu_height, node_world_rect, rects_intersect,
+    rendered_group_bounds, reorder_group_members_by_y,
 };
 pub(crate) use self::layout::{EndpointDragTarget, PortChipDirection, layout_group_members};
 #[cfg(test)]
@@ -176,17 +177,34 @@ const NODE_ALIGN_THRESHOLD_PX: f32 = 10.0;
 
 const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
 
-const EDGE_CONTEXT_MENU_WIDTH: f32 = 140.0;
+const CONTEXT_MENU_CHROME_Y_PX: f32 = 10.0;
 
-const EDGE_CONTEXT_MENU_HEIGHT: f32 = 44.0;
+const CONTEXT_MENU_ITEM_HEIGHT_PX: f32 = 30.0;
+
+const CONTEXT_MENU_ITEM_GAP_PX: f32 = 4.0;
+
+const EDGE_CONTEXT_MENU_HEADER_HEIGHT_PX: f32 = 20.0;
+
+const EDGE_INSERT_LIST_MAX_HEIGHT_PX: f32 = 220.0;
+
+const EDGE_CONTEXT_MENU_DIVIDER_HEIGHT_PX: f32 = 9.0;
+
+const EDGE_CONTEXT_MENU_WIDTH: f32 = 180.0;
+
+const EDGE_CONTEXT_MENU_HEIGHT: f32 = CONTEXT_MENU_CHROME_Y_PX
+    + EDGE_CONTEXT_MENU_HEADER_HEIGHT_PX
+    + EDGE_INSERT_LIST_MAX_HEIGHT_PX
+    + EDGE_CONTEXT_MENU_DIVIDER_HEIGHT_PX
+    + CONTEXT_MENU_ITEM_HEIGHT_PX
+    + 3.0 * CONTEXT_MENU_ITEM_GAP_PX;
 
 const NODE_CONTEXT_MENU_WIDTH: f32 = 156.0;
 
-const NODE_CONTEXT_MENU_HEIGHT: f32 = 216.0;
-
 const GROUP_CONTEXT_MENU_WIDTH: f32 = 156.0;
 
-const GROUP_CONTEXT_MENU_HEIGHT: f32 = 148.0;
+const GROUP_CONTEXT_MENU_ITEM_COUNT: usize = 8;
+
+const GROUP_CONTEXT_MENU_HEIGHT: f32 = context_menu_height_for_items(GROUP_CONTEXT_MENU_ITEM_COUNT);
 
 pub const DSP_SLIDER_HEIGHT_PX: f32 = WCAG_TARGET_MIN_PX; // 24.0 px
 

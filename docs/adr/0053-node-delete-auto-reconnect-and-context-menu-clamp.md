@@ -1,6 +1,6 @@
 # ADR 0053: 中間ノード削除時の自動エッジ再接続とコンテキストメニュー座標クランプ
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 2. コンテキストメニュー座標のキャンバス内クランプ、不変条件 / I2、受けいれ条件 / A2、テスト設計 / adr0053_i2_clamp_context_menu_keeps_menu_inside_canvas、トレードオフ","by":["docs/adr/0206-node-editor-context-menu-flip-and-dynamic-height.md"],"kind":"replace"}]
 
 ## 文脈
 

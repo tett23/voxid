@@ -1169,13 +1169,47 @@ impl crate::app::VoxidApp {
                         let my: f32 = ev.position.y.into();
                         this.select_graph_node_on_right_click(&node_id_ctx);
                         let (cw, ch) = this.canvas_bounds.get();
+                        let menu_h = this
+                            .drag_preview_graph
+                            .as_ref()
+                            .or_else(|| {
+                                this.bridge.as_ref().and_then(|b| b.config().graph.as_ref())
+                            })
+                            .map_or_else(
+                                || {
+                                    node_context_menu_height(
+                                        false,
+                                        !this.selected_graph_nodes.is_empty(),
+                                        0,
+                                    )
+                                },
+                                |g| {
+                                    let member_gid = g
+                                        .node_groups
+                                        .iter()
+                                        .find(|grp| grp.node_ids.contains(&node_id_ctx))
+                                        .map(|grp| grp.id.as_str());
+                                    let compat_count = compatible_groups_for_node_menu(
+                                        g,
+                                        &this.desired_config.groups,
+                                        &node_id_ctx,
+                                        member_gid,
+                                    )
+                                    .len();
+                                    node_context_menu_height(
+                                        member_gid.is_some(),
+                                        !this.selected_graph_nodes.is_empty(),
+                                        compat_count,
+                                    )
+                                },
+                            );
                         let (cx_pos, cy_pos) = clamp_context_menu_position(
                             mx - ox,
                             my - oy,
                             cw,
                             ch,
                             NODE_CONTEXT_MENU_WIDTH,
-                            NODE_CONTEXT_MENU_HEIGHT,
+                            menu_h,
                         );
                         let _ = this.open_node_context_menu(node_id_ctx.clone(), cx_pos, cy_pos);
                         cx.notify();
@@ -1251,12 +1285,25 @@ impl crate::app::VoxidApp {
             }
         }
 
-        if let Some((ctx_from, ctx_to, mx, my)) = self.active_edge_context_menu() {
+        if let Some((ctx_from, ctx_to, raw_mx, raw_my)) = self.active_edge_context_menu() {
+            let (cw, ch) = self.canvas_bounds.get();
+            let (mx, my) = if cw > 0.0 && ch > 0.0 {
+                clamp_context_menu_position(
+                    raw_mx,
+                    raw_my,
+                    cw,
+                    ch,
+                    EDGE_CONTEXT_MENU_WIDTH,
+                    EDGE_CONTEXT_MENU_HEIGHT,
+                )
+            } else {
+                (raw_mx, raw_my)
+            };
             let from_del = ctx_from.clone();
             let to_del = ctx_to.clone();
             let mut insert_list = div()
                 .id("ctx-edge-insert-list")
-                .max_h(px(220.0))
+                .max_h(px(EDGE_INSERT_LIST_MAX_HEIGHT_PX))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
@@ -1277,9 +1324,13 @@ impl crate::app::VoxidApp {
                     })),
                 );
             }
+            let mut edge_menu = ContextMenuFrame::new("edge-context-menu", mx, my)
+                .width_px(EDGE_CONTEXT_MENU_WIDTH);
+            if ch > 0.0 {
+                edge_menu = edge_menu.max_height_px((ch - 8.0).max(80.0));
+            }
             canvas_area = canvas_area.child(
-                ContextMenuFrame::new("edge-context-menu", mx, my)
-                    .width_px(EDGE_CONTEXT_MENU_WIDTH.max(180.0))
+                edge_menu
                     .child(
                         div()
                             .px_2()
@@ -1290,8 +1341,9 @@ impl crate::app::VoxidApp {
                     .child(insert_list)
                     .child(div().h(px(1.0)).my_1().bg(rgb(BORDER_SUBTLE)))
                     .child(
-                        pill_button_danger("ctx-edge-delete", "Delete Edge").on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        pill_button_danger("ctx-edge-delete", "Delete Edge")
+                            .debug_selector(|| "ctx-edge-delete".to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.state.graph_selection =
                                     Some(GraphSelectionTarget::GraphEdge {
                                         from: from_del.clone(),
@@ -1300,23 +1352,32 @@ impl crate::app::VoxidApp {
                                 this.delete_selected_graph_target();
                                 this.edge_context_menu = None;
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
             );
         }
 
         if let Some((ctx_node_id, raw_mx, raw_my)) = self.active_node_context_menu() {
             let (cw, ch) = self.canvas_bounds.get();
+            let member_group_id = graph
+                .node_groups
+                .iter()
+                .find(|g| g.node_ids.contains(&ctx_node_id))
+                .map(|g| g.id.clone());
+            let can_group_sel = !self.selected_graph_nodes.is_empty();
+            let compatible_groups = compatible_groups_for_node_menu(
+                &graph,
+                &self.desired_config.groups,
+                &ctx_node_id,
+                member_group_id.as_deref(),
+            );
+            let menu_h = node_context_menu_height(
+                member_group_id.is_some(),
+                can_group_sel,
+                compatible_groups.len(),
+            );
             let (mx, my) = if cw > 0.0 && ch > 0.0 {
-                clamp_context_menu_position(
-                    raw_mx,
-                    raw_my,
-                    cw,
-                    ch,
-                    NODE_CONTEXT_MENU_WIDTH,
-                    NODE_CONTEXT_MENU_HEIGHT,
-                )
+                clamp_context_menu_position(raw_mx, raw_my, cw, ch, NODE_CONTEXT_MENU_WIDTH, menu_h)
             } else {
                 (raw_mx, raw_my)
             };
@@ -1334,15 +1395,13 @@ impl crate::app::VoxidApp {
             let id_byp = ctx_node_id.clone();
             let id_en = ctx_node_id.clone();
             let id_edit = ctx_node_id.clone();
-            let member_group_id = graph
-                .node_groups
-                .iter()
-                .find(|g| g.node_ids.contains(&ctx_node_id))
-                .map(|g| g.id.clone());
             let id_rm_grp = ctx_node_id.clone();
-            let can_group_sel = !self.selected_graph_nodes.is_empty();
             let mut menu = ContextMenuFrame::new("node-context-menu", mx, my)
-                .width_px(NODE_CONTEXT_MENU_WIDTH)
+                .width_px(NODE_CONTEXT_MENU_WIDTH);
+            if ch > 0.0 {
+                menu = menu.max_height_px((ch - 8.0).max(80.0));
+            }
+            menu = menu
                 .child(
                     pill_button_menu_item("ctx-node-edit-params", "Edit Parameters")
                         .debug_selector(|| "ctx-node-edit-params".to_string())
@@ -1410,41 +1469,24 @@ impl crate::app::VoxidApp {
                     ),
                 );
             }
-            if let Some(node_ref) = graph.nodes.iter().find(|n| n.id == ctx_node_id) {
-                for g in &graph.node_groups {
-                    if Some(&g.id) == member_group_id.as_ref() {
-                        continue;
-                    }
-                    if matches!(
-                        evaluate_group_drop_compatibility_with_groups(
-                            &graph,
-                            g,
-                            node_ref,
-                            &self.desired_config.groups,
-                        ),
-                        DropTargetEvaluation::Compatible(_)
-                    ) {
-                        let target_gid = g.id.clone();
-                        let target_nid = ctx_node_id.clone();
-                        let btn_id = format!("ctx-node-add-to-group-{}", g.id);
-                        let dbg = btn_id.clone();
-                        let label = if member_group_id.is_some() {
-                            format!("Move to Group: {}", g.name)
-                        } else {
-                            format!("Add to Group: {}", g.name)
-                        };
-                        menu = menu.child(
-                            pill_button_menu_item(btn_id, label)
-                                .debug_selector(move || dbg.clone())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ =
-                                        this.add_node_to_group_with_undo(&target_gid, &target_nid);
-                                    this.node_context_menu = None;
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                }
+            for (target_gid, target_gname) in compatible_groups {
+                let target_nid = ctx_node_id.clone();
+                let btn_id = format!("ctx-node-add-to-group-{target_gid}");
+                let dbg = btn_id.clone();
+                let label = if member_group_id.is_some() {
+                    format!("Move to Group: {target_gname}")
+                } else {
+                    format!("Add to Group: {target_gname}")
+                };
+                menu = menu.child(
+                    pill_button_menu_item(btn_id, label)
+                        .debug_selector(move || dbg.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.add_node_to_group_with_undo(&target_gid, &target_nid);
+                            this.node_context_menu = None;
+                            cx.notify();
+                        })),
+                );
             }
             for (btn_id, label, dx, dy) in [
                 ("ctx-node-move-left", "Move Left", -20.0_f32, 0.0_f32),
@@ -1464,22 +1506,35 @@ impl crate::app::VoxidApp {
                 );
             }
             menu = menu.child(
-                pill_button_danger("ctx-node-delete", "Delete Node").on_click(cx.listener(
-                    move |this, _, _, cx| {
+                pill_button_danger("ctx-node-delete", "Delete Node")
+                    .debug_selector(|| "ctx-node-delete".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.state.graph_selection =
                             Some(GraphSelectionTarget::GraphNode(id_del.clone()));
                         this.delete_selected_graph_target();
                         this.node_context_menu = None;
                         cx.notify();
-                    },
-                )),
+                    })),
             );
             canvas_area = canvas_area.child(menu);
         }
 
-        if let Some((ctx_group_id, mx, my)) = self.active_group_context_menu()
+        if let Some((ctx_group_id, raw_mx, raw_my)) = self.active_group_context_menu()
             && let Some(group) = graph.node_groups.iter().find(|g| g.id == ctx_group_id)
         {
+            let (cw, ch) = self.canvas_bounds.get();
+            let (mx, my) = if cw > 0.0 && ch > 0.0 {
+                clamp_context_menu_position(
+                    raw_mx,
+                    raw_my,
+                    cw,
+                    ch,
+                    GROUP_CONTEXT_MENU_WIDTH,
+                    GROUP_CONTEXT_MENU_HEIGHT,
+                )
+            } else {
+                (raw_mx, raw_my)
+            };
             let cur_enabled = group.enabled;
             let id_edit = ctx_group_id.clone();
             let id_rename = ctx_group_id.clone();
@@ -1489,9 +1544,13 @@ impl crate::app::VoxidApp {
             let id_mv_u = ctx_group_id.clone();
             let id_mv_d = ctx_group_id.clone();
             let id_ungroup = ctx_group_id;
+            let mut group_menu = ContextMenuFrame::new("group-context-menu", mx, my)
+                .width_px(GROUP_CONTEXT_MENU_WIDTH);
+            if ch > 0.0 {
+                group_menu = group_menu.max_height_px((ch - 8.0).max(80.0));
+            }
             canvas_area = canvas_area.child(
-                ContextMenuFrame::new("group-context-menu", mx, my)
-                    .width_px(GROUP_CONTEXT_MENU_WIDTH)
+                group_menu
                     .child(
                         pill_button_menu_item("ctx-group-edit", "Edit Group")
                             .debug_selector(|| "ctx-group-edit".to_string())

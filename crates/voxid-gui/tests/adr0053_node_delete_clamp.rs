@@ -232,9 +232,9 @@ fn adr0053_i1_delete_node_records_single_undo_step(cx: &mut gpui::TestAppContext
 
 #[test]
 fn adr0053_i2_clamp_context_menu_keeps_menu_inside_canvas() {
-    // Bottom-right overflow
+    // Bottom-right overflow flips to the left/above the pointer while staying inside [4, max].
     let (x1, y1) = clamp_context_menu_position(780.0, 580.0, 800.0, 600.0, 196.0, 140.0);
-    assert_eq!((x1, y1), (600.0, 456.0));
+    assert_eq!((x1, y1), (584.0, 440.0));
 
     // Negative coordinates
     let (x2, y2) = clamp_context_menu_position(-10.0, -5.0, 800.0, 600.0, 196.0, 140.0);
