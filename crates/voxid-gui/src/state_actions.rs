@@ -386,6 +386,7 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
                 dev.audio_file = Some(voxid::config::AudioFileSourceConfig {
                     path,
                     auto_play: true,
+                    role: voxid::config::LoopAudioRole::Bgm,
                 });
             }
             validate_and_normalize(next)

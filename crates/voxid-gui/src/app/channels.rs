@@ -1069,7 +1069,7 @@ impl VoxidApp {
                     self.desired_config
                         .inputs
                         .iter()
-                        .find(|d| d.enabled && d.source_kind == InputSourceKind::LoopAudio)
+                        .find(|d| d.enabled && d.is_bgm_loop_audio())
                         .map(|d| d.id.clone())
                 });
         }

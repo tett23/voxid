@@ -50,6 +50,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         audio_file: Some(AudioFileSourceConfig {
             path: "bgm.wav".to_string(),
             auto_play: true,
+            role: voxid::config::LoopAudioRole::Bgm,
         }),
         gain_db: 0.0,
         pan: 0.0,
@@ -72,6 +73,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         audio_file: Some(AudioFileSourceConfig {
             path: "sfx.wav".to_string(),
             auto_play: false,
+            role: voxid::config::LoopAudioRole::Bgm,
         }),
         gain_db: 0.0,
         pan: 0.0,

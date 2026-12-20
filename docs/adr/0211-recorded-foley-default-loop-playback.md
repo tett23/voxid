@@ -1,6 +1,6 @@
 # ADR 0211: Recorded（フォーリー）アセットの入力追加時における既定のループ再生化
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 2., I2, 境界表, A2（Recorded 追加先は BGM デッキではなく foley-loops-card へ分離）","by":["docs/adr/0213-separate-foley-loops-from-bgm-deck.md"],"kind":"replace"}]
 
 ## 文脈
 

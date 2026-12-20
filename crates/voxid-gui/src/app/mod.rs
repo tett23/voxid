@@ -136,9 +136,10 @@ pub use self::tray_controller::{
     TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS, apply_tray_resident_hide, apply_tray_resident_show,
 };
 pub use self::views::bgm_se::{
-    BottomDeckLayoutPlan, SE_COMPACT_LIST_THRESHOLD, SE_PAGE_SIZE, SeDeckContentState,
-    SeHeaderLayoutPlan, StreamDeckBridgePresentation, plan_bottom_deck_layout,
-    plan_se_header_layout, stream_deck_bridge_presentation,
+    BottomDeckCardsLayoutPlan, BottomDeckCardsMode, BottomDeckLayoutPlan,
+    DECK_THREE_COLUMN_MIN_WIDTH_PX, SE_COMPACT_LIST_THRESHOLD, SE_PAGE_SIZE, SeDeckContentState,
+    SeHeaderLayoutPlan, StreamDeckBridgePresentation, plan_bottom_deck_cards_layout,
+    plan_bottom_deck_layout, plan_se_header_layout, stream_deck_bridge_presentation,
 };
 pub use self::views::degraded_modal::{DegradedDiagnosisModalState, DegradedRecoveryFeedback};
 pub use self::views::eq::{
@@ -1364,13 +1365,24 @@ impl VoxidApp {
         };
 
         let bgm_selected_track_id = bridge.as_ref().and_then(|b| {
-            b.config().bgm_deck.active_track_id.clone().or_else(|| {
-                b.config()
-                    .inputs
-                    .iter()
-                    .find(|d| d.source_kind == InputSourceKind::LoopAudio)
-                    .map(|d| d.id.clone())
-            })
+            let cfg = b.config();
+            cfg.bgm_deck
+                .active_track_id
+                .as_deref()
+                .filter(|id| cfg.is_loop_audio_input_enabled(id))
+                .map(str::to_string)
+                .or_else(|| {
+                    cfg.inputs
+                        .iter()
+                        .find(|d| d.enabled && d.is_bgm_loop_audio())
+                        .map(|d| d.id.clone())
+                })
+                .or_else(|| {
+                    cfg.inputs
+                        .iter()
+                        .find(|d| d.is_bgm_loop_audio())
+                        .map(|d| d.id.clone())
+                })
         });
         let bgm_transition_mode = bridge
             .as_ref()

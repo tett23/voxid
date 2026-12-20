@@ -240,6 +240,7 @@ fn adr0015_i4_a2_file_source_requires_non_empty_path() {
     sfx.audio_file = Some(AudioFileSourceConfig {
         path: "   ".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     bad_blank.inputs.push(sfx);
     assert_eq!(
@@ -254,6 +255,7 @@ fn adr0015_i4_a2_file_source_requires_non_empty_path() {
     bgm.audio_file = Some(AudioFileSourceConfig {
         path: "assets/bgm.wav".to_string(),
         auto_play: true,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     valid.inputs.push(bgm);
     assert!(valid.validate().is_ok());
@@ -270,6 +272,7 @@ fn adr0015_i5_a2_loop_audio_wraps_seamlessly_across_block_boundary() {
     bgm.audio_file = Some(AudioFileSourceConfig {
         path: "bgm.wav".to_string(),
         auto_play: true,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs.push(bgm);
     cfg.outputs.push(base_output("main", "Main", true));
@@ -339,6 +342,7 @@ fn adr0015_i6_a2_oneshot_stops_at_end_and_retriggers_from_zero() {
     sfx.audio_file = Some(AudioFileSourceConfig {
         path: "sfx.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs.push(sfx);
     cfg.outputs.push(base_output("main", "Main", true));

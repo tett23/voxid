@@ -217,6 +217,7 @@ fn adr0197_i1_a2_faulted_device_snapshot_compat_file_missing_and_redaction() {
     bgm.audio_file = Some(AudioFileSourceConfig {
         path: dir.join("missing_bgm.wav").to_string_lossy().to_string(),
         auto_play: true,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs.push(bgm);
     cfg.se_queues.push(SeQueueConfig {
@@ -689,6 +690,7 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
     bgm.audio_file = Some(AudioFileSourceConfig {
         path: dir.join("missing_bgm.wav").to_string_lossy().to_string(),
         auto_play: true,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs.push(bgm);
 

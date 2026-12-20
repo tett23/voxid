@@ -54,6 +54,7 @@ fn adr0203_i6_a5_rt_xrun_isolation_and_startup_gate_zero_alloc() {
             inp.audio_file = Some(voxid::config::AudioFileSourceConfig {
                 path: "dummy.wav".to_string(),
                 auto_play: false,
+                role: voxid::config::LoopAudioRole::Bgm,
             });
         }
         cfg.inputs.push(inp);

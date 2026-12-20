@@ -5,7 +5,7 @@ use std::path::Path;
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
-use crate::config::{AudioAssetCategory, AudioAssetLibraryConfig, InputSourceKind};
+use crate::config::{AudioAssetCategory, AudioAssetLibraryConfig, InputSourceKind, LoopAudioRole};
 
 /// A single audio asset entry displayed in the asset browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,6 +252,15 @@ pub const fn resolve_drop_source_kind(
         (InputSourceKind::LoopAudio, true)
     } else {
         (InputSourceKind::OneShotAudio, false)
+    }
+}
+
+/// Maps an asset category to its default [`LoopAudioRole`] when added as a loop input (ADR 0213).
+#[must_use]
+pub const fn resolve_drop_loop_role(category: AudioAssetCategory) -> LoopAudioRole {
+    match category {
+        AudioAssetCategory::Recorded => LoopAudioRole::Foley,
+        AudioAssetCategory::Bgm | AudioAssetCategory::Sfx => LoopAudioRole::Bgm,
     }
 }
 

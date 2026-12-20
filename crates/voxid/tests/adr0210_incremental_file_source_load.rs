@@ -122,6 +122,7 @@ fn add_file_input(
     input.audio_file = Some(AudioFileSourceConfig {
         path: path.display().to_string(),
         auto_play,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs.push(input);
     cfg.sends.push(MixerSend {

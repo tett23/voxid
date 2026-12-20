@@ -1709,6 +1709,53 @@ impl VoxidApp {
         }
     }
 
+    /// Toggles a `LoopAudio` channel between `Bgm` and `Foley` roles (ADR 0213).
+    pub fn toggle_loop_audio_role(&mut self, cid: ChannelId) {
+        let Some((id, kind, _)) = self.input_source_info(cid) else {
+            return;
+        };
+        if kind != InputSourceKind::LoopAudio {
+            return;
+        }
+        let current_role = self
+            .desired_config
+            .inputs
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| d.loop_audio_role())
+            .unwrap_or(voxid::config::LoopAudioRole::Bgm);
+        let next_role = match current_role {
+            voxid::config::LoopAudioRole::Bgm => voxid::config::LoopAudioRole::Foley,
+            voxid::config::LoopAudioRole::Foley => voxid::config::LoopAudioRole::Bgm,
+        };
+        let prev = self.desired_config.clone();
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        match bridge.set_loop_audio_role(&id, next_role) {
+            Ok(()) => {
+                self.file_loop_playing.insert(id.clone(), false);
+                self.sync_desired_from_bridge();
+                if prev != self.desired_config {
+                    self.push_config_undo(prev);
+                }
+                match next_role {
+                    voxid::config::LoopAudioRole::Foley => {
+                        // AudioGraph::rebuild_from_config recreates bgm_deck stopped.
+                        self.bgm_playing = false;
+                    }
+                    voxid::config::LoopAudioRole::Bgm => {
+                        if self.bgm_selected_track_id.is_none() {
+                            self.bgm_selected_track_id = Some(id);
+                        }
+                    }
+                }
+                self.last_error = None;
+            }
+            Err(err) => self.last_error = Some(err.to_string()),
+        }
+    }
+
     pub fn start_asset_scan(&mut self) {
         let now_ms = self.now_ms();
         if let Some(prev_op) = self.asset_scan_op_id.take() {
@@ -1932,6 +1979,28 @@ impl VoxidApp {
                     self.push_config_undo(prev);
                 }
                 self.bgm_selected_track_id = Some(created_id);
+                self.last_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Adds an asset as a `LoopAudio` input with `role = Foley` and `auto_play = false`,
+    /// keeping `bgm_selected_track_id` unchanged and pushing an undo snapshot on success (ADR 0213).
+    pub fn add_asset_to_foley_loops(&mut self, entry: &AudioAssetEntry) {
+        let prev = self.desired_config.clone();
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        match bridge.add_foley_loop_from_asset(entry) {
+            Ok(created_id) => {
+                self.file_loop_playing.insert(created_id, false);
+                self.sync_desired_from_bridge();
+                if prev != self.desired_config {
+                    self.push_config_undo(prev);
+                }
                 self.last_error = None;
             }
             Err(err) => {

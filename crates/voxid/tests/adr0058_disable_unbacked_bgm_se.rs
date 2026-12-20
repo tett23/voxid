@@ -23,6 +23,7 @@ fn make_disabled_inputs_config() -> VoxidConfig {
     bgm.audio_file = Some(AudioFileSourceConfig {
         path: "bgm1.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
 
     let mut se_in = InputDevice::new("se-1", "SE 1");
@@ -54,6 +55,7 @@ fn make_partial_se_config() -> VoxidConfig {
     bgm.audio_file = Some(AudioFileSourceConfig {
         path: "bgm1.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
 
     let mut se1_in = InputDevice::new("se-1", "SE 1");

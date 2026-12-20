@@ -46,6 +46,8 @@ const ALLOWED_STRUCTURAL_CALLERS: &[&str] = &[
     "add_file_audio_input",
     "add_file_audio_input_from_asset",
     "add_bgm_track_from_asset",
+    "add_foley_loop_from_asset",
+    "set_loop_audio_role",
     "add_se_queue_input",
     "add_se_button_from_asset",
     "apply_predecoded_se_button",

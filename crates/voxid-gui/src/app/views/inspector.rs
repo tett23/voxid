@@ -339,22 +339,41 @@ impl VoxidApp {
                                         .get(&str_id)
                                         .copied()
                                         .unwrap_or(false);
+                                    let is_foley = self
+                                        .desired_config
+                                        .inputs
+                                        .iter()
+                                        .find(|d| d.id == str_id)
+                                        .is_some_and(|d| d.is_foley_loop_audio());
+                                    let role_label = if is_foley {
+                                        "Role: Foley"
+                                    } else {
+                                        "Role: BGM"
+                                    };
                                     col.child(
                                         div()
+                                            .w_full()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
                                             .justify_between()
+                                            .gap_1()
                                             .child(
-                                                div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                                                    format!(
+                                                div()
+                                                    .min_w(px(0.0))
+                                                    .overflow_hidden()
+                                                    .text_xs()
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child(format!(
                                                         "Loop WAV: {}",
                                                         path_opt.as_deref().unwrap_or("(none)")
-                                                    ),
-                                                ),
+                                                    )),
                                             )
                                             .child(
                                                 div()
                                                     .flex()
+                                                    .flex_wrap()
+                                                    .flex_shrink_0()
                                                     .gap_1()
                                                     .child(
                                                         small_toggle(
@@ -365,6 +384,22 @@ impl VoxidApp {
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
                                                                 this.toggle_loop_channel(cid);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        small_toggle(
+                                                            "insp-loop-role",
+                                                            role_label,
+                                                            is_foley,
+                                                        )
+                                                        .debug_selector(|| {
+                                                            "insp-loop-role".to_string()
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_loop_audio_role(cid);
                                                                 cx.notify();
                                                             },
                                                         )),

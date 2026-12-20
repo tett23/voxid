@@ -145,12 +145,14 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     bgm1.audio_file = Some(AudioFileSourceConfig {
         path: bgm_wav.display().to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     let mut bgm2 = InputDevice::new("z-bgm-2", "BGM 2");
     bgm2.source_kind = InputSourceKind::LoopAudio;
     bgm2.audio_file = Some(AudioFileSourceConfig {
         path: bgm_wav.display().to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs.push(bgm1);
     cfg.inputs.push(bgm2);

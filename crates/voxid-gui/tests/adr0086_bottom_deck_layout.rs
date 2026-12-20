@@ -60,12 +60,14 @@ fn rich_deck_config(se_button_count: usize, bridge_enabled: bool) -> VoxidConfig
     bgm1.audio_file = Some(AudioFileSourceConfig {
         path: "bgm1.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     let mut bgm2 = InputDevice::new("bgm-2", "Battle Theme");
     bgm2.source_kind = InputSourceKind::LoopAudio;
     bgm2.audio_file = Some(AudioFileSourceConfig {
         path: "bgm2.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     let mut inputs = vec![bgm1, bgm2];
     let se_queues = vec![
@@ -95,6 +97,7 @@ fn rich_deck_config(se_button_count: usize, bridge_enabled: bool) -> VoxidConfig
     oneshot.audio_file = Some(AudioFileSourceConfig {
         path: "foley1.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     inputs.push(oneshot);
 

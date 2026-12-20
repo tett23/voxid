@@ -35,6 +35,31 @@ pub const DECK_LEFT_COLUMN_WEIGHT: f32 = 1.05;
 
 pub const DECK_RIGHT_COLUMN_WEIGHT: f32 = 1.65;
 
+/// Minimum viewport width (px) required to render `bottom-bgm-se-deck` in 3 columns (ADR 0213).
+pub const DECK_THREE_COLUMN_MIN_WIDTH_PX: f32 = 1120.0;
+
+pub const DECK_THREE_COL_BGM_WEIGHT: f32 = 1.00;
+pub const DECK_THREE_COL_FOLEY_WEIGHT: f32 = 1.00;
+pub const DECK_THREE_COL_SE_WEIGHT: f32 = 1.70;
+
+/// Responsive column mode for the 3-card bottom deck (ADR 0213).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomDeckCardsMode {
+    ThreeColumns,
+    TwoColumnsStackedLeft,
+    SingleColumn,
+}
+
+/// Pure layout plan for the 3-card bottom deck (`bgm-deck-card`, `foley-loops-card`, `se-queues-card`) (ADR 0213).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BottomDeckCardsLayoutPlan {
+    pub mode: BottomDeckCardsMode,
+    pub bgm_card_width_px: f32,
+    pub foley_card_width_px: f32,
+    pub se_card_width_px: f32,
+    pub scrolls_outer_cards: bool,
+}
+
 /// Pure layout plan for the two-column / single-column bottom BGM & SE deck (ADR 0086).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BottomDeckLayoutPlan {
@@ -77,6 +102,55 @@ pub fn plan_bottom_deck_layout(available_width_px: f32) -> BottomDeckLayoutPlan 
     }
 }
 
+/// Computes the responsive 3-card layout plan for `bottom-bgm-se-deck` (ADR 0213).
+#[must_use]
+pub fn plan_bottom_deck_cards_layout(available_width_px: f32) -> BottomDeckCardsLayoutPlan {
+    if !available_width_px.is_finite() {
+        return BottomDeckCardsLayoutPlan {
+            mode: BottomDeckCardsMode::SingleColumn,
+            bgm_card_width_px: 0.0,
+            foley_card_width_px: 0.0,
+            se_card_width_px: 0.0,
+            scrolls_outer_cards: true,
+        };
+    }
+    if available_width_px >= DECK_THREE_COLUMN_MIN_WIDTH_PX {
+        let content_w =
+            (available_width_px - 2.0 * DECK_OUTER_PADDING_X_PX - 2.0 * DECK_COLUMN_GAP_PX)
+                .max(0.0);
+        let total_weight =
+            DECK_THREE_COL_BGM_WEIGHT + DECK_THREE_COL_FOLEY_WEIGHT + DECK_THREE_COL_SE_WEIGHT;
+        BottomDeckCardsLayoutPlan {
+            mode: BottomDeckCardsMode::ThreeColumns,
+            bgm_card_width_px: content_w * (DECK_THREE_COL_BGM_WEIGHT / total_weight),
+            foley_card_width_px: content_w * (DECK_THREE_COL_FOLEY_WEIGHT / total_weight),
+            se_card_width_px: content_w * (DECK_THREE_COL_SE_WEIGHT / total_weight),
+            scrolls_outer_cards: false,
+        }
+    } else if available_width_px >= DECK_TWO_COLUMN_MIN_WIDTH_PX {
+        let content_w =
+            (available_width_px - 2.0 * DECK_OUTER_PADDING_X_PX - DECK_COLUMN_GAP_PX).max(0.0);
+        let total_weight = DECK_LEFT_COLUMN_WEIGHT + DECK_RIGHT_COLUMN_WEIGHT;
+        let left_w = content_w * (DECK_LEFT_COLUMN_WEIGHT / total_weight);
+        let right_w = content_w * (DECK_RIGHT_COLUMN_WEIGHT / total_weight);
+        BottomDeckCardsLayoutPlan {
+            mode: BottomDeckCardsMode::TwoColumnsStackedLeft,
+            bgm_card_width_px: left_w,
+            foley_card_width_px: left_w,
+            se_card_width_px: right_w,
+            scrolls_outer_cards: false,
+        }
+    } else {
+        BottomDeckCardsLayoutPlan {
+            mode: BottomDeckCardsMode::SingleColumn,
+            bgm_card_width_px: 0.0,
+            foley_card_width_px: 0.0,
+            se_card_width_px: 0.0,
+            scrolls_outer_cards: true,
+        }
+    }
+}
+
 /// Builds the display model for the Stream Deck Bridge status badge in `se-queues-header` (ADR 0086).
 #[must_use]
 pub fn stream_deck_bridge_presentation(
@@ -105,17 +179,20 @@ pub fn stream_deck_bridge_presentation(
     }
 }
 
-/// Computes the SE header layout plan for a given viewport width, queue count, and compact mode (ADR 0056, ADR 0086).
+/// Computes the SE header layout plan for a given viewport width, queue count, and compact mode (ADR 0056, ADR 0086, ADR 0213).
 pub fn plan_se_header_layout(
     viewport_width_px: f32,
     queue_count: usize,
     compact_mode: bool,
 ) -> SeHeaderLayoutPlan {
-    let deck_plan = plan_bottom_deck_layout(viewport_width_px);
-    let available_toolbar_width_px = if deck_plan.two_columns {
-        (deck_plan.right_card_width_px - 20.0).max(0.0)
-    } else {
-        (viewport_width_px - 2.0 * DECK_OUTER_PADDING_X_PX - 20.0).max(0.0)
+    let deck_plan = plan_bottom_deck_cards_layout(viewport_width_px);
+    let available_toolbar_width_px = match deck_plan.mode {
+        BottomDeckCardsMode::ThreeColumns | BottomDeckCardsMode::TwoColumnsStackedLeft => {
+            (deck_plan.se_card_width_px - 20.0).max(0.0)
+        }
+        BottomDeckCardsMode::SingleColumn => {
+            (viewport_width_px - 2.0 * DECK_OUTER_PADDING_X_PX - 20.0).max(0.0)
+        }
     };
     let left_estimated_px = 180.0 + (queue_count as f32) * 145.0;
     let right_estimated_px = if compact_mode {
@@ -181,7 +258,7 @@ impl VoxidApp {
         (!self.is_se_deck_enabled()).then_some("Add an SE Queue input to enable SE Pads")
     }
 
-    /// Returns configured `LoopAudio` tracks as `(id, display_name)` pairs (ADR 0041).
+    /// Returns configured BGM-role `LoopAudio` tracks as `(id, display_name)` pairs (ADR 0041, ADR 0213).
     #[must_use]
     pub fn bgm_tracks(&self) -> Vec<(String, String)> {
         self.bridge
@@ -190,8 +267,24 @@ impl VoxidApp {
                 b.config()
                     .inputs
                     .iter()
-                    .filter(|d| d.source_kind == InputSourceKind::LoopAudio)
+                    .filter(|d| d.is_bgm_loop_audio())
                     .map(|d| (d.id.clone(), d.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Returns configured Foley-role `LoopAudio` tracks as `(id, display_name, enabled)` triples (ADR 0213).
+    #[must_use]
+    pub fn foley_loop_tracks(&self) -> Vec<(String, String, bool)> {
+        self.bridge
+            .as_ref()
+            .map(|b| {
+                b.config()
+                    .inputs
+                    .iter()
+                    .filter(|d| d.is_foley_loop_audio())
+                    .map(|d| (d.id.clone(), d.name.clone(), d.enabled))
                     .collect()
             })
             .unwrap_or_default()
@@ -794,6 +887,179 @@ impl VoxidApp {
 
         if two_columns {
             card.w(px(left_card_width_px)).flex_shrink_0()
+        } else {
+            card.w_full().flex_shrink_0()
+        }
+    }
+
+    pub(in crate::app) fn render_foley_loops_card(
+        &self,
+        fixed_width_px: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tracks = self.foley_loop_tracks();
+        let any_enabled = tracks.iter().any(|(_, _, enabled)| *enabled);
+        let playing_count = tracks
+            .iter()
+            .filter(|(id, _, enabled)| {
+                *enabled && self.file_loop_playing.get(id).copied().unwrap_or(false)
+            })
+            .count();
+
+        let header_row = div()
+            .id("foley-loops-header")
+            .debug_selector(|| "foley-loops-header".to_string())
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if any_enabled {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child("Foley Loops"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(if playing_count > 0 {
+                        TEXT_INFO
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child(if playing_count > 0 {
+                        format!("{playing_count} PLAYING")
+                    } else {
+                        "STOPPED".to_string()
+                    }),
+            );
+
+        let mut list = div()
+            .id("foley-loops-list")
+            .debug_selector(|| "foley-loops-list".to_string())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1();
+
+        if tracks.is_empty() {
+            list = list.child(
+                div()
+                    .id("foley-loops-empty")
+                    .debug_selector(|| "foley-loops-empty".to_string())
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Drop audio assets here or add Recorded audio to loop concurrently."),
+            );
+        } else {
+            for (id, name, enabled) in tracks {
+                let cid_opt = self
+                    .desired_config
+                    .inputs
+                    .iter()
+                    .position(|d| d.id == id)
+                    .map(|idx| ChannelId(idx as u32));
+                let playing = enabled && self.file_loop_playing.get(&id).copied().unwrap_or(false);
+                let selected = cid_opt.is_some()
+                    && self.state.selected_target == cid_opt.map(SelectionTarget::Channel);
+
+                let row_dbg = id.clone();
+                let select_dbg = id.clone();
+                let play_dbg = id.clone();
+
+                let mut select_btn = small_toggle(format!("foley-select-{id}"), name, selected)
+                    .debug_selector(move || format!("foley-select-{select_dbg}"));
+                if let Some(cid) = cid_opt {
+                    select_btn = select_btn.on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.selected_target = Some(SelectionTarget::Channel(cid));
+                        cx.notify();
+                    }));
+                }
+
+                let play_btn = if enabled {
+                    let mut btn = small_toggle(
+                        format!("foley-play-{id}"),
+                        if playing { "Stop" } else { "Play" },
+                        playing,
+                    )
+                    .debug_selector(move || format!("foley-play-{play_dbg}"));
+                    if let Some(cid) = cid_opt {
+                        btn = btn.on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_loop_channel(cid);
+                            cx.notify();
+                        }));
+                    }
+                    btn.into_any_element()
+                } else {
+                    small_toggle_disabled(format!("foley-play-{id}"), "Play")
+                        .debug_selector(move || format!("foley-play-{play_dbg}"))
+                        .into_any_element()
+                };
+
+                list = list.child(
+                    div()
+                        .id(format!("foley-row-{id}"))
+                        .debug_selector(move || format!("foley-row-{row_dbg}"))
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(select_btn)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(if playing {
+                                            TEXT_INFO
+                                        } else {
+                                            TEXT_MUTED
+                                        }))
+                                        .child(if playing {
+                                            "PLAYING LOOP"
+                                        } else {
+                                            "STOPPED LOOP"
+                                        }),
+                                )
+                                .child(play_btn),
+                        ),
+                );
+            }
+        }
+
+        let card = Self::deck_card_container("foley-loops-card")
+            .overflow_y_scroll()
+            .drag_over::<DraggedAsset>(|style, _, _, _| {
+                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
+                let entry = AudioAssetEntry {
+                    id: dragged.asset_id.clone(),
+                    name: dragged.name.clone(),
+                    path: dragged.path.clone(),
+                    category: dragged.category,
+                    is_manual: false,
+                };
+                this.add_asset_to_foley_loops(&entry);
+                cx.notify();
+            }))
+            .child(header_row)
+            .child(list);
+
+        if let Some(width_px) = fixed_width_px {
+            card.w(px(width_px)).flex_shrink_0()
         } else {
             card.w_full().flex_shrink_0()
         }
@@ -1533,7 +1799,7 @@ impl VoxidApp {
                 }
             }
         };
-        let deck_layout = plan_bottom_deck_layout(available_width_px);
+        let deck_layout = plan_bottom_deck_cards_layout(available_width_px);
 
         let desired_h = clamp_deck_height(self.deck_height_px);
         let effective_h = match *self.window_root_bounds.borrow() {
@@ -1546,34 +1812,70 @@ impl VoxidApp {
             None => desired_h,
         };
 
-        let bgm_card =
-            self.render_bgm_deck_card(deck_layout.two_columns, deck_layout.left_card_width_px, cx);
-        let se_card = self.render_se_queues_card(deck_layout.two_columns, cx);
-
-        let cards_grid = if deck_layout.two_columns {
-            div()
-                .id("deck-cards-grid")
-                .debug_selector(|| "deck-cards-grid".to_string())
-                .flex()
-                .flex_row()
-                .items_stretch()
-                .gap(px(DECK_COLUMN_GAP_PX))
-                .flex_1()
-                .min_h(px(0.0))
-                .child(bgm_card)
-                .child(se_card)
-        } else {
-            div()
-                .id("deck-cards-grid")
-                .debug_selector(|| "deck-cards-grid".to_string())
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .flex_1()
-                .min_h(px(0.0))
-                .overflow_y_scroll()
-                .child(bgm_card)
-                .child(se_card)
+        let cards_grid = match deck_layout.mode {
+            BottomDeckCardsMode::ThreeColumns => {
+                let bgm_card = self.render_bgm_deck_card(true, deck_layout.bgm_card_width_px, cx);
+                let foley_card =
+                    self.render_foley_loops_card(Some(deck_layout.foley_card_width_px), cx);
+                let se_card = self.render_se_queues_card(true, cx);
+                div()
+                    .id("deck-cards-grid")
+                    .debug_selector(|| "deck-cards-grid".to_string())
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(DECK_COLUMN_GAP_PX))
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(bgm_card)
+                    .child(foley_card)
+                    .child(se_card)
+            }
+            BottomDeckCardsMode::TwoColumnsStackedLeft => {
+                let bgm_card = self.render_bgm_deck_card(false, 0.0, cx);
+                let foley_card = self.render_foley_loops_card(None, cx);
+                let se_card = self.render_se_queues_card(true, cx);
+                let left_col = div()
+                    .id("deck-left-stacked-col")
+                    .debug_selector(|| "deck-left-stacked-col".to_string())
+                    .w(px(deck_layout.bgm_card_width_px))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .child(bgm_card)
+                    .child(foley_card);
+                div()
+                    .id("deck-cards-grid")
+                    .debug_selector(|| "deck-cards-grid".to_string())
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(DECK_COLUMN_GAP_PX))
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(left_col)
+                    .child(se_card)
+            }
+            BottomDeckCardsMode::SingleColumn => {
+                let bgm_card = self.render_bgm_deck_card(false, 0.0, cx);
+                let foley_card = self.render_foley_loops_card(None, cx);
+                let se_card = self.render_se_queues_card(false, cx);
+                div()
+                    .id("deck-cards-grid")
+                    .debug_selector(|| "deck-cards-grid".to_string())
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .child(bgm_card)
+                    .child(foley_card)
+                    .child(se_card)
+            }
         };
 
         let deck = div()

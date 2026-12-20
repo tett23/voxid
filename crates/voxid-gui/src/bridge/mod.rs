@@ -16,7 +16,7 @@ use notify::Watcher as _;
 
 use voxid::asset_catalog::{
     AssetScanOptions, AudioAssetCatalog, AudioAssetEntry, normalize_asset_path,
-    resolve_drop_source_kind,
+    resolve_drop_loop_role, resolve_drop_source_kind,
 };
 use voxid::catalog::{
     AudioSourceCatalog, CatalogSnapshot, NativeAudioSourceCatalog, add_input_from_catalog,
@@ -27,9 +27,9 @@ use voxid::config::{
     AudioGraphConfig, BgmDeckConfig, BgmTransitionMode, BinauralMode, BuiltInVoicePreset,
     ConfigProfile, DEFAULT_SE_QUEUE_CAPACITY, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
     GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputChannelMode, InputSoloMode,
-    InputSourceKind, MixerSend, NodePosition, OutputTargetKind, RecordingTarget, SeButtonConfig,
-    SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline,
-    UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+    InputSourceKind, LoopAudioRole, MixerSend, NodePosition, OutputTargetKind, RecordingTarget,
+    SeButtonConfig, SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig,
+    SpeakerBaseline, UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(target_family = "wasm"))]
 use voxid::driver::WindowsDriverProbe;

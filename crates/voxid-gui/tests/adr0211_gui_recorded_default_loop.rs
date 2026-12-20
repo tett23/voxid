@@ -162,8 +162,13 @@ fn adr0211_i2_i4_a2_recorded_add_and_node_drop_default_to_loop_with_ui_sync(
                 .id
                 .clone();
             assert_eq!(app.file_loop_playing.get(&unassigned_id), Some(&true));
-            assert!(app.is_bgm_deck_enabled());
-            assert!(app.bgm_tracks().iter().any(|(id, _)| id == &unassigned_id));
+            assert!(!app.is_bgm_deck_enabled());
+            assert!(!app.bgm_tracks().iter().any(|(id, _)| id == &unassigned_id));
+            assert!(
+                app.foley_loop_tracks()
+                    .iter()
+                    .any(|(id, _, enabled)| id == &unassigned_id && *enabled)
+            );
             assert!(
                 !app.oneshot_inputs()
                     .iter()
@@ -244,7 +249,12 @@ fn adr0211_i2_i4_a2_recorded_add_and_node_drop_default_to_loop_with_ui_sync(
             app.toggle_file_loop_mode(cid, true);
             assert_eq!(app.last_error, None);
             assert_eq!(app.file_loop_playing.get(&unassigned_id), Some(&true));
-            assert!(app.is_bgm_deck_enabled());
+            assert!(!app.is_bgm_deck_enabled());
+            assert!(
+                app.foley_loop_tracks()
+                    .iter()
+                    .any(|(id, _, enabled)| id == &unassigned_id && *enabled)
+            );
             assert!(
                 !app.oneshot_inputs()
                     .iter()
@@ -283,6 +293,7 @@ fn adr0211_i3_i5_a3_existing_oneshot_config_and_se_pad_remain_unchanged(
         audio_file: Some(AudioFileSourceConfig {
             path: existing_wav.to_string_lossy().to_string(),
             auto_play: false,
+            role: voxid::config::LoopAudioRole::Bgm,
         }),
         ..InputDevice::new("in-existing-oneshot", "Existing Recorded Take")
     });

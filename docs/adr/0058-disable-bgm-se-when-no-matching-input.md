@@ -1,6 +1,6 @@
 # ADR 0058: 対応する LoopAudio / SeQueue 入力がない場合の BGM デッキ・SE パッド無効化
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"LoopAudio 判定の対象（role == LoopAudioRole::Bgm に限定し、Foley のみの構成では BGM デッキが無効のまま維持されることの補足）","by":["docs/adr/0213-separate-foley-loops-from-bgm-deck.md"],"kind":"supplement"}]
 
 ## 文脈
 

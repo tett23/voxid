@@ -120,7 +120,8 @@ fn adr0056_i1_all_interactive_buttons_meet_wcag_target_size_and_contrast() {
 
 #[test]
 fn adr0056_i2_se_header_two_region_layout_preserves_search_box_width() {
-    // 1 queue at standard width (1280 px): fits in 2 side-by-side regions without wrapping rows.
+    // 1 queue at standard width (1280 px): in 3-column bottom deck (ADR 0213), se-queues-card is
+    // ~566 px wide, so compact toolbar wraps into 2 rows to protect search box >= 160 px.
     let standard = plan_se_header_layout(1280.0, 1, true);
     assert!(standard.left_region_wraps);
     assert!(standard.right_region_flex_shrink_zero);
@@ -128,7 +129,10 @@ fn adr0056_i2_se_header_two_region_layout_preserves_search_box_width() {
     assert!(standard.se_search_box_min_width_px >= SE_SEARCH_BOX_MIN_WIDTH_PX);
     assert!(standard.se_search_box_min_width_px >= 160.0);
     assert!(standard.search_box_rendered_width_px >= 160.0);
-    assert!(!standard.splits_into_two_rows);
+    assert!(standard.splits_into_two_rows);
+
+    let standard_non_compact = plan_se_header_layout(1280.0, 1, false);
+    assert!(!standard_non_compact.splits_into_two_rows);
 
     // Narrow viewport (< 800 px): wraps into 2 rows while keeping search box >= 160 px.
     let narrow = plan_se_header_layout(760.0, 1, true);

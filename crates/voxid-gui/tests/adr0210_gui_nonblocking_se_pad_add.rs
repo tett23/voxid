@@ -61,6 +61,7 @@ fn base_config(oneshot_path: &Path) -> VoxidConfig {
     oneshot.audio_file = Some(AudioFileSourceConfig {
         path: oneshot_path.display().to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs = vec![q_a, q_b, oneshot];
     cfg.outputs.push(OutputDevice::new("main", "Main"));

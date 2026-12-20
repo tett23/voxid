@@ -396,7 +396,7 @@ impl AudioGraph {
             .inputs
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.source_kind == InputSourceKind::LoopAudio)
+            .filter(|(_, d)| d.is_bgm_loop_audio())
             .map(|(i, _)| i)
             .collect();
         graph.bgm_deck = BgmDeckProcessor::new(
