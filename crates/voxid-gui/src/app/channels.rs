@@ -1055,6 +1055,26 @@ impl VoxidApp {
             self.state.audio_status = bridge.status();
         }
         self.project_selected_monitor_device_idx();
+        if let Some(selected) = self.bgm_selected_track_id.as_deref()
+            && !self.desired_config.is_loop_audio_input_enabled(selected)
+        {
+            self.bgm_selected_track_id = self
+                .desired_config
+                .bgm_deck
+                .active_track_id
+                .as_deref()
+                .filter(|id| self.desired_config.is_loop_audio_input_enabled(id))
+                .map(str::to_string)
+                .or_else(|| {
+                    self.desired_config
+                        .inputs
+                        .iter()
+                        .find(|d| d.enabled && d.source_kind == InputSourceKind::LoopAudio)
+                        .map(|d| d.id.clone())
+                });
+        }
+        self.file_loop_playing
+            .retain(|id, _| self.desired_config.inputs.iter().any(|d| d.id == *id));
     }
 
     /// Increments the cached node graph revision so [`GraphRenderCache`] invalidates on the next render (ADR 0181).

@@ -731,6 +731,20 @@ impl VoxidApp {
 
         let card = Self::deck_card_container("bgm-deck-card")
             .overflow_y_scroll()
+            .drag_over::<DraggedAsset>(|style, _, _, _| {
+                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
+                let entry = AudioAssetEntry {
+                    id: dragged.asset_id.clone(),
+                    name: dragged.name.clone(),
+                    path: dragged.path.clone(),
+                    category: dragged.category,
+                    is_manual: false,
+                };
+                this.add_asset_to_bgm_deck(&entry);
+                cx.notify();
+            }))
             .child(header_row)
             .child(track_row)
             .child(status_row);
@@ -862,7 +876,22 @@ impl VoxidApp {
                     ),
             );
 
-        let mut card = Self::deck_card_container("se-queues-card").child(se_queues_header);
+        let mut card = Self::deck_card_container("se-queues-card")
+            .drag_over::<DraggedAsset>(|style, _, _, _| {
+                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
+                let entry = AudioAssetEntry {
+                    id: dragged.asset_id.clone(),
+                    name: dragged.name.clone(),
+                    path: dragged.path.clone(),
+                    category: dragged.category,
+                    is_manual: false,
+                };
+                this.add_asset_as_se_button(&entry);
+                cx.notify();
+            }))
+            .child(se_queues_header);
         if let Some(reason) = se_disabled_reason {
             card = card.child(
                 div()
@@ -959,7 +988,27 @@ impl VoxidApp {
                                 } else {
                                     "Idle".to_string()
                                 }),
-                        );
+                        )
+                        .when(q_enabled, |el| {
+                            let qid_drop = q.queue_id.clone();
+                            el.drag_over::<DraggedAsset>(|style, _, _, _| {
+                                style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
+                            })
+                            .on_drop(cx.listener(
+                                move |this, dragged: &DraggedAsset, _, cx| {
+                                    cx.stop_propagation();
+                                    let entry = AudioAssetEntry {
+                                        id: dragged.asset_id.clone(),
+                                        name: dragged.name.clone(),
+                                        path: dragged.path.clone(),
+                                        category: dragged.category,
+                                        is_manual: false,
+                                    };
+                                    this.add_asset_as_se_button_in_queue(&entry, Some(&qid_drop));
+                                    cx.notify();
+                                },
+                            ))
+                        });
                     status_row = status_row.child(pill);
                 }
                 card = card.child(status_row);
