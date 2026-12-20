@@ -84,6 +84,9 @@ pub enum EditError {
     DuckingRuleNotFound {
         id: String,
     },
+    SeButtonNotFound {
+        id: String,
+    },
     EmptyName,
     EmptyAssetPath,
     Invalid(ValidationError),
@@ -180,6 +183,7 @@ impl fmt::Display for EditError {
             EditError::DuckingRuleNotFound { id } => {
                 write!(f, "no ducking rule with id `{id}`")
             }
+            EditError::SeButtonNotFound { id } => write!(f, "no SE button with id `{id}`"),
             EditError::EmptyName => write!(f, "name must not be empty"),
             EditError::EmptyAssetPath => write!(f, "asset path must not be empty"),
             EditError::Invalid(error) => write!(f, "invalid configuration: {error}"),
@@ -337,6 +341,16 @@ pub fn add_se_button(
 ) -> Result<VoxidConfig, EditError> {
     let mut next = config.clone();
     next.se_buttons.push(button);
+    validated(next)
+}
+
+/// Removes an SE pad button by `id`, preserving `se_queues` and `inputs` (ADR 0208).
+pub fn remove_se_button(config: &VoxidConfig, id: &str) -> Result<VoxidConfig, EditError> {
+    if !config.se_buttons.iter().any(|b| b.id == id) {
+        return Err(EditError::SeButtonNotFound { id: id.to_string() });
+    }
+    let mut next = config.clone();
+    next.se_buttons.retain(|b| b.id != id);
     validated(next)
 }
 

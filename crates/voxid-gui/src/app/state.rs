@@ -280,6 +280,12 @@ pub enum ContextMenuState {
         x: f32,
         y: f32,
     },
+    /// Context menu for an SE pad button (`se-pad-{id}`) (ADR 0208).
+    SePad {
+        button_id: String,
+        x: f32,
+        y: f32,
+    },
     /// Generic progressive-disclosure overflow menu (`chain-menu`, `view-menu`, etc.) (ADR 0201).
     Overflow {
         menu_id: &'static str,

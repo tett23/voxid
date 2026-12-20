@@ -315,6 +315,25 @@ impl VoxidApp {
         }
     }
 
+    /// Removes an SE pad button by `button_id` via `dispatch_with_undo`, closing its context menu
+    /// and clamping `se_page_index` to the remaining visible pages (ADR 0208).
+    pub fn remove_se_button(&mut self, button_id: &str) -> bool {
+        if !self.dispatch_with_undo(StateAction::RemoveSeButton {
+            id: button_id.to_string(),
+        }) {
+            return false;
+        }
+        if matches!(
+            self.active_context_menu(),
+            Some(ContextMenuState::SePad { button_id: ref open_id, .. }) if open_id == button_id
+        ) {
+            self.close_all_context_menus();
+        }
+        let (_, _, total_pages) = self.visible_se_buttons();
+        self.se_page_index = self.se_page_index.min(total_pages.saturating_sub(1));
+        true
+    }
+
     /// Triggers an SE pad button by `button_id` and enqueues it on its target FIFO queue (ADR 0041, ADR 0058).
     pub fn trigger_se_button(&mut self, button_id: &str) -> bool {
         let Some(btn) = self.bridge.as_ref().and_then(|b| {
@@ -1196,8 +1215,19 @@ impl VoxidApp {
                         .gap(px(5.0));
                     for btn in visible_buttons {
                         let bid = btn.id.clone();
+                        let bid_ctx = btn.id.clone();
+                        let bid_key = btn.id.clone();
                         let bid_dbg = btn.id.clone();
                         let enabled = self.is_se_queue_enabled(&btn.queue_id);
+                        let on_right_click =
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.root_focus.focus(window, cx);
+                                let x: f32 = event.position.x.into();
+                                let y: f32 = event.position.y.into();
+                                this.open_se_pad_context_menu(bid_ctx.clone(), x, y);
+                                cx.notify();
+                            });
                         if compact_mode {
                             let label = match btn.shortcut {
                                 Some(ref k) => format!("[{k}] {}", btn.label),
@@ -1212,11 +1242,32 @@ impl VoxidApp {
                                         this.trigger_se_button(&bid);
                                         cx.notify();
                                     }))
+                                    .on_mouse_down(MouseButton::Right, on_right_click)
+                                    .on_key_down(cx.listener(
+                                        move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                            let key = event.keystroke.key.as_str();
+                                            let mods = event.keystroke.modifiers;
+                                            if !this.is_text_input_focused()
+                                                && this.active_overlay_kind() == OverlayKind::None
+                                                && !mods.control
+                                                && !mods.platform
+                                                && !mods.alt
+                                                && !mods.shift
+                                                && !mods.function
+                                                && matches!(key, "delete" | "backspace")
+                                            {
+                                                this.remove_se_button(&bid_key);
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
                             } else {
                                 small_toggle_disabled(format!("se-pad-{}", btn.id), label)
                                     .debug_selector(move || format!("se-pad-{bid_dbg}"))
                                     .min_w(px(145.0))
                                     .min_h(px(WCAG_TARGET_MIN_PX))
+                                    .on_mouse_down(MouseButton::Right, on_right_click)
                             };
                             pad_list = pad_list.child(pad);
                         } else {
@@ -1251,7 +1302,7 @@ impl VoxidApp {
                                         } else {
                                             TEXT_MUTED
                                         }))
-                                        .child(title),
+                                        .child(title.clone()),
                                 )
                                 .child(
                                     div()
@@ -1262,14 +1313,45 @@ impl VoxidApp {
                             let pad = if enabled {
                                 let pad_palette =
                                     control_visual_palette(ControlVisualKind::MenuItem);
-                                apply_interactive_feedback(base, pad_palette).on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.trigger_se_button(&bid);
-                                        cx.notify();
+                                crate::ui::apply_focus_ring(
+                                    apply_interactive_feedback(base, pad_palette)
+                                        .role(gpui::Role::Button)
+                                        .accessibility_id(format!("se-pad-{}", btn.id))
+                                        .aria_label(title),
+                                    true,
+                                    true,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.trigger_se_button(&bid);
+                                    cx.notify();
+                                }))
+                                .on_mouse_down(MouseButton::Right, on_right_click)
+                                .on_key_down(cx.listener(
+                                    move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                        let key = event.keystroke.key.as_str();
+                                        let mods = event.keystroke.modifiers;
+                                        if !this.is_text_input_focused()
+                                            && this.active_overlay_kind() == OverlayKind::None
+                                            && !mods.control
+                                            && !mods.platform
+                                            && !mods.alt
+                                            && !mods.shift
+                                            && !mods.function
+                                            && matches!(key, "delete" | "backspace")
+                                        {
+                                            this.remove_se_button(&bid_key);
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
                                     },
                                 ))
                             } else {
                                 apply_disabled_feedback(base)
+                                    .role(gpui::Role::Button)
+                                    .accessibility_id(format!("se-pad-{}", btn.id))
+                                    .aria_label(title)
+                                    .tab_stop(false)
+                                    .on_mouse_down(MouseButton::Right, on_right_click)
                             };
                             pad_list = pad_list.child(pad);
                         }
@@ -1532,6 +1614,38 @@ impl VoxidApp {
                 );
         }
         frame
+    }
+
+    /// Renders the `se-pad-context-menu` right-click popover for an SE pad button (ADR 0208).
+    pub(in crate::app) fn render_se_pad_context_menu(
+        &self,
+        button_id: String,
+        x: f32,
+        y: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let vp = window.viewport_size();
+        let vw: f32 = vp.width.into();
+        let vh: f32 = vp.height.into();
+        let menu_w = 180.0_f32;
+        let menu_h = 50.0_f32;
+        let mx = x.clamp(4.0, (vw - menu_w - 4.0).max(4.0));
+        let my = y.clamp(4.0, (vh - menu_h - 4.0).max(4.0));
+        let btn_id = button_id;
+
+        ContextMenuFrame::new("se-pad-context-menu", mx, my)
+            .width_px(menu_w)
+            .child(
+                pill_button_danger("ctx-se-pad-remove", "Remove SE Pad")
+                    .role(gpui::Role::MenuItem)
+                    .debug_selector(|| "ctx-se-pad-remove".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove_se_button(&btn_id);
+                        this.close_all_context_menus();
+                        cx.notify();
+                    })),
+            )
     }
 
     /// Renders the `se-queues-more-menu` overflow popover holding `+ Add SE Queue` and a link to

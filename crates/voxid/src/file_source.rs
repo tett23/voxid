@@ -426,6 +426,11 @@ impl SymphoniaAudioDecoder {
         } else {
             resample_stereo_linear(&raw_stereo, src_rate, SAMPLE_RATE_HZ)
         };
+        if resampled.is_empty() {
+            return Err(EngineError::InvalidConfig(
+                "audio file contains 0 frames of audio data".to_string(),
+            ));
+        }
 
         Ok(DecodedAudioClip {
             sample_rate_hz: SAMPLE_RATE_HZ,

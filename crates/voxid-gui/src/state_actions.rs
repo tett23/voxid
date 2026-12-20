@@ -72,6 +72,10 @@ pub enum StateAction {
         id: String,
         path: String,
     },
+    /// Removes an existing SE pad button by `id`, preserving queues and inputs (ADR 0208).
+    RemoveSeButton {
+        id: String,
+    },
 
     // Output bus operations
     SetBusEnabled {
@@ -395,6 +399,9 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             };
             btn.asset_path = path;
             validate_and_normalize(next)
+        }
+        StateAction::RemoveSeButton { id } => {
+            edit::remove_se_button(current, &id).map_err(map_edit_err)
         }
 
         StateAction::SetBusEnabled { id, enabled } => {

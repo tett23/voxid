@@ -406,22 +406,22 @@ impl AudioGraph {
         graph
             .bgm_deck
             .set_default_fade_seconds(config.bgm_deck.fade_seconds);
-        graph.se_queues = config
+        let norm = config.normalized();
+        graph.se_queues = norm
             .se_queues
             .iter()
             .map(|q| SeQueueSlot::new(q.max_queue_len))
             .collect();
-        graph.se_queue_input_indices = config
+        graph.se_queue_input_indices = norm
             .se_queues
             .iter()
             .map(|q| {
-                config
-                    .inputs
+                norm.inputs
                     .iter()
                     .position(|d| d.id == q.id && d.source_kind == InputSourceKind::SeQueue)
             })
             .collect();
-        graph.se_queue_telemetry = config
+        graph.se_queue_telemetry = norm
             .se_queues
             .iter()
             .map(|_| Arc::new(SeQueueTelemetry::default()))
@@ -431,13 +431,12 @@ impl AudioGraph {
                 vec![[0.0, 0.0]; crate::config::MAX_BUFFER_FRAMES as usize];
                 graph.se_queues.len()
             ];
-        graph.se_clips = vec![None; config.se_buttons.len().max(256)];
-        for rule in compile_ducking_rules(&config.normalized()) {
+        graph.se_clips = vec![None; norm.se_buttons.len().max(256)];
+        for rule in compile_ducking_rules(&norm) {
             if graph.ducking_rules.len() < graph.ducking_rules.capacity() {
                 graph.ducking_rules.push(rule);
             }
         }
-        let norm = config.normalized();
         for (inp, cfg_in) in graph.inputs.iter_mut().zip(norm.inputs.iter()) {
             inp.eq
                 .update_from_config(&cfg_in.eq, config.audio.sample_rate);
