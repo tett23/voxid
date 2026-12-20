@@ -12,7 +12,6 @@ use gpui::{Modifiers, VisualTestContext, px, size};
 use voxid::config::{GraphPortRef, InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::{CenterPaneMode, ChannelId, SelectionTarget};
-use voxid::web_trial::RuntimeTarget;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::ui::catalog::{ALL_CATALOG_STATES, UiCatalog, UiCatalogView};
 use voxid_gui::ui::controls::{
