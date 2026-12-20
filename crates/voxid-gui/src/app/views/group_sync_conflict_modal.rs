@@ -203,6 +203,8 @@ impl VoxidApp {
     ) -> impl IntoElement {
         let modal = self.group_sync_conflict_modal.clone().unwrap_or_default();
         let conflict_count = modal.conflicts.len();
+        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let narrow = vp_w < crate::ui::tokens::SHELL_NARROW_REFLOW_BREAKPOINT_PX;
 
         let header_row = div()
             .flex_shrink_0()
@@ -254,6 +256,7 @@ impl VoxidApp {
                     .id(SharedString::from(format!("group-sync-row-{idx}")))
                     .debug_selector(move || format!("group-sync-row-{idx}"))
                     .flex()
+                    .when(narrow, |el| el.flex_col())
                     .items_start()
                     .gap_2()
                     .px_2()
@@ -265,36 +268,36 @@ impl VoxidApp {
                     .text_xs()
                     .child(
                         div()
-                            .w(px(120.0))
-                            .flex_shrink_0()
+                            .when(!narrow, |el| el.w(px(120.0)).flex_shrink_0())
+                            .when(narrow, |el| el.w_full().min_w_0())
                             .text_color(rgb(TEXT_WARN))
                             .child(conflict.kind.label()),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .when(!narrow, |el| el.flex_1().min_w_0())
+                            .when(narrow, |el| el.w_full().min_w_0())
                             .text_color(rgb(TEXT_PRIMARY))
                             .child(sidebar_text),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .when(!narrow, |el| el.flex_1().min_w_0())
+                            .when(narrow, |el| el.w_full().min_w_0())
                             .text_color(rgb(TEXT_PRIMARY))
                             .child(node_text),
                     )
                     .child(
                         div()
-                            .w(px(120.0))
-                            .flex_shrink_0()
+                            .when(!narrow, |el| el.w(px(120.0)).flex_shrink_0())
+                            .when(narrow, |el| el.w_full().min_w_0())
                             .text_color(rgb(TEXT_MUTED))
                             .child(waveform_impact),
                     )
                     .child(
                         div()
-                            .w(px(170.0))
-                            .flex_shrink_0()
+                            .when(!narrow, |el| el.w(px(170.0)).flex_shrink_0())
+                            .when(narrow, |el| el.w_full().min_w_0())
                             .flex()
                             .flex_wrap()
                             .gap_1()
@@ -369,6 +372,7 @@ impl VoxidApp {
             border_color: ACCENT_AMBER,
         })
         .card_max_width_px(880.0)
+        .viewport_size(vp_w, vp_h)
         .on_backdrop_mouse_down(cx.listener(|this, _, _, cx| {
             this.close_group_sync_conflict_modal();
             cx.notify();
@@ -385,11 +389,13 @@ impl VoxidApp {
             div()
                 .flex_shrink_0()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .flex()
                         .items_center()
                         .gap_2()
@@ -452,7 +458,7 @@ impl VoxidApp {
                 .gap_1()
                 .min_h(px(0.0))
                 .overflow_hidden()
-                .child(header_row)
+                .when(!narrow, |col| col.child(header_row))
                 .child(
                     div()
                         .id("group-sync-conflict-rows-scroll")

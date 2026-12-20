@@ -417,6 +417,7 @@ impl VoxidApp {
             );
         }
 
+        let (vp_w, vp_h) = self.last_viewport_size.get();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "config-profile-manage-backdrop",
             card_id: "config-profile-manage-modal",
@@ -424,6 +425,7 @@ impl VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .viewport_size(vp_w, vp_h)
         .child(
             div()
                 .flex()
@@ -533,6 +535,7 @@ impl VoxidApp {
         let elapsed_sec = confirm.recording_elapsed_ms / 1000;
         let mins = elapsed_sec / 60;
         let secs = elapsed_sec % 60;
+        let (vp_w, vp_h) = self.last_viewport_size.get();
         ConfirmDialogFrame::new(
             ModalFrameSpec {
                 backdrop_id: "restart-confirm-backdrop",
@@ -543,6 +546,7 @@ impl VoxidApp {
             },
             "Restart Daemon While Recording?",
         )
+        .viewport_size(vp_w, vp_h)
         .body(format!(
             "Recording is currently active ({mins:02}:{secs:02}). Restarting the daemon will stop the active recording."
         ))
@@ -575,6 +579,7 @@ impl VoxidApp {
             .lines()
             .map(std::string::ToString::to_string)
             .collect();
+        let (vp_w, vp_h) = self.last_viewport_size.get();
         let mut dialog = ConfirmDialogFrame::new(
             ModalFrameSpec {
                 backdrop_id: "quit-confirm-backdrop",
@@ -585,6 +590,7 @@ impl VoxidApp {
             },
             plan.title,
         )
+        .viewport_size(vp_w, vp_h)
         .body_lines(message_lines)
         .action(
             pill_button("quit-confirm-cancel-btn", plan.cancel_label, false).on_click(cx.listener(
@@ -634,6 +640,7 @@ impl VoxidApp {
         prompt: &ConsentPromptState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let (vp_w, vp_h) = self.last_viewport_size.get();
         ConfirmDialogFrame::new(
             ModalFrameSpec {
                 backdrop_id: "consent-modal-backdrop",
@@ -644,6 +651,7 @@ impl VoxidApp {
             },
             prompt.title.clone(),
         )
+        .viewport_size(vp_w, vp_h)
         .body(prompt.message.clone())
         .action(
             pill_button("consent-cancel-btn", prompt.cancel_label.clone(), false)

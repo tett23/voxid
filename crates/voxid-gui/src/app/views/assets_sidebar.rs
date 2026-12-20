@@ -247,6 +247,10 @@ impl VoxidApp {
                     .child(
                         div()
                             .id("asset-import-status-dismiss")
+                            .debug_selector(|| "asset-import-status-dismiss".to_string())
+                            .min_w(px(WCAG_TARGET_MIN_PX))
+                            .min_h(px(WCAG_TARGET_MIN_PX))
+                            .flex_shrink_0()
                             .px_2()
                             .py_1()
                             .rounded_sm()

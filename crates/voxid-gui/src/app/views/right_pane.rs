@@ -50,7 +50,13 @@ pub fn resolve_active_voice_conversion_node<'a>(
 
 impl VoxidApp {
     pub(in crate::app) fn render_right_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.state.right_pane_collapsed {
+        let narrow = plan_shell_reflow_layout(
+            self.last_viewport_size.get().0,
+            self.last_viewport_size.get().1,
+        )
+        .mode
+            == ReflowMode::SinglePane;
+        if !narrow && self.state.right_pane_collapsed {
             return div().id("right-pane-collapsed").w(px(0.0)).h_full();
         }
         let (profiles, active_profile_id) = match &self.bridge {
@@ -370,47 +376,53 @@ impl VoxidApp {
                     .into_any_element(),
             });
 
-        div()
+        let mut pane = div()
             .id("right-pane-scroll")
-            .w(px(280.0))
-            .flex_shrink_0()
+            .debug_selector(|| "right-pane-scroll".to_string())
             .h_full()
             .overflow_y_scroll()
             .bg(rgb(BG_PANEL))
-            .border_l_1()
-            .border_color(rgb(BORDER_SUBTLE))
             .p_3()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .debug_selector(|| "right-pane-profiles-header".to_string())
-                            .text_sm()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Voice Profiles"),
+            .gap_2();
+        if narrow {
+            pane = pane.w_full().min_w(px(0.0));
+        } else {
+            pane = pane
+                .w(px(280.0))
+                .flex_shrink_0()
+                .border_l_1()
+                .border_color(rgb(BORDER_SUBTLE));
+        }
+        pane.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .debug_selector(|| "right-pane-profiles-header".to_string())
+                        .text_sm()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Voice Profiles"),
+                )
+                .child(
+                    small_toggle_with_icon(
+                        "prof-add-btn",
+                        render_svg_icon(IconKind::Plus, ICON_SIZE_XS_PX, TEXT_PRIMARY),
+                        "New",
+                        false,
                     )
-                    .child(
-                        small_toggle_with_icon(
-                            "prof-add-btn",
-                            render_svg_icon(IconKind::Plus, ICON_SIZE_XS_PX, TEXT_PRIMARY),
-                            "New",
-                            false,
-                        )
-                        .debug_selector(|| "prof-add-btn".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.create_next_voice_profile();
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(presets_row)
-            .child(profiles_list)
-            .child(vc_section)
+                    .debug_selector(|| "prof-add-btn".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.create_next_voice_profile();
+                        cx.notify();
+                    })),
+                ),
+        )
+        .child(presets_row)
+        .child(profiles_list)
+        .child(vc_section)
     }
 }

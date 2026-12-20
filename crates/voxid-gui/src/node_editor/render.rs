@@ -44,6 +44,7 @@ impl crate::app::VoxidApp {
             div()
                 .id(debug_id)
                 .debug_selector(move || dbg.clone())
+                .min_w(px(layout.port_chip_min_w))
                 .min_h(px(layout.port_chip_min_h))
                 .px(px(layout.port_chip_pad_x))
                 .py(px(layout.port_chip_pad_y))
@@ -54,7 +55,7 @@ impl crate::app::VoxidApp {
                 .flex()
                 .items_center()
                 .gap(px(layout.port_chip_gap))
-                .text_size(px(layout.port_chip_font_size))
+                .text_size(crate::ui::rem_from_base_px(layout.port_chip_font_size))
                 .text_color(rgb(palette.default.text_color))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -130,7 +131,9 @@ impl crate::app::VoxidApp {
 
         let mut controls = div()
             .flex()
+            .flex_wrap()
             .flex_shrink_0()
+            .max_w_full()
             .items_center()
             .gap(px(layout.header_gap))
             .child(crate::app::with_abbreviated_tooltip(
@@ -200,7 +203,7 @@ impl crate::app::VoxidApp {
                 .bg(rgb(BG_TRACK))
                 .border_1()
                 .border_color(rgb(ACCENT_BLUE))
-                .text_size(px(layout.title_font_size))
+                .text_size(crate::ui::rem_from_base_px(layout.title_font_size))
                 .text_color(rgb(TEXT_PRIMARY))
                 .track_focus(focus_handle)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -216,7 +219,7 @@ impl crate::app::VoxidApp {
                 .debug_selector(move || title_dbg.clone())
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(layout.title_font_size))
+                .text_size(crate::ui::rem_from_base_px(layout.title_font_size))
                 .text_color(rgb(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
                 .child(div().truncate().child(title.clone()));
             if is_group {
@@ -248,6 +251,7 @@ impl crate::app::VoxidApp {
         };
         header
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(layout.header_gap))
@@ -874,7 +878,7 @@ impl crate::app::VoxidApp {
                     .left(px(gx))
                     .top(px(gy))
                     .w(px(gw))
-                    .h(px(gh))
+                    .min_h(px(gh))
                     .overflow_hidden()
                     .rounded_md()
                     .when(use_thick_group_border, |el| el.border_2())
@@ -1168,7 +1172,9 @@ impl crate::app::VoxidApp {
                                             .id(badge_id.clone())
                                             .debug_selector(move || badge_id.clone())
                                             .truncate()
-                                            .text_size(px(endpoint_layout.badge_font_size))
+                                            .text_size(crate::ui::rem_from_base_px(
+                                                endpoint_layout.badge_font_size,
+                                            ))
                                             .text_color(rgb(TEXT_MUTED))
                                             .child(param_text),
                                     )

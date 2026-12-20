@@ -88,11 +88,20 @@ pub const RADIUS_SM_PX: f32 = 4.0;
 pub const RADIUS_MD_PX: f32 = 6.0;
 pub const RADIUS_LG_PX: f32 = 8.0;
 
-// WCAG 2.2 thresholds and minimum component sizes (ADR 0056)
+// WCAG 2.2 thresholds and minimum component sizes (ADR 0056, root ADR 0199)
 pub const WCAG_TARGET_MIN_PX: f32 = 24.0;
 pub const PRIMARY_ACTION_MIN_HEIGHT_PX: f32 = 28.0;
 pub const WCAG_AA_MIN_CONTRAST_RATIO: f64 = 4.5;
 pub const SE_SEARCH_BOX_MIN_WIDTH_PX: f32 = 160.0;
+pub const BASE_REM_SIZE_PX: f32 = 16.0;
+pub const LINE_HEIGHT_MIN_RATIO: f32 = 1.5;
+pub const TEXT_SPACING_LETTER_EM: f32 = 0.12;
+pub const TEXT_SPACING_WORD_EM: f32 = 0.16;
+pub const TEXT_SPACING_PARA_RATIO: f32 = 2.0;
+pub const MODAL_VIEWPORT_MARGIN_PX: f32 = 16.0;
+pub const SHELL_NARROW_REFLOW_BREAKPOINT_PX: f32 = 640.0;
+pub const PANE_DIVIDER_VISUAL_HEIGHT_PX: f32 = 6.0;
+pub const PANE_DIVIDER_HIT_HEIGHT_PX: f32 = WCAG_TARGET_MIN_PX;
 
 #[cfg(test)]
 mod tests {

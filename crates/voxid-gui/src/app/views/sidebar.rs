@@ -354,8 +354,7 @@ impl VoxidApp {
             div()
                 .id(top_zone_id)
                 .debug_selector(move || top_zone_id.to_string())
-                .h(px(20.0))
-                .min_h(px(20.0))
+                .min_h(px(WCAG_TARGET_MIN_PX))
                 .px_2()
                 .rounded_sm()
                 .border_1()
@@ -485,6 +484,14 @@ impl VoxidApp {
     }
 
     pub(in crate::app) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_sidebar_for_reflow(false, cx)
+    }
+
+    pub(in crate::app) fn render_sidebar_for_reflow(
+        &mut self,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let is_devices_tab = self.sidebar_tab == SidebarTab::Devices;
         let enabled_only = self.state.sidebar_filter.enabled_only;
         let query = if is_devices_tab {
@@ -744,42 +751,67 @@ impl VoxidApp {
             )
         };
 
-        div()
-            .w(px(330.0))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(BG_PANEL))
-            .border_r_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .child(header)
-            .child(
+        let mut shell = div().h_full().flex().flex_col().bg(rgb(BG_PANEL));
+        if narrow {
+            shell = shell.w_full().min_w(px(0.0)).child(header).child(
                 div()
                     .id("sidebar-body")
                     .relative()
                     .flex_1()
                     .min_h(px(0.0))
+                    .min_w(px(0.0))
+                    .w_full()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .overflow_hidden()
                     .child(bounds_tracker(Rc::clone(&self.sidebar_body_bounds)))
                     .child(
                         div()
                             .id("sidebar-scroll")
                             .debug_selector(|| "sidebar-scroll".to_string())
                             .track_scroll(&self.sidebar_scroll_handle)
-                            .flex_1()
-                            .min_h(px(0.0))
+                            .min_h(px(SIDEBAR_LIST_MIN_HEIGHT_PX))
+                            .flex_shrink_0()
                             .overflow_y_scroll()
                             .child(scroll_content),
                     )
-                    .child(self.render_pane_height_divider(
-                        "inspector-height-divider",
-                        PaneHeightDragTarget::InspectorHeight,
-                        cx,
-                    ))
                     .child(self.render_inspector(cx)),
-            )
+            );
+        } else {
+            shell = shell
+                .w(px(330.0))
+                .border_r_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(header)
+                .child(
+                    div()
+                        .id("sidebar-body")
+                        .relative()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(bounds_tracker(Rc::clone(&self.sidebar_body_bounds)))
+                        .child(
+                            div()
+                                .id("sidebar-scroll")
+                                .debug_selector(|| "sidebar-scroll".to_string())
+                                .track_scroll(&self.sidebar_scroll_handle)
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .overflow_y_scroll()
+                                .child(scroll_content),
+                        )
+                        .child(self.render_pane_height_divider(
+                            "inspector-height-divider",
+                            PaneHeightDragTarget::InspectorHeight,
+                            cx,
+                        ))
+                        .child(self.render_inspector(cx)),
+                );
+        }
+        shell
     }
 
     pub(in crate::app) fn render_channel_row(
@@ -1141,7 +1173,7 @@ impl VoxidApp {
                 ))
                 .child(
                     div()
-                        .w(px(58.0))
+                        .min_w(gpui::rems(GAIN_DB_READOUT_MIN_W_REM))
                         .flex_shrink_0()
                         .whitespace_nowrap()
                         .text_xs()

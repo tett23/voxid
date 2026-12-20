@@ -1772,8 +1772,32 @@ impl VoxidApp {
 
     pub(in crate::app) fn render_settings_appearance_tab(
         &mut self,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let scale = crate::ui::normalize_text_scale(self.ui_text_scale);
+        let pct_label = format!("{:.0}%", scale * 100.0);
+        let presets = [
+            (1.0_f32, "100%", "ui-text-scale-100"),
+            (1.25, "125%", "ui-text-scale-125"),
+            (1.5, "150%", "ui-text-scale-150"),
+            (2.0, "200%", "ui-text-scale-200"),
+        ];
+        let preset_row =
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .children(presets.into_iter().map(|(val, label, id)| {
+                    let active = (scale - val).abs() < 0.01;
+                    pill_button(id, label, active)
+                        .debug_selector(move || id.to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_ui_text_scale(val);
+                            cx.notify();
+                        }))
+                }));
+
         div()
             .id("settings-tab-appearance")
             .debug_selector(|| "settings-tab-appearance".to_string())
@@ -1788,10 +1812,85 @@ impl VoxidApp {
                     .child("Appearance"),
             )
             .child(
+                div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                    "Display preferences and accessibility text scaling (Cmd/Ctrl + +/-/0).",
+                ),
+            )
+            .child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Display preferences and accessibility text scaling."),
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Text Scale (100% - 200%)"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                crate::ui::pill_icon_button(
+                                    "ui-text-scale-out",
+                                    render_svg_icon(
+                                        IconKind::ZoomOut,
+                                        crate::ui::ICON_SIZE_MD_PX,
+                                        TEXT_PRIMARY,
+                                    ),
+                                    false,
+                                )
+                                .debug_selector(|| "ui-text-scale-out".to_string())
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.step_ui_text_scale(-1.0);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .id("ui-text-scale-label")
+                                    .debug_selector(|| "ui-text-scale-label".to_string())
+                                    .min_w(gpui::rems(crate::ui::ZOOM_LABEL_MIN_W_REM))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_center()
+                                    .font_family("Menlo")
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(pct_label),
+                            )
+                            .child(
+                                crate::ui::pill_icon_button(
+                                    "ui-text-scale-in",
+                                    render_svg_icon(
+                                        IconKind::ZoomIn,
+                                        crate::ui::ICON_SIZE_MD_PX,
+                                        TEXT_PRIMARY,
+                                    ),
+                                    false,
+                                )
+                                .debug_selector(|| "ui-text-scale-in".to_string())
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.step_ui_text_scale(1.0);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                pill_button("ui-text-scale-reset", "Reset 100%", false)
+                                    .debug_selector(|| "ui-text-scale-reset".to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reset_ui_text_scale();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(preset_row),
             )
     }
 
@@ -1877,15 +1976,27 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.active_settings_tab;
-        let sidebar = div()
-            .w(px(160.0))
-            .flex_shrink_0()
-            .pr_3()
-            .border_r_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .flex()
-            .flex_col()
-            .gap_1()
+        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let narrow = vp_w < crate::ui::tokens::SHELL_NARROW_REFLOW_BREAKPOINT_PX;
+        let mut sidebar = div().flex().gap_1();
+        if narrow {
+            sidebar = sidebar
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .pb_2()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE));
+        } else {
+            sidebar = sidebar
+                .w(px(160.0))
+                .flex_shrink_0()
+                .pr_3()
+                .border_r_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex_col();
+        }
+        let sidebar = sidebar
             .child(
                 pill_button(
                     "settings-nav-recording",
@@ -1984,6 +2095,7 @@ impl VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .viewport_size(vp_w, vp_h)
         .backdrop_focus(&self.asset_text_focus)
         .on_backdrop_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
             if is_quit_shortcut(&event.keystroke) {
@@ -2002,6 +2114,18 @@ impl VoxidApp {
             }
             if this.active_asset_text_field.is_some() && !is_settings_shortcut(&event.keystroke) {
                 this.handle_asset_text_key_down(event, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if this.active_asset_text_field.is_none()
+                && let Some(action) = ui_text_scale_shortcut_action(&event.keystroke)
+            {
+                match action {
+                    UiTextScaleShortcut::ZoomIn => this.step_ui_text_scale(1.0),
+                    UiTextScaleShortcut::ZoomOut => this.step_ui_text_scale(-1.0),
+                    UiTextScaleShortcut::Reset => this.reset_ui_text_scale(),
+                }
+                cx.notify();
                 cx.stop_propagation();
             }
         }))
@@ -2028,14 +2152,30 @@ impl VoxidApp {
                     })),
                 ),
         )
-        .child(
-            div().flex().items_start().gap_4().child(sidebar).child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .child(right_pane),
-            ),
-        )
+        .child(if narrow {
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(sidebar)
+                .child(div().w_full().min_w(px(0.0)).child(right_pane))
+        } else {
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .items_start()
+                .gap_4()
+                .child(sidebar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .child(right_pane),
+                )
+        })
     }
 }

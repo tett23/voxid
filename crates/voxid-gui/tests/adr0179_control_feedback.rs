@@ -257,14 +257,14 @@ fn adr0179_i4_a2_helpers_and_interactive_sites_apply_single_feedback() {
         assert_eq!(body.matches(".active(").count(), 0);
     }
 
-    // 4. Only apply_button_feedback and the vertical/horizontal splitter may call .hover( across all UI/feature modules.
+    // 4. Only apply_button_feedback calls .hover( directly (pane splitter uses .group_hover( per root ADR 0199).
     let total_hovers = [controls_rs, app_rs, node_rs, chain_rs, foley_rs]
         .into_iter()
         .map(|s| s.matches(".hover(").count())
         .sum::<usize>();
     assert_eq!(
-        total_hovers, 2,
-        "only apply_button_feedback and pane splitter should call .hover( directly; found {total_hovers} (I4)"
+        total_hovers, 1,
+        "only apply_button_feedback should call .hover( directly; found {total_hovers} (I4)"
     );
     assert_eq!(node_rs.matches(".hover(").count(), 0);
     assert_eq!(chain_rs.matches(".hover(").count(), 0);

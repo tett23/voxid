@@ -269,6 +269,7 @@ fn adr0094_i5_a4_roundtrip_persists_and_restores_all_ui_state(cx: &mut gpui::Tes
             graph_pan_y: this.graph_pan.1,
             waveform_zoom: this.waveform_zoom,
             waveform_time_zoom: this.waveform_time_zoom,
+            ui_text_scale: this.ui_text_scale,
         };
         let bridge = this.bridge_mut().expect("bridge must exist");
         bridge.set_ui_layout(layout);
