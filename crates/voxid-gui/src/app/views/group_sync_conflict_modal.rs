@@ -308,13 +308,15 @@ impl VoxidApp {
                                     .debug_selector(move || {
                                         format!("group-sync-choice-reassign-{idx}")
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply_single_group_sync_conflict(
-                                            &cid_reassign,
-                                            ConflictResolution::ReassignCollidingDspOrNodeGroup,
-                                        );
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.apply_single_group_sync_conflict(
+                                                &cid_reassign,
+                                                ConflictResolution::ReassignCollidingDspOrNodeGroup,
+                                            );
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                             })
                             .when(!is_collision, |el| {
@@ -327,13 +329,15 @@ impl VoxidApp {
                                     .debug_selector(move || {
                                         format!("group-sync-choice-sidebar-{idx}")
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply_single_group_sync_conflict(
-                                            &cid_sidebar,
-                                            ConflictResolution::UseSidebar,
-                                        );
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.apply_single_group_sync_conflict(
+                                                &cid_sidebar,
+                                                ConflictResolution::UseSidebar,
+                                            );
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     button(
@@ -341,16 +345,16 @@ impl VoxidApp {
                                         "Node",
                                         ButtonVariant::Secondary,
                                     )
-                                    .debug_selector(move || {
-                                        format!("group-sync-choice-node-{idx}")
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply_single_group_sync_conflict(
-                                            &cid_node,
-                                            ConflictResolution::UseNodeEditor,
-                                        );
-                                        cx.notify();
-                                    })),
+                                    .debug_selector(move || format!("group-sync-choice-node-{idx}"))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.apply_single_group_sync_conflict(
+                                                &cid_node,
+                                                ConflictResolution::UseNodeEditor,
+                                            );
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                             }),
                     ),

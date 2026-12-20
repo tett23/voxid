@@ -533,9 +533,12 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             conflict_id,
             resolution,
         } => {
-            let resolved =
-                voxid::group_sync::resolve_single_group_sync_conflict(current, &conflict_id, resolution)
-                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            let resolved = voxid::group_sync::resolve_single_group_sync_conflict(
+                current,
+                &conflict_id,
+                resolution,
+            )
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
             validate_and_normalize(resolved)
         }
         StateAction::SetGroupEnabled { id, enabled } => {
