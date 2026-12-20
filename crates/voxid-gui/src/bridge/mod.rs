@@ -95,6 +95,8 @@ pub use self::config_store::{
 pub use self::ipc::CliDaemonRestartController;
 pub use self::ipc::{DaemonReconnectInfo, DaemonRestartController, DaemonRestartOutcome};
 pub use self::mixer::{config_pan_to_ui_pan, ui_pan_to_config_pan};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use self::startup::PreparedBridgeReinit;
 pub use self::startup::{DaemonAttachPolicy, resolve_daemon_attach_policy};
 
 #[cfg(target_os = "windows")]

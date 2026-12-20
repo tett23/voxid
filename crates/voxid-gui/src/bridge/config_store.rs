@@ -303,10 +303,18 @@ impl GuiEngineBridge {
     }
 
     /// Updates desktop window bounds in memory and schedules debounced save (ADR 0072).
+    /// When `config.toml` does not yet exist on disk, keeps bounds in memory only so
+    /// passive window placement never creates `config.toml` (root ADR 0218).
     pub fn set_window_bounds(
         &mut self,
         bounds: voxid::config::WindowBoundsConfig,
     ) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.mode != RuntimeMode::WasmInProcess && !self.config_path.exists() {
+            self.config.window_bounds = Some(bounds);
+            self.sync_runtime_config();
+            return Ok(());
+        }
         let mut core = self.take_core();
         #[cfg(not(target_family = "wasm"))]
         let mut became_dirty = false;

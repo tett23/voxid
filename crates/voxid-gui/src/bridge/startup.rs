@@ -37,12 +37,62 @@ pub fn resolve_daemon_attach_policy(
 }
 
 #[cfg(all(unix, not(target_family = "wasm")))]
-pub(super) struct AttachedDaemonInfo {
+pub(crate) struct AttachedDaemonInfo {
     config: VoxidConfig,
     config_revision: u64,
     telemetry_reader: Option<voxid::engine::TelemetryShmReader>,
     poll_enabled: bool,
     client: PersistentIpcClient,
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+pub(crate) struct PreparedUnixEmbeddedBridge {
+    core: BridgeCore,
+    profiles: Vec<VoiceProfileConfig>,
+    config_profiles: Vec<ConfigProfile>,
+    socket_path: PathBuf,
+    lock: RuntimeLock,
+    ipc_server: IpcServer,
+    local_bridge: Option<LocalBridgeServer>,
+    obs_ws_client: Option<ObsWebSocketClient>,
+    obs_connection_state: ObsConnectionState,
+    io_driver: voxid::io::PlatformAudioIoDriver,
+    virtual_shm_arena: Option<Arc<voxid::backend::ShmArena>>,
+    #[cfg(target_os = "linux")]
+    virtual_ring_arena: Option<Arc<voxid::backend::VirtualRingArena>>,
+    initial_generation: u64,
+    initial_callbacks: u64,
+    config_watcher: Option<notify::RecommendedWatcher>,
+    config_watch_rx: Option<std::sync::mpsc::Receiver<ConfigWatchEvent>>,
+    backend_warnings: Vec<String>,
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) struct PreparedWindowsBridge {
+    core: BridgeCore,
+    profiles: Vec<VoiceProfileConfig>,
+    config_profiles: Vec<ConfigProfile>,
+    windows_io_driver: voxid::io::PlatformAudioIoDriver,
+    windows_shm_arena: Option<Arc<voxid::backend::WindowsShmArena>>,
+    config_watcher: Option<notify::RecommendedWatcher>,
+    config_watch_rx: Option<std::sync::mpsc::Receiver<ConfigWatchEvent>>,
+    backend_warnings: Vec<String>,
+}
+
+/// `Send` startup payload produced on a background thread and assembled into a
+/// [`GuiEngineBridge`] on the UI thread (root ADR 0218).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) enum PreparedBridgeReinit {
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    Attached {
+        config_path: PathBuf,
+        socket_path: PathBuf,
+        info: Box<AttachedDaemonInfo>,
+    },
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    Embedded(Box<PreparedUnixEmbeddedBridge>),
+    #[cfg(target_os = "windows")]
+    Windows(Box<PreparedWindowsBridge>),
 }
 
 #[cfg(all(unix, not(target_family = "wasm")))]
@@ -206,8 +256,72 @@ impl GuiEngineBridge {
         autostart_timeout: Duration,
         spawn_daemon: impl FnOnce(&Path, &Path) -> Result<(), EngineError>,
     ) -> Result<Self, EngineError> {
+        let prepared = Self::prepare_with_policy_and_spawner(
+            config_path,
+            runtime_dir,
+            policy,
+            autostart_timeout,
+            spawn_daemon,
+        )?;
+        Ok(Self::finish_reinit(prepared))
+    }
+
+    /// Prepares a `Send` bridge startup payload on a worker thread without
+    /// constructing `!Send` UI provider trait objects (root ADR 0218).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub(crate) fn prepare_reinit_with_policy(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        policy: DaemonAttachPolicy,
+    ) -> Result<PreparedBridgeReinit, EngineError> {
+        Self::prepare_with_policy_and_spawner(
+            config_path,
+            runtime_dir,
+            policy,
+            Duration::from_secs(5),
+            spawn_default_detached_daemon,
+        )
+    }
+
+    /// Prepares a `Send` bridge startup payload using the default startup path (root ADR 0218).
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    pub(crate) fn prepare_reinit(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        explicit_isolated_shm: bool,
+    ) -> Result<PreparedBridgeReinit, EngineError> {
+        Self::prepare_inner(config_path, runtime_dir, explicit_isolated_shm)
+    }
+
+    /// Finishes assembling a [`GuiEngineBridge`] on the UI thread from a `Send`
+    /// [`PreparedBridgeReinit`] payload produced on a worker thread (root ADR 0218).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn finish_reinit(prepared: PreparedBridgeReinit) -> Self {
+        match prepared {
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            PreparedBridgeReinit::Attached {
+                config_path,
+                socket_path,
+                info,
+            } => Self::new_attached(config_path, socket_path, *info),
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            PreparedBridgeReinit::Embedded(embedded) => Self::finish_embedded_inner(*embedded),
+            #[cfg(target_os = "windows")]
+            PreparedBridgeReinit::Windows(win) => Self::finish_windows_startup(*win),
+        }
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn prepare_with_policy_and_spawner(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        policy: DaemonAttachPolicy,
+        autostart_timeout: Duration,
+        spawn_daemon: impl FnOnce(&Path, &Path) -> Result<(), EngineError>,
+    ) -> Result<PreparedBridgeReinit, EngineError> {
         let loaded = vfs::load_config(&config_path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let config_exists = loaded.is_some();
         let config = loaded.unwrap_or_default().normalized();
         config
             .validate()
@@ -216,12 +330,22 @@ impl GuiEngineBridge {
         let socket_path = socket_file_path(&runtime_dir);
         match policy {
             DaemonAttachPolicy::EmbeddedOnly => {
-                Self::startup_embedded_inner(config_path, runtime_dir, config, false)
+                Self::prepare_embedded_inner(config_path, runtime_dir, config, false)
+                    .map(|p| PreparedBridgeReinit::Embedded(Box::new(p)))
             }
             DaemonAttachPolicy::AttachOrAutoStart
             | DaemonAttachPolicy::AttachOrAutoStartWithFallback => {
                 match try_attach_daemon(&socket_path, false, &config)? {
-                    Some(info) => Ok(Self::new_attached(config_path, socket_path, info)),
+                    Some(info) => Ok(PreparedBridgeReinit::Attached {
+                        config_path,
+                        socket_path,
+                        info: Box::new(info),
+                    }),
+                    None if !config_exists => {
+                        // Never auto-create config.toml or spawn a daemon against a missing path (root ADR 0218).
+                        Self::prepare_embedded_inner(config_path, runtime_dir, config, false)
+                            .map(|p| PreparedBridgeReinit::Embedded(Box::new(p)))
+                    }
                     None => {
                         let spawn_res = spawn_daemon(&config_path, &runtime_dir);
                         let waited = spawn_res.and_then(|()| {
@@ -240,17 +364,22 @@ impl GuiEngineBridge {
                             }
                         });
                         match waited {
-                            Ok(info) => Ok(Self::new_attached(config_path, socket_path, info)),
+                            Ok(info) => Ok(PreparedBridgeReinit::Attached {
+                                config_path,
+                                socket_path,
+                                info: Box::new(info),
+                            }),
                             Err(err @ EngineError::ProtocolMismatch { .. }) => Err(err),
                             Err(err @ EngineError::AlreadyRunning) => Err(err),
                             Err(err) => {
                                 if policy == DaemonAttachPolicy::AttachOrAutoStartWithFallback {
-                                    Self::startup_embedded_inner(
+                                    Self::prepare_embedded_inner(
                                         config_path,
                                         runtime_dir,
                                         config,
                                         false,
                                     )
+                                    .map(|p| PreparedBridgeReinit::Embedded(Box::new(p)))
                                 } else {
                                     Err(err)
                                 }
@@ -393,6 +522,16 @@ impl GuiEngineBridge {
         runtime_dir: PathBuf,
         explicit_isolated_shm: bool,
     ) -> Result<Self, EngineError> {
+        let prepared = Self::prepare_inner(config_path, runtime_dir, explicit_isolated_shm)?;
+        Ok(Self::finish_reinit(prepared))
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn prepare_inner(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        explicit_isolated_shm: bool,
+    ) -> Result<PreparedBridgeReinit, EngineError> {
         let loaded = vfs::load_config(&config_path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let config = loaded.unwrap_or_default().normalized();
@@ -402,19 +541,24 @@ impl GuiEngineBridge {
 
         let socket_path = socket_file_path(&runtime_dir);
         if let Some(info) = try_attach_daemon(&socket_path, true, &config)? {
-            return Ok(Self::new_attached(config_path, socket_path, info));
+            return Ok(PreparedBridgeReinit::Attached {
+                config_path,
+                socket_path,
+                info: Box::new(info),
+            });
         }
 
-        Self::startup_embedded_inner(config_path, runtime_dir, config, explicit_isolated_shm)
+        Self::prepare_embedded_inner(config_path, runtime_dir, config, explicit_isolated_shm)
+            .map(|p| PreparedBridgeReinit::Embedded(Box::new(p)))
     }
 
     #[cfg(all(unix, not(target_family = "wasm")))]
-    pub(super) fn startup_embedded_inner(
+    fn prepare_embedded_inner(
         config_path: PathBuf,
         runtime_dir: PathBuf,
         config: VoxidConfig,
         explicit_isolated_shm: bool,
-    ) -> Result<Self, EngineError> {
+    ) -> Result<PreparedUnixEmbeddedBridge, EngineError> {
         let profiles = vfs::list_profiles(&config_path).unwrap_or_default();
         let config_profiles = vfs::list_config_profiles(&config_path).unwrap_or_default();
         let socket_path = socket_file_path(&runtime_dir);
@@ -521,18 +665,7 @@ impl GuiEngineBridge {
         let initial_callbacks = voxid::io::AudioIoDriver::stats(&io_driver).callbacks_processed;
         let initial_generation = current_coreaudio_restart_generation();
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
-        let BridgeCore {
-            mode,
-            daemon_lifecycle_state,
-            config_path,
-            config,
-            pending_save,
-            config_save_count,
-            last_written_toml,
-            shut_down,
-            obs_warnings,
-            runtime,
-        } = BridgeCore::new(
+        let core = BridgeCore::new(
             RuntimeMode::EmbeddedInGui,
             crate::tray::DaemonLifecycleState::Embedded,
             config_path,
@@ -540,6 +673,62 @@ impl GuiEngineBridge {
             Some(runtime),
         )
         .with_obs_warnings(initial_obs_warnings);
+        Ok(PreparedUnixEmbeddedBridge {
+            core,
+            profiles,
+            config_profiles,
+            socket_path,
+            lock,
+            ipc_server,
+            local_bridge,
+            obs_ws_client,
+            obs_connection_state,
+            io_driver,
+            virtual_shm_arena,
+            #[cfg(target_os = "linux")]
+            virtual_ring_arena,
+            initial_generation,
+            initial_callbacks,
+            config_watcher,
+            config_watch_rx,
+            backend_warnings,
+        })
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn finish_embedded_inner(prepared: PreparedUnixEmbeddedBridge) -> Self {
+        let PreparedUnixEmbeddedBridge {
+            core:
+                BridgeCore {
+                    mode,
+                    daemon_lifecycle_state,
+                    config_path,
+                    config,
+                    pending_save,
+                    config_save_count,
+                    last_written_toml,
+                    shut_down,
+                    obs_warnings,
+                    runtime,
+                },
+            profiles,
+            config_profiles,
+            socket_path,
+            lock,
+            ipc_server,
+            local_bridge,
+            obs_ws_client,
+            obs_connection_state,
+            io_driver,
+            virtual_shm_arena,
+            #[cfg(target_os = "linux")]
+            virtual_ring_arena,
+            initial_generation,
+            initial_callbacks,
+            config_watcher,
+            config_watch_rx,
+            backend_warnings,
+        } = prepared;
         let platform::PlatformProviders {
             mic_provider,
             sys_audio_provider,
@@ -619,13 +808,23 @@ impl GuiEngineBridge {
         };
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         bridge.attach_default_virtual_backend();
-        Ok(bridge)
+        bridge
     }
 
     /// Starts `voxid-gui` on Windows in `EmbeddedInGui` mode, loading `config.toml`
     /// and attaching [`voxid::backend::WindowsVirtualAudioBackend`].
     #[cfg(target_os = "windows")]
-    pub fn startup(config_path: PathBuf, _runtime_dir: PathBuf) -> Result<Self, EngineError> {
+    pub fn startup(config_path: PathBuf, runtime_dir: PathBuf) -> Result<Self, EngineError> {
+        let prepared = Self::prepare_reinit(config_path, runtime_dir, false)?;
+        Ok(Self::finish_reinit(prepared))
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn prepare_reinit(
+        config_path: PathBuf,
+        _runtime_dir: PathBuf,
+        _explicit_isolated_shm: bool,
+    ) -> Result<PreparedBridgeReinit, EngineError> {
         let loaded = vfs::load_config(&config_path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let config = loaded.unwrap_or_default().normalized();
@@ -664,24 +863,51 @@ impl GuiEngineBridge {
             runtime.restore_graph(unrecovered);
         }
         let (config_watcher, config_watch_rx) = start_config_watcher(&config_path);
-        let BridgeCore {
-            mode,
-            daemon_lifecycle_state,
-            config_path,
-            config,
-            pending_save,
-            config_save_count,
-            last_written_toml,
-            shut_down,
-            obs_warnings,
-            runtime,
-        } = BridgeCore::new(
+        let core = BridgeCore::new(
             RuntimeMode::EmbeddedInGui,
             crate::tray::DaemonLifecycleState::Embedded,
             config_path,
             config,
             Some(runtime),
         );
+        Ok(PreparedBridgeReinit::Windows(Box::new(
+            PreparedWindowsBridge {
+                core,
+                profiles,
+                config_profiles,
+                windows_io_driver,
+                windows_shm_arena,
+                config_watcher,
+                config_watch_rx,
+                backend_warnings,
+            },
+        )))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn finish_windows_startup(prepared: PreparedWindowsBridge) -> Self {
+        let PreparedWindowsBridge {
+            core:
+                BridgeCore {
+                    mode,
+                    daemon_lifecycle_state,
+                    config_path,
+                    config,
+                    pending_save,
+                    config_save_count,
+                    last_written_toml,
+                    shut_down,
+                    obs_warnings,
+                    runtime,
+                },
+            profiles,
+            config_profiles,
+            windows_io_driver,
+            windows_shm_arena,
+            config_watcher,
+            config_watch_rx,
+            backend_warnings,
+        } = prepared;
         let platform::PlatformProviders {
             mic_provider,
             sys_audio_provider,
@@ -690,7 +916,7 @@ impl GuiEngineBridge {
             log_opener,
             windows_probe,
         } = platform::windows::default_providers();
-        let bridge = Self {
+        Self {
             mode,
             daemon_lifecycle_state,
             config_path,
@@ -726,8 +952,7 @@ impl GuiEngineBridge {
             obs_warnings,
             ipc_recording_dirty: false,
             structural_graph_swap_count: 0,
-        };
-        Ok(bridge)
+        }
     }
 
     /// Test-friendly alias for [`Self::startup`] on Windows.

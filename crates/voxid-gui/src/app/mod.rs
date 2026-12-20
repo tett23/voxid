@@ -318,6 +318,18 @@ pub struct VoxidApp {
     producer: WaveformProducer,
     consumer: WaveformConsumer,
     pub(crate) bridge: Option<GuiEngineBridge>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    bridge_config_path: PathBuf,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    bridge_runtime_dir: PathBuf,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    bridge_explicit_isolated_shm: bool,
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    bridge_attach_policy: Option<crate::bridge::DaemonAttachPolicy>,
+    pub bridge_reinit_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) bridge_reinit_rx:
+        Option<std::sync::mpsc::Receiver<Result<crate::bridge::PreparedBridgeReinit, String>>>,
     daemon_log_opener_override: Option<Box<dyn crate::bridge::DaemonLogOpener>>,
     pub last_error: Option<String>,
     pub graph_pan: (f32, f32),
@@ -1251,6 +1263,12 @@ impl VoxidApp {
         };
         let trial_banner = BrowserTrialBannerState::new(target);
 
+        let bridge_config_path = config_path.clone();
+        let bridge_runtime_dir = runtime_dir.clone();
+        let bridge_explicit_isolated_shm = explicit_isolated_shm;
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        let bridge_attach_policy = attach_policy;
+
         let mut last_error = None;
         #[cfg(not(target_family = "wasm"))]
         let mut bridge = match if explicit_isolated_shm {
@@ -1436,6 +1454,14 @@ impl VoxidApp {
             producer,
             consumer,
             bridge,
+            bridge_config_path,
+            bridge_runtime_dir,
+            bridge_explicit_isolated_shm,
+            #[cfg(all(unix, not(target_family = "wasm")))]
+            bridge_attach_policy,
+            bridge_reinit_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            bridge_reinit_rx: None,
             daemon_log_opener_override: None,
             last_error,
             graph_pan: (ui_layout.graph_pan_x, ui_layout.graph_pan_y),
@@ -1874,8 +1900,152 @@ impl VoxidApp {
         }
     }
 
+    /// Returns `true` when asynchronous bridge reinitialization is running (root ADR 0218).
+    #[must_use]
+    pub fn is_bridge_reinit_in_progress(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.bridge_reinit_op_id.is_some() || self.bridge_reinit_rx.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.bridge_reinit_op_id.is_some()
+        }
+    }
+
+    pub(crate) fn apply_reinitialized_bridge(&mut self, new_bridge: GuiEngineBridge) {
+        new_bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+        self.bridge = Some(new_bridge);
+        self.sync_desired_from_bridge();
+        self.last_error = None;
+        let _ = self.drain_bridge_warnings();
+
+        if let Some(b) = &mut self.bridge
+            && let Ok(snap) = b.refresh_catalog()
+        {
+            self.catalog_snapshot = snap;
+        }
+        let mut monitor_devices = vec!["System Default".to_string(), "None".to_string()];
+        for dev in &self.catalog_snapshot.physical_outputs {
+            if !monitor_devices.contains(&dev.uid) {
+                monitor_devices.push(dev.uid.clone());
+            }
+        }
+        if let Some(b) = &self.bridge
+            && let Some(mon) = &b.config().monitor_device
+            && !monitor_devices.contains(mon)
+        {
+            monitor_devices.insert(0, mon.clone());
+        }
+        self.monitor_devices = monitor_devices;
+        self.project_selected_monitor_device_idx();
+
+        self.refresh_preflight();
+        let sync_data = self.bridge.as_ref().map(|b| {
+            let cfg = b.config();
+            let bgm_selected_track_id = cfg
+                .bgm_deck
+                .active_track_id
+                .as_deref()
+                .filter(|id| cfg.is_loop_audio_input_enabled(id))
+                .map(str::to_string)
+                .or_else(|| {
+                    cfg.inputs
+                        .iter()
+                        .find(|d| d.enabled && d.is_bgm_loop_audio())
+                        .map(|d| d.id.clone())
+                })
+                .or_else(|| {
+                    cfg.inputs
+                        .iter()
+                        .find(|d| d.is_bgm_loop_audio())
+                        .map(|d| d.id.clone())
+                });
+            (
+                cfg.inputs.len() as u32 + 1,
+                cfg.groups.len() as u32 + 1,
+                b.scan_audio_assets(),
+                cfg.recording.output_dir.clone().unwrap_or_default(),
+                resolve_effective_recording_target(cfg).0,
+                bgm_selected_track_id,
+                cfg.bgm_deck.transition_mode,
+                cfg.bgm_deck.fade_seconds,
+                cfg.ui_layout.clamped(),
+                cfg.se_queues.clone(),
+            )
+        });
+        if let Some((
+            min_next_ch,
+            min_next_grp,
+            asset_catalog,
+            recording_dir_input,
+            recording_target_draft,
+            bgm_selected_track_id,
+            bgm_transition_mode,
+            bgm_fade_seconds,
+            ui_layout,
+            se_queues,
+        )) = sync_data
+        {
+            self.next_channel_id = self.next_channel_id.max(min_next_ch);
+            self.next_group_id = self.next_group_id.max(min_next_grp);
+            self.asset_catalog = asset_catalog;
+            self.recording_dir_input = recording_dir_input;
+            self.recording_target_draft = recording_target_draft;
+            self.bgm_selected_track_id = bgm_selected_track_id;
+            self.bgm_transition_mode = bgm_transition_mode;
+            self.bgm_fade_seconds = bgm_fade_seconds;
+            self.apply_ui_layout_config(&ui_layout, &se_queues);
+        }
+    }
+
+    pub(crate) fn poll_bridge_reinit(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(rx) = &self.bridge_reinit_rx else {
+                return false;
+            };
+            let outcome = match rx.try_recv() {
+                Ok(res) => res,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(
+                    "Audio engine bridge reinitialization worker disconnected unexpectedly."
+                        .to_string(),
+                ),
+            };
+            self.bridge_reinit_rx = None;
+            if let Some(op_id) = self.bridge_reinit_op_id.take() {
+                self.state.loading_tracker.finish(op_id);
+            }
+            match outcome {
+                Ok(prepared) => {
+                    let new_bridge = GuiEngineBridge::finish_reinit(prepared);
+                    self.apply_reinitialized_bridge(new_bridge);
+                    self.finalize_degraded_recovery_action(
+                        "Audio engine reconnected.",
+                        "Audio engine bridge is unavailable",
+                    );
+                }
+                Err(detail) => {
+                    self.degraded_diagnosis_modal.active_action = None;
+                    self.last_error = Some(detail.clone());
+                    self.degraded_diagnosis_modal.feedback =
+                        Some(DegradedRecoveryFeedback::Failed {
+                            message: format!("Audio engine bridge is unavailable: {detail}"),
+                        });
+                }
+            }
+            true
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
     pub fn tick_loading(&mut self) -> bool {
-        let mut dirty = self.poll_buffer_switch();
+        let mut dirty = self.poll_bridge_reinit();
+        dirty |= self.poll_buffer_switch();
         dirty |= self.poll_config_watch();
         dirty |= self.poll_asset_scan();
         dirty |= self.poll_external_asset_import();

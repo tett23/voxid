@@ -220,7 +220,13 @@ pub fn run_daemon_command(
                 eprintln!("error: failed to write {}: {err}", service_path.display());
                 return ExitCode::from(EXIT_IOERR);
             }
-            register_service(kind, &service_path, &exe, &abs_cfg, !no_start);
+            register_service(
+                kind,
+                &service_path,
+                &exe,
+                &abs_cfg,
+                !no_start && abs_cfg.exists(),
+            );
             println!("installed {}", service_path.display());
             ExitCode::SUCCESS
         }
@@ -240,6 +246,10 @@ pub fn run_daemon_command(
             ExitCode::SUCCESS
         }
         DaemonCommand::Start => {
+            if !abs_cfg.exists() {
+                eprintln!("error: config file {} does not exist", abs_cfg.display());
+                return ExitCode::from(EXIT_IOERR);
+            }
             if service_path.exists() && start_installed_service(kind, &service_path) {
                 println!("started {}", service_path.display());
                 return ExitCode::SUCCESS;
