@@ -180,8 +180,8 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
     );
     assert!(transport_bounds.contains(&rec_bounds.center()));
 
-    // recording-target-link is progressively disclosed inside top-bar-more (ADR 0201).
-    assert!(vcx.debug_bounds("recording-target-link").is_none());
+    // recording-target-link is always visible inside recording-transport (root ADR 0204).
+    assert!(vcx.debug_bounds("recording-target-link").is_some());
 
     // Click recording-toggle -> starts recording
     click_selector(&mut vcx, "recording-toggle");
@@ -199,8 +199,7 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
         })
         .unwrap();
 
-    // Open top-bar-more and click recording-target-link -> opens Settings panel
-    click_selector(&mut vcx, "top-bar-more");
+    // Click recording-target-link directly -> opens Settings panel
     assert!(vcx.debug_bounds("recording-target-link").is_some());
     click_selector(&mut vcx, "recording-target-link");
     window

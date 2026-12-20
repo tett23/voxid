@@ -74,10 +74,10 @@ pub struct RegionDensityBudget {
 pub const REGION_DENSITY_BUDGETS: [RegionDensityBudget; 8] = [
     RegionDensityBudget {
         region: UiRegionId::TopBar,
-        max_always_visible_controls: 8,
-        max_abnormal_bonus: 2,
+        max_always_visible_controls: 11,
+        max_abnormal_bonus: 3,
         max_selection_bonus: 0,
-        overflow_target: "top-bar-more",
+        overflow_target: "settings-toggle",
     },
     RegionDensityBudget {
         region: UiRegionId::SidebarHeader,
@@ -255,11 +255,11 @@ mod tests {
         }
         assert_eq!(
             region_density_budget(UiRegionId::TopBar).max_always_visible_controls,
-            8
+            11
         );
         assert_eq!(
             region_density_budget(UiRegionId::TopBar).max_abnormal_bonus,
-            2
+            3
         );
         assert_eq!(
             region_density_budget(UiRegionId::NodeEditorToolbar).max_selection_bonus,

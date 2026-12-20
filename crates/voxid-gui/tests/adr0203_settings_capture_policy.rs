@@ -35,7 +35,6 @@ const TOP_BAR_CANDIDATES: &[&str] = &[
     "os-output-mute-toggle",
     "settings-toggle",
     "toggle-right-pane",
-    "top-bar-more",
     "recording-toggle",
     "demo-audio-toggle",
     "audio-status-label",
