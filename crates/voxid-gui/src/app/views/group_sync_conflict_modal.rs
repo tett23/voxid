@@ -160,31 +160,31 @@ impl VoxidApp {
         let modal = self.group_sync_conflict_modal.clone().unwrap_or_default();
         let conflict_count = modal.conflicts.len();
 
+        let header_row = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .text_xs()
+            .text_color(rgb(TEXT_MUTED))
+            .child(div().w(px(120.0)).flex_shrink_0().child("種別"))
+            .child(div().flex_1().min_w_0().child("サイドバー側"))
+            .child(div().flex_1().min_w_0().child("ノードエディタ側"))
+            .child(
+                div()
+                    .w(px(120.0))
+                    .flex_shrink_0()
+                    .child("波形影響 (Enabled)"),
+            )
+            .child(div().w(px(170.0)).flex_shrink_0().child("項目選択"));
+
         let mut rows = div().flex().flex_col().gap_1();
-        rows = rows.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(rgb(BG_CARD))
-                .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .text_xs()
-                .text_color(rgb(TEXT_MUTED))
-                .child(div().w(px(120.0)).flex_shrink_0().child("種別"))
-                .child(div().flex_1().min_w_0().child("サイドバー側"))
-                .child(div().flex_1().min_w_0().child("ノードエディタ側"))
-                .child(
-                    div()
-                        .w(px(120.0))
-                        .flex_shrink_0()
-                        .child("波形影響 (Enabled)"),
-                )
-                .child(div().w(px(170.0)).flex_shrink_0().child("項目選択")),
-        );
 
         for (idx, conflict) in modal.conflicts.iter().enumerate() {
             let cid = conflict.conflict_id.clone();
@@ -341,6 +341,7 @@ impl VoxidApp {
         }))
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -402,9 +403,29 @@ impl VoxidApp {
                     .child(err),
             )
         })
-        .child(rows)
         .child(
             div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .child(header_row)
+                .child(
+                    div()
+                        .id("group-sync-conflict-rows-scroll")
+                        .debug_selector(|| "group-sync-conflict-rows-scroll".to_string())
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .max_h(px(440.0))
+                        .overflow_y_scroll()
+                        .pr_1()
+                        .child(rows),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
                 .flex()
                 .flex_wrap()
                 .items_center()
