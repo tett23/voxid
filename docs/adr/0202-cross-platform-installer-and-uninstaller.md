@@ -1,6 +1,6 @@
 # ADR 0202: クロスプラットフォームの統合インストーラーおよびアンインストーラー設計
 
-Status: proposed {"depends":["docs/adr/0008-native-driver-install-and-permissions.md","docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0113-fix-hal-driver-update-reload-and-coreaudio-properties.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md","docs/adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
+Status: accepted-pending {"depends":["docs/adr/0008-native-driver-install-and-permissions.md","docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0113-fix-hal-driver-update-reload-and-coreaudio-properties.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md","docs/adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
 
 ## 文脈
 

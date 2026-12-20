@@ -1,6 +1,6 @@
 # ADR 0203: 非稼働キャプチャスロットの xrun 分離、capture_block_policy 安全側既定化、および起動直後 ASRC 破棄の抑止と観測分離
 
-Status: proposed {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0025-adaptive-asrc-for-async-inputs.md","docs/adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md","docs/adr/0180-buffer-size-switch-crackling-and-degraded-io.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0183-capture-ring-crossfade-and-asrc-burst-smoothing.md","docs/adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
+Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0025-adaptive-asrc-for-async-inputs.md","docs/adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md","docs/adr/0180-buffer-size-switch-crackling-and-degraded-io.md","docs/adr/0182-daemon-diagnostics-log-output.md","docs/adr/0183-capture-ring-crossfade-and-asrc-burst-smoothing.md","docs/adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
 
 ## 文脈
 
