@@ -689,7 +689,10 @@ fn adr0209_i6_a4_deck_drop_preserves_header_density_and_hover_constraints(
 
     let bgm_header_candidates = [
         "bgm-deck-play",
-        "bgm-more-trigger",
+        "bgm-mode-instant",
+        "bgm-mode-fade",
+        "bgm-fade-dec",
+        "bgm-fade-inc",
         "bgm-deck-add",
         "bgm-deck-stop",
     ];

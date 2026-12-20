@@ -354,7 +354,7 @@ fn adr0211_i3_i5_a3_existing_oneshot_config_and_se_pad_remain_unchanged(
                 (UiRegionId::CenterToolbar, 4, 0, 0),
                 (UiRegionId::WaveformToolbar, 8, 0, 0),
                 (UiRegionId::NodeEditorToolbar, 8, 0, 3),
-                (UiRegionId::BgmDeckHeader, 2, 0, 0),
+                (UiRegionId::BgmDeckHeader, 5, 0, 0),
                 (UiRegionId::SeQueuesHeader, 2, 0, 0),
                 (UiRegionId::ModalPrimaryActions, 3, 1, 0),
             ];

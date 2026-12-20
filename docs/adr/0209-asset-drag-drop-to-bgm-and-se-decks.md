@@ -1,6 +1,6 @@
 # ADR 0209: アセットブラウザから BGM デッキおよび SE キューへのドラッグ＆ドロップ追加
 
-Status: accepted
+Status: superseded {"changes":[{"part":"調査した事項 / 5. (BgmDeckHeader <= 2 と bgm-more-trigger), 実装すること / 5. (UiRegionId::BgmDeckHeader 上限 2 件), 実装しないこと (BgmDeckHeader への新規常時表示ボタン追加抑止), 不変条件 / I6 (BgmDeckHeader 2 件以下前提), 境界表 (BgmDeckHeader 2 件以下), テスト設計 (adr0209_i6_a4_deck_drop_preserves_header_density_and_hover_constraints の BgmDeckHeader <= 2 前提)","by":["docs/adr/0212-restore-bgm-deck-transition-controls.md"],"kind":"replace"}]}
 
 ## 文脈
 

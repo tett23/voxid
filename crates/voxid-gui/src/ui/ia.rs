@@ -109,10 +109,10 @@ pub const REGION_DENSITY_BUDGETS: [RegionDensityBudget; 8] = [
     },
     RegionDensityBudget {
         region: UiRegionId::BgmDeckHeader,
-        max_always_visible_controls: 2,
+        max_always_visible_controls: 5,
         max_abnormal_bonus: 0,
         max_selection_bonus: 0,
-        overflow_target: "bgm-more-menu",
+        overflow_target: "bgm-deck-card",
     },
     RegionDensityBudget {
         region: UiRegionId::SeQueuesHeader,
@@ -272,6 +272,14 @@ mod tests {
         assert_eq!(
             region_density_budget(UiRegionId::ModalPrimaryActions).max_abnormal_bonus,
             1
+        );
+        assert_eq!(
+            region_density_budget(UiRegionId::BgmDeckHeader).max_always_visible_controls,
+            5
+        );
+        assert_eq!(
+            region_density_budget(UiRegionId::BgmDeckHeader).overflow_target,
+            "bgm-deck-card"
         );
     }
 

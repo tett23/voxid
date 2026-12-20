@@ -200,7 +200,6 @@ const NODE_EDITOR_TOOLBAR_CANDIDATES: &[&str] = &[
 
 const BGM_DECK_HEADER_CANDIDATES: &[&str] = &[
     "bgm-deck-play",
-    "bgm-more-trigger",
     "bgm-mode-instant",
     "bgm-mode-fade",
     "bgm-fade-dec",
