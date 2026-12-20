@@ -1,6 +1,6 @@
 # ADR 0204: トップバーの汎用 More メニュー廃止と各コントロールの元配置への復帰
 
-Status: proposed {"depends":["docs/adr/0047-prominent-foley-rec-button-and-recorded-category.md","docs/adr/0096-top-bar-right-align-recording-transport.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
+Status: accepted-pending {"depends":["docs/adr/0047-prominent-foley-rec-button-and-recorded-category.md","docs/adr/0096-top-bar-right-align-recording-transport.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
 
 ## 文脈
 
