@@ -27,6 +27,20 @@ pub enum BridgeEffect {
 /// Alias for [`BridgeEffect`] at the `VoxidApp` boundary.
 pub type AppEffect = BridgeEffect;
 
+/// Returns `true` when `inputs` changed in a way that triggers a stream rebuild and
+/// `BgmDeckProcessor::new` reset on the engine side (`reconciler.rs:303-318`, ADR 0215).
+fn inputs_require_stream_rebuild(a: &VoxidConfig, b: &VoxidConfig) -> bool {
+    a.inputs.len() != b.inputs.len()
+        || a.inputs.iter().zip(b.inputs.iter()).any(|(c, d)| {
+            c.id != d.id
+                || c.source_kind != d.source_kind
+                || c.app_selector != d.app_selector
+                || c.driver_device != d.driver_device
+                || c.audio_file != d.audio_file
+                || c.mute_system_output != d.mute_system_output
+        })
+}
+
 impl VoxidApp {
     /// Synchronizes `self.desired_config` from `bridge.committed_config()` and re-projects `self.state`.
     pub fn sync_desired_from_bridge(&mut self) {
@@ -260,6 +274,9 @@ impl VoxidApp {
         if self.desired_config.se_queues != current.se_queues {
             let _ = self.refresh_se_queue_statuses();
         }
+        if inputs_require_stream_rebuild(&current, &self.desired_config) {
+            self.bgm_playing = false;
+        }
         self.redo_stack.push_back(current);
         self.project_desired_config_into_state();
         self.last_error = None;
@@ -291,6 +308,9 @@ impl VoxidApp {
         }
         if self.desired_config.se_queues != current.se_queues {
             let _ = self.refresh_se_queue_statuses();
+        }
+        if inputs_require_stream_rebuild(&current, &self.desired_config) {
+            self.bgm_playing = false;
         }
         self.undo_stack.push_back(current);
         self.project_desired_config_into_state();

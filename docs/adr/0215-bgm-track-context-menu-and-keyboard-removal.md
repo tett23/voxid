@@ -1,6 +1,6 @@
 # ADR 0215: BGM トラックの右クリックメニューおよびキーボード操作による削除
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -133,6 +133,13 @@ impl VoxidApp {
                 y,
             });
         }
+        if let Some((ref track_id, x, y)) = self.bgm_track_context_menu {
+            return Some(ContextMenuState::BgmTrack {
+                track_id: track_id.clone(),
+                x,
+                y,
+            });
+        }
         None
     }
 
@@ -193,6 +200,9 @@ impl VoxidApp {
         if self.se_pad_context_menu.take().is_some() {
             changed = true;
         }
+        if self.bgm_track_context_menu.take().is_some() {
+            changed = true;
+        }
         if self.ui.close_context_menu() {
             changed = true;
         }
@@ -228,6 +238,9 @@ impl VoxidApp {
             }
             ContextMenuState::SePad { button_id, x, y } => {
                 self.se_pad_context_menu = Some((button_id.clone(), *x, *y));
+            }
+            ContextMenuState::BgmTrack { track_id, x, y } => {
+                self.bgm_track_context_menu = Some((track_id.clone(), *x, *y));
             }
         }
         self.ui.open_context_menu(menu)
@@ -279,6 +292,10 @@ impl VoxidApp {
 
     pub(crate) fn open_se_pad_context_menu(&mut self, button_id: String, x: f32, y: f32) -> bool {
         self.open_context_menu(ContextMenuState::SePad { button_id, x, y })
+    }
+
+    pub(crate) fn open_bgm_track_context_menu(&mut self, track_id: String, x: f32, y: f32) -> bool {
+        self.open_context_menu(ContextMenuState::BgmTrack { track_id, x, y })
     }
 
     pub(super) fn clear_settings_asset_text_field(&mut self) {

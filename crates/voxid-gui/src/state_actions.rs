@@ -76,6 +76,10 @@ pub enum StateAction {
     RemoveSeButton {
         id: String,
     },
+    /// Removes an input channel by `id` via `edit::remove_device(..., Some(DeviceKind::Input), ...)` (ADR 0215).
+    RemoveInput {
+        id: String,
+    },
 
     // Output bus operations
     SetBusEnabled {
@@ -403,6 +407,9 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
         }
         StateAction::RemoveSeButton { id } => {
             edit::remove_se_button(current, &id).map_err(map_edit_err)
+        }
+        StateAction::RemoveInput { id } => {
+            edit::remove_device(current, Some(DeviceKind::Input), &id).map_err(map_edit_err)
         }
 
         StateAction::SetBusEnabled { id, enabled } => {
