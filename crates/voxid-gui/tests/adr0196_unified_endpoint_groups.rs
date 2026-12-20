@@ -544,3 +544,95 @@ fn adr0196_i1_i6_a4_rejects_dsp_drop_into_endpoint_empty_and_series_collision(
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn adr0196_modal_scrolls_many_conflicts_inside_card_bounds(cx: &mut TestAppContext) {
+    let dir = temp_dir("modal-overflow");
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = clean_base_config();
+    // Add many mismatched endpoint groups so the table height exceeds modal max height.
+    for i in 1..=14 {
+        let dev_id = format!("in-many-{i}");
+        let node_id = format!("node-in-many-{i}");
+        cfg.inputs
+            .push(InputDevice::new(dev_id.clone(), format!("Mic {i}")));
+        cfg.graph.as_mut().unwrap().nodes.push(node_cfg(
+            &node_id,
+            GraphNodeKind::Input,
+            Some(&dev_id),
+            40.0,
+            100.0 + i as f32 * 20.0,
+        ));
+        let id = format!("grp-many-{i}");
+        let mut cg = ChannelGroup::new(id.clone(), format!("Group {i}"), GroupKind::Dca);
+        cg.enabled = true;
+        cg.member_ids = vec![dev_id];
+        cfg.groups.push(cg);
+        cfg.graph
+            .as_mut()
+            .unwrap()
+            .node_groups
+            .push(NodeGroupConfig {
+                id,
+                name: format!("Other Name {i}"),
+                node_ids: vec![node_id],
+                enabled: false,
+                bypass: false,
+                position: NodePosition {
+                    x: 100.0,
+                    y: 100.0 + i as f32 * 20.0,
+                },
+            });
+    }
+    vfs::save_config(&cfg_path, &cfg).unwrap();
+
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |this, _, _cx| {
+            assert_eq!(this.active_overlay_kind(), OverlayKind::GroupSyncConflict);
+            assert!(this.group_sync_conflict_count() >= 13);
+        })
+        .unwrap();
+
+    let modal_bounds = vcx
+        .debug_bounds("group-sync-conflict-modal")
+        .expect("group-sync-conflict-modal bounds");
+    let scroll_bounds = vcx
+        .debug_bounds("group-sync-conflict-rows-scroll")
+        .expect("group-sync-conflict-rows-scroll bounds");
+    let apply_sidebar = vcx
+        .debug_bounds("group-sync-apply-sidebar")
+        .expect("group-sync-apply-sidebar bounds");
+    let dismiss_later = vcx
+        .debug_bounds("group-sync-dismiss-later")
+        .expect("group-sync-dismiss-later bounds");
+
+    assert!(
+        scroll_bounds.bottom() <= modal_bounds.bottom(),
+        "scroll area bottom {:?} exceeded modal bottom {:?}",
+        scroll_bounds.bottom(),
+        modal_bounds.bottom()
+    );
+    assert!(
+        apply_sidebar.bottom() <= modal_bounds.bottom(),
+        "apply button bottom {:?} exceeded modal bottom {:?}",
+        apply_sidebar.bottom(),
+        modal_bounds.bottom()
+    );
+    assert!(
+        dismiss_later.bottom() <= modal_bounds.bottom(),
+        "dismiss button bottom {:?} exceeded modal bottom {:?}",
+        dismiss_later.bottom(),
+        modal_bounds.bottom()
+    );
+    assert!(
+        f32::from(modal_bounds.size.height) <= 680.5,
+        "modal height {} exceeded 680px cap",
+        f32::from(modal_bounds.size.height)
+    );
+}
