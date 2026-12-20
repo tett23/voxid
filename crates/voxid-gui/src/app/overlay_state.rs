@@ -82,11 +82,17 @@ impl VoxidApp {
         }
     }
 
-    /// Derives the single active [`ContextMenuState`] across all 5 menus (root ADR 0178, `I1`).
+    /// Derives the single active [`ContextMenuState`] across all exclusive menus (root ADR 0178, `I1`, ADR 0201).
     #[must_use]
     pub fn active_context_menu(&self) -> Option<ContextMenuState> {
         if self.config_profile_menu_open {
             return Some(ContextMenuState::ConfigProfileMenu);
+        }
+        if let Some((menu_id, x, y)) = self.overflow_menu {
+            return Some(ContextMenuState::Overflow { menu_id, x, y });
+        }
+        if let Some((x, y)) = self.add_node_palette_menu {
+            return Some(ContextMenuState::AddNodePalette { x, y });
         }
         if let Some((id, x, y)) = self.channel_context_menu {
             return Some(ContextMenuState::Channel { id, x, y });
@@ -145,11 +151,17 @@ impl VoxidApp {
         !self.active_overlay_kind().is_high_priority_confirmation()
     }
 
-    /// Closes all 5 context menus (including `config_profile_menu_open`).
+    /// Closes all context and overflow menus (including `config_profile_menu_open`, `overflow_menu`, and `add_node_palette_menu`).
     pub fn close_all_context_menus(&mut self) -> bool {
         let mut changed = false;
         if self.config_profile_menu_open {
             self.config_profile_menu_open = false;
+            changed = true;
+        }
+        if self.overflow_menu.take().is_some() {
+            changed = true;
+        }
+        if self.add_node_palette_menu.take().is_some() {
             changed = true;
         }
         if self.channel_context_menu.take().is_some() {
@@ -179,6 +191,12 @@ impl VoxidApp {
         self.close_picker();
         match &menu {
             ContextMenuState::ConfigProfileMenu => self.config_profile_menu_open = true,
+            ContextMenuState::Overflow { menu_id, x, y } => {
+                self.overflow_menu = Some((*menu_id, *x, *y));
+            }
+            ContextMenuState::AddNodePalette { x, y } => {
+                self.add_node_palette_menu = Some((*x, *y));
+            }
             ContextMenuState::Channel { id, x, y } => {
                 self.channel_context_menu = Some((*id, *x, *y));
             }
@@ -193,6 +211,32 @@ impl VoxidApp {
             }
         }
         self.ui.open_context_menu(menu)
+    }
+
+    /// Toggles an overflow menu exclusively (ADR 0201).
+    pub fn toggle_overflow_menu(&mut self, menu_id: &'static str, x: f32, y: f32) -> bool {
+        if matches!(
+            self.active_context_menu(),
+            Some(ContextMenuState::Overflow { menu_id: cur, .. }) if cur == menu_id
+        ) {
+            self.close_all_context_menus();
+            false
+        } else {
+            self.open_context_menu(ContextMenuState::Overflow { menu_id, x, y })
+        }
+    }
+
+    /// Toggles the categorized `+ Add Node` palette menu exclusively (ADR 0201).
+    pub fn toggle_add_node_palette_menu(&mut self, x: f32, y: f32) -> bool {
+        if matches!(
+            self.active_context_menu(),
+            Some(ContextMenuState::AddNodePalette { .. })
+        ) {
+            self.close_all_context_menus();
+            false
+        } else {
+            self.open_context_menu(ContextMenuState::AddNodePalette { x, y })
+        }
     }
 
     pub(crate) fn open_node_context_menu(&mut self, node_id: String, x: f32, y: f32) -> bool {

@@ -582,6 +582,111 @@ impl IntoElement for TooltipCard {
     }
 }
 
+/// Positioned overflow popover menu backed by [`ContextMenuFrame`] (root ADR 0201).
+pub struct OverflowMenuFrame {
+    inner: ContextMenuFrame,
+}
+
+impl OverflowMenuFrame {
+    /// Creates an overflow menu anchored at `(left_px, top_px)`.
+    #[must_use]
+    pub fn new(id: &'static str, left_px: f32, top_px: f32) -> Self {
+        Self {
+            inner: ContextMenuFrame::new(id, left_px, top_px)
+                .min_width_px(210.0)
+                .padding_px(6.0),
+        }
+    }
+
+    /// Sets a fixed menu width in logical pixels.
+    #[must_use]
+    pub fn width_px(mut self, width_px: f32) -> Self {
+        self.inner = self.inner.width_px(width_px);
+        self
+    }
+
+    /// Sets a minimum menu width in logical pixels.
+    #[must_use]
+    pub fn min_width_px(mut self, min_width_px: f32) -> Self {
+        self.inner = self.inner.min_width_px(min_width_px);
+        self
+    }
+
+    /// Appends a menu item or separator.
+    #[must_use]
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.inner = self.inner.child(child);
+        self
+    }
+
+    /// Builds the overflow menu element tree.
+    #[must_use]
+    pub fn build(self) -> gpui::Stateful<gpui::Div> {
+        self.inner.build()
+    }
+}
+
+impl IntoElement for OverflowMenuFrame {
+    type Element = <gpui::Stateful<gpui::Div> as IntoElement>::Element;
+
+    fn into_element(self) -> Self::Element {
+        self.build().into_element()
+    }
+}
+
+/// Positioned categorized node palette popover backed by [`ContextMenuFrame`] (root ADR 0201).
+pub struct AddNodePaletteMenuFrame {
+    inner: ContextMenuFrame,
+}
+
+impl AddNodePaletteMenuFrame {
+    /// Creates a node palette menu anchored at `(left_px, top_px)`.
+    #[must_use]
+    pub fn new(id: &'static str, left_px: f32, top_px: f32) -> Self {
+        Self {
+            inner: ContextMenuFrame::new(id, left_px, top_px)
+                .width_px(240.0)
+                .padding_px(8.0),
+        }
+    }
+
+    /// Appends a category section header label.
+    #[must_use]
+    pub fn category_header(mut self, label: impl Into<SharedString>) -> Self {
+        self.inner = self.inner.child(
+            div()
+                .px_1()
+                .pt_1()
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT_MUTED))
+                .child(label.into()),
+        );
+        self
+    }
+
+    /// Appends a palette item element.
+    #[must_use]
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.inner = self.inner.child(child);
+        self
+    }
+
+    /// Builds the node palette menu element tree.
+    #[must_use]
+    pub fn build(self) -> gpui::Stateful<gpui::Div> {
+        self.inner.build()
+    }
+}
+
+impl IntoElement for AddNodePaletteMenuFrame {
+    type Element = <gpui::Stateful<gpui::Div> as IntoElement>::Element;
+
+    fn into_element(self) -> Self::Element {
+        self.build().into_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

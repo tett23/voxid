@@ -317,6 +317,8 @@ pub struct VoxidApp {
     pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
     pub(crate) group_context_menu: Option<(String, f32, f32)>,
     pub channel_context_menu: Option<(ChannelId, f32, f32)>,
+    pub(crate) overflow_menu: Option<(&'static str, f32, f32)>,
+    pub(crate) add_node_palette_menu: Option<(f32, f32)>,
     pub pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
@@ -767,7 +769,9 @@ impl Render for VoxidApp {
             Some(
                 ContextMenuState::Node { .. }
                 | ContextMenuState::Edge { .. }
-                | ContextMenuState::Group { .. },
+                | ContextMenuState::Group { .. }
+                | ContextMenuState::Overflow { .. }
+                | ContextMenuState::AddNodePalette { .. },
             )
             | None => {}
         }
@@ -1167,6 +1171,8 @@ impl VoxidApp {
             edge_context_menu: None,
             group_context_menu: None,
             channel_context_menu: None,
+            overflow_menu: None,
+            add_node_palette_menu: None,
             pending_wire_from: None,
             next_node_seq: 1,
             inline_rename: None,

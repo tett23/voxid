@@ -6,9 +6,12 @@ use crate::app::*;
 pub enum SettingsTab {
     #[default]
     Recording,
+    Audio,
     Assets,
     Obs,
     Driver,
+    Appearance,
+    Advanced,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1683,6 +1686,81 @@ impl VoxidApp {
         body
     }
 
+    pub(in crate::app) fn render_settings_audio_tab(
+        &mut self,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("settings-tab-audio")
+            .debug_selector(|| "settings-tab-audio".to_string())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Audio"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Audio buffer size and device performance controls."),
+            )
+    }
+
+    pub(in crate::app) fn render_settings_appearance_tab(
+        &mut self,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("settings-tab-appearance")
+            .debug_selector(|| "settings-tab-appearance".to_string())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Appearance"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Display preferences and accessibility text scaling."),
+            )
+    }
+
+    pub(in crate::app) fn render_settings_advanced_tab(
+        &mut self,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("settings-tab-advanced")
+            .debug_selector(|| "settings-tab-advanced".to_string())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Advanced"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Bridge connections, diagnostics, and advanced options."),
+            )
+    }
+
     pub(in crate::app) fn render_settings_panel(
         &mut self,
         cx: &mut Context<Self>,
@@ -1706,6 +1784,18 @@ impl VoxidApp {
                 .debug_selector(|| "settings-nav-recording".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_settings_tab(SettingsTab::Recording);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "settings-nav-audio",
+                    "Audio",
+                    active_tab == SettingsTab::Audio,
+                )
+                .debug_selector(|| "settings-nav-audio".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Audio);
                     cx.notify();
                 })),
             )
@@ -1740,13 +1830,40 @@ impl VoxidApp {
                     this.set_settings_tab(SettingsTab::Driver);
                     cx.notify();
                 })),
+            )
+            .child(
+                pill_button(
+                    "settings-nav-appearance",
+                    "Appearance",
+                    active_tab == SettingsTab::Appearance,
+                )
+                .debug_selector(|| "settings-nav-appearance".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Appearance);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "settings-nav-advanced",
+                    "Advanced",
+                    active_tab == SettingsTab::Advanced,
+                )
+                .debug_selector(|| "settings-nav-advanced".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Advanced);
+                    cx.notify();
+                })),
             );
 
         let right_pane = match active_tab {
             SettingsTab::Recording => self.render_settings_recording_tab(cx).into_any_element(),
+            SettingsTab::Audio => self.render_settings_audio_tab(cx).into_any_element(),
             SettingsTab::Assets => self.render_settings_assets_tab(cx).into_any_element(),
             SettingsTab::Obs => self.render_settings_obs_tab(cx).into_any_element(),
             SettingsTab::Driver => self.render_settings_driver_tab(cx).into_any_element(),
+            SettingsTab::Appearance => self.render_settings_appearance_tab(cx).into_any_element(),
+            SettingsTab::Advanced => self.render_settings_advanced_tab(cx).into_any_element(),
         };
 
         ModalFrame::new(ModalFrameSpec {
