@@ -11,8 +11,8 @@ use crate::config::{
     AudioAssetCategory, AudioAssetDirsConfig, AudioFileSourceConfig, AudioGraphConfig,
     BuiltInVoicePreset, ChannelGroup, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
     GraphNodeKind, GraphPortRef, GroupKind, InputChannelMode, InputDevice, InputSoloMode,
-    InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition, OutputDevice,
-    SeButtonConfig, SeQueueConfig, SendTap, SidechainDuckingConfig, SpeakerBaseline,
+    InputSourceKind, LoopAudioRole, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition,
+    OutputDevice, SeButtonConfig, SeQueueConfig, SendTap, SidechainDuckingConfig, SpeakerBaseline,
     ValidationError, VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
     normalize_and_validate_asset_dir,
 };
@@ -279,7 +279,8 @@ fn ensure_input_graph_node(graph: &mut AudioGraphConfig, id: &str, name: &str) {
     }
 }
 
-/// Adds a pre-decoded file audio input (`LoopAudio` or `OneShotAudio`) with its path and auto-play flag.
+/// Adds a pre-decoded file audio input (`LoopAudio` or `OneShotAudio`) with its path, auto-play
+/// flag, and default [`LoopAudioRole::Bgm`] role.
 pub fn add_file_audio_input(
     config: &VoxidConfig,
     id: &str,
@@ -288,12 +289,35 @@ pub fn add_file_audio_input(
     path: &str,
     auto_play: bool,
 ) -> Result<VoxidConfig, EditError> {
+    add_file_audio_input_with_role(
+        config,
+        id,
+        name,
+        source_kind,
+        path,
+        auto_play,
+        LoopAudioRole::Bgm,
+    )
+}
+
+/// Adds a pre-decoded file audio input (`LoopAudio` or `OneShotAudio`) with an explicit
+/// [`LoopAudioRole`] (ADR 0213).
+pub fn add_file_audio_input_with_role(
+    config: &VoxidConfig,
+    id: &str,
+    name: &str,
+    source_kind: InputSourceKind,
+    path: &str,
+    auto_play: bool,
+    role: LoopAudioRole,
+) -> Result<VoxidConfig, EditError> {
     let mut next = config.clone();
     let mut dev = InputDevice::new(id, name);
     dev.source_kind = source_kind;
     dev.audio_file = Some(AudioFileSourceConfig {
         path: path.to_string(),
         auto_play,
+        role,
     });
     next.inputs.push(dev);
     if !next.input_order.is_empty() && !next.input_order.iter().any(|existing| existing == id) {
@@ -301,6 +325,41 @@ pub fn add_file_audio_input(
     }
     if let Some(ref mut g) = next.graph {
         ensure_input_graph_node(g, id, name);
+    }
+    validated(next)
+}
+
+/// Switches a `LoopAudio` input between [`LoopAudioRole::Bgm`] and [`LoopAudioRole::Foley`]
+/// (ADR 0213). Resets `auto_play` to `false` to prevent double playback and updates
+/// `bgm_deck.active_track_id` when moving the active BGM track to `Foley`.
+pub fn set_loop_audio_role(
+    config: &VoxidConfig,
+    id: &str,
+    role: LoopAudioRole,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let dev =
+        next.inputs
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| EditError::DeviceNotFound {
+                kind: Some(DeviceKind::Input),
+                id: id.to_string(),
+            })?;
+    if dev.source_kind != InputSourceKind::LoopAudio {
+        return Err(EditError::InputOnlyOperation { id: id.to_string() });
+    }
+    let Some(ref mut audio_file) = dev.audio_file else {
+        return Err(EditError::InputOnlyOperation { id: id.to_string() });
+    };
+    audio_file.role = role;
+    audio_file.auto_play = false;
+    if role == LoopAudioRole::Foley && next.bgm_deck.active_track_id.as_deref() == Some(id) {
+        next.bgm_deck.active_track_id = next
+            .inputs
+            .iter()
+            .find(|d| d.enabled && d.is_bgm_loop_audio())
+            .map(|d| d.id.clone());
     }
     validated(next)
 }

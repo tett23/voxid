@@ -54,6 +54,7 @@ fn make_disabled_loop_audio_config() -> VoxidConfig {
     bgm.audio_file = Some(AudioFileSourceConfig {
         path: "bgm1.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs = vec![bgm];
     cfg

@@ -237,6 +237,7 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
     oneshot.audio_file = Some(AudioFileSourceConfig {
         path: sfx_wav.to_string_lossy().to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
 
     let cfg = VoxidConfig {

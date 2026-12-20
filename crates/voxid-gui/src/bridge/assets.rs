@@ -227,19 +227,21 @@ impl GuiEngineBridge {
         group_id: Option<&str>,
         source_kind: InputSourceKind,
         auto_play: bool,
+        role: LoopAudioRole,
     ) -> Result<(String, VoxidConfig), EngineError> {
         #[cfg(not(target_family = "wasm"))]
         {
             SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
         }
         let (id, _) = self.next_unique_input_id();
-        let mut next = edit::add_file_audio_input(
+        let mut next = edit::add_file_audio_input_with_role(
             &self.config,
             &id,
             &asset.name,
             source_kind,
             &asset.path,
             auto_play,
+            role,
         )
         .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         if let Some(gid) = group_id {
@@ -249,7 +251,7 @@ impl GuiEngineBridge {
         Ok((id, next))
     }
 
-    /// Adds a file audio input from a catalog asset entry, validating the audio file before mutating state (ADR 0019, ADR 0126).
+    /// Adds a file audio input from a catalog asset entry, validating the audio file before mutating state (ADR 0019, ADR 0126, ADR 0213).
     pub fn add_file_audio_input_from_asset(
         &mut self,
         asset: &AudioAssetEntry,
@@ -257,13 +259,19 @@ impl GuiEngineBridge {
         loop_override: Option<bool>,
     ) -> Result<String, EngineError> {
         let (source_kind, auto_play) = resolve_drop_source_kind(asset.category, loop_override);
-        let (id, next) =
-            self.prepare_file_audio_input_from_asset(asset, group_id, source_kind, auto_play)?;
+        let role = resolve_drop_loop_role(asset.category);
+        let (id, next) = self.prepare_file_audio_input_from_asset(
+            asset,
+            group_id,
+            source_kind,
+            auto_play,
+            role,
+        )?;
         self.apply_structural_config(next)?;
         Ok(id)
     }
 
-    /// Adds an asset as a `LoopAudio` input with `auto_play = false` for the BGM deck (ADR 0209).
+    /// Adds an asset as a BGM-role `LoopAudio` input with `auto_play = false` for the BGM deck (ADR 0209, ADR 0213).
     pub fn add_bgm_track_from_asset(
         &mut self,
         asset: &AudioAssetEntry,
@@ -273,9 +281,38 @@ impl GuiEngineBridge {
             None,
             InputSourceKind::LoopAudio,
             false,
+            LoopAudioRole::Bgm,
         )?;
         self.apply_structural_config(next)?;
         Ok(id)
+    }
+
+    /// Adds an asset as a Foley-role `LoopAudio` input with `auto_play = false` for Foley Loops (ADR 0213).
+    pub fn add_foley_loop_from_asset(
+        &mut self,
+        asset: &AudioAssetEntry,
+    ) -> Result<String, EngineError> {
+        let (id, next) = self.prepare_file_audio_input_from_asset(
+            asset,
+            None,
+            InputSourceKind::LoopAudio,
+            false,
+            LoopAudioRole::Foley,
+        )?;
+        self.apply_structural_config(next)?;
+        Ok(id)
+    }
+
+    /// Switches a `LoopAudio` input between [`LoopAudioRole::Bgm`] and [`LoopAudioRole::Foley`] (ADR 0213).
+    pub fn set_loop_audio_role(
+        &mut self,
+        id: &str,
+        role: LoopAudioRole,
+    ) -> Result<(), EngineError> {
+        let next = edit::set_loop_audio_role(&self.config, id, role)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.apply_structural_config(next)?;
+        self.set_loop_playing(id, false)
     }
 
     /// Adds an `SeQueue` input channel, creating a new `SeQueueConfig` when `queue_id` is `None` or unconfigured (ADR 0076).

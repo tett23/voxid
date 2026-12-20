@@ -1,6 +1,6 @@
 # ADR 0086: 下部 BGM/SE デッキのモック準拠左右 2 カラムカードレイアウト
 
-Status: superseded [{"part":"実装すること / 3-1. ヘッダ行（se-queues-header、常時表示）, I2（se-bridge-status の常時表示部分）","by":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}]
+Status: superseded [{"part":"実装すること / 3-1. ヘッダ行（se-queues-header、常時表示）, I2（se-bridge-status の常時表示部分）","by":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]},{"part":"実装すること / 1. 2 カラム固定構成（1120.0 px 以上での 3 カラムおよび 920..1120 px での左列縦積み 2 カラム構成の追加）","by":["docs/adr/0213-separate-foley-loops-from-bgm-deck.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -30,6 +30,7 @@ fn source_config_with_secrets_and_dsp() -> VoxidConfig {
     mic.audio_file = Some(AudioFileSourceConfig {
         path: "/Users/sender/private/sample.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     cfg.inputs.push(mic);
 

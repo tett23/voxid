@@ -30,6 +30,7 @@ fn make_input(id: &str, kind: InputSourceKind, enabled: bool) -> InputDevice {
         inp.audio_file = Some(voxid::config::AudioFileSourceConfig {
             path: "dummy.wav".to_string(),
             auto_play: false,
+            role: voxid::config::LoopAudioRole::Bgm,
         });
     }
     inp

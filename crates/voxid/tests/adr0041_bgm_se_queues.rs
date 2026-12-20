@@ -33,6 +33,7 @@ fn make_bgm_se_config() -> VoxidConfig {
     bgm1.audio_file = Some(AudioFileSourceConfig {
         path: "bgm1.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
 
     let mut bgm2 = InputDevice::new("bgm-2", "BGM 2");
@@ -40,6 +41,7 @@ fn make_bgm_se_config() -> VoxidConfig {
     bgm2.audio_file = Some(AudioFileSourceConfig {
         path: "bgm2.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
 
     let mut se_q1_in = InputDevice::new("se-q1", "SE Queue 1");

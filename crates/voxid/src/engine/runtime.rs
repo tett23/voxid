@@ -751,7 +751,7 @@ impl AudioEngineRuntime {
 
             match clip_res {
                 Ok(clip) => {
-                    let bgm_track_idx = if input.source_kind == InputSourceKind::LoopAudio {
+                    let bgm_track_idx = if input.is_bgm_loop_audio() {
                         self.bgm_track_index(&input.id)
                     } else {
                         None
@@ -1520,7 +1520,7 @@ fn build_bgm_se_maps(
     let bgm_track_index_map = config
         .inputs
         .iter()
-        .filter(|d| d.source_kind == InputSourceKind::LoopAudio)
+        .filter(|d| d.is_bgm_loop_audio())
         .enumerate()
         .map(|(idx, d)| (d.id.clone(), idx))
         .collect();

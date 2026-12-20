@@ -138,6 +138,7 @@ fn adr0205_i1_sync_config_into_shell_state_sets_has_graph_node() {
     in_missing_file.audio_file = Some(AudioFileSourceConfig {
         path: "/nonexistent/adr0205-missing.wav".to_string(),
         auto_play: true,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
 
     let out_present = OutputDevice::new("out-1", "Out Present");

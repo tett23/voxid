@@ -36,9 +36,13 @@ fn adr0056_a2_text_muted_contrast_exceeds_wcag_aa_on_all_backgrounds() {
 #[test]
 fn adr0056_i2_se_header_plan_preserves_search_box_width_across_widths() {
     let std_plan = plan_se_header_layout(1280.0, 1, true);
-    assert!(!std_plan.splits_into_two_rows);
+    // In 3-column layout (ADR 0213), se-queues-card is ~566 px wide at 1280 px, so compact mode wraps.
+    assert!(std_plan.splits_into_two_rows);
     assert!(std_plan.se_search_box_min_width_px >= SE_SEARCH_BOX_MIN_WIDTH_PX);
     assert!(std_plan.search_box_rendered_width_px >= 160.0);
+
+    let std_non_compact = plan_se_header_layout(1280.0, 1, false);
+    assert!(!std_non_compact.splits_into_two_rows);
 
     let narrow_plan = plan_se_header_layout(760.0, 2, true);
     assert!(narrow_plan.splits_into_two_rows);

@@ -45,12 +45,14 @@ fn config_with_bgm_and_se() -> VoxidConfig {
     bgm1.audio_file = Some(AudioFileSourceConfig {
         path: "bgm1.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     let mut bgm2 = InputDevice::new("bgm-2", "Battle Theme");
     bgm2.source_kind = InputSourceKind::LoopAudio;
     bgm2.audio_file = Some(AudioFileSourceConfig {
         path: "bgm2.wav".to_string(),
         auto_play: false,
+        role: voxid::config::LoopAudioRole::Bgm,
     });
     let mut se_in = InputDevice::new("q-jingle", "Jingles");
     se_in.source_kind = InputSourceKind::SeQueue;
@@ -446,6 +448,9 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
 
     scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", -120.0);
 
+    // In the 3-column bottom deck (ADR 0213), bgm-deck-card is ~333 px wide at 1280 px, so
+    // bgm_controls wraps across 2 rows; verify every control meets 24x24 and does not overlap
+    // in layout coordinates, then confirm each control is reachable by scrolling inside bgm-deck-card.
     let card_bounds = min_vcx
         .debug_bounds("bgm-deck-card")
         .expect("bgm-deck-card must render at min height");
@@ -459,12 +464,6 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
                 && f32::from(b.size.height) >= WCAG_TARGET_MIN_PX,
             "`{sel}` ({b:?}) below WCAG {WCAG_TARGET_MIN_PX}px at min deck height"
         );
-        assert!(
-            f32::from(b.center().y) >= f32::from(card_bounds.top())
-                && f32::from(b.center().y) <= f32::from(card_bounds.bottom()),
-            "`{sel}` center ({:?}) must be scrolled inside bgm-deck-card ({card_bounds:?})",
-            b.center()
-        );
         min_collected.push((*sel, b));
     }
     for i in 0..min_collected.len() {
@@ -477,7 +476,28 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
             );
         }
     }
+    for sel in BGM_DECK_CONTROLS {
+        let mut b = min_vcx.debug_bounds(sel).unwrap();
+        if f32::from(b.center().y) < f32::from(card_bounds.top()) {
+            scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", 40.0);
+            b = min_vcx.debug_bounds(sel).unwrap();
+        } else if f32::from(b.center().y) > f32::from(card_bounds.bottom()) {
+            scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", -40.0);
+            b = min_vcx.debug_bounds(sel).unwrap();
+        }
+        assert!(
+            f32::from(b.center().y) >= f32::from(card_bounds.top())
+                && f32::from(b.center().y) <= f32::from(card_bounds.bottom()),
+            "`{sel}` center ({:?}) must be scrolled inside bgm-deck-card ({card_bounds:?})",
+            b.center()
+        );
+    }
 
+    // Re-center row containing bgm-mode-instant and bgm-fade-inc before clicking.
+    let mode_b = min_vcx.debug_bounds("bgm-mode-instant").unwrap();
+    if f32::from(mode_b.center().y) < f32::from(card_bounds.top()) {
+        scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", 40.0);
+    }
     click_selector(&mut min_vcx, "bgm-mode-instant");
     assert_eq!(
         min_h_window
@@ -485,6 +505,10 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
             .unwrap(),
         BgmTransitionMode::Instant
     );
+    let inc_b = min_vcx.debug_bounds("bgm-fade-inc").unwrap();
+    if f32::from(inc_b.center().y) > f32::from(card_bounds.bottom()) {
+        scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", -40.0);
+    }
     click_selector(&mut min_vcx, "bgm-fade-inc");
     assert!(
         (min_h_window

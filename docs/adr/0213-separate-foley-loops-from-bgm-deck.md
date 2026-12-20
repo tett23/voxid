@@ -1,6 +1,6 @@
 # ADR 0213: フォーリーループの BGM デッキからの分離と同時再生専用 UI（Foley Loops）
 
-Status: proposed
+Status: accepted {"depends":["docs/adr/0019-audio-asset-browser-and-drag-to-input.md","docs/adr/0041-bgm-deck-se-queues-and-stream-deck-control.md","docs/adr/0058-disable-bgm-se-when-no-matching-input.md","docs/adr/0086-bottom-deck-two-column-mockup-layout.md","docs/adr/0179-ui-control-hover-and-active-feedback.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md","docs/adr/0200-wcag-focus-accesskit-and-dragging-alternatives.md","docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md","docs/adr/0209-asset-drag-drop-to-bgm-and-se-decks.md","docs/adr/0211-recorded-foley-default-loop-playback.md","docs/adr/0212-restore-bgm-deck-transition-controls.md"]}
 
 ## 文脈
 

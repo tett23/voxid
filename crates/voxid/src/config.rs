@@ -1609,12 +1609,43 @@ pub enum InputSourceKind {
     SeQueue,
 }
 
-/// Configuration for a pre-decoded loop or one-shot audio file source (ADR 0015).
+/// Role separating single-active BGM deck tracks from concurrently playable foley loops (ADR 0213).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopAudioRole {
+    #[default]
+    Bgm,
+    Foley,
+}
+
+impl LoopAudioRole {
+    /// Returns `true` when this role is the default (`Bgm`), used to omit defaults from TOML.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Bgm)
+    }
+}
+
+/// Configuration for a pre-decoded loop or one-shot audio file source (ADR 0015, ADR 0213).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AudioFileSourceConfig {
     pub path: String,
     #[serde(default)]
     pub auto_play: bool,
+    #[serde(default, skip_serializing_if = "LoopAudioRole::is_default")]
+    pub role: LoopAudioRole,
+}
+
+impl AudioFileSourceConfig {
+    /// Constructs a file source config with the default [`LoopAudioRole::Bgm`] role.
+    #[must_use]
+    pub fn new(path: impl Into<String>, auto_play: bool) -> Self {
+        Self {
+            path: path.into(),
+            auto_play,
+            role: LoopAudioRole::Bgm,
+        }
+    }
 }
 
 /// Target kind for an output channel (ADR 0013).
@@ -3245,6 +3276,28 @@ impl InputDevice {
             mute_system_output: false,
         }
     }
+
+    /// Returns the loop audio role for `LoopAudio` inputs, or `None` for other source kinds (ADR 0213).
+    #[must_use]
+    pub fn loop_audio_role(&self) -> Option<LoopAudioRole> {
+        (self.source_kind == InputSourceKind::LoopAudio).then(|| {
+            self.audio_file
+                .as_ref()
+                .map_or(LoopAudioRole::Bgm, |f| f.role)
+        })
+    }
+
+    /// Returns `true` if this input is a `LoopAudio` track assigned to the BGM deck (ADR 0213).
+    #[must_use]
+    pub fn is_bgm_loop_audio(&self) -> bool {
+        self.loop_audio_role() == Some(LoopAudioRole::Bgm)
+    }
+
+    /// Returns `true` if this input is a `LoopAudio` track assigned to Foley Loops (ADR 0213).
+    #[must_use]
+    pub fn is_foley_loop_audio(&self) -> bool {
+        self.loop_audio_role() == Some(LoopAudioRole::Foley)
+    }
 }
 
 impl ChannelGroup {
@@ -3328,20 +3381,36 @@ impl Default for VoxidConfig {
 }
 
 impl VoxidConfig {
-    /// Returns `true` if at least one enabled `LoopAudio` input is configured (ADR 0058).
+    /// Returns `true` if at least one enabled BGM-role `LoopAudio` input is configured (ADR 0058, ADR 0213).
     #[must_use]
     pub fn has_enabled_loop_audio_input(&self) -> bool {
         self.inputs
             .iter()
-            .any(|d| d.enabled && d.source_kind == InputSourceKind::LoopAudio)
+            .any(|d| d.enabled && d.is_bgm_loop_audio())
     }
 
-    /// Returns `true` if `track_id` matches an enabled `LoopAudio` input (ADR 0058).
+    /// Returns `true` if `track_id` matches an enabled BGM-role `LoopAudio` input (ADR 0058, ADR 0213).
     #[must_use]
     pub fn is_loop_audio_input_enabled(&self, track_id: &str) -> bool {
         self.inputs
             .iter()
-            .any(|d| d.id == track_id && d.enabled && d.source_kind == InputSourceKind::LoopAudio)
+            .any(|d| d.id == track_id && d.enabled && d.is_bgm_loop_audio())
+    }
+
+    /// Returns `true` if at least one enabled Foley-role `LoopAudio` input is configured (ADR 0213).
+    #[must_use]
+    pub fn has_enabled_foley_loop_audio_input(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|d| d.enabled && d.is_foley_loop_audio())
+    }
+
+    /// Returns `true` if `id` matches an enabled Foley-role `LoopAudio` input (ADR 0213).
+    #[must_use]
+    pub fn is_foley_loop_audio_input_enabled(&self, id: &str) -> bool {
+        self.inputs
+            .iter()
+            .any(|d| d.id == id && d.enabled && d.is_foley_loop_audio())
     }
 
     /// Returns `true` if at least one enabled `SeQueue` input is configured (ADR 0058).
