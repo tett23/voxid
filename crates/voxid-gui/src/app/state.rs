@@ -280,7 +280,7 @@ pub enum ContextMenuState {
         x: f32,
         y: f32,
     },
-    /// Generic progressive-disclosure overflow menu (`top-bar-more`, `chain-menu`, `view-menu`, etc.) (ADR 0201).
+    /// Generic progressive-disclosure overflow menu (`chain-menu`, `view-menu`, etc.) (ADR 0201).
     Overflow {
         menu_id: &'static str,
         x: f32,

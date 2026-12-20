@@ -119,7 +119,6 @@ const TOP_BAR_CANDIDATES: &[&str] = &[
     "os-output-mute-toggle",
     "settings-toggle",
     "toggle-right-pane",
-    "top-bar-more",
     "recording-toggle",
     "demo-audio-toggle",
     "audio-status-label",
@@ -242,10 +241,15 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(cx: &mut gpui
             .unwrap();
         vcx.run_until_parked();
 
+        let top_budget = region_density_budget(UiRegionId::TopBar);
+        let top_limit = if browser_demo {
+            top_budget.max_always_visible_controls + top_budget.max_abnormal_bonus
+        } else {
+            top_budget.max_always_visible_controls
+        };
         assert!(
-            count_visible(&mut vcx, TOP_BAR_CANDIDATES)
-                <= region_density_budget(UiRegionId::TopBar).max_always_visible_controls,
-            "TopBar exceeded default budget at {w}x{h} browser_demo={browser_demo}"
+            count_visible(&mut vcx, TOP_BAR_CANDIDATES) <= top_limit,
+            "TopBar exceeded budget ({top_limit}) at {w}x{h} browser_demo={browser_demo}"
         );
         assert!(
             count_visible(&mut vcx, SIDEBAR_HEADER_CANDIDATES)
@@ -306,7 +310,7 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(cx: &mut gpui
                 <= ne_budget.max_always_visible_controls + ne_budget.max_selection_bonus
         );
 
-        // Abnormal state bonus on TopBar (+2 => <= 10).
+        // Abnormal / conditional bonus on TopBar (+3 => <= 14) (root ADR 0204).
         window
             .update(&mut vcx, |app, _, cx| {
                 app.state.audio_status.howling_tripped = true;
@@ -672,13 +676,13 @@ async fn adr0201_i5_a4_overflow_and_palette_catalog_and_exclusivity(cx: &mut gpu
         .unwrap();
     vcx.run_until_parked();
 
-    click_selector(&mut vcx, "top-bar-more");
+    click_selector(&mut vcx, "node-editor-view-trigger");
     window
         .read_with(&vcx, |app, _| {
             assert!(matches!(
                 app.active_context_menu(),
                 Some(ContextMenuState::Overflow {
-                    menu_id: "top-bar-more-menu",
+                    menu_id: "node-editor-view-menu",
                     ..
                 })
             ));
@@ -686,7 +690,7 @@ async fn adr0201_i5_a4_overflow_and_palette_catalog_and_exclusivity(cx: &mut gpu
         .unwrap();
 
     click_selector(&mut vcx, "add-node-palette-trigger");
-    assert!(vcx.debug_bounds("top-bar-more-menu").is_none());
+    assert!(vcx.debug_bounds("node-editor-view-menu").is_none());
     assert!(vcx.debug_bounds("add-node-palette-menu").is_some());
 
     let outcome = window

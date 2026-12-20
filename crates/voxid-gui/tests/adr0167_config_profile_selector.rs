@@ -50,21 +50,20 @@ async fn adr0167_i1_a4_top_bar_config_selector_and_manage_modal(cx: &mut gpui::T
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
-    // config-profile-selector is housed inside top-bar-more (ADR 0201).
-    assert!(vcx.debug_bounds("config-profile-selector").is_none());
-    let more_pos = vcx
-        .debug_bounds("top-bar-more")
-        .expect("top-bar-more must be rendered")
+    // config-profile-selector is directly visible in left_controls (root ADR 0204).
+    let selector_pos = vcx
+        .debug_bounds("config-profile-selector")
+        .expect("config-profile-selector must be rendered")
         .center();
-    vcx.simulate_click(more_pos, gpui::Modifiers::none());
+    vcx.simulate_click(selector_pos, gpui::Modifiers::none());
     vcx.run_until_parked();
-    assert!(vcx.debug_bounds("config-profile-selector").is_some());
+    assert!(vcx.debug_bounds("config-profile-menu").is_some());
 
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             assert_eq!(app.config_profile_label(), "(inline)");
-            app.toggle_config_profile_menu();
+            assert!(app.config_profile_menu_open);
             cx.notify();
         });
     })

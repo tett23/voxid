@@ -461,8 +461,8 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
 
     // Locate an interactive top-bar control covered by every full-screen modal backdrop.
     let selector_pos = vcx
-        .debug_bounds("top-bar-more")
-        .expect("top-bar-more must exist")
+        .debug_bounds("config-profile-selector")
+        .expect("config-profile-selector must exist")
         .center();
 
     type ModalSetup = (
@@ -622,7 +622,7 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                     );
                     assert!(
                         app.active_context_menu().is_none(),
-                        "{name}: non-left-down events leaked to top-bar-more"
+                        "{name}: non-left-down events leaked to config-profile-selector"
                     );
                 })
                 .unwrap();
@@ -639,7 +639,7 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                     assert!(!app.degraded_diagnosis_modal.open);
                     assert!(
                         app.active_context_menu().is_none(),
-                        "{name}: backdrop left click leaked to top-bar-more beneath"
+                        "{name}: backdrop left click leaked to config-profile-selector beneath"
                     );
                 })
                 .unwrap();
@@ -649,7 +649,7 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                 .read_with(&vcx, |app, _| {
                     assert!(
                         app.active_context_menu().is_none(),
-                        "{name}: backdrop events leaked to top-bar-more beneath"
+                        "{name}: backdrop events leaked to config-profile-selector beneath"
                     );
                 })
                 .unwrap();

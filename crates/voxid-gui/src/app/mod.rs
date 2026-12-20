@@ -904,9 +904,6 @@ impl Render for VoxidApp {
                 }
             }
             Some(ContextMenuState::Overflow { menu_id, x, y }) => match menu_id {
-                "top-bar-more-menu" => {
-                    root = root.child(self.render_top_bar_more_menu(x, y, cx));
-                }
                 "node-editor-chain-menu" => {
                     root = root.child(self.render_node_editor_chain_menu(x, y, cx));
                 }
