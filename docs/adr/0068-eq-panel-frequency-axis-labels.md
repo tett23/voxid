@@ -1,6 +1,6 @@
 # ADR 0068: EQ パネル横軸への対数周波数目盛り線とラベルの表示
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 2. および 3. (eq-freq-axis の固定高 EQ_FREQ_AXIS_HEIGHT_PX = 16.0 と overflow_hidden、ならびにスケール無考慮の plan_eq_freq_axis_labels), 型とデータ構造 (EQ_FREQ_AXIS_HEIGHT_PX, plan_eq_freq_axis_labels)","by":["docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md"]}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0116: ノードエディタのポインタ接触によるグループドロップ判定とズームアウト時のレイアウト縮小
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 2. ズームアウト時のノードカードおよびグループ枠の内部レイアウト縮小 (ボタンおよびポート最小寸法の 24.0 px 未満への縮小), 不変条件 / I5, 境界の入力と期待する振る舞い (graph_zoom = 0.5 行)","by":["docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md"]}]
 
 ## 文脈
 
