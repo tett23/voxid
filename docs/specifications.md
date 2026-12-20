@@ -562,13 +562,30 @@ WASM 版では起動時に `getComputedStyle(document.documentElement).fontSize`
 すべてのコンテキストメニューは `ContextMenuFrame` で描画する。
 `Escape` キーは `handle_escape_key` において、高優先度確認モーダル（`QuitConfirmation`、`RestartConfirmation`）、コンテキストメニューおよびピッカー、インラインテキスト編集、一般モーダルオーバーレイの優先順で処理する。
 確認モーダルが既存オーバーレイを上書きした後の `Escape` は `OverlayState::None` へ戻る。
-ただし、`Settings` 表示中に開いた `ConsentAction::UninstallDriver` 同意モーダル（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)、[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md)）は例外とし、`Settings` を背面に描画したまま、確定時とキャンセル時の双方で `OverlayState::Settings`（`active_settings_tab`）へ戻る。
+ただし、`Settings` 表示中に開いた `ConsentAction::UninstallDriver` および `ConsentAction::UninstallApplication` 同意モーダル（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)、[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md)、[root ADR 0202](adr/0202-cross-platform-installer-and-uninstaller.md)）は例外とし、`Settings` を背面に描画したまま、確定時とキャンセル時の双方で `OverlayState::Settings`（`active_settings_tab`）へ戻る。
 
 あわせて、`ui/catalog.rs` は `Tokens`、`Primitives`、`Controls`、`Overlays`、および `Domain Parts` の 5 層を登録する `UiCatalog` と、実 GPUI 上で各状態（`Default`、`Active`、`Disabled`、`Danger`、`Warning`、`LongText`、`Narrow`）に加えて `100%` / `200%` テキスト倍率、`1.4.12 Spacing`、および `320x640` 狭幅リフロー切替を一覧表示する `UiCatalogView` を提供する（[root ADR 0199](adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md)）。
 `voxid-gui` は CLI オプションとして `--catalog` と `--help`（短縮形 `-h`）を備える。
 `--help` と `-h` は全フラグの構文と排他規則を標準出力へ表示して終了コード 0 で返す。
 `--catalog` は `1360x860` の単独ウィンドウで `UiCatalogView` を起動し、`--features native-window` ビルド時のみ利用できる。
 `--catalog` は `--config`（`-c`）、`--embedded`、`--allow-embedded-fallback`、および `--render-tray-preview` と排他であり、これらと同時に指定された場合や `native-window` が無効なビルドで指定された場合は標準エラー出力へメッセージを出して終了コード 1 で終了する。
+
+## クロスプラットフォーム統合インストーラー・アンインストーラー
+
+[root ADR 0202](adr/0202-cross-platform-installer-and-uninstaller.md)（`accepted-pending`、証明書署名・公証および 3 OS 実機検証 `A6` 待ち）に基づき、設定ファイル解決、導入自己診断、ステージング置換と `.previous` ロールバック、初回導入ウィザード、およびデータ保持ポリシー付き統合アンインストールを提供する。
+
+既定設定ファイルパスは `voxid::fs::resolve_default_config_path`（および純粋関数 `resolve_default_config_path_for`）により、CLI `--config`、環境変数 `VOXID_CONFIG`、既存の `./config.toml`（開発互換）、OS 標準ユーザー設定ディレクトリ（macOS: `~/Library/Application Support/voxid/config.toml`、Linux: `$XDG_CONFIG_HOME/voxid/config.toml` または `~/.config/voxid/config.toml`、Windows: `%APPDATA%\voxid\config.toml`）の順で解決する。
+
+CLI は読み取り専用の自己診断コマンド `voxid install verify [--format <text|json>]` と、統合アンインストールコマンド `voxid uninstall [--dry-run] [--yes] [--remove-user-data] [--stop-recording] [--verify-only]` を備える。
+統合アンインストールは既定で `remove_user_data = false` として Voxid 専用設定ディレクトリを保持し、`remove_user_data = true` の場合もユーザーの `Downloads` フォルダおよび専用設定ディレクトリ外のカスタム録音出力先は `protected_paths` として自動削除しない。
+残骸検査（`ResidualCheckReport`）は macOS の `/Library/Preferences/Audio/Data/voxid-shm-v1` および Linux の `/usr/lib/systemd/user/voxid-engine.service` を含む既定削除対象の不在を確認する。
+
+GUI では `Settings -> Advanced`（`SettingsTab::Advanced`）の単一箇所のみに `"Uninstall Voxid..."`（`settings-app-uninstall-btn`）を配置し、メイン画面への常時表示要素追加は行わない（[root ADR 0201](adr/0201-ui-information-architecture-and-progressive-disclosure.md)）。
+確認モーダル（`ConsentAction::UninstallApplication { remove_user_data }`）は `ConfirmDialogFrame::checkbox` で既定 OFF の同意チェックボックス（`consent-remove-user-data-checkbox`）を表示し、端末操作や `sudo` を案内しない。
+初回導入ウィザード（`OnboardingWizard`、`OverlayKind::OnboardingWizard`）は仮想 I/O 未準備かつ `<base_dir(config_path)>/onboarding-state.toml` 未記録のときのみ起動し、準備済みまたは完了・スキップ後はスキップする。
+Windows の `SettingsTab::Driver` によるドライバ単体削除（`ElevationAction::Uninstall`）は `msiexec /i "<path>" REMOVE=DriverFeature /passive /norestart` を生成し、製品全体削除（`ElevationAction::UninstallProduct`、`/x`）と分離する（[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md) の該当箇所を置換）。
+
+パッケージングスクリプトとして、macOS の `scripts/macos/build-macos-pkg.sh`（製品 ID `com.github.tett23.voxid.pkg`、コンポーネント ID `com.github.tett23.voxid.pkg.{app,driver,daemon}`、`postinstall` は `stat -f %Su /dev/console` 使用）、`scripts/macos/build-macos-dmg.sh`、`scripts/macos/uninstall-voxid.sh`（`pkgutil --pkgs='^com\.github\.tett23\.voxid\.'` 反復）、Linux の `scripts/linux/build-deb.sh`（`Depends: libc6, libpipewire-0.3-0`、`Recommends: pipewire, wireplumber, pipewire-pulse`）、`build-rpm.sh`、`build-tarball.sh`、および Windows の `packaging/windows/VoxidSetup.wxs`、`scripts/windows/build-msi.ps1` を提供する。
 
 ## バージョニングとリリースの付け方
 
