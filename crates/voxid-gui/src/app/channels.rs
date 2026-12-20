@@ -291,11 +291,15 @@ impl VoxidApp {
             let Some(str_id) = bridge.channel_config_id(cid) else {
                 return;
             };
+            let prev_inputs_len = self.desired_config.inputs.len();
             if let Err(err) = bridge.remove_device(&str_id) {
                 self.last_error = Some(err.to_string());
                 return;
             }
             self.sync_desired_from_bridge();
+            if self.desired_config.inputs.len() != prev_inputs_len {
+                self.bgm_playing = false;
+            }
             self.last_error = None;
             return;
         }
@@ -1055,8 +1059,14 @@ impl VoxidApp {
             self.state.audio_status = bridge.status();
         }
         self.project_selected_monitor_device_idx();
-        if let Some(selected) = self.bgm_selected_track_id.as_deref()
-            && !self.desired_config.is_loop_audio_input_enabled(selected)
+        let had_invalid_selection = self
+            .bgm_selected_track_id
+            .as_deref()
+            .is_some_and(|selected| !self.desired_config.is_loop_audio_input_enabled(selected));
+        if self
+            .bgm_selected_track_id
+            .as_deref()
+            .is_none_or(|selected| !self.desired_config.is_loop_audio_input_enabled(selected))
         {
             self.bgm_selected_track_id = self
                 .desired_config
@@ -1072,6 +1082,9 @@ impl VoxidApp {
                         .find(|d| d.enabled && d.is_bgm_loop_audio())
                         .map(|d| d.id.clone())
                 });
+        }
+        if had_invalid_selection || !self.is_bgm_deck_enabled() {
+            self.bgm_playing = false;
         }
         self.file_loop_playing
             .retain(|id, _| self.desired_config.inputs.iter().any(|d| d.id == *id));

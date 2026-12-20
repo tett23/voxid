@@ -436,6 +436,9 @@ pub fn remove_device(
             {
                 next.recording.target = crate::config::RecordingTarget::MonitorOutput;
             }
+            if next.bgm_deck.active_track_id.as_deref() == Some(id) {
+                next.bgm_deck.active_track_id = None;
+            }
         }
         DeviceKind::Output => {
             next.outputs.retain(|d| d.id != id);

@@ -286,6 +286,12 @@ pub enum ContextMenuState {
         x: f32,
         y: f32,
     },
+    /// Context menu for a BGM deck track pill (`bgm-track-{tid}`) (ADR 0215).
+    BgmTrack {
+        track_id: String,
+        x: f32,
+        y: f32,
+    },
     /// Generic progressive-disclosure overflow menu (`chain-menu`, `view-menu`, etc.) (ADR 0201).
     Overflow {
         menu_id: &'static str,
