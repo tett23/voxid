@@ -13,7 +13,6 @@ use voxid::config::{GraphPortRef, InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::{CenterPaneMode, ChannelId, SelectionTarget};
 use voxid_gui::app::VoxidApp;
-use voxid_gui::ui::accessibility::TextSpacingSpec;
 use voxid_gui::ui::catalog::{ALL_CATALOG_STATES, UiCatalog, UiCatalogView};
 use voxid_gui::ui::controls::route_column_widths_px;
 use voxid_gui::ui::tokens::{BASE_REM_SIZE_PX, WCAG_TARGET_MIN_PX};
@@ -165,9 +164,8 @@ fn adr0195_i1_a1_inspector_routing_rows_align_and_never_clip(cx: &mut gpui::Test
         "controls right-edge mismatch: {dx_ctrl_right} px ({ctrl_0:?} vs {ctrl_1:?})"
     );
 
-    // Rem- and text-spacing-aware column widths (root ADR 0199).
-    let expected_widths =
-        route_column_widths_px(BASE_REM_SIZE_PX, Some(TextSpacingSpec::wcag_minimum()));
+    // Rem-scaled column widths matching effective_route_text_spacing() (None at default, root ADR 0216).
+    let expected_widths = route_column_widths_px(BASE_REM_SIZE_PX, None);
     let expected_cluster_w = expected_widths.total_w;
     assert!((f32::from(ctrl_0.size.width) - expected_cluster_w).abs() < 1e-3);
     assert!((f32::from(ctrl_1.size.width) - expected_cluster_w).abs() < 1e-3);

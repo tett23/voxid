@@ -1,6 +1,6 @@
 # ADR 0216: インスペクタ出力ルーティング行の過剰折り返し解消とペイン分割バーの視覚調和
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

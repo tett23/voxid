@@ -1966,15 +1966,17 @@ impl VoxidApp {
             .debug_selector(|| "bottom-bgm-se-deck".to_string())
             .w_full()
             .bg(rgb(BG_PANEL))
-            .border_t_1()
-            .border_color(rgb(BORDER_SUBTLE))
             .px(px(DECK_OUTER_PADDING_X_PX))
             .py(px(DECK_OUTER_PADDING_Y_PX))
             .flex()
             .flex_col()
             .child(cards_grid);
         if narrow {
-            deck.flex_1().min_h(px(0.0)).overflow_y_scroll()
+            deck.border_t_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
         } else {
             deck.h(px(effective_h)).flex_shrink_0().overflow_hidden()
         }
