@@ -236,7 +236,10 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("waveform-buffer-presets").is_some());
     for sel in BUFFER_PRESET_SELECTORS {
-        assert!(vcx.debug_bounds(sel).is_some(), "missing {sel} in Settings -> Audio");
+        assert!(
+            vcx.debug_bounds(sel).is_some(),
+            "missing {sel} in Settings -> Audio"
+        );
     }
 
     // Click buffer-preset-64 and buffer-preset-128 -> updates block_size_frames

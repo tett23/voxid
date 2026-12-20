@@ -328,7 +328,10 @@ mod tests {
         assert!(!without_cpu.contains("CPU:"));
         assert_eq!(without_cpu, "ACTIVE | 48 kHz | 11 ms");
         for abbr in ["buf:", "dev:", "safe:", "graph:", "in_dev:", "asrc:"] {
-            assert!(!without_cpu.contains(abbr), "compact label must omit {abbr}");
+            assert!(
+                !without_cpu.contains(abbr),
+                "compact label must omit {abbr}"
+            );
         }
 
         let details = format_audio_status_details(&status);

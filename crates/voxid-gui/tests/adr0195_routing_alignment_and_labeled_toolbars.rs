@@ -434,7 +434,10 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
         assert!(vcx.debug_bounds("delete-graph-sel").is_none());
         // All 14 add-node-* items are hidden inside add-node-palette-menu by default (ADR 0201).
         for id in add_node_ids {
-            assert!(vcx.debug_bounds(id).is_none(), "`{id}` must be hidden when palette is closed");
+            assert!(
+                vcx.debug_bounds(id).is_none(),
+                "`{id}` must be hidden when palette is closed"
+            );
         }
 
         // At standard width 1360x860, all zoom controls stay on a single line (center Y within 1e-3 px).

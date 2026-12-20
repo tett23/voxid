@@ -167,7 +167,9 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
     assert!(vcx.debug_bounds("right-pane-vc-editing-hint").is_some());
 
     // 2. Drag breathiness slider to ~50%
-    let breath_bounds = vcx.debug_bounds("inline-dsp-breathiness_pct-slider").unwrap();
+    let breath_bounds = vcx
+        .debug_bounds("inline-dsp-breathiness_pct-slider")
+        .unwrap();
     let start_pt = point(breath_bounds.origin.x + px(4.0), breath_bounds.center().y);
     let mid_pt = breath_bounds.center();
     vcx.simulate_event(MouseDownEvent {

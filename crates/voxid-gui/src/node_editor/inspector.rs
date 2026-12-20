@@ -297,10 +297,12 @@ impl crate::app::VoxidApp {
                                         false,
                                     )
                                     .debug_selector(|| "inline-graph-param-close".to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.selected_graph_group = None;
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.selected_graph_group = None;
+                                            cx.notify();
+                                        },
+                                    )),
                                 ),
                         ),
                 )

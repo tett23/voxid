@@ -653,15 +653,17 @@ impl VoxidApp {
                             },
                             bgm_more_open,
                         )
-                        .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                            let pos = ev.position();
-                            let _ = this.toggle_overflow_menu(
-                                "bgm-more-menu",
-                                (f32::from(pos.x) - 160.0).max(8.0),
-                                (f32::from(pos.y) - 140.0).max(8.0),
-                            );
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, ev: &ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                let _ = this.toggle_overflow_menu(
+                                    "bgm-more-menu",
+                                    (f32::from(pos.x) - 160.0).max(8.0),
+                                    (f32::from(pos.y) - 140.0).max(8.0),
+                                );
+                                cx.notify();
+                            },
+                        )),
                     ),
             );
 
@@ -827,15 +829,17 @@ impl VoxidApp {
                             },
                             se_more_open,
                         )
-                        .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                            let pos = ev.position();
-                            let _ = this.toggle_overflow_menu(
-                                "se-queues-more-menu",
-                                (f32::from(pos.x) - 180.0).max(8.0),
-                                (f32::from(pos.y) - 120.0).max(8.0),
-                            );
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, ev: &ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                let _ = this.toggle_overflow_menu(
+                                    "se-queues-more-menu",
+                                    (f32::from(pos.x) - 180.0).max(8.0),
+                                    (f32::from(pos.y) - 120.0).max(8.0),
+                                );
+                                cx.notify();
+                            },
+                        )),
                     ),
             );
 

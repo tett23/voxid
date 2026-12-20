@@ -19,9 +19,7 @@ use voxid::ui_state::{
 };
 use voxid::web_trial::RuntimeTarget;
 use voxid_gui::app::{ContextMenuState, EscapeOutcome, SettingsTab, VoxidApp};
-use voxid_gui::cpu_usage::{
-    format_audio_status_details, format_compact_audio_status_label,
-};
+use voxid_gui::cpu_usage::{format_audio_status_details, format_compact_audio_status_label};
 use voxid_gui::ui::catalog::{UiCatalog, UiCatalogView};
 use voxid_gui::ui::ia::{
     ADD_NODE_GROUP_ITEM_ID, NodePaletteCategory, REGION_DENSITY_BUDGETS, UiRegionId,
@@ -33,16 +31,20 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "voxid-adr0201-{label}-{}-{n}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("voxid-adr0201-{label}-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn node_cfg(id: &str, kind: GraphNodeKind, device_id: Option<&str>, x: f32, y: f32) -> GraphNodeConfig {
+fn node_cfg(
+    id: &str,
+    kind: GraphNodeKind,
+    device_id: Option<&str>,
+    x: f32,
+    y: f32,
+) -> GraphNodeConfig {
     GraphNodeConfig {
         id: id.to_string(),
         kind,
@@ -98,7 +100,9 @@ fn sample_config() -> VoxidConfig {
 }
 
 fn count_visible(vcx: &mut VisualTestContext, ids: &[&'static str]) -> usize {
-    ids.iter().filter(|id| vcx.debug_bounds(id).is_some()).count()
+    ids.iter()
+        .filter(|id| vcx.debug_bounds(id).is_some())
+        .count()
 }
 
 fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
@@ -139,12 +143,7 @@ const SIDEBAR_HEADER_CANDIDATES: &[&str] = &[
     "add-out-grp",
 ];
 
-const CENTER_TOOLBAR_CANDIDATES: &[&str] = &[
-    "mode-wf",
-    "mode-ne",
-    "toggle-eq-panel",
-    "mode-split",
-];
+const CENTER_TOOLBAR_CANDIDATES: &[&str] = &["mode-wf", "mode-ne", "toggle-eq-panel", "mode-split"];
 
 const WAVEFORM_TOOLBAR_CANDIDATES: &[&str] = &[
     "waveform-channels-trigger",
@@ -217,9 +216,7 @@ const SE_QUEUES_HEADER_CANDIDATES: &[&str] = &[
 ];
 
 #[gpui::test]
-async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(
-    cx: &mut gpui::TestAppContext,
-) {
+async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(cx: &mut gpui::TestAppContext) {
     assert_eq!(REGION_DENSITY_BUDGETS.len(), UiRegionId::ALL.len());
     let dir = temp_dir("i1-a1");
     let cfg_path = dir.join("config.toml");
@@ -292,7 +289,8 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(
         // Selection + wiring bonus (+3 => <= 11).
         window
             .update(&mut vcx, |app, _, cx| {
-                app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("gain-1".to_string()));
+                app.state.graph_selection =
+                    Some(GraphSelectionTarget::GraphNode("gain-1".to_string()));
                 app.selected_graph_nodes.insert("gain-1".to_string());
                 app.pending_wire_from = Some(GraphPortRef {
                     node_id: "n-in".to_string(),
@@ -346,7 +344,8 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(
         .filter(|id| vcx.debug_bounds(id).is_some())
         .count();
         assert!(
-            modal_actions <= modal_budget.max_always_visible_controls + modal_budget.max_abnormal_bonus
+            modal_actions
+                <= modal_budget.max_always_visible_controls + modal_budget.max_abnormal_bonus
         );
         assert!(vcx.debug_bounds("degraded-details-panel").is_none());
     }
@@ -355,9 +354,7 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(
 }
 
 #[gpui::test]
-async fn adr0201_i2_a2_single_node_inspector_and_no_vc_id_collision(
-    cx: &mut gpui::TestAppContext,
-) {
+async fn adr0201_i2_a2_single_node_inspector_and_no_vc_id_collision(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("i2-a2");
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
@@ -386,8 +383,14 @@ async fn adr0201_i2_a2_single_node_inspector_and_no_vc_id_collision(
     assert!(vcx.debug_bounds("right-pane-vc-mode-manual").is_none());
     assert!(vcx.debug_bounds("inline-vc-mode-manual").is_some());
     assert!(vcx.debug_bounds("dsp-pitch_semitones-plus").is_none());
-    assert!(vcx.debug_bounds("right-pane-dsp-pitch_semitones-plus").is_none());
-    assert!(vcx.debug_bounds("inline-dsp-pitch_semitones-plus").is_some());
+    assert!(
+        vcx.debug_bounds("right-pane-dsp-pitch_semitones-plus")
+            .is_none()
+    );
+    assert!(
+        vcx.debug_bounds("inline-dsp-pitch_semitones-plus")
+            .is_some()
+    );
 
     // 2. Non-VC node selected: right pane uses `right-pane-` prefix, inline uses `inline-` prefix.
     window
@@ -473,7 +476,10 @@ async fn adr0201_i3_a3_status_label_hides_internal_metrics_until_expanded(
 
     for state_label in ["ACTIVE", "DEGRADED", "STOPPED"] {
         let with_cpu = format_compact_audio_status_label(state_label, &status, Some(1.6));
-        assert_eq!(with_cpu, format!("{state_label} | 48 kHz | 14 ms | CPU: 1.6%"));
+        assert_eq!(
+            with_cpu,
+            format!("{state_label} | 48 kHz | 14 ms | CPU: 1.6%")
+        );
         for abbr in ["buf:", "dev:", "safe:", "graph:", "in_dev:", "asrc:"] {
             assert!(!with_cpu.contains(abbr));
         }
@@ -597,9 +603,7 @@ async fn adr0201_i4_a4_add_node_palette_exposes_all_14_kinds_and_group(
 }
 
 #[gpui::test]
-async fn adr0201_i5_a4_overflow_and_palette_catalog_and_exclusivity(
-    cx: &mut gpui::TestAppContext,
-) {
+async fn adr0201_i5_a4_overflow_and_palette_catalog_and_exclusivity(cx: &mut gpui::TestAppContext) {
     // 1. Default catalog registration, contrast AA, and 24px target size.
     let catalog = UiCatalog::default_catalog();
     assert!(catalog.all_contrast_pairs_meet_aa());

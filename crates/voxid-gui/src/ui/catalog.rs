@@ -1366,34 +1366,25 @@ impl UiCatalogView {
                     );
                 }
                 "overflow-menu" => {
-                    card = card.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(overflow_menu_trigger(
-                                OverflowMenuSpec {
-                                    trigger_id: "cat-overflow-trigger",
-                                    trigger_label: "More",
-                                    menu_id: "cat-overflow-menu",
-                                },
-                                is_active,
-                            )),
-                    );
+                    card = card.child(div().flex().flex_wrap().items_center().gap_2().child(
+                        overflow_menu_trigger(
+                            OverflowMenuSpec {
+                                trigger_id: "cat-overflow-trigger",
+                                trigger_label: "More",
+                                menu_id: "cat-overflow-menu",
+                            },
+                            is_active,
+                        ),
+                    ));
                 }
                 "collapsible-details" => {
-                    card = card.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(collapsible_details_toggle(CollapsibleDetailsSpec {
-                                toggle_id: "cat-collapsible-toggle",
-                                summary_label: "Details / Advanced",
-                                expanded: is_active,
-                            })),
-                    );
+                    card = card.child(div().flex().flex_col().gap_1().child(
+                        collapsible_details_toggle(CollapsibleDetailsSpec {
+                            toggle_id: "cat-collapsible-toggle",
+                            summary_label: "Details / Advanced",
+                            expanded: is_active,
+                        }),
+                    ));
                 }
                 _ => {
                     let tone = if is_danger {
@@ -1537,23 +1528,27 @@ impl UiCatalogView {
                         .bg(rgb(BG_TRACK))
                         .border_1()
                         .border_color(rgb(BORDER_SUBTLE))
-                        .child(
-                            div()
-                                .p_2()
-                                .child(add_node_palette_trigger(
-                                    AddNodePaletteMenuSpec {
-                                        trigger_id: "cat-add-node-trigger",
-                                        menu_id: "cat-add-node-menu",
-                                        categories: &NodePaletteCategory::ALL,
-                                    },
-                                    true,
-                                )),
-                        )
+                        .child(div().p_2().child(add_node_palette_trigger(
+                            AddNodePaletteMenuSpec {
+                                trigger_id: "cat-add-node-trigger",
+                                menu_id: "cat-add-node-menu",
+                                categories: &NodePaletteCategory::ALL,
+                            },
+                            true,
+                        )))
                         .child(
                             AddNodePaletteMenuFrame::new("cat-add-node-preview", 150.0, 8.0)
                                 .category_header(NodePaletteCategory::DynamicsAndCleanup.label())
-                                .child(button("cat-palette-gate", "Noise Gate", ButtonVariant::Ghost))
-                                .child(button("cat-palette-comp", "Compressor", ButtonVariant::Ghost)),
+                                .child(button(
+                                    "cat-palette-gate",
+                                    "Noise Gate",
+                                    ButtonVariant::Ghost,
+                                ))
+                                .child(button(
+                                    "cat-palette-comp",
+                                    "Compressor",
+                                    ButtonVariant::Ghost,
+                                )),
                         ),
                 );
             } else if entry.id == "overlays-context-menu" {
@@ -1567,8 +1562,9 @@ impl UiCatalogView {
                         .border_1()
                         .border_color(rgb(BORDER_SUBTLE))
                         .child(
-                            OverflowMenuFrame::new("cat-overflow-preview", 12.0, 8.0)
-                                .child(button("cat-overflow-item", "Snapshot", ButtonVariant::Ghost)),
+                            OverflowMenuFrame::new("cat-overflow-preview", 12.0, 8.0).child(
+                                button("cat-overflow-item", "Snapshot", ButtonVariant::Ghost),
+                            ),
                         ),
                 );
             } else {

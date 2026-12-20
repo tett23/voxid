@@ -1051,10 +1051,7 @@ pub struct AddNodePaletteMenuSpec {
 }
 
 /// Renders a standardized trigger button for an [`OverflowMenuSpec`] using `ChevronDown`.
-pub fn overflow_menu_trigger(
-    spec: OverflowMenuSpec,
-    open: bool,
-) -> gpui::Stateful<gpui::Div> {
+pub fn overflow_menu_trigger(spec: OverflowMenuSpec, open: bool) -> gpui::Stateful<gpui::Div> {
     let palette = control_visual_palette(if open {
         ControlVisualKind::Selected
     } else {
@@ -1120,8 +1117,7 @@ pub fn collapsible_details(
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Div {
     let mut root = div().flex().flex_col().gap_1().child(
-        collapsible_details_toggle(spec)
-            .on_click(move |_, window, cx| on_toggle(window, cx)),
+        collapsible_details_toggle(spec).on_click(move |_, window, cx| on_toggle(window, cx)),
     );
     if spec.expanded {
         root = root.child(

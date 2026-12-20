@@ -1176,7 +1176,14 @@ impl VoxidApp {
                     ..
                 })
             );
-            let _ = (current_frames, is_browser_demo, scope, timebase, waveform_time_zoom, waveform_zoom);
+            let _ = (
+                current_frames,
+                is_browser_demo,
+                scope,
+                timebase,
+                waveform_time_zoom,
+                waveform_zoom,
+            );
             let waveform_toolbar = div()
                 .id("waveform-toolbar")
                 .debug_selector(|| "waveform-toolbar".to_string())

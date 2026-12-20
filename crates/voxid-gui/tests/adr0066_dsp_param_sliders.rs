@@ -341,7 +341,9 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
     assert!((restored_thresh - initial_thresh).abs() < 1e-6);
 
     // 2. Right pane VoiceConversion pitch_semitones slider (prefixed `right-pane-`, ADR 0201): click at same value position -> 0 undo
-    let vc_slider = vcx.debug_bounds("right-pane-dsp-pitch_semitones-slider").unwrap();
+    let vc_slider = vcx
+        .debug_bounds("right-pane-dsp-pitch_semitones-slider")
+        .unwrap();
     let undo_before_noop = window
         .read_with(&vcx, |app, _| app.undo_stack.len())
         .unwrap();
