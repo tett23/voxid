@@ -376,16 +376,6 @@ impl VoxidApp {
                         }));
                     content = content
                         .child(header)
-                        .when_some(virtual_direction_hint, |col, hint| {
-                            col.child(
-                                div()
-                                    .id("insp-virtual-direction-hint")
-                                    .debug_selector(|| "insp-virtual-direction-hint".to_string())
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(hint),
-                            )
-                        })
                         .when_some(
                             file_source_info,
                             |col, (str_id, kind, path_opt)| match kind {
@@ -1161,6 +1151,17 @@ impl VoxidApp {
                                 );
                             }
                         }
+                    }
+
+                    if let Some(hint) = virtual_direction_hint {
+                        content = content.child(
+                            div()
+                                .id("insp-virtual-direction-hint")
+                                .debug_selector(|| "insp-virtual-direction-hint".to_string())
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(hint),
+                        );
                     }
 
                     // Sidechain Ducking section for selected Input or OutputBus
