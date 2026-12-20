@@ -175,6 +175,15 @@ pub fn save_config(path: &Path, config: &VoxidConfig) -> Result<(), FsError> {
         path: path.to_path_buf(),
         source,
     })?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent).map_err(|source| FsError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
     write_atomic(path, text.as_bytes()).map_err(|source| FsError::Io {
         path: path.to_path_buf(),
         source,

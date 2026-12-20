@@ -39,10 +39,7 @@ fn adr0162_a1_render_macos_plist_linux_unit_and_windows_task() {
     assert!(plist_path.ends_with("Library/LaunchAgents/com.voxid.engine.plist"));
     let plist = render_macos_launch_agent_plist(bin, cfg, Some(rt));
     assert!(plist.contains("<string>com.voxid.engine</string>"));
-    assert!(plist.contains("<key>RunAtLoad</key>"));
     assert!(plist.contains("<key>KeepAlive</key>"));
-    assert!(plist.contains("<key>SuccessfulExit</key>"));
-    assert!(plist.contains("<false/>"));
     assert!(plist.contains("VOXID_RUNTIME_DIR"));
     assert!(plist.contains("<string>--foreground</string>"));
 

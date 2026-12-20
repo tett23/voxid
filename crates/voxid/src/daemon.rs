@@ -109,7 +109,7 @@ pub fn macos_launch_agent_path(home: Option<&str>) -> Option<PathBuf> {
     )
 }
 
-/// Renders the macOS user `LaunchAgent` plist (`RunAtLoad`, `KeepAlive` on abnormal exit only).
+/// Renders the macOS user `LaunchAgent` plist (`KeepAlive.PathState` only; no `RunAtLoad` / `SuccessfulExit`, root ADR 0218).
 #[must_use]
 pub fn render_macos_launch_agent_plist(
     voxid_bin: &Path,
@@ -179,12 +179,13 @@ pub fn render_macos_launch_agent_plist_with_log_dir(
   </array>\n\
 {env_section}\
 {stdio_section}\
-  <key>RunAtLoad</key>\n\
-  <true/>\n\
   <key>KeepAlive</key>\n\
   <dict>\n\
-    <key>SuccessfulExit</key>\n\
-    <false/>\n\
+    <key>PathState</key>\n\
+    <dict>\n\
+      <key>{cfg}</key>\n\
+      <true/>\n\
+    </dict>\n\
   </dict>\n\
 </dict>\n\
 </plist>\n"
@@ -252,6 +253,7 @@ pub fn render_linux_systemd_daemon_unit_with_log_dir(
     format!(
         "[Unit]\n\
 Description=voxid resident audio engine daemon\n\
+ConditionPathExists={cfg}\n\
 Wants=pipewire.service\n\
 After=pipewire.service\n\
 \n\
@@ -259,14 +261,14 @@ After=pipewire.service\n\
 Type=simple\n\
 {env_lines}\
 {stdio_lines}\
-ExecStart={} --config {} run --foreground\n\
+ExecStart={bin} --config {cfg} run --foreground\n\
 Restart=on-failure\n\
 RestartSec=2\n\
 \n\
 [Install]\n\
 WantedBy=default.target\n",
-        voxid_bin.display(),
-        config_path.display()
+        bin = voxid_bin.display(),
+        cfg = config_path.display()
     )
 }
 

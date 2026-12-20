@@ -1,6 +1,6 @@
 # ADR 0218: config.toml 非自動作成でのクリーン起動保証と LaunchAgent 無限ループ防止
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
 
 ## 文脈
 

@@ -247,7 +247,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid snapshot apply <ID>` | `snapshots/<ID>.toml` を読み、`inputs`、`outputs`、`groups`、`sends` を置き換えて `active_snapshot` を `<ID>` にする |
 | `voxid monitor set <DEVICE>` | 物理モニター出力先デバイスを設定して `config.toml` へ保存し、稼働中エンジンへ即時反映する |
 | `voxid monitor clear` | 物理モニター出力先デバイスの設定を解除し、稼働中エンジンへ即時反映する |
-| `voxid run [--foreground]` | 起動前にドライバ互換性とマイク権限を検査し、警告があれば標準エラー出力へ `voxid: warning:` 行を出しつつ、設定ファイルを読み込んで単一インスタンスロックとローカル IPC サーバーを伴うヘッドレス実行ループを開始する（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。`SIGINT`、`SIGTERM`、`SIGHUP` または IPC の停止要求を受けると終了コード 0 で終了する |
+| `voxid run [--foreground]` | 起動前にドライバ互換性とマイク権限を検査し、警告があれば標準エラー出力へ `voxid: warning:` 行を出しつつ、設定ファイルを読み込んで単一インスタンスロックとローカル IPC サーバーを伴うヘッドレス実行ループを開始する（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。設定ファイル不在時は自動作成せずエラーで終了する（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)）。`SIGINT`、`SIGTERM`、`SIGHUP` または IPC の停止要求を受けると終了コード 0 で終了する |
 | `voxid driver status [--format <text\|json>]` | ドライバの導入状態、共有メモリプロトコルの互換性、およびマイク権限の状態を読み取り専用で表示する |
 | `voxid driver install --bundle <PATH> [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを検証して配置し、プロトコル不一致時は終了コード 76、権限不足時は終了コード 77 で終了する |
 | `voxid driver uninstall [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを削除する。未導入のときは何も変更せず終了コード 0 で終了する |
@@ -259,10 +259,10 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid profile create [<ID>] [--name <NAME>] [--mode <MODE>] [--preset <PRESET>]` | 新規声プロファイルを作成し、`--preset` 指定時はビルトインプリセットの初期値（`ID` 省略時はプリセット ID）で保存する（[ADR 0038](adr/0038-voice-conversion-engine-and-profile-management.md)、[ADR 0069](adr/0069-voice-profile-moe-preset.md)、[ADR 0083](adr/0083-voice-profile-ikemen-preset.md)） |
 | `voxid profile set <ID> [--mode <MODE>] [--pitch <ST>] [--formant <ST>] [--width <PCT>] [--mix <PCT>] [--breathiness <PCT>] [--tilt <DB>]` | プロファイルのチューニングモードおよび声変換パラメータ（`--breathiness` と `--tilt` を含む）を更新し、アクティブプロファイル時は実行中エンジンへ同期する（[ADR 0038](adr/0038-voice-conversion-engine-and-profile-management.md)、[ADR 0085](adr/0085-voice-conversion-dsp-quality-and-moe-ikemen-tuning.md)） |
 
-設定ファイルが存在しないとき、`run` 以外のコマンドは既定の設定を使う。
+設定ファイルが存在しないとき、`run`・`engine serve`・`daemon start` 以外のコマンドはメモリ上で既定の設定を使い、起動・登録・読み取り経路で `config.toml` を自動作成しない（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)）。
 既定の設定は、`schema_version = 1`、`sample_rate = 48000`、`buffer_frames = 256`、`capture_block_policy = "match_output"` を持ち、デバイスを持たない。
-設定を変えるコマンドは、成功したときだけ設定ファイルを書き出し、ファイルが無ければ作る。
-`run` は、設定ファイルが存在しないときにエラーで終了する。
+設定を変えるコマンドは、成功したときだけ（必要なら親ディレクトリを作成して）設定ファイルを書き出し、ファイルが無ければ作る。
+`run`、`engine serve`、および `daemon start` は、設定ファイルが存在しないときにファイルを作らず非ゼロ終了する。`daemon install` はサービス定義を配置するが、設定ファイル不在時は即時起動（`launchctl bootstrap` や `systemctl --user enable --now`）を省略する。
 
 設定を変えるコマンドは、失敗したときに設定ファイルを変更しない。
 稼働中のエンジンへローカル IPC で同期した際にエンジンがエラーを返した場合は、`config.toml` を呼び出し前の内容へ戻してから終了コード 1 で終了する（[ADR 0010](adr/0010-cli-mixer-group-send-commands.md)）。
@@ -285,7 +285,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 ## GUI
 
 `voxid-gui` は、GPUI を用いた 3 ペイン構成のデスクトップアプリケーション骨格、縦並び 2D 波形ビュー、および `GuiEngineBridge` によるエンジン統合を実装する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。
-起動時は `--config`（または `-c`）、環境変数 `VOXID_CONFIG`、カレントディレクトリの `config.toml` の順に設定を解決して読み込み、`engine.sock` が応答すれば `RuntimeMode::AttachedClient`、未応答であれば `RuntimeMode::EmbeddedInGui` として `AudioEngineRuntime` を起動する。
+起動時は `--config`（または `-c`）、環境変数 `VOXID_CONFIG`、カレントディレクトリの `config.toml`、OS 標準ユーザー設定ディレクトリの順に設定を解決して読み込み、`engine.sock` が応答すれば `RuntimeMode::AttachedClient` で接続する。未応答時に `config.toml` が存在しない場合はファイルを自動作成せずデーモン自動起動も省いてメモリ上の既定設定で `RuntimeMode::EmbeddedInGui` として起動し（自動 `SetWindowBounds` 更新だけでは書き出さず、明示保存時に初めて親ディレクトリ作成と永続化を行う）、万一 `bridge == None` で起動した場合も `RetryAudioIo` でバックグラウンド非同期再初期化を行う（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)）。
 単一パラメータの編集は即座に `EngineCommand` または IPC へ送りつつ 5 秒デバウンスで `config.toml` へアトミック保存し（ウィンドウクローズおよびアプリ終了時は即座にフラッシュし）、構造変更は検証成功時のみ即時保存とスナップショット再読込を行う（[ADR 0072](adr/0072-immediate-config-save-on-edit.md)）。既存ダッキングルールの有効・無効切替（`GuiEngineBridge::set_ducking_rule_enabled` および 1 件以上のルールを持つチャンネルの `VoxidApp::toggle_channel_ducking_strip`）およびパラメータ編集（`GuiEngineBridge::update_ducking_rule`）も構造再構築や `AudioIoDriver` 再起動を行わず `EngineCommand::SetDuckingRuleEnabled` / `EngineCommand::SetDuckingRule`（ゼロアロケーション、`SmoothedParam` によるクリックレス遷移および既存エンベロープ・ゲイン状態の引き継ぎ）と `mark_dirty()` による 5 秒デバウンス保存でライブ反映する（[ADR 0080](adr/0080-glitch-free-ducking-toggle.md)、[ADR 0133](adr/0133-click-free-dsp-node-enable-and-bypass-crossfade.md)）。
 また、UI レイアウトおよび表示状態（ペイン分割比率、各パネル高さ、`center_pane_mode`、`right_pane_collapsed`、`sidebar_tab`、`show_eq_panel`、`se_panel_collapsed`、`se_selected_queue_id`、`waveform_scope`、`timebase`、`graph_zoom`、`graph_pan_x` / `graph_pan_y`、および `ChannelGroup::collapsed`）も `GuiEngineBridge::set_ui_layout` と `set_group_collapsed` 経由で `mark_dirty()` による非同期デバウンス保存および終了時フラッシュで永続化し、再起動時に復元する（[ADR 0094](adr/0094-persist-and-restore-ui-state.md)）。`config.toml` の手編集や旧設定読み込みに対しては未知キーの無視とフィールド単位の安全側フォールバックを行い、`graph_zoom`（`[0.5, 2.0]`）と `graph_pan`（`[-100_000.0, 100_000.0]`）のクランプおよび無効・未存在 `se_selected_queue_id` の `None` フォールバックを適用する。
 さらにネイティブ環境では、`notify::RecommendedWatcher`（`RecursiveMode::NonRecursive` で `config.toml` の親ディレクトリを監視）により外部からの通常書き込みおよび原子的リネーム保存をイベント駆動で検知し、33 ms 周期の `tick_loading()` が `CONFIG_WATCH_DEBOUNCE`（150 ms）後に非ブロッキング回収して反映する（[ADR 0097](adr/0097-watch-config-toml-and-reload-gui.md)）。GUI 自身の `last_written_toml` と一致する自己書き出しや論理差分のない更新は無視して保存ループを防ぎ、不正な TOML や検証エラー時は既存のエンジンと UI 状態を維持したまま `last_error` を表示して次回の有効な保存で自動復旧し、`ui_layout` やメタデータのみの変更は `AudioIoDriver` や `AudioEngineRuntime` を停止せずに反映する。
@@ -575,7 +575,7 @@ WASM 版では起動時に `getComputedStyle(document.documentElement).fontSize`
 
 [root ADR 0202](adr/0202-cross-platform-installer-and-uninstaller.md)（`accepted-pending`、証明書署名・公証および 3 OS 実機検証 `A6` 待ち）に基づき、設定ファイル解決、導入自己診断、ステージング置換と `.previous` ロールバック、初回導入ウィザード、およびデータ保持ポリシー付き統合アンインストールを提供する。
 
-既定設定ファイルパスは `voxid::fs::resolve_default_config_path`（および純粋関数 `resolve_default_config_path_for`）により、CLI `--config`、環境変数 `VOXID_CONFIG`、既存の `./config.toml`（開発互換）、OS 標準ユーザー設定ディレクトリ（macOS: `~/Library/Application Support/voxid/config.toml`、Linux: `$XDG_CONFIG_HOME/voxid/config.toml` または `~/.config/voxid/config.toml`、Windows: `%APPDATA%\voxid\config.toml`）の順で解決する。
+既定設定ファイルパスは `voxid::fs::resolve_default_config_path`（および純粋関数 `resolve_default_config_path_for`）により、CLI `--config`、環境変数 `VOXID_CONFIG`、既存の `./config.toml`（開発互換）、OS 標準ユーザー設定ディレクトリ（macOS: `~/Library/Application Support/voxid/config.toml`、Linux: `$XDG_CONFIG_HOME/voxid/config.toml` または `~/.config/voxid/config.toml`、Windows: `%APPDATA%\voxid\config.toml`）の順で解決する。いずれの OS インストーラおよび起動経路も `config.toml` を自動作成せず、macOS `LaunchAgent` は `KeepAlive.PathState` 単一キー（`RunAtLoad` および `SuccessfulExit` なし）、Linux `systemd --user` ユニットは `ConditionPathExists=<config_path>` により不在時の無限クラッシュループを防止する（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)）。
 
 CLI は読み取り専用の自己診断コマンド `voxid install verify [--format <text|json>]` と、統合アンインストールコマンド `voxid uninstall [--dry-run] [--yes] [--remove-user-data] [--stop-recording] [--verify-only]` を備える。
 統合アンインストールは既定で `remove_user_data = false` として Voxid 専用設定ディレクトリを保持し、`remove_user_data = true` の場合もユーザーの `Downloads` フォルダおよび専用設定ディレクトリ外のカスタム録音出力先は `protected_paths` として自動削除しない。
