@@ -1,6 +1,6 @@
 # ADR 0144: 波形ペインの水平ズーム操作とノードエディタの 100% リセットボタンの明示化
 
-Status: superseded [{"part":"I4","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]}]
+Status: superseded [{"part":"I4","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]},{"part":"実装すること / 3.・A2 (Cmd/Ctrl 単独で水平時間ズーム、Shift 併用で垂直振幅ズームを優先する仕様拡張、および adr0144_a2_* テスト整理)","by":["docs/adr/0214-restore-waveform-vertical-scroll-and-modifier-zoom.md"],"kind":"replace"}]
 
 ## 文脈
 

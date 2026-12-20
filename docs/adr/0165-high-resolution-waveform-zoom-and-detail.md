@@ -1,6 +1,6 @@
 # ADR 0165: 高解像度波形サブバケット描画と水平時間ズームおよび垂直振幅ズームの分離
 
-Status: superseded [{"part":"実装すること / 受けいれ条件 (T: / V: 接頭辞)","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]}]
+Status: superseded [{"part":"実装すること / 受けいれ条件 (T: / V: 接頭辞)","by":["docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md"]},{"part":"実装すること / 4.・I5・境界表のスクロール行・adr0165_i5_a3_* の無修飾キャンバスズーム検証","by":["docs/adr/0214-restore-waveform-vertical-scroll-and-modifier-zoom.md"],"kind":"replace"}]
 
 ## 文脈
 

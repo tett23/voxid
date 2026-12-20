@@ -452,6 +452,41 @@ pub(crate) fn scroll_waveform_zoom(
     ((new_zoom - old_zoom).abs() >= 1e-4).then_some(new_zoom)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum WaveformScrollIntent {
+    /// Unmodified wheel/trackpad scroll: do not zoom, do not call stop_propagation().
+    VerticalScrollPassThrough,
+    /// Cmd/Ctrl + scroll without Shift: update waveform_time_zoom and stop_propagation().
+    HorizontalTimeZoom { delta_y: f32 },
+    /// Shift + scroll (with or without Cmd/Ctrl): update waveform_zoom using primary axis delta and stop_propagation().
+    VerticalAmplitudeZoom { delta: f32 },
+}
+
+#[must_use]
+pub(crate) fn primary_waveform_scroll_delta(delta: gpui::Point<gpui::Pixels>) -> f32 {
+    let dx: f32 = delta.x.into();
+    let dy: f32 = delta.y.into();
+    if dy.abs() >= dx.abs() { dy } else { dx }
+}
+
+#[must_use]
+pub(crate) fn classify_waveform_scroll(
+    delta: gpui::Point<gpui::Pixels>,
+    modifiers: gpui::Modifiers,
+) -> WaveformScrollIntent {
+    if modifiers.shift {
+        WaveformScrollIntent::VerticalAmplitudeZoom {
+            delta: primary_waveform_scroll_delta(delta),
+        }
+    } else if modifiers.platform || modifiers.control {
+        WaveformScrollIntent::HorizontalTimeZoom {
+            delta_y: delta.y.into(),
+        }
+    } else {
+        WaveformScrollIntent::VerticalScrollPassThrough
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn paint_waveform_canvas(
     bounds: Bounds<Pixels>,
@@ -1078,24 +1113,28 @@ impl VoxidApp {
                 .gap_2()
                 .p_3()
                 .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-                    if ev.modifiers.platform || ev.modifiers.control {
-                        let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
-                        if ev.modifiers.shift {
+                    match classify_waveform_scroll(ev.delta.pixel_delta(px(16.0)), ev.modifiers) {
+                        WaveformScrollIntent::VerticalScrollPassThrough => {}
+                        WaveformScrollIntent::HorizontalTimeZoom { delta_y } => {
+                            if let Some(new_time_zoom) =
+                                scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
+                            {
+                                this.waveform_time_zoom = new_time_zoom;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        }
+                        WaveformScrollIntent::VerticalAmplitudeZoom { delta } => {
                             if let Some(new_zoom) =
-                                scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
+                                scroll_waveform_zoom(this.waveform_zoom, delta, true)
                             {
                                 this.waveform_zoom = new_zoom;
                                 this.persist_ui_layout();
                                 cx.notify();
                             }
-                        } else if let Some(new_time_zoom) =
-                            scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
-                        {
-                            this.waveform_time_zoom = new_time_zoom;
-                            this.persist_ui_layout();
-                            cx.notify();
+                            cx.stop_propagation();
                         }
-                        cx.stop_propagation();
                     }
                 }));
             match self.state.waveform_empty_state() {
@@ -1686,25 +1725,6 @@ impl VoxidApp {
                             .flex_1()
                             .h_full()
                             .debug_selector(move || format!("waveform-canvas-{}", cid.0))
-                            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-                                let delta_y: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
-                                if ev.modifiers.shift {
-                                    if let Some(new_zoom) =
-                                        scroll_waveform_zoom(this.waveform_zoom, delta_y, true)
-                                    {
-                                        this.waveform_zoom = new_zoom;
-                                        this.persist_ui_layout();
-                                        cx.notify();
-                                    }
-                                } else if let Some(new_time_zoom) =
-                                    scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
-                                {
-                                    this.waveform_time_zoom = new_time_zoom;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                }
-                                cx.stop_propagation();
-                            }))
                             .child(
                                 canvas(
                                     |_bounds, _window, _cx| (),

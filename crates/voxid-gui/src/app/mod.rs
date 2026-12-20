@@ -2043,6 +2043,7 @@ pub use self::views::waveform::{
 };
 #[cfg(test)]
 pub(in crate::app) use self::views::waveform::{
-    append_trailing_waveform_buckets, clamp_waveform_rms_height, format_meter_readout,
+    WaveformScrollIntent, append_trailing_waveform_buckets, clamp_waveform_rms_height,
+    classify_waveform_scroll, format_meter_readout, primary_waveform_scroll_delta,
     scroll_waveform_zoom, waveform_amplitude_ratio,
 };

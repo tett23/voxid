@@ -243,8 +243,12 @@ waveform_time_zoom = "bad-value"
             )
         });
 
-        // Unmodified positive scroll on canvas -> time zoom only, no vertical scroll.
-        simulate_scroll_y(&mut vcx, canvas_pos, 24.0, Modifiers::default());
+        // Cmd + positive scroll on canvas -> time zoom only, no vertical scroll (ADR 0214).
+        let cmd_mod = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        simulate_scroll_y(&mut vcx, canvas_pos, 24.0, cmd_mod);
         let (amp1, time1, off1) = app.read_with(cx, |this, _| {
             (
                 this.waveform_zoom,
@@ -254,15 +258,15 @@ waveform_time_zoom = "bad-value"
         });
         assert!(
             time1 > time0,
-            "unmodified canvas scroll must increase waveform_time_zoom in {mode:?} (time0={time0}, time1={time1}, canvas={canvas_bounds:?}, scroll={scroll_bounds:?}, toolbar={toolbar_bounds:?})"
+            "Cmd+scroll on canvas must increase waveform_time_zoom in {mode:?} (time0={time0}, time1={time1}, canvas={canvas_bounds:?}, scroll={scroll_bounds:?}, toolbar={toolbar_bounds:?})"
         );
         assert!(
             (amp1 - amp0).abs() < 1e-4,
-            "unmodified canvas scroll must not change waveform_zoom in {mode:?}"
+            "Cmd+scroll on canvas must not change waveform_zoom in {mode:?}"
         );
         assert_eq!(
             off1, off0,
-            "unmodified canvas scroll must not vertically scroll in {mode:?}"
+            "Cmd+scroll on canvas must not vertically scroll in {mode:?}"
         );
 
         // Shift + positive scroll on canvas -> amplitude zoom only, no vertical scroll.

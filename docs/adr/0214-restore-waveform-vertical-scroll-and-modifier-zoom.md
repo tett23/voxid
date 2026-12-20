@@ -1,6 +1,6 @@
 # ADR 0214: 波形キャンバスの縦スクロール復帰と修飾キー限定ホイールズームへの統一
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

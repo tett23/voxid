@@ -955,6 +955,94 @@ fn adr0144_i3_waveform_scroll_requires_modifier_key() {
     assert_eq!(scroll_waveform_zoom(1.0, f32::NAN, true), None);
 }
 
+#[test]
+fn adr0214_i1_i2_i3_classify_waveform_scroll_and_macos_shift_axis() {
+    use super::{WaveformScrollIntent, classify_waveform_scroll, primary_waveform_scroll_delta};
+    use gpui::{Modifiers, point, px};
+
+    // primary_waveform_scroll_delta selects the dominant axis (ties favor dy).
+    assert_eq!(
+        primary_waveform_scroll_delta(point(px(12.0), px(24.0))),
+        24.0
+    );
+    assert_eq!(
+        primary_waveform_scroll_delta(point(px(-24.0), px(24.0))),
+        24.0
+    );
+    assert_eq!(
+        primary_waveform_scroll_delta(point(px(24.0), px(0.0))),
+        24.0
+    );
+    assert_eq!(
+        primary_waveform_scroll_delta(point(px(-30.0), px(10.0))),
+        -30.0
+    );
+
+    let none = Modifiers::default();
+    let cmd = Modifiers {
+        platform: true,
+        ..Default::default()
+    };
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let cmd_shift = Modifiers {
+        platform: true,
+        shift: true,
+        ..Default::default()
+    };
+    let ctrl_shift = Modifiers {
+        control: true,
+        shift: true,
+        ..Default::default()
+    };
+
+    // I1: Unmodified scroll passes through for vertical, horizontal, and zero deltas.
+    for delta in [
+        point(px(0.0), px(0.0)),
+        point(px(24.0), px(0.0)),
+        point(px(0.0), px(-120.0)),
+    ] {
+        assert_eq!(
+            classify_waveform_scroll(delta, none),
+            WaveformScrollIntent::VerticalScrollPassThrough
+        );
+    }
+
+    // I3: Cmd/Ctrl without Shift maps to HorizontalTimeZoom using delta_y only.
+    for mods in [cmd, ctrl] {
+        assert_eq!(
+            classify_waveform_scroll(point(px(0.0), px(24.0)), mods),
+            WaveformScrollIntent::HorizontalTimeZoom { delta_y: 24.0 }
+        );
+        assert_eq!(
+            classify_waveform_scroll(point(px(24.0), px(0.0)), mods),
+            WaveformScrollIntent::HorizontalTimeZoom { delta_y: 0.0 }
+        );
+    }
+
+    // I2: Shift (with or without Cmd/Ctrl) maps to VerticalAmplitudeZoom using primary axis delta.
+    for mods in [shift, cmd_shift, ctrl_shift] {
+        assert_eq!(
+            classify_waveform_scroll(point(px(0.0), px(24.0)), mods),
+            WaveformScrollIntent::VerticalAmplitudeZoom { delta: 24.0 }
+        );
+        assert_eq!(
+            classify_waveform_scroll(point(px(24.0), px(0.0)), mods),
+            WaveformScrollIntent::VerticalAmplitudeZoom { delta: 24.0 }
+        );
+        assert_eq!(
+            classify_waveform_scroll(point(px(-18.0), px(6.0)), mods),
+            WaveformScrollIntent::VerticalAmplitudeZoom { delta: -18.0 }
+        );
+    }
+}
+
 fn adr0181_temp_dir(label: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -1,6 +1,6 @@
 # ADR 0149: 波形キャンバス上のスクロールズームとツールバーボタンのクリック応答改善
 
-Status: superseded [{"part":null,"by":["docs/adr/0165-high-resolution-waveform-zoom-and-detail.md"],"kind":"supplement","note":"Shift+scroll adjusts vertical amplitude zoom; unmodified scroll adjusts horizontal time zoom"}]
+Status: superseded [{"part":null,"by":["docs/adr/0165-high-resolution-waveform-zoom-and-detail.md"],"kind":"supplement","note":"Shift+scroll adjusts vertical amplitude zoom; unmodified scroll adjusts horizontal time zoom"},{"part":"実装すること / 1.・実装すること / 3.・I1・I2 (キャンバス外限定前提)・A1・A2 (キャンバス外限定縦スクロール前提)・adr0149_i1_a1_* / adr0149_i2_a2_*","by":["docs/adr/0214-restore-waveform-vertical-scroll-and-modifier-zoom.md"],"kind":"replace"}]
 
 ## 文脈
 
