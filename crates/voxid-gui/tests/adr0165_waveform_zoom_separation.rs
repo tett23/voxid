@@ -135,12 +135,31 @@ waveform_time_zoom = "bad-value"
     vcx.run_until_parked();
     let app = window.root(cx).unwrap();
 
+    // Open waveform-range-menu to verify Timebase buttons (ADR 0201).
+    click_selector(&mut vcx, "waveform-range-trigger");
+    for sel in ["tb-100ms", "tb-250ms", "tb-500ms", "tb-2s", "tb-10s"] {
+        assert!(
+            vcx.debug_bounds(sel).is_some(),
+            "missing debug_bounds for `{sel}` (A3)"
+        );
+    }
+
+    // Clicking Timebase buttons selects Ms100 / Ms250.
+    click_selector(&mut vcx, "tb-100ms");
+    app.read_with(cx, |this, _| {
+        assert_eq!(this.state.timebase, Timebase::Ms100);
+    });
+    click_selector(&mut vcx, "waveform-range-trigger");
+    click_selector(&mut vcx, "tb-250ms");
+    app.read_with(cx, |this, _| {
+        assert_eq!(this.state.timebase, Timebase::Ms250);
+    });
+    click_selector(&mut vcx, "waveform-range-trigger");
+    click_selector(&mut vcx, "tb-2s");
+
+    // Open waveform-view-menu to verify Time Zoom and Amp Zoom controls (ADR 0201).
+    click_selector(&mut vcx, "waveform-view-trigger");
     for sel in [
-        "tb-100ms",
-        "tb-250ms",
-        "tb-500ms",
-        "tb-2s",
-        "tb-10s",
         "waveform-time-zoom-out",
         "waveform-time-zoom-label",
         "waveform-time-zoom-in",
@@ -156,17 +175,6 @@ waveform_time_zoom = "bad-value"
             "missing debug_bounds for `{sel}` (A3)"
         );
     }
-
-    // Clicking Timebase buttons selects Ms100 / Ms250.
-    click_selector(&mut vcx, "tb-100ms");
-    app.read_with(cx, |this, _| {
-        assert_eq!(this.state.timebase, Timebase::Ms100);
-    });
-    click_selector(&mut vcx, "tb-250ms");
-    app.read_with(cx, |this, _| {
-        assert_eq!(this.state.timebase, Timebase::Ms250);
-    });
-    click_selector(&mut vcx, "tb-2s");
 
     // Clicking time zoom controls changes only waveform_time_zoom (step 0.25 < 2.0, 0.5 >= 2.0).
     click_selector(&mut vcx, "waveform-time-zoom-in");

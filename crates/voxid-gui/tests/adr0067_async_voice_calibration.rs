@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Modifiers, MouseButton, VisualTestContext};
+use gpui::{AppContext, Modifiers, MouseButton, VisualTestContext, px, size};
 use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputDevice,
     NodePosition, OutputDevice, SpeakerBaseline, VoiceTuningMode, VoxidConfig,
@@ -324,7 +324,7 @@ async fn adr0067_i1_i3_a1_real_thread_calibration_completes_nonblocking(
     vcx.run_until_parked();
 
     let start = Instant::now();
-    click_selector(&mut vcx, "vc-calibrate-sample");
+    click_selector(&mut vcx, "right-pane-vc-calibrate-sample");
     let elapsed = start.elapsed();
     assert!(
         elapsed < Duration::from_secs(2),
@@ -376,7 +376,7 @@ async fn adr0067_i2_a2_reentry_guard_and_disabled_button_ui(cx: &mut gpui::TestA
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &vc_config()).unwrap();
 
-    let window = cx.add_window(|_window, cx| {
+    let window = cx.open_window(size(px(1360.0), px(1200.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
@@ -384,7 +384,7 @@ async fn adr0067_i2_a2_reentry_guard_and_disabled_button_ui(cx: &mut gpui::TestA
 
     window
         .update(&mut vcx, |this, window, cx| {
-            this.state.center_pane_mode = CenterPaneMode::Split;
+            this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.state.right_pane_collapsed = false;
             this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("vc-1".to_string()));
             cx.notify();
@@ -410,11 +410,11 @@ async fn adr0067_i2_a2_reentry_guard_and_disabled_button_ui(cx: &mut gpui::TestA
         .unwrap();
     vcx.run_until_parked();
 
-    // Both right pane and inline node editor buttons are rendered in disabled state and ignore clicks.
-    assert!(vcx.debug_bounds("vc-calibrate-sample").is_some());
+    // Right pane suppresses duplicate VC controls when VC node is selected in NodeEditor mode (ADR 0201).
+    assert!(vcx.debug_bounds("right-pane-vc-editing-hint").is_some());
+    assert!(vcx.debug_bounds("right-pane-vc-calibrate-sample").is_none());
     assert!(vcx.debug_bounds("inline-vc-calibrate-sample").is_some());
 
-    click_selector(&mut vcx, "vc-calibrate-sample");
     click_selector(&mut vcx, "inline-vc-calibrate-sample");
 
     window
@@ -452,7 +452,7 @@ async fn adr0067_i2_a2_reentry_guard_and_disabled_button_ui(cx: &mut gpui::TestA
             this.set_sync_voice_calibration_for_test(true);
         })
         .unwrap();
-    click_selector(&mut vcx, "vc-calibrate-sample");
+    click_selector(&mut vcx, "inline-vc-calibrate-sample");
     window
         .read_with(&vcx, |this, _| {
             assert!(!this.is_voice_calibration_in_progress());

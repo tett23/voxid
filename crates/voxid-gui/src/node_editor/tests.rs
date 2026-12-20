@@ -2782,19 +2782,19 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
         })
         .unwrap();
 
-    // 2. Edit Group
+    // 2. Edit Group (opens inline-graph-param-panel, never expands unrelated right pane - ADR 0201)
     adr0119_right_click_group(&mut vcx);
     adr0119_left_click_selector(&mut vcx, "ctx-group-edit");
     window
         .update(&mut vcx, |this, _, cx| {
             assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
-            assert!(!this.state.right_pane_collapsed);
+            assert!(this.state.right_pane_collapsed);
             assert!(this.group_context_menu.is_none());
-            this.state.right_pane_collapsed = true;
             cx.notify();
         })
         .unwrap();
     vcx.run_until_parked();
+    assert!(vcx.debug_bounds("inline-graph-param-panel").is_some());
 
     // 3. Ungroup
     adr0119_right_click_group(&mut vcx);

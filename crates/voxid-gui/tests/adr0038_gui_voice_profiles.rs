@@ -300,11 +300,11 @@ async fn adr0038_a4_gpui_inspector_and_profile_cycle(cx: &mut gpui::TestAppConte
     for selector in [
         "profile-cycle",
         "node-param-badge-n-vc",
-        "vc-mode-manual",
-        "vc-mode-sampled",
-        "vc-mode-live",
-        "dsp-pitch_semitones-plus",
-        "vc-calibrate-sample",
+        "inline-vc-mode-manual",
+        "inline-vc-mode-sampled",
+        "inline-vc-mode-live",
+        "inline-dsp-pitch_semitones-plus",
+        "inline-vc-calibrate-sample",
     ] {
         assert!(
             vcx.debug_bounds(selector).is_some(),

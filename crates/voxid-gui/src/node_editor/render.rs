@@ -268,62 +268,25 @@ impl crate::app::VoxidApp {
         let selected = self.state.graph_selection.clone();
         let pending_from = self.pending_wire_from.clone();
 
-        // Build two-row labeled toolbar for adding nodes/groups, selection, history, layout, chain I/O, and zoom (ADR 0195).
-        let mut add_node_buttons = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_wrap();
-        for kind in [
-            GraphNodeKind::GainPan,
-            GraphNodeKind::Delay,
-            GraphNodeKind::NoiseGate,
-            GraphNodeKind::NoiseSuppressor,
-            GraphNodeKind::Equalizer,
-            GraphNodeKind::Compressor,
-            GraphNodeKind::Limiter,
-            GraphNodeKind::VoiceConversion,
-            GraphNodeKind::VoiceProfile,
-            GraphNodeKind::BinauralPanner,
-            GraphNodeKind::Reverb,
-            GraphNodeKind::VoiceIsolation,
-            GraphNodeKind::Splitter,
-            GraphNodeKind::Mixer,
-        ] {
-            let btn_id = format!("add-node-{}", kind_slug(kind));
-            let dbg_id = btn_id.clone();
-            add_node_buttons = add_node_buttons.child(
-                pill_button_with_icon(
-                    btn_id,
-                    render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-                    kind.display_name(),
-                    false,
-                )
-                .px(px(6.0))
-                .flex_shrink_0()
-                .debug_selector(move || dbg_id.clone())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.add_intermediate_node(kind);
-                    cx.notify();
-                })),
-            );
-        }
-
-        let add_group_btn = pill_button_with_icon(
-            "add-empty-group",
-            render_svg_icon(IconKind::Plus, ICON_SIZE_SM_PX, TEXT_PRIMARY),
-            "Group",
-            false,
-        )
-        .px(px(6.0))
-        .flex_shrink_0()
-        .debug_selector(|| "add-empty-group".to_string())
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.add_empty_group();
-            cx.notify();
-        }));
+        // Single-row compact toolbar capped at 8 always-visible controls (+3 on selection/wire) (root ADR 0201).
+        let palette_open = matches!(
+            self.active_context_menu(),
+            Some(crate::app::ContextMenuState::AddNodePalette { .. })
+        );
+        let chain_menu_open = matches!(
+            self.active_context_menu(),
+            Some(crate::app::ContextMenuState::Overflow {
+                menu_id: "node-editor-chain-menu",
+                ..
+            })
+        );
+        let view_menu_open = matches!(
+            self.active_context_menu(),
+            Some(crate::app::ContextMenuState::Overflow {
+                menu_id: "node-editor-view-menu",
+                ..
+            })
+        );
 
         let has_graph_sel = matches!(
             selected,
@@ -332,20 +295,25 @@ impl crate::app::VoxidApp {
         let selected_count = self.selected_graph_nodes.len();
         let show_selection_group = pending_from.is_some() || selected_count > 0 || has_graph_sel;
 
-        let top_row = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_x_2()
+        let toolbar_row = labeled_toolbar_row()
             .child(
-                toolbar_group("Add Node:", add_node_buttons)
-                    .flex_1()
-                    .min_w_0(),
+                add_node_palette_trigger(
+                    AddNodePaletteMenuSpec {
+                        trigger_id: "add-node-palette-trigger",
+                        menu_id: "add-node-palette-menu",
+                        categories: &NodePaletteCategory::ALL,
+                    },
+                    palette_open,
+                )
+                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                    let pos = ev.position();
+                    let _ = this.toggle_add_node_palette_menu(
+                        f32::from(pos.x).max(8.0),
+                        f32::from(pos.y) + 18.0,
+                    );
+                    cx.notify();
+                })),
             )
-            .child(toolbar_divider())
-            .child(toolbar_group("Group:", add_group_btn).flex_shrink_0());
-
-        let bottom_row = labeled_toolbar_row()
             .when(show_selection_group, |row| {
                 let selection_buttons = div()
                     .max_w_full()
@@ -390,9 +358,10 @@ impl crate::app::VoxidApp {
                                 })),
                         )
                     });
-                row.child(toolbar_group("Selection:", selection_buttons))
-                    .child(toolbar_divider())
+                row.child(toolbar_divider())
+                    .child(toolbar_group("Selection:", selection_buttons))
             })
+            .child(toolbar_divider())
             .child(toolbar_group(
                 "History:",
                 div()
@@ -423,45 +392,44 @@ impl crate::app::VoxidApp {
                     ),
             ))
             .child(toolbar_divider())
-            .child(toolbar_group(
-                "Layout:",
-                pill_button("auto-align", "Auto Align", false)
-                    .flex_shrink_0()
-                    .debug_selector(|| "auto-align".to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.auto_align_graph() {
-                            cx.notify();
-                        }
-                    })),
-            ))
-            .child(toolbar_divider())
-            .child(toolbar_group(
-                "Chain:",
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        pill_button("chain-export-open", "Export", false)
-                            .flex_shrink_0()
-                            .debug_selector(|| "chain-export-open".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_chain_export_modal();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill_button("chain-import-open", "Import", false)
-                            .flex_shrink_0()
-                            .debug_selector(|| "chain-import-open".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_chain_import_modal();
-                                cx.notify();
-                            })),
-                    ),
-            ))
+            .child(
+                overflow_menu_trigger(
+                    OverflowMenuSpec {
+                        trigger_id: "node-editor-chain-trigger",
+                        trigger_label: "Chain",
+                        menu_id: "node-editor-chain-menu",
+                    },
+                    chain_menu_open,
+                )
+                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                    let pos = ev.position();
+                    let _ = this.toggle_overflow_menu(
+                        "node-editor-chain-menu",
+                        f32::from(pos.x).max(8.0),
+                        f32::from(pos.y) + 18.0,
+                    );
+                    cx.notify();
+                })),
+            )
+            .child(
+                overflow_menu_trigger(
+                    OverflowMenuSpec {
+                        trigger_id: "node-editor-view-trigger",
+                        trigger_label: "View",
+                        menu_id: "node-editor-view-menu",
+                    },
+                    view_menu_open,
+                )
+                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                    let pos = ev.position();
+                    let _ = this.toggle_overflow_menu(
+                        "node-editor-view-menu",
+                        f32::from(pos.x).max(8.0),
+                        f32::from(pos.y) + 18.0,
+                    );
+                    cx.notify();
+                })),
+            )
             .child(toolbar_divider())
             .child(toolbar_group(
                 "Zoom:",
@@ -504,8 +472,7 @@ impl crate::app::VoxidApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(top_row)
-            .child(bottom_row);
+            .child(toolbar_row);
 
         // Reuse cached node screen rects, obstacles, exclusions, and routed edges (ADR 0181).
         let render_cache = self.get_or_build_graph_render_cache(&graph, pan, zoom);
@@ -1179,10 +1146,23 @@ impl crate::app::VoxidApp {
             canvas_area = canvas_area.child(card);
         }
 
-        if let Some(GraphSelectionTarget::GraphNode(selected_id)) = &selected
-            && let Some(panel) = self.render_inline_graph_param_panel(selected_id, cx)
-        {
-            canvas_area = canvas_area.child(panel);
+        // Single canonical floating inspector panel (root ADR 0201).
+        match &selected {
+            Some(GraphSelectionTarget::GraphNode(selected_id)) => {
+                if let Some(panel) = self.render_inline_graph_param_panel(selected_id, cx) {
+                    canvas_area = canvas_area.child(panel);
+                }
+            }
+            Some(GraphSelectionTarget::GraphEdge { from, to }) => {
+                canvas_area = canvas_area.child(self.render_inline_graph_edge_panel(from, to, cx));
+            }
+            _ => {
+                if let Some(group_id) = self.selected_graph_group.as_deref()
+                    && let Some(panel) = self.render_inline_graph_group_panel(group_id, cx)
+                {
+                    canvas_area = canvas_area.child(panel);
+                }
+            }
         }
 
         if let Some((ctx_from, ctx_to, mx, my)) = self.active_edge_context_menu() {
@@ -1374,9 +1354,7 @@ impl crate::app::VoxidApp {
                             .debug_selector(|| "ctx-group-edit".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_graph_group_on_left_click(&id_edit);
-                                this.state.right_pane_collapsed = false;
                                 this.group_context_menu = None;
-                                this.persist_ui_layout();
                                 cx.notify();
                             })),
                     )
@@ -1446,19 +1424,88 @@ impl crate::app::VoxidApp {
             .flex_col()
             .child(sub_toolbar)
             .child(canvas_area)
-            .when_some(self.state.graph_selection.as_ref(), |col, graph_target| {
-                col.child(
-                    div()
-                        .id("node-inline-inspector")
-                        .debug_selector(|| "node-inline-inspector".to_string())
-                        .max_h(px(220.0))
-                        .p_2()
-                        .border_t_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .bg(rgb(BG_CARD))
-                        .overflow_y_scroll()
-                        .child(self.render_graph_inspector(graph_target, cx)),
-                )
-            })
+    }
+
+    /// Renders the categorized `+ Add Node` palette popover menu (root ADR 0201).
+    pub(crate) fn render_add_node_palette_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut frame = AddNodePaletteMenuFrame::new("add-node-palette-menu", x, y);
+        for category in NodePaletteCategory::ALL {
+            frame = frame.category_header(category.label());
+            for &kind in category.node_kinds() {
+                let item_id = add_node_item_id(kind);
+                frame = frame.child(
+                    pill_button_menu_item(item_id, kind.display_name())
+                        .debug_selector(move || item_id.to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.add_intermediate_node(kind);
+                            this.close_all_context_menus();
+                            cx.notify();
+                        })),
+                );
+            }
+            if category.includes_empty_group() {
+                frame = frame.child(
+                    pill_button_menu_item(ADD_NODE_GROUP_ITEM_ID, "Group")
+                        .debug_selector(|| ADD_NODE_GROUP_ITEM_ID.to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.add_empty_group();
+                            this.close_all_context_menus();
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        frame
+    }
+
+    /// Renders the `Chain ▾` overflow menu for the node editor toolbar (root ADR 0201).
+    pub(crate) fn render_node_editor_chain_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        OverflowMenuFrame::new("node-editor-chain-menu", x, y)
+            .child(
+                pill_button_menu_item("chain-export-open", "Export Chain")
+                    .debug_selector(|| "chain-export-open".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_all_context_menus();
+                        this.open_chain_export_modal();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_menu_item("chain-import-open", "Import Chain")
+                    .debug_selector(|| "chain-import-open".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_all_context_menus();
+                        this.open_chain_import_modal();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// Renders the `View ▾` overflow menu for the node editor toolbar (root ADR 0201).
+    pub(crate) fn render_node_editor_view_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        OverflowMenuFrame::new("node-editor-view-menu", x, y).child(
+            pill_button_menu_item("auto-align", "Auto Align")
+                .debug_selector(|| "auto-align".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.auto_align_graph();
+                    this.close_all_context_menus();
+                    cx.notify();
+                })),
+        )
     }
 }

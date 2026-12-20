@@ -10,17 +10,21 @@ use crate::ui::accessibility::{
     InteractiveButtonKind, button_target_spec, meets_wcag_aa, wcag_contrast_ratio,
 };
 use crate::ui::controls::{
-    AlignedRouteSlots, ButtonVariant, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W,
-    ZoomControlIds, aligned_route_header, aligned_route_row, button, button_disabled,
-    button_with_icon, icon_button, labeled_toolbar_row, on_off_toggle_button, render_zoom_controls,
-    route_column_toggle, status_badge, toggle_button, toolbar_divider, toolbar_group,
+    AddNodePaletteMenuSpec, AlignedRouteSlots, ButtonVariant, CollapsibleDetailsSpec,
+    OverflowMenuSpec, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W, ZoomControlIds,
+    add_node_palette_trigger, aligned_route_header, aligned_route_row, button, button_disabled,
+    button_with_icon, collapsible_details_toggle, icon_button, labeled_toolbar_row,
+    on_off_toggle_button, overflow_menu_trigger, render_zoom_controls, route_column_toggle,
+    status_badge, toggle_button, toolbar_divider, toolbar_group,
 };
+use crate::ui::ia::NodePaletteCategory;
 use crate::ui::icons::{
     ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_chevron_icon,
     render_close_icon, render_svg_icon,
 };
 use crate::ui::overlay::{
-    ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, ToastBanner, TooltipCard,
+    AddNodePaletteMenuFrame, ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec,
+    OverflowMenuFrame, ToastBanner, TooltipCard,
 };
 use crate::ui::primitives::{
     BadgeTone, badge, divider_horizontal, divider_vertical, empty_state_card, monospace_readout,
@@ -568,7 +572,31 @@ pub const DEFAULT_CATALOG_ENTRIES: &[CatalogEntry] = &[
         contrast_pairs: TOOLBAR_GROUP_CONTRAST_PAIRS,
         min_target: Some(InteractiveButtonKind::PillButton),
     },
+    CatalogEntry {
+        id: "overflow-menu",
+        layer: CatalogLayer::Controls,
+        title: "OverflowMenu",
+        states: INTERACTIVE_STATES,
+        contrast_pairs: OVERLAY_CONTRAST_PAIRS,
+        min_target: Some(InteractiveButtonKind::PillButton),
+    },
+    CatalogEntry {
+        id: "collapsible-details",
+        layer: CatalogLayer::Controls,
+        title: "CollapsibleDetails",
+        states: &["Default", "Active", "LongText", "Narrow"],
+        contrast_pairs: OVERLAY_CONTRAST_PAIRS,
+        min_target: Some(InteractiveButtonKind::PillButton),
+    },
     // Overlays
+    CatalogEntry {
+        id: "add-node-palette-menu",
+        layer: CatalogLayer::Overlays,
+        title: "AddNodePaletteMenu",
+        states: OVERLAY_STATES,
+        contrast_pairs: OVERLAY_CONTRAST_PAIRS,
+        min_target: Some(InteractiveButtonKind::PillButton),
+    },
     CatalogEntry {
         id: "overlays-modal-frame",
         layer: CatalogLayer::Overlays,
@@ -1337,6 +1365,27 @@ impl UiCatalogView {
                         .debug_selector(|| "cat-zoom-controls".to_string()),
                     );
                 }
+                "overflow-menu" => {
+                    card = card.child(div().flex().flex_wrap().items_center().gap_2().child(
+                        overflow_menu_trigger(
+                            OverflowMenuSpec {
+                                trigger_id: "cat-overflow-trigger",
+                                trigger_label: "More",
+                                menu_id: "cat-overflow-menu",
+                            },
+                            is_active,
+                        ),
+                    ));
+                }
+                "collapsible-details" => {
+                    card = card.child(div().flex().flex_col().gap_1().child(
+                        collapsible_details_toggle(CollapsibleDetailsSpec {
+                            toggle_id: "cat-collapsible-toggle",
+                            summary_label: "Details / Advanced",
+                            expanded: is_active,
+                        }),
+                    ));
+                }
                 _ => {
                     let tone = if is_danger {
                         BadgeTone::Danger
@@ -1467,6 +1516,55 @@ impl UiCatalogView {
                                 "Undo",
                                 ButtonVariant::Secondary,
                             )),
+                        ),
+                );
+            } else if entry.id == "add-node-palette-menu" {
+                card = card.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(140.0))
+                        .rounded_sm()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .child(div().p_2().child(add_node_palette_trigger(
+                            AddNodePaletteMenuSpec {
+                                trigger_id: "cat-add-node-trigger",
+                                menu_id: "cat-add-node-menu",
+                                categories: &NodePaletteCategory::ALL,
+                            },
+                            true,
+                        )))
+                        .child(
+                            AddNodePaletteMenuFrame::new("cat-add-node-preview", 150.0, 8.0)
+                                .category_header(NodePaletteCategory::DynamicsAndCleanup.label())
+                                .child(button(
+                                    "cat-palette-gate",
+                                    "Noise Gate",
+                                    ButtonVariant::Ghost,
+                                ))
+                                .child(button(
+                                    "cat-palette-comp",
+                                    "Compressor",
+                                    ButtonVariant::Ghost,
+                                )),
+                        ),
+                );
+            } else if entry.id == "overlays-context-menu" {
+                card = card.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(96.0))
+                        .rounded_sm()
+                        .bg(rgb(BG_TRACK))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .child(
+                            OverflowMenuFrame::new("cat-overflow-preview", 12.0, 8.0).child(
+                                button("cat-overflow-item", "Snapshot", ButtonVariant::Ghost),
+                            ),
                         ),
                 );
             } else {

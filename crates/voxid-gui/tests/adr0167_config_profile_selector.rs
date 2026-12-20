@@ -50,6 +50,14 @@ async fn adr0167_i1_a4_top_bar_config_selector_and_manage_modal(cx: &mut gpui::T
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
+    // config-profile-selector is housed inside top-bar-more (ADR 0201).
+    assert!(vcx.debug_bounds("config-profile-selector").is_none());
+    let more_pos = vcx
+        .debug_bounds("top-bar-more")
+        .expect("top-bar-more must be rendered")
+        .center();
+    vcx.simulate_click(more_pos, gpui::Modifiers::none());
+    vcx.run_until_parked();
     assert!(vcx.debug_bounds("config-profile-selector").is_some());
 
     vcx.update_window(window.into(), |root, _window, cx| {

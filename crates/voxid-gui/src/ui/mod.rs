@@ -4,6 +4,7 @@
 pub mod accessibility;
 pub mod catalog;
 pub mod controls;
+pub mod ia;
 pub mod icons;
 pub mod overlay;
 pub mod primitives;
@@ -19,25 +20,32 @@ pub use catalog::{
     DEFAULT_CATALOG_ENTRIES, UiCatalog, UiCatalogView,
 };
 pub use controls::{
-    AlignedRouteSlots, ButtonVariant, ControlVisualKind, ControlVisualPalette, ControlVisualStyle,
-    OnOffTogglePresentation, ROUTE_COL_GAP_PX, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W,
-    ROUTE_TOGGLE_COL_W, ZoomControlIds, aligned_route_header, aligned_route_row,
+    AddNodePaletteMenuSpec, AlignedRouteSlots, ButtonVariant, CollapsibleDetailsSpec,
+    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, OnOffTogglePresentation,
+    OverflowMenuSpec, ROUTE_COL_GAP_PX, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W,
+    ZoomControlIds, add_node_palette_trigger, aligned_route_header, aligned_route_row,
     apply_button_feedback, apply_disabled_feedback, apply_interactive_feedback,
     audio_status_pill_palette, button, button_disabled, button_scaled, button_shell,
-    button_with_icon, control_visual_palette, icon_button, labeled_toolbar_row, on_off_toggle,
-    on_off_toggle_button, on_off_toggle_label, on_off_toggle_presentation, on_off_toggle_scaled,
-    pill_button, pill_button_colors, pill_button_danger, pill_button_disabled,
-    pill_button_menu_item, pill_button_scaled, pill_button_with_icon, pill_icon_button,
-    render_zoom_controls, route_column_toggle, small_icon_toggle, small_toggle,
-    small_toggle_disabled, small_toggle_scaled, small_toggle_with_icon, status_badge,
-    toggle_button, toolbar_divider, toolbar_group,
+    button_with_icon, collapsible_details, collapsible_details_toggle, control_visual_palette,
+    icon_button, labeled_toolbar_row, on_off_toggle, on_off_toggle_button, on_off_toggle_label,
+    on_off_toggle_presentation, on_off_toggle_scaled, overflow_menu_trigger, pill_button,
+    pill_button_colors, pill_button_danger, pill_button_disabled, pill_button_menu_item,
+    pill_button_scaled, pill_button_with_icon, pill_icon_button, render_zoom_controls,
+    route_column_toggle, small_icon_toggle, small_toggle, small_toggle_disabled,
+    small_toggle_scaled, small_toggle_with_icon, status_badge, toggle_button, toolbar_divider,
+    toolbar_group,
+};
+pub use ia::{
+    ADD_NODE_GROUP_ITEM_ID, NodePaletteCategory, REGION_DENSITY_BUDGETS, RegionDensityBudget,
+    UiRegionId, UiTier, add_node_item_id, region_density_budget,
 };
 pub use icons::{
     ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_chevron_icon,
     render_close_icon, render_svg_icon,
 };
 pub use overlay::{
-    ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, ToastBanner, TooltipCard,
+    AddNodePaletteMenuFrame, ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec,
+    OverflowMenuFrame, ToastBanner, TooltipCard,
 };
 pub use primitives::{
     BadgeTone, badge, badge_colors, divider_horizontal, divider_vertical, empty_state_card,

@@ -841,6 +841,17 @@ impl VoxidApp {
 
                     adv_panel = adv_panel.child(
                         div()
+                            .id("audio-status-details")
+                            .debug_selector(|| "audio-status-details".to_string())
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(crate::cpu_usage::format_audio_status_details(
+                                &self.state.audio_status,
+                            )),
+                    );
+
+                    adv_panel = adv_panel.child(
+                        div()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
                             .child(format!(

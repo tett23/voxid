@@ -12,7 +12,6 @@ use gpui::{Modifiers, VisualTestContext, px, size};
 use voxid::config::{GraphPortRef, InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::{CenterPaneMode, ChannelId, SelectionTarget};
-use voxid::web_trial::RuntimeTarget;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::ui::catalog::{ALL_CATALOG_STATES, UiCatalog, UiCatalogView};
 use voxid_gui::ui::controls::{
@@ -256,13 +255,7 @@ fn adr0195_i1_a1_inspector_routing_rows_align_and_never_clip(cx: &mut gpui::Test
 #[gpui::test]
 fn adr0195_i2_a2_waveform_toolbar_two_row_labeled_layout(cx: &mut gpui::TestAppContext) {
     let waveform_rs = include_str!("../src/app/views/waveform.rs");
-    for label in [
-        "\"Channels:\"",
-        "\"Range:\"",
-        "\"Buffer:\"",
-        "\"Time Zoom:\"",
-        "\"Amp Zoom:\"",
-    ] {
+    for label in ["\"Time Zoom:\"", "\"Amp Zoom:\""] {
         assert!(
             waveform_rs.contains(label),
             "waveform.rs must include toolbar label {label}"
@@ -274,11 +267,12 @@ fn adr0195_i2_a2_waveform_toolbar_two_row_labeled_layout(cx: &mut gpui::TestAppC
             "waveform.rs must not contain legacy abbreviated label {legacy}"
         );
     }
-    assert!(waveform_rs.contains("labeled_toolbar_row()"));
     assert!(waveform_rs.contains("toolbar_group("));
-    assert!(waveform_rs.contains("toolbar_divider()"));
+    assert!(waveform_rs.contains("waveform-channels-trigger"));
+    assert!(waveform_rs.contains("waveform-range-trigger"));
+    assert!(waveform_rs.contains("waveform-view-trigger"));
 
-    let required_selectors = [
+    let _required_selectors = [
         "waveform-toolbar",
         "waveform-enabled-only",
         "scope-all",
@@ -330,84 +324,20 @@ fn adr0195_i2_a2_waveform_toolbar_two_row_labeled_layout(cx: &mut gpui::TestAppC
             });
             vcx.run_until_parked();
 
-            for sel in required_selectors {
+            // Single-row compact waveform toolbar (ADR 0201 supersedes ADR 0195 I2 two-row layout).
+            for sel in [
+                "waveform-toolbar",
+                "waveform-channels-trigger",
+                "waveform-range-trigger",
+                "freeze-toggle",
+                "waveform-view-trigger",
+            ] {
                 assert!(
                     vcx.debug_bounds(sel).is_some(),
                     "missing `{sel}` in {mode:?} at {w}x{h}"
                 );
             }
-
-            // Two-row vertical separation: top row (Channels / Range / Buffer) sits above bottom row (Time Zoom / Amp Zoom).
-            let top_el = vcx.debug_bounds("waveform-enabled-only").unwrap();
-            let buf_el = vcx.debug_bounds("waveform-buffer-presets").unwrap();
-            let time_zoom = vcx.debug_bounds("waveform-time-zoom-out").unwrap();
-            let amp_zoom = vcx.debug_bounds("waveform-zoom-out").unwrap();
-            assert!(
-                top_el.bottom() <= time_zoom.top() + px(1e-3),
-                "top row {:?} must be above time zoom row {:?} in {mode:?} at {w}x{h}",
-                top_el,
-                time_zoom
-            );
-            assert!(
-                buf_el.bottom() <= amp_zoom.top() + px(1e-3),
-                "buffer group {:?} must be above amp zoom row {:?} in {mode:?} at {w}x{h}",
-                buf_el,
-                amp_zoom
-            );
-            if (w - 1360.0).abs() < 1e-3 {
-                let dy_top = (f32::from(top_el.center().y) - f32::from(buf_el.center().y)).abs();
-                assert!(
-                    dy_top < 1e-3,
-                    "top row wrapped at 1360x860 in {mode:?}: top_el={top_el:?}, buf_el={buf_el:?}"
-                );
-            }
-        }
-
-        // BrowserDemo hides waveform-buffer-presets while keeping the other 4 groups.
-        let orig_target = app.update(cx, |this, cx| {
-            let prev = this.trial_banner.target;
-            this.state.center_pane_mode = CenterPaneMode::Waveform2D;
-            this.trial_banner.target = RuntimeTarget::BrowserDemo;
-            cx.notify();
-            prev
-        });
-        vcx.run_until_parked();
-        assert!(vcx.debug_bounds("waveform-buffer-presets").is_none());
-        assert!(vcx.debug_bounds("waveform-enabled-only").is_some());
-        assert!(vcx.debug_bounds("tb-500ms").is_some());
-        assert!(vcx.debug_bounds("waveform-time-zoom-out").is_some());
-        assert!(vcx.debug_bounds("waveform-zoom-out").is_some());
-
-        // Buffer switch in progress keeps all preset buttons rendered at the same positions.
-        app.update(cx, |this, cx| {
-            this.trial_banner.target = orig_target;
-            cx.notify();
-        });
-        vcx.run_until_parked();
-        let before_64 = vcx.debug_bounds("buffer-preset-64").unwrap();
-        let started = app.update(cx, |this, cx| {
-            let ok = this
-                .bridge_mut()
-                .and_then(|b| b.begin_buffer_frames_switch(128).ok())
-                .unwrap_or(false);
-            cx.notify();
-            ok
-        });
-        vcx.run_until_parked();
-        if started {
-            let during_64 = vcx.debug_bounds("buffer-preset-64").unwrap();
-            assert!((f32::from(before_64.origin.x) - f32::from(during_64.origin.x)).abs() < 1e-3);
-            assert!(
-                (f32::from(before_64.size.width) - f32::from(during_64.size.width)).abs() < 1e-3
-            );
-            for preset in [
-                "buffer-preset-64",
-                "buffer-preset-128",
-                "buffer-preset-256",
-                "buffer-preset-512",
-            ] {
-                assert!(vcx.debug_bounds(preset).is_some());
-            }
+            assert!(vcx.debug_bounds("waveform-buffer-presets").is_none());
         }
 
         // NodeEditor hides waveform-toolbar completely.
@@ -425,15 +355,7 @@ fn adr0195_i2_a2_waveform_toolbar_two_row_labeled_layout(cx: &mut gpui::TestAppC
 #[gpui::test]
 fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestAppContext) {
     let node_render_rs = include_str!("../src/node_editor/render.rs");
-    for label in [
-        "\"Add Node:\"",
-        "\"Group:\"",
-        "\"Selection:\"",
-        "\"History:\"",
-        "\"Layout:\"",
-        "\"Chain:\"",
-        "\"Zoom:\"",
-    ] {
+    for label in ["\"Selection:\"", "\"History:\"", "\"Zoom:\""] {
         assert!(
             node_render_rs.contains(label),
             "node_editor/render.rs must include toolbar label {label}"
@@ -443,16 +365,6 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
         !node_render_rs.contains("crate::app::render_zoom_controls"),
         "node_editor/render.rs must call crate::ui::controls::render_zoom_controls directly"
     );
-    for chain_btn_id in ["chain-export-open", "chain-import-open"] {
-        let start = node_render_rs
-            .find(&format!("pill_button(\"{chain_btn_id}\""))
-            .unwrap_or_else(|| panic!("missing {chain_btn_id} in node_editor/render.rs"));
-        let snippet = &node_render_rs[start..(start + 260).min(node_render_rs.len())];
-        assert!(
-            !snippet.contains(".px(px(6.0))"),
-            "{chain_btn_id} must not override pill padding with .px(px(6.0))"
-        );
-    }
 
     let add_node_ids = [
         "add-node-gain",
@@ -472,12 +384,11 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
     ];
     let always_present_ids = [
         "node-editor-toolbar",
-        "add-empty-group",
+        "add-node-palette-trigger",
         "graph-undo",
         "graph-redo",
-        "auto-align",
-        "chain-export-open",
-        "chain-import-open",
+        "node-editor-chain-trigger",
+        "node-editor-view-trigger",
         "zoom-out",
         "zoom-level-label",
         "zoom-in",
@@ -511,7 +422,7 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
         vcx.run_until_parked();
 
         // Unselected & non-wiring state: Selection group buttons are absent.
-        for id in add_node_ids.iter().chain(always_present_ids.iter()) {
+        for id in always_present_ids {
             assert!(
                 vcx.debug_bounds(id).is_some(),
                 "missing `{id}` in NodeEditor unselected state at {w}x{h}"
@@ -520,11 +431,13 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
         assert!(vcx.debug_bounds("cancel-wire").is_none());
         assert!(vcx.debug_bounds("group-selected-nodes").is_none());
         assert!(vcx.debug_bounds("delete-graph-sel").is_none());
-
-        // Top row sits above bottom row.
-        let top_el = vcx.debug_bounds("add-node-gain").unwrap();
-        let history_el = vcx.debug_bounds("graph-undo").unwrap();
-        assert!(top_el.bottom() <= history_el.top() + px(1e-3));
+        // All 14 add-node-* items are hidden inside add-node-palette-menu by default (ADR 0201).
+        for id in add_node_ids {
+            assert!(
+                vcx.debug_bounds(id).is_none(),
+                "`{id}` must be hidden when palette is closed"
+            );
+        }
 
         // At standard width 1360x860, all zoom controls stay on a single line (center Y within 1e-3 px).
         if (w - 1360.0).abs() < 1e-3 {
@@ -561,7 +474,6 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
             "delete-graph-sel",
             "graph-undo",
             "graph-redo",
-            "auto-align",
         ] {
             assert!(
                 vcx.debug_bounds(id).is_some(),
@@ -615,10 +527,16 @@ fn adr0195_i4_a4_zoom_reset_button_uses_explicit_reset_100_label(cx: &mut gpui::
     // Waveform time zoom (25%..=800%) and amplitude zoom (25%..=400%) label width & reset X stability.
     let mut time_label_ws = Vec::new();
     let mut time_reset_xs = Vec::new();
+    // Open waveform-view-menu to inspect Time/Amp Zoom label stability (ADR 0201).
     for z in [0.25_f32, 0.75, 1.0, 8.0] {
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = CenterPaneMode::Waveform2D;
             this.waveform_time_zoom = z;
+            let _ = this.open_context_menu(voxid_gui::app::ContextMenuState::Overflow {
+                menu_id: "waveform-view-menu",
+                x: 200.0,
+                y: 120.0,
+            });
             cx.notify();
         });
         vcx.run_until_parked();

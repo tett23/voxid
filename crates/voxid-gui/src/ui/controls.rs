@@ -7,7 +7,10 @@ use gpui::{
 };
 
 use crate::ui::accessibility::{InteractiveButtonKind, button_target_spec, scaled_button_metrics};
-use crate::ui::icons::{ICON_SIZE_MD_PX, IconKind, render_svg_icon};
+use crate::ui::ia::NodePaletteCategory;
+use crate::ui::icons::{
+    ICON_SIZE_MD_PX, ICON_SIZE_XS_PX, IconKind, render_chevron_icon, render_svg_icon,
+};
 use crate::ui::primitives::{BadgeTone, badge_colors};
 use crate::ui::tokens::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_CONTROL_ACTIVE,
@@ -1021,6 +1024,149 @@ pub fn render_zoom_controls<V: 'static>(
                     cx.stop_propagation();
                 })),
         )
+}
+
+/// Trigger and menu specification for a progressive-disclosure overflow menu (root ADR 0201).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverflowMenuSpec {
+    pub trigger_id: &'static str,
+    pub trigger_label: &'static str,
+    pub menu_id: &'static str,
+}
+
+/// Specification for a default-collapsed technical/secondary details disclosure (root ADR 0201).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollapsibleDetailsSpec {
+    pub toggle_id: &'static str,
+    pub summary_label: &'static str,
+    pub expanded: bool,
+}
+
+/// Specification for the categorized `+ Add Node` palette popover menu (root ADR 0201).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddNodePaletteMenuSpec {
+    pub trigger_id: &'static str,
+    pub menu_id: &'static str,
+    pub categories: &'static [NodePaletteCategory],
+}
+
+/// Renders a standardized trigger button for an [`OverflowMenuSpec`] using `ChevronDown`.
+pub fn overflow_menu_trigger(spec: OverflowMenuSpec, open: bool) -> gpui::Stateful<gpui::Div> {
+    let palette = control_visual_palette(if open {
+        ControlVisualKind::Selected
+    } else {
+        ControlVisualKind::Secondary
+    });
+    let text_color = palette.default.text_color;
+    let trigger_id = spec.trigger_id;
+    apply_interactive_feedback(
+        div()
+            .id(trigger_id)
+            .debug_selector(move || trigger_id.to_string())
+            .flex_shrink_0()
+            .min_w(px(WCAG_TARGET_MIN_PX))
+            .min_h(px(WCAG_TARGET_MIN_PX))
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .border_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .whitespace_nowrap()
+            .cursor_pointer(),
+        palette,
+    )
+    .child(spec.trigger_label)
+    .child(render_chevron_icon(!open, text_color))
+}
+
+/// Renders a toggle row button for a [`CollapsibleDetailsSpec`] (root ADR 0201).
+pub fn collapsible_details_toggle(spec: CollapsibleDetailsSpec) -> gpui::Stateful<gpui::Div> {
+    let palette = control_visual_palette(ControlVisualKind::Secondary);
+    let text_color = palette.default.text_color;
+    let toggle_id = spec.toggle_id;
+    apply_interactive_feedback(
+        div()
+            .id(toggle_id)
+            .debug_selector(move || toggle_id.to_string())
+            .flex_shrink_0()
+            .min_w(px(WCAG_TARGET_MIN_PX))
+            .min_h(px(WCAG_TARGET_MIN_PX))
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .border_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .whitespace_nowrap()
+            .cursor_pointer(),
+        palette,
+    )
+    .child(render_chevron_icon(!spec.expanded, text_color))
+    .child(spec.summary_label)
+}
+
+/// Renders a [`CollapsibleDetailsSpec`] container showing `details` only when `spec.expanded`.
+pub fn collapsible_details(
+    spec: CollapsibleDetailsSpec,
+    details: impl IntoElement,
+    on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Div {
+    let mut root = div().flex().flex_col().gap_1().child(
+        collapsible_details_toggle(spec).on_click(move |_, window, cx| on_toggle(window, cx)),
+    );
+    if spec.expanded {
+        root = root.child(
+            div()
+                .p_2()
+                .rounded_sm()
+                .bg(rgb(BG_TRACK))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(details),
+        );
+    }
+    root
+}
+
+/// Renders the standardized `+ Add Node` palette trigger button (root ADR 0201).
+pub fn add_node_palette_trigger(
+    spec: AddNodePaletteMenuSpec,
+    open: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let palette = control_visual_palette(if open {
+        ControlVisualKind::Selected
+    } else {
+        ControlVisualKind::Secondary
+    });
+    let text_color = palette.default.text_color;
+    let trigger_id = spec.trigger_id;
+    apply_interactive_feedback(
+        div()
+            .id(trigger_id)
+            .debug_selector(move || trigger_id.to_string())
+            .flex_shrink_0()
+            .min_w(px(WCAG_TARGET_MIN_PX))
+            .min_h(px(WCAG_TARGET_MIN_PX))
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .border_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .whitespace_nowrap()
+            .cursor_pointer(),
+        palette,
+    )
+    .child(render_svg_icon(IconKind::Plus, ICON_SIZE_XS_PX, text_color))
+    .child("Add Node")
+    .child(render_chevron_icon(!open, text_color))
 }
 
 #[cfg(test)]

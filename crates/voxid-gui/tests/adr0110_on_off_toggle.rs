@@ -281,8 +281,8 @@ fn adr0110_i4_a1_a2_sidebar_and_node_editor_on_off_toggles_switch_to_active_on_c
     vcx.run_until_parked();
 
     let insp_node_btn = vcx
-        .debug_bounds("node-en")
-        .expect("node-en toggle bounds must exist");
+        .debug_bounds("inline-node-en")
+        .expect("inline-node-en toggle bounds must exist");
     vcx.simulate_mouse_down(
         insp_node_btn.center(),
         MouseButton::Left,

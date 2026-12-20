@@ -28,14 +28,15 @@ pub(in crate::app) use crate::ui::accessibility::{InteractiveButtonKind, button_
 #[cfg(test)]
 pub(in crate::app) use crate::ui::controls::on_off_toggle_presentation;
 pub(in crate::app) use crate::ui::controls::{
-    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, ZoomControlIds,
-    audio_status_pill_palette, control_visual_palette, on_off_toggle_label,
+    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, OverflowMenuSpec, ZoomControlIds,
+    audio_status_pill_palette, control_visual_palette, on_off_toggle_label, overflow_menu_trigger,
 };
 pub(in crate::app) use crate::ui::icons::{
     ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
 };
-use crate::ui::overlay::{
-    ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, TooltipCard,
+pub(in crate::app) use crate::ui::overlay::{
+    ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, OverflowMenuFrame,
+    TooltipCard,
 };
 pub(in crate::app) use crate::ui::primitives::empty_state_card;
 #[cfg(test)]
@@ -114,10 +115,10 @@ pub use crate::quit_guard::{
 
 pub(crate) use crate::ui::controls::{
     AlignedRouteSlots, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W, aligned_route_header,
-    aligned_route_row, apply_disabled_feedback, apply_interactive_feedback, labeled_toolbar_row,
-    on_off_toggle, pill_button, pill_button_danger, pill_button_disabled, pill_button_menu_item,
+    aligned_route_row, apply_disabled_feedback, apply_interactive_feedback, on_off_toggle,
+    pill_button, pill_button_danger, pill_button_disabled, pill_button_menu_item,
     pill_button_with_icon, render_zoom_controls, route_column_toggle, small_icon_toggle,
-    small_toggle, small_toggle_disabled, small_toggle_with_icon, toolbar_divider, toolbar_group,
+    small_toggle, small_toggle_disabled, small_toggle_with_icon, toolbar_group,
 };
 
 mod channels;
@@ -317,6 +318,8 @@ pub struct VoxidApp {
     pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
     pub(crate) group_context_menu: Option<(String, f32, f32)>,
     pub channel_context_menu: Option<(ChannelId, f32, f32)>,
+    pub(crate) overflow_menu: Option<(&'static str, f32, f32)>,
+    pub(crate) add_node_palette_menu: Option<(f32, f32)>,
     pub pending_wire_from: Option<GraphPortRef>,
     pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
@@ -764,6 +767,39 @@ impl Render for VoxidApp {
                     root = root.child(menu);
                 }
             }
+            Some(ContextMenuState::Overflow { menu_id, x, y }) => match menu_id {
+                "top-bar-more-menu" => {
+                    root = root.child(self.render_top_bar_more_menu(x, y, cx));
+                }
+                "node-editor-chain-menu" => {
+                    root = root.child(self.render_node_editor_chain_menu(x, y, cx));
+                }
+                "node-editor-view-menu" => {
+                    root = root.child(self.render_node_editor_view_menu(x, y, cx));
+                }
+                "waveform-channels-menu" => {
+                    root = root.child(self.render_waveform_channels_menu(x, y, cx));
+                }
+                "waveform-range-menu" => {
+                    root = root.child(self.render_waveform_range_menu(x, y, cx));
+                }
+                "waveform-view-menu" => {
+                    root = root.child(self.render_waveform_view_menu(x, y, cx));
+                }
+                "sidebar-add-menu" => {
+                    root = root.child(self.render_sidebar_add_menu(x, y, cx));
+                }
+                "bgm-more-menu" => {
+                    root = root.child(self.render_bgm_more_menu(x, y, cx));
+                }
+                "se-queues-more-menu" => {
+                    root = root.child(self.render_se_queues_more_menu(x, y, cx));
+                }
+                _ => {}
+            },
+            Some(ContextMenuState::AddNodePalette { x, y }) => {
+                root = root.child(self.render_add_node_palette_menu(x, y, cx));
+            }
             Some(
                 ContextMenuState::Node { .. }
                 | ContextMenuState::Edge { .. }
@@ -1167,6 +1203,8 @@ impl VoxidApp {
             edge_context_menu: None,
             group_context_menu: None,
             channel_context_menu: None,
+            overflow_menu: None,
+            add_node_palette_menu: None,
             pending_wire_from: None,
             next_node_seq: 1,
             inline_rename: None,

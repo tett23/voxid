@@ -168,9 +168,8 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
     let _ = vcx
         .debug_bounds("se-queues-header")
         .expect("se-queues-header must render");
-    let _ = vcx
-        .debug_bounds("se-bridge-status")
-        .expect("se-bridge-status must render");
+    // Stream Deck Bridge technical status is moved to Settings -> Advanced (ADR 0201).
+    assert!(vcx.debug_bounds("se-bridge-status").is_none());
     let _ = vcx
         .debug_bounds("se-queues-status-row")
         .expect("se-queues-status-row must render");
@@ -209,9 +208,9 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
 
     for sel in [
         "bgm-deck-play",
-        "bgm-mode-instant",
-        "bgm-mode-fade",
+        "bgm-more-trigger",
         "se-panel-collapse",
+        "se-queues-more-trigger",
         "se-filter-all",
         "se-pad-se-000",
         "se-clr-q-jingle",
@@ -276,7 +275,23 @@ fn adr0086_i2_i3_a2_a3_empty_compact_collapse_and_divider_drag(cx: &mut gpui::Te
     assert!(empty_vcx.debug_bounds("se-deck-disabled-reason").is_some());
     assert!(empty_vcx.debug_bounds("se-deck-empty-no-queue").is_some());
     assert!(empty_vcx.debug_bounds("se-queues-header").is_some());
+    assert!(empty_vcx.debug_bounds("se-bridge-status").is_none());
+    empty_win
+        .update(&mut empty_vcx, |app, _, cx| {
+            app.open_settings_panel();
+            app.set_settings_tab(voxid_gui::app::SettingsTab::Advanced);
+            cx.notify();
+        })
+        .unwrap();
+    empty_vcx.run_until_parked();
     assert!(empty_vcx.debug_bounds("se-bridge-status").is_some());
+    empty_win
+        .update(&mut empty_vcx, |app, _, cx| {
+            app.close_settings_panel();
+            cx.notify();
+        })
+        .unwrap();
+    empty_vcx.run_until_parked();
     assert!(empty_vcx.debug_bounds("se-pads-toolbar").is_some());
     assert!(empty_vcx.debug_bounds("se-search-box").is_some());
     assert!(empty_vcx.debug_bounds("se-queues-status-row").is_none());

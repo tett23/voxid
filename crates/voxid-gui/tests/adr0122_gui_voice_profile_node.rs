@@ -128,6 +128,7 @@ fn adr0122_i5_a1_a2_toolbar_add_and_badge_display(cx: &mut gpui::TestAppContext)
     vcx.run_until_parked();
 
     // A1: + Voice Profile toolbar button exists and clicking it adds a VoiceProfile node.
+    click_selector(&mut vcx, "add-node-palette-trigger");
     click_selector(&mut vcx, "add-node-vp");
 
     let node_id = window
@@ -158,7 +159,7 @@ fn adr0122_i5_a1_a2_toolbar_add_and_badge_display(cx: &mut gpui::TestAppContext)
 
     // A2: inspector renders preset buttons and badge reflects 萌え声.
     let preset_sel: &'static str =
-        Box::leak(format!("vp-preset-{node_id}-moe-voice").into_boxed_str());
+        Box::leak(format!("inline-vp-preset-{node_id}-moe-voice").into_boxed_str());
     assert!(vcx.debug_bounds(preset_sel).is_some());
     window
         .update(&mut vcx, |this, _, _| {
@@ -196,6 +197,7 @@ fn adr0122_i7_a5_undo_redo_voice_profile_selection(cx: &mut gpui::TestAppContext
         .unwrap();
     vcx.run_until_parked();
 
+    click_selector(&mut vcx, "add-node-palette-trigger");
     click_selector(&mut vcx, "add-node-vp");
 
     window
@@ -332,6 +334,7 @@ fn adr0122_a3_group_drop_voice_profile_node(cx: &mut gpui::TestAppContext) {
         .unwrap();
     vcx.run_until_parked();
 
+    click_selector(&mut vcx, "add-node-palette-trigger");
     click_selector(&mut vcx, "add-node-vp");
 
     window

@@ -217,12 +217,13 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
 
     assert!(vcx.debug_bounds("ctx-ch-rename").is_some());
     assert!(vcx.debug_bounds("ctx-ch-enable").is_some());
-    assert!(vcx.debug_bounds("ctx-ch-mute").is_some());
+    // Duplicate ctx-ch-mute removed in favor of unified ctx-ch-enable (ADR 0201).
+    assert!(vcx.debug_bounds("ctx-ch-mute").is_none());
     assert!(vcx.debug_bounds("ctx-ch-solo").is_some());
     assert!(vcx.debug_bounds("ctx-ch-monitor").is_none());
     assert!(vcx.debug_bounds("ctx-ch-delete").is_some());
 
-    // Click Enable/Disable -> toggles enabled
+    // Click Mute/Disable -> toggles enabled
     let initial_enabled = window
         .read_with(&vcx, |this, _| {
             this.state.channel(input_cid).unwrap().enabled
@@ -241,7 +242,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
         })
         .unwrap();
 
-    // Re-open and click Mute/Unmute -> toggles enabled back
+    // Re-open and click unified item again -> toggles enabled back
     window
         .update(&mut vcx, |this, _, cx| {
             this.open_channel_context_menu(input_cid, 120.0, 200.0);
@@ -249,7 +250,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
         })
         .unwrap();
     vcx.run_until_parked();
-    let pos = vcx.debug_bounds("ctx-ch-mute").unwrap().center();
+    let pos = vcx.debug_bounds("ctx-ch-enable").unwrap().center();
     vcx.simulate_click(pos, Modifiers::none());
     vcx.run_until_parked();
     window

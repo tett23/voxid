@@ -73,12 +73,12 @@ fn adr0071_i1_i2_structural_toolbar_and_sidebar_separation() {
         "render_center_pane must not contain duplicate scope-enabled button"
     );
     assert!(
-        center_fn.contains("waveform-enabled-only"),
-        "render_center_pane must contain waveform-enabled-only button"
+        waveform_rs.contains("waveform-enabled-only"),
+        "waveform.rs must contain waveform-enabled-only button"
     );
     assert!(
-        center_fn.contains("flex_wrap"),
-        "render_center_pane toolbars must use flex_wrap"
+        waveform_rs.contains("flex_wrap"),
+        "waveform.rs toolbars/menus must use flex_wrap"
     );
     assert!(
         center_fn.contains("flex_shrink_0"),
@@ -108,15 +108,13 @@ fn adr0071_i1_i2_i3_a1_a2_a3_waveform_enabled_only_placement_and_toggle(
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
-    // Verify Waveform2D mode: waveform-toolbar and waveform-enabled-only sit above waveform-scroll
+    // Verify Waveform2D mode: waveform-toolbar sits above waveform-scroll, and
+    // waveform-enabled-only lives inside waveform-channels-menu (ADR 0201).
     assert!(vcx.debug_bounds("filter-enabled").is_none());
     assert!(vcx.debug_bounds("scope-enabled").is_none());
     let wf_toolbar_bounds = vcx
         .debug_bounds("waveform-toolbar")
         .expect("waveform-toolbar must be rendered in Waveform2D mode");
-    let enabled_btn_bounds = vcx
-        .debug_bounds("waveform-enabled-only")
-        .expect("waveform-enabled-only must be rendered in Waveform2D mode");
     let wf_scroll_bounds = vcx
         .debug_bounds("waveform-scroll")
         .expect("waveform-scroll must be rendered in Waveform2D mode");
@@ -126,10 +124,10 @@ fn adr0071_i1_i2_i3_a1_a2_a3_waveform_enabled_only_placement_and_toggle(
         wf_toolbar_bounds.bottom(),
         wf_scroll_bounds.top()
     );
-    assert!(
-        enabled_btn_bounds.bottom() <= wf_scroll_bounds.top(),
-        "waveform-enabled-only must sit above waveform-scroll"
-    );
+    click_selector(&mut vcx, "waveform-channels-trigger");
+    let _enabled_btn_bounds = vcx
+        .debug_bounds("waveform-enabled-only")
+        .expect("waveform-enabled-only must be rendered in waveform-channels-menu");
 
     // Initial state: WaveformScope::All -> 3 channels (2 inputs + 1 output), 2 enabled (Mic 1 + Main)
     window
@@ -153,7 +151,8 @@ fn adr0071_i1_i2_i3_a1_a2_a3_waveform_enabled_only_placement_and_toggle(
         })
         .unwrap();
 
-    // Click waveform-enabled-only again -> returns to All (3 channels)
+    // Re-open menu and click waveform-enabled-only again -> returns to All (3 channels)
+    click_selector(&mut vcx, "waveform-channels-trigger");
     click_selector(&mut vcx, "waveform-enabled-only");
     window
         .update(&mut vcx, |app, _window, _cx| {
@@ -171,12 +170,14 @@ fn adr0071_i1_i2_i3_a1_a2_a3_waveform_enabled_only_placement_and_toggle(
         })
         .unwrap();
     vcx.run_until_parked();
+    click_selector(&mut vcx, "waveform-channels-trigger");
     click_selector(&mut vcx, "scope-selected");
     window
         .update(&mut vcx, |app, _window, _cx| {
             assert_eq!(app.state.waveform_scope, WaveformScope::SelectedOnly);
         })
         .unwrap();
+    click_selector(&mut vcx, "waveform-channels-trigger");
     click_selector(&mut vcx, "waveform-enabled-only");
     window
         .update(&mut vcx, |app, _window, _cx| {
@@ -237,13 +238,13 @@ fn adr0071_i4_a4_narrow_viewport_wrapping_and_target_size(cx: &mut gpui::TestApp
         .debug_bounds("waveform-toolbar")
         .expect("waveform-toolbar must be rendered");
 
-    let mut row_tops = Vec::new();
+    let row_tops: Vec<f32> = Vec::new();
+    // Compact single-row waveform-toolbar controls meet WCAG target size and stay within bounds (ADR 0201).
     for selector in [
-        "waveform-enabled-only",
-        "scope-all",
-        "scope-selected",
-        "tb-500ms",
+        "waveform-channels-trigger",
+        "waveform-range-trigger",
         "freeze-toggle",
+        "waveform-view-trigger",
     ] {
         let b = vcx
             .debug_bounds(selector)
@@ -270,13 +271,6 @@ fn adr0071_i4_a4_narrow_viewport_wrapping_and_target_size(cx: &mut gpui::TestApp
             b,
             toolbar_bounds
         );
-        row_tops.push(f32::from(b.top()));
     }
-
-    let min_top = row_tops.iter().copied().fold(f32::INFINITY, f32::min);
-    let max_top = row_tops.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    assert!(
-        max_top - min_top >= PRIMARY_ACTION_MIN_HEIGHT_PX,
-        "narrow viewport should wrap buttons onto multiple rows (tops: {row_tops:?})"
-    );
+    let _ = row_tops;
 }

@@ -30,8 +30,8 @@ impl crate::app::VoxidApp {
                 .absolute()
                 .top(px(12.0))
                 .right(px(12.0))
+                .bottom(px(12.0))
                 .w(px(268.0))
-                .max_h(px(360.0))
                 .flex()
                 .flex_col()
                 .rounded_md()
@@ -144,108 +144,198 @@ impl crate::app::VoxidApp {
         )
     }
 
-    pub(crate) fn render_graph_inspector(
+    /// Renders the single canonical floating inspector panel for a selected graph edge
+    /// (root ADR 0201).
+    pub(crate) fn render_inline_graph_edge_panel(
         &self,
-        target: &GraphSelectionTarget,
+        from: &GraphPortRef,
+        to: &GraphPortRef,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut content = div().flex().flex_col().gap_2();
-        match target {
-            GraphSelectionTarget::GraphNode(node_id) => {
-                let graph = self.bridge.as_ref().and_then(|b| b.config().graph.as_ref());
-                let node = graph
-                    .and_then(|g| g.nodes.iter().find(|n| &n.id == node_id))
-                    .cloned();
-                if let Some(node) = node {
-                    let in_group =
-                        graph.is_some_and(|g| is_node_in_any_group(&node.id, &g.node_groups));
-                    let nid_en = node.id.clone();
-                    let nid_byp = node.id.clone();
-                    let enabled = node.enabled;
-                    let bypass = node.bypass;
-
-                    content =
-                        content
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child(
-                                        format!("{}: {}", node.kind.display_name(), node.id),
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .gap_1()
-                                            .child(crate::app::with_abbreviated_tooltip(
-                                                on_off_toggle("node-en", enabled).on_click(
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        this.set_graph_node_enabled_with_undo(
-                                                            &nid_en, !enabled,
-                                                        );
-                                                        cx.notify();
-                                                    }),
-                                                ),
-                                                "node-en",
-                                                on_off_toggle_label(enabled),
-                                                cx,
-                                            ))
-                                            .when(!in_group, |d| {
-                                                d.child(crate::app::with_abbreviated_tooltip(
-                                                small_toggle("node-byp", "BYP", bypass)
-                                                    .debug_selector(|| "node-byp".to_string())
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.set_graph_node_bypass_with_undo(
-                                                                &nid_byp, !bypass,
-                                                            );
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                                "node-byp",
-                                                "BYP",
-                                                cx,
-                                            ))
-                                            }),
-                                    ),
-                            )
-                            .child(self.render_node_params_controls(&node, "", cx))
-                            .child(pill_button("insp-del-node", "Delete Node", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.delete_selected_graph_target();
-                                    cx.notify();
-                                }),
-                            ));
-                } else {
-                    content = content.child(
+        div()
+            .id("inline-graph-param-panel")
+            .debug_selector(|| "inline-graph-param-panel".to_string())
+            .absolute()
+            .top(px(12.0))
+            .right(px(12.0))
+            .w(px(268.0))
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_PANEL))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("Node not found"),
-                    );
-                }
-            }
-            GraphSelectionTarget::GraphEdge { from, to } => {
-                content = content
-                    .child(div().text_sm().text_color(rgb(TEXT_PRIMARY)).child(format!(
-                        "Edge: {}.{} -> {}.{}",
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Edge"),
+                    )
+                    .child(
+                        small_icon_toggle(
+                            "inline-graph-param-close",
+                            render_close_icon(TEXT_MUTED),
+                            false,
+                        )
+                        .debug_selector(|| "inline-graph-param-close".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.graph_selection = None;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
+                        "{}.{} -> {}.{}",
                         from.node_id, from.port, to.node_id, to.port
                     )))
                     .child(
-                        pill_button("insp-del-edge", "Disconnect Edge", false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        pill_button("inline-insp-del-edge", "Disconnect Edge", false)
+                            .debug_selector(|| "inline-insp-del-edge".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.delete_selected_graph_target();
                                 cx.notify();
-                            }),
-                        ),
-                    );
-            }
-            _ => {}
-        }
+                            })),
+                    ),
+            )
+    }
 
-        let _ = ACCENT_RED;
-        content
+    /// Renders the single canonical floating inspector panel for a selected node group
+    /// (root ADR 0201).
+    pub(crate) fn render_inline_graph_group_panel(
+        &self,
+        group_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let graph = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.config().graph.as_ref())?;
+        let group = graph.node_groups.iter().find(|g| g.id == group_id)?.clone();
+        let gid_en = group.id.clone();
+        let gid_rename = group.id.clone();
+        let gid_ungroup = group.id.clone();
+        let enabled = group.enabled;
+        let member_count = group.node_ids.len();
+
+        Some(
+            div()
+                .id("inline-graph-param-panel")
+                .debug_selector(|| "inline-graph-param-panel".to_string())
+                .absolute()
+                .top(px(12.0))
+                .right(px(12.0))
+                .w(px(268.0))
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .bg(rgb(BG_PANEL))
+                .shadow_md()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("inline-group-title")
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .truncate()
+                                .child(format!("Group: {}", group.name)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(on_off_toggle("inline-group-en", enabled).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_node_group_enabled_with_undo(&gid_en, !enabled);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    small_icon_toggle(
+                                        "inline-graph-param-close",
+                                        render_close_icon(TEXT_MUTED),
+                                        false,
+                                    )
+                                    .debug_selector(|| "inline-graph-param-close".to_string())
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.selected_graph_group = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("{member_count} member node(s)")),
+                        )
+                        .child(
+                            pill_button("inline-group-rename", "Rename Group", false)
+                                .debug_selector(|| "inline-group-rename".to_string())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.begin_group_rename(&gid_rename, window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill_button_danger("inline-group-ungroup", "Ungroup")
+                                .debug_selector(|| "inline-group-ungroup".to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ungroup_node_group_with_undo(&gid_ungroup);
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
     }
 
     pub(super) fn render_node_params_controls(

@@ -6,9 +6,12 @@ use crate::app::*;
 pub enum SettingsTab {
     #[default]
     Recording,
+    Audio,
     Assets,
     Obs,
     Driver,
+    Appearance,
+    Advanced,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1683,6 +1686,170 @@ impl VoxidApp {
         body
     }
 
+    pub(in crate::app) fn render_settings_audio_tab(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let current_frames = self.state.audio_status.block_size_frames;
+        let switching = self.is_buffer_switch_in_progress();
+        let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
+        let mut preset_buttons = div().max_w_full().flex().flex_wrap().items_center().gap_1();
+        for preset in voxid::config::BUFFER_FRAME_PRESETS {
+            let active = current_frames == preset;
+            if switching || is_browser_demo {
+                preset_buttons = preset_buttons.child(
+                    pill_button_disabled(format!("buffer-preset-{preset}"), format!("{preset}"))
+                        .px(px(8.0))
+                        .flex_shrink_0()
+                        .debug_selector(move || format!("buffer-preset-{preset}")),
+                );
+            } else {
+                preset_buttons = preset_buttons.child(
+                    pill_button(
+                        format!("buffer-preset-{preset}"),
+                        format!("{preset}"),
+                        active,
+                    )
+                    .px(px(8.0))
+                    .flex_shrink_0()
+                    .debug_selector(move || format!("buffer-preset-{preset}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_buffer_frames(preset);
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+        div()
+            .id("settings-tab-audio")
+            .debug_selector(|| "settings-tab-audio".to_string())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Audio"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Audio buffer size and device performance controls."),
+            )
+            .when(!is_browser_demo, |col| {
+                col.child(
+                    toolbar_group("Buffer (frames):", preset_buttons)
+                        .id("waveform-buffer-presets")
+                        .debug_selector(|| "waveform-buffer-presets".to_string()),
+                )
+            })
+    }
+
+    pub(in crate::app) fn render_settings_appearance_tab(
+        &mut self,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("settings-tab-appearance")
+            .debug_selector(|| "settings-tab-appearance".to_string())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Appearance"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Display preferences and accessibility text scaling."),
+            )
+    }
+
+    pub(in crate::app) fn render_settings_advanced_tab(
+        &mut self,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (bridge_enabled, bridge_port, bridge_addr) = self.bridge.as_ref().map_or_else(
+            || (false, voxid::config::DEFAULT_LOCAL_BRIDGE_PORT, None),
+            |b| {
+                let cfg = &b.config().local_bridge;
+                (cfg.enabled, cfg.port, b.local_bridge_addr())
+            },
+        );
+        let bridge_pres = stream_deck_bridge_presentation(bridge_enabled, bridge_port, bridge_addr);
+        let mut bridge_status = div()
+            .id("se-bridge-status")
+            .debug_selector(|| "se-bridge-status".to_string())
+            .p_2()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BG_TRACK))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Stream Deck Bridge"),
+            );
+        if let Some(endpoint) = bridge_pres.endpoint_label {
+            bridge_status =
+                bridge_status.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(endpoint));
+        }
+        bridge_status = bridge_status.child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if bridge_pres.is_active {
+                    ACCENT_GREEN
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .bg(rgb(BG_CARD))
+                .text_xs()
+                .text_color(rgb(if bridge_pres.is_active {
+                    ACCENT_GREEN
+                } else {
+                    TEXT_MUTED
+                }))
+                .child(bridge_pres.badge_label),
+        );
+
+        div()
+            .id("settings-tab-advanced")
+            .debug_selector(|| "settings-tab-advanced".to_string())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Advanced"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Bridge connections, diagnostics, and advanced options."),
+            )
+            .child(bridge_status)
+    }
+
     pub(in crate::app) fn render_settings_panel(
         &mut self,
         cx: &mut Context<Self>,
@@ -1706,6 +1873,18 @@ impl VoxidApp {
                 .debug_selector(|| "settings-nav-recording".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_settings_tab(SettingsTab::Recording);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "settings-nav-audio",
+                    "Audio",
+                    active_tab == SettingsTab::Audio,
+                )
+                .debug_selector(|| "settings-nav-audio".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Audio);
                     cx.notify();
                 })),
             )
@@ -1740,13 +1919,40 @@ impl VoxidApp {
                     this.set_settings_tab(SettingsTab::Driver);
                     cx.notify();
                 })),
+            )
+            .child(
+                pill_button(
+                    "settings-nav-appearance",
+                    "Appearance",
+                    active_tab == SettingsTab::Appearance,
+                )
+                .debug_selector(|| "settings-nav-appearance".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Appearance);
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill_button(
+                    "settings-nav-advanced",
+                    "Advanced",
+                    active_tab == SettingsTab::Advanced,
+                )
+                .debug_selector(|| "settings-nav-advanced".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_settings_tab(SettingsTab::Advanced);
+                    cx.notify();
+                })),
             );
 
         let right_pane = match active_tab {
             SettingsTab::Recording => self.render_settings_recording_tab(cx).into_any_element(),
+            SettingsTab::Audio => self.render_settings_audio_tab(cx).into_any_element(),
             SettingsTab::Assets => self.render_settings_assets_tab(cx).into_any_element(),
             SettingsTab::Obs => self.render_settings_obs_tab(cx).into_any_element(),
             SettingsTab::Driver => self.render_settings_driver_tab(cx).into_any_element(),
+            SettingsTab::Appearance => self.render_settings_appearance_tab(cx).into_any_element(),
+            SettingsTab::Advanced => self.render_settings_advanced_tab(cx).into_any_element(),
         };
 
         ModalFrame::new(ModalFrameSpec {

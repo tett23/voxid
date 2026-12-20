@@ -1,6 +1,6 @@
 # ADR 0086: 下部 BGM/SE デッキのモック準拠左右 2 カラムカードレイアウト
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 3-1. ヘッダ行（se-queues-header、常時表示）, I2（se-bridge-status の常時表示部分）","by":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}]
 
 ## 文脈
 

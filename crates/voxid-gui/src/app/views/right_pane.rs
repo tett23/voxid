@@ -286,6 +286,17 @@ impl VoxidApp {
         }
 
         let active_vc_node = self.active_voice_conversion_node();
+        let node_editor_visible = matches!(
+            self.state.center_pane_mode,
+            CenterPaneMode::NodeEditor | CenterPaneMode::Split
+        );
+        let vc_selected_in_node_editor = node_editor_visible
+            && active_vc_node.as_ref().is_some_and(|vc| {
+                matches!(
+                    self.state.graph_selection.as_ref(),
+                    Some(GraphSelectionTarget::GraphNode(sel_id)) if sel_id == &vc.id
+                )
+            });
         let vc_section = div()
             .id("right-pane-vc")
             .debug_selector(|| "right-pane-vc".to_string())
@@ -313,8 +324,20 @@ impl VoxidApp {
                     }),
             )
             .child(match active_vc_node {
+                Some(_) if vc_selected_in_node_editor => div()
+                    .id("right-pane-vc-editing-hint")
+                    .debug_selector(|| "right-pane-vc-editing-hint".to_string())
+                    .p_2()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .bg(rgb(BG_CARD))
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("Editing in Node Inspector.")
+                    .into_any_element(),
                 Some(vc_node) => self
-                    .render_voice_conversion_controls(&vc_node, "", "Calibrate 3s", cx)
+                    .render_voice_conversion_controls(&vc_node, "right-pane-", "Calibrate 3s", cx)
                     .into_any_element(),
                 None => div()
                     .p_2()

@@ -224,14 +224,14 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
         })
         .unwrap();
 
-    // Verify Compressor parameter controls are rendered and clicking + updates ratio.
-    assert!(vcx.debug_bounds("dsp-threshold_db-minus").is_some());
-    assert!(vcx.debug_bounds("dsp-ratio-plus").is_some());
-    assert!(vcx.debug_bounds("dsp-attack_ms-plus").is_some());
-    assert!(vcx.debug_bounds("dsp-release_ms-plus").is_some());
-    assert!(vcx.debug_bounds("dsp-makeup_db-plus").is_some());
+    // Verify Compressor parameter controls are rendered in single canonical inline-graph-param-panel (ADR 0201).
+    assert!(vcx.debug_bounds("inline-dsp-threshold_db-minus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-ratio-plus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-attack_ms-plus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-release_ms-plus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-makeup_db-plus").is_some());
 
-    let ratio_plus = vcx.debug_bounds("dsp-ratio-plus").unwrap().center();
+    let ratio_plus = vcx.debug_bounds("inline-dsp-ratio-plus").unwrap().center();
     vcx.simulate_mouse_down(ratio_plus, MouseButton::Left, Modifiers::none());
     vcx.simulate_mouse_up(ratio_plus, MouseButton::Left, Modifiers::none());
     vcx.run_until_parked();
@@ -278,10 +278,10 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
         })
         .unwrap();
 
-    // Verify Equalizer controls are rendered, and Limiter / NoiseGate controls render when selected.
-    assert!(vcx.debug_bounds("dsp-low_gain_db-plus").is_some());
-    assert!(vcx.debug_bounds("dsp-mid_gain_db-plus").is_some());
-    assert!(vcx.debug_bounds("dsp-high_gain_db-plus").is_some());
+    // Verify Equalizer controls are rendered in single canonical inline inspector, and Limiter / NoiseGate controls render when selected.
+    assert!(vcx.debug_bounds("inline-dsp-low_gain_db-plus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-mid_gain_db-plus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-high_gain_db-plus").is_some());
 
     window
         .update(&mut vcx, |this, _, cx| {
@@ -290,8 +290,8 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
         })
         .unwrap();
     vcx.run_until_parked();
-    assert!(vcx.debug_bounds("dsp-ceiling_db-minus").is_some());
-    assert!(vcx.debug_bounds("dsp-release_ms-plus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-ceiling_db-minus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-release_ms-plus").is_some());
 
     window
         .update(&mut vcx, |this, _, cx| {
@@ -301,7 +301,7 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
         })
         .unwrap();
     vcx.run_until_parked();
-    assert!(vcx.debug_bounds("dsp-threshold_db-minus").is_some());
-    assert!(vcx.debug_bounds("dsp-attack_ms-plus").is_some());
-    assert!(vcx.debug_bounds("dsp-release_ms-plus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-threshold_db-minus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-attack_ms-plus").is_some());
+    assert!(vcx.debug_bounds("inline-dsp-release_ms-plus").is_some());
 }

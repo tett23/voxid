@@ -141,6 +141,17 @@ pub enum ContextMenuState {
         x: f32,
         y: f32,
     },
+    /// Generic progressive-disclosure overflow menu (`top-bar-more`, `chain-menu`, `view-menu`, etc.) (ADR 0201).
+    Overflow {
+        menu_id: &'static str,
+        x: f32,
+        y: f32,
+    },
+    /// Categorized `+ Add Node` palette popover menu (ADR 0201).
+    AddNodePalette {
+        x: f32,
+        y: f32,
+    },
 }
 
 /// Exclusive inline text input focus target blocking destructive root shortcuts

@@ -93,6 +93,13 @@ fn adr0151_i1_i4_a1_a2_zoom_button_dimensions_match_across_modes(cx: &mut gpui::
     vcx.run_until_parked();
     let app = window.root(cx).unwrap();
 
+    // Open waveform-view-menu to expose waveform zoom controls (ADR 0201).
+    app.update(cx, |this, cx| {
+        let _ = this.toggle_overflow_menu("waveform-view-menu", 200.0, 120.0);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+
     // Waveform2D mode: collect all 4 bounds.
     let wf_out = vcx
         .debug_bounds("waveform-zoom-out")
@@ -167,6 +174,13 @@ fn adr0151_i2_a3_zoom_label_width_stable_across_percentages(cx: &mut gpui::TestA
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
     let app = window.root(cx).unwrap();
+
+    // Open waveform-view-menu to expose waveform zoom controls (ADR 0201).
+    app.update(cx, |this, cx| {
+        let _ = this.toggle_overflow_menu("waveform-view-menu", 200.0, 120.0);
+        cx.notify();
+    });
+    vcx.run_until_parked();
 
     // Waveform2D mode: 75%, 100%, 400%, 25%
     let mut wf_label_widths = Vec::new();
@@ -266,6 +280,12 @@ fn adr0151_i3_a4_zoom_buttons_click_and_stop_propagation(cx: &mut gpui::TestAppC
     let app = window.root(cx).unwrap();
 
     // Waveform2D mode clicks (A4)
+    // Open waveform-view-menu to expose waveform zoom controls (ADR 0201).
+    app.update(cx, |this, cx| {
+        let _ = this.toggle_overflow_menu("waveform-view-menu", 200.0, 120.0);
+        cx.notify();
+    });
+    vcx.run_until_parked();
     click_selector(&mut vcx, "waveform-zoom-in");
     app.read_with(cx, |this, _| {
         assert!((this.waveform_zoom - 1.25).abs() < 1e-4);

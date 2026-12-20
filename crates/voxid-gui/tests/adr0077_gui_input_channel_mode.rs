@@ -232,8 +232,8 @@ fn adr0077_i3_a2_bridge_and_gui_inspector_and_node_editor_switch(cx: &mut gpui::
         })
         .unwrap();
 
-    // 2. Click Mono R in node editor right-pane controls (`in-chmode-monor`).
-    click_bounds(&mut vcx, "in-chmode-monor");
+    // 2. Click Mono R in single canonical node editor inline inspector (`inline-in-chmode-monor`, ADR 0201).
+    click_bounds(&mut vcx, "inline-in-chmode-monor");
     window
         .update(&mut vcx, |this, _, _| {
             assert_eq!(
@@ -249,8 +249,8 @@ fn adr0077_i3_a2_bridge_and_gui_inspector_and_node_editor_switch(cx: &mut gpui::
         })
         .unwrap();
 
-    // 3. Click Mono Sum in node editor (`in-chmode-monosum`).
-    click_bounds(&mut vcx, "in-chmode-monosum");
+    // 3. Click Mono Sum in single canonical node editor inline inspector (`inline-in-chmode-monosum`).
+    click_bounds(&mut vcx, "inline-in-chmode-monosum");
     window
         .read_with(&vcx, |this, _| {
             assert_eq!(

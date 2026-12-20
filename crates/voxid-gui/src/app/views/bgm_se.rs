@@ -569,7 +569,38 @@ impl VoxidApp {
             }
         }
 
+        let _ = (mode, fade_sec);
+        let bgm_more_open = matches!(
+            self.active_context_menu(),
+            Some(ContextMenuState::Overflow {
+                menu_id: "bgm-more-menu",
+                ..
+            })
+        );
+        let play_control = if bgm_enabled {
+            small_toggle(
+                "bgm-deck-play",
+                if is_playing { "Stop" } else { "Play" },
+                is_playing,
+            )
+            .debug_selector(|| "bgm-deck-play".to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.bgm_playing {
+                    this.bgm_stop();
+                } else {
+                    this.bgm_play();
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+        } else {
+            small_toggle_disabled("bgm-deck-play", "Play")
+                .debug_selector(|| "bgm-deck-play".to_string())
+                .into_any_element()
+        };
         let header_row = div()
+            .id("bgm-deck-header")
+            .debug_selector(|| "bgm-deck-header".to_string())
             .w_full()
             .flex()
             .items_center()
@@ -577,134 +608,64 @@ impl VoxidApp {
             .gap_2()
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(if bgm_enabled {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_MUTED
-                    }))
-                    .child("BGM Deck"),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(if bgm_enabled {
+                                TEXT_PRIMARY
+                            } else {
+                                TEXT_MUTED
+                            }))
+                            .child("BGM Deck"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(if is_playing && bgm_enabled {
+                                ACCENT_BLUE
+                            } else {
+                                TEXT_MUTED
+                            }))
+                            .child(if is_playing && bgm_enabled {
+                                "PLAYING"
+                            } else {
+                                "STOPPED"
+                            }),
+                    ),
             )
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(if is_playing && bgm_enabled {
-                        ACCENT_BLUE
-                    } else {
-                        TEXT_MUTED
-                    }))
-                    .child(if is_playing && bgm_enabled {
-                        "PLAYING"
-                    } else {
-                        "STOPPED"
-                    }),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(play_control)
+                    .child(
+                        overflow_menu_trigger(
+                            OverflowMenuSpec {
+                                trigger_id: "bgm-more-trigger",
+                                trigger_label: "...",
+                                menu_id: "bgm-more-menu",
+                            },
+                            bgm_more_open,
+                        )
+                        .on_click(cx.listener(
+                            |this, ev: &ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                let _ = this.toggle_overflow_menu(
+                                    "bgm-more-menu",
+                                    (f32::from(pos.x) - 160.0).max(8.0),
+                                    (f32::from(pos.y) - 140.0).max(8.0),
+                                );
+                                cx.notify();
+                            },
+                        )),
+                    ),
             );
-
-        let bgm_controls = if bgm_enabled {
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .child(
-                    small_toggle(
-                        "bgm-deck-play",
-                        if is_playing { "Stop" } else { "Play" },
-                        is_playing,
-                    )
-                    .debug_selector(|| "bgm-deck-play".to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.bgm_playing {
-                            this.bgm_stop();
-                        } else {
-                            this.bgm_play();
-                        }
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    small_toggle(
-                        "bgm-mode-instant",
-                        "Instant",
-                        mode == voxid::config::BgmTransitionMode::Instant,
-                    )
-                    .debug_selector(|| "bgm-mode-instant".to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Instant);
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    small_toggle(
-                        "bgm-mode-fade",
-                        "Fade",
-                        mode == voxid::config::BgmTransitionMode::Fade,
-                    )
-                    .debug_selector(|| "bgm-mode-fade".to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.bgm_set_transition_mode(voxid::config::BgmTransitionMode::Fade);
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    small_toggle("bgm-fade-dec", "-0.5s", false)
-                        .debug_selector(|| "bgm-fade-dec".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child(format!("{fade_sec:.1}s")),
-                )
-                .child(
-                    small_toggle("bgm-fade-inc", "+0.5s", false)
-                        .debug_selector(|| "bgm-fade-inc".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
-                            cx.notify();
-                        })),
-                )
-        } else {
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .child(
-                    small_toggle_disabled("bgm-deck-play", "Play")
-                        .debug_selector(|| "bgm-deck-play".to_string()),
-                )
-                .child(
-                    small_toggle_disabled("bgm-mode-instant", "Instant")
-                        .debug_selector(|| "bgm-mode-instant".to_string()),
-                )
-                .child(
-                    small_toggle_disabled("bgm-mode-fade", "Fade")
-                        .debug_selector(|| "bgm-mode-fade".to_string()),
-                )
-                .child(
-                    small_toggle_disabled("bgm-fade-dec", "-0.5s")
-                        .debug_selector(|| "bgm-fade-dec".to_string()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child(format!("{fade_sec:.1}s")),
-                )
-                .child(
-                    small_toggle_disabled("bgm-fade-inc", "+0.5s")
-                        .debug_selector(|| "bgm-fade-inc".to_string()),
-                )
-        };
 
         let status_row = if let Some(reason) = bgm_disabled_reason {
             div()
@@ -753,7 +714,6 @@ impl VoxidApp {
             .overflow_y_scroll()
             .child(header_row)
             .child(track_row)
-            .child(bgm_controls)
             .child(status_row);
 
         if two_columns {
@@ -785,38 +745,17 @@ impl VoxidApp {
             },
         );
         let bridge_pres = stream_deck_bridge_presentation(bridge_enabled, bridge_port, bridge_addr);
-
-        let mut bridge_status = div()
-            .id("se-bridge-status")
-            .debug_selector(|| "se-bridge-status".to_string())
-            .flex()
-            .items_center()
-            .gap_2();
-        if let Some(endpoint) = bridge_pres.endpoint_label {
-            bridge_status =
-                bridge_status.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(endpoint));
-        }
-        bridge_status = bridge_status.child(
-            div()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded_sm()
-                .border_1()
-                .border_color(rgb(if bridge_pres.is_active {
-                    ACCENT_GREEN
-                } else {
-                    BORDER_SUBTLE
-                }))
-                .bg(rgb(BG_TRACK))
-                .text_xs()
-                .text_color(rgb(if bridge_pres.is_active {
-                    ACCENT_GREEN
-                } else {
-                    TEXT_MUTED
-                }))
-                .child(bridge_pres.badge_label),
+        let se_more_open = matches!(
+            self.active_context_menu(),
+            Some(ContextMenuState::Overflow {
+                menu_id: "se-queues-more-menu",
+                ..
+            })
         );
+        let bridge_abnormal = bridge_enabled && !bridge_pres.is_active;
 
+        // Header keeps at most 2 interactive controls: Collapse/Expand and `...` menu (root ADR 0201).
+        // Normal Stream Deck Bridge status lives in Settings -> Advanced; show warning badge only if abnormal.
         let se_queues_header = div()
             .id("se-queues-header")
             .debug_selector(|| "se-queues-header".to_string())
@@ -828,21 +767,42 @@ impl VoxidApp {
             .gap_2()
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(if se_any_enabled {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_MUTED
-                    }))
-                    .child(format!("SE Queues ({total_se_count})")),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(if se_any_enabled {
+                                TEXT_PRIMARY
+                            } else {
+                                TEXT_MUTED
+                            }))
+                            .child(format!("SE Queues ({total_se_count})")),
+                    )
+                    .when(bridge_abnormal, |row| {
+                        row.child(
+                            div()
+                                .id("se-bridge-warning-badge")
+                                .debug_selector(|| "se-bridge-warning-badge".to_string())
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(ACCENT_AMBER))
+                                .bg(rgb(BG_WARN_SURFACE))
+                                .text_xs()
+                                .text_color(rgb(TEXT_WARN))
+                                .child("Bridge Offline"),
+                        )
+                    }),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(bridge_status)
+                    .gap_1()
                     .child(
                         small_toggle(
                             "se-panel-collapse",
@@ -859,6 +819,27 @@ impl VoxidApp {
                             this.persist_ui_layout();
                             cx.notify();
                         })),
+                    )
+                    .child(
+                        overflow_menu_trigger(
+                            OverflowMenuSpec {
+                                trigger_id: "se-queues-more-trigger",
+                                trigger_label: "...",
+                                menu_id: "se-queues-more-menu",
+                            },
+                            se_more_open,
+                        )
+                        .on_click(cx.listener(
+                            |this, ev: &ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                let _ = this.toggle_overflow_menu(
+                                    "se-queues-more-menu",
+                                    (f32::from(pos.x) - 180.0).max(8.0),
+                                    (f32::from(pos.y) - 120.0).max(8.0),
+                                );
+                                cx.notify();
+                            },
+                        )),
                     ),
             );
 
@@ -1001,14 +982,6 @@ impl VoxidApp {
                         })),
                 );
             }
-            left_toolbar = left_toolbar.child(
-                small_toggle("se-deck-add-queue", "+ Add SE Queue", false)
-                    .debug_selector(|| "se-deck-add-queue".to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.add_se_queue_from_deck();
-                        cx.notify();
-                    })),
-            );
 
             let search_label = if self.se_search_query.is_empty() {
                 "Filter SE...".to_string()
@@ -1420,5 +1393,152 @@ impl VoxidApp {
             .flex()
             .flex_col()
             .child(cards_grid)
+    }
+
+    /// Renders the `bgm-more-menu` overflow popover holding transition mode and fade duration
+    /// controls (root ADR 0201).
+    pub(in crate::app) fn render_bgm_more_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let bgm_enabled = self.is_bgm_deck_enabled();
+        let mode = self.bgm_transition_mode;
+        let fade_sec = self.bgm_fade_seconds;
+        let mut frame = OverflowMenuFrame::new("bgm-more-menu", x, y).min_width_px(210.0);
+        if bgm_enabled {
+            frame = frame
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            small_toggle(
+                                "bgm-mode-instant",
+                                "Instant",
+                                mode == voxid::config::BgmTransitionMode::Instant,
+                            )
+                            .debug_selector(|| "bgm-mode-instant".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.bgm_set_transition_mode(
+                                    voxid::config::BgmTransitionMode::Instant,
+                                );
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            small_toggle(
+                                "bgm-mode-fade",
+                                "Fade",
+                                mode == voxid::config::BgmTransitionMode::Fade,
+                            )
+                            .debug_selector(|| "bgm-mode-fade".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.bgm_set_transition_mode(
+                                    voxid::config::BgmTransitionMode::Fade,
+                                );
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            small_toggle("bgm-fade-dec", "-0.5s", false)
+                                .debug_selector(|| "bgm-fade-dec".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("{fade_sec:.1}s")),
+                        )
+                        .child(
+                            small_toggle("bgm-fade-inc", "+0.5s", false)
+                                .debug_selector(|| "bgm-fade-inc".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+        } else {
+            frame = frame
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            small_toggle_disabled("bgm-mode-instant", "Instant")
+                                .debug_selector(|| "bgm-mode-instant".to_string()),
+                        )
+                        .child(
+                            small_toggle_disabled("bgm-mode-fade", "Fade")
+                                .debug_selector(|| "bgm-mode-fade".to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            small_toggle_disabled("bgm-fade-dec", "-0.5s")
+                                .debug_selector(|| "bgm-fade-dec".to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!("{fade_sec:.1}s")),
+                        )
+                        .child(
+                            small_toggle_disabled("bgm-fade-inc", "+0.5s")
+                                .debug_selector(|| "bgm-fade-inc".to_string()),
+                        ),
+                );
+        }
+        frame
+    }
+
+    /// Renders the `se-queues-more-menu` overflow popover holding `+ Add SE Queue` and a link to
+    /// `Stream Deck Bridge` details in `Settings -> Advanced` (root ADR 0201).
+    pub(in crate::app) fn render_se_queues_more_menu(
+        &self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        OverflowMenuFrame::new("se-queues-more-menu", x, y)
+            .min_width_px(220.0)
+            .child(
+                pill_button_menu_item("se-deck-add-queue", "+ Add SE Queue")
+                    .debug_selector(|| "se-deck-add-queue".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.add_se_queue_from_deck();
+                        this.close_all_context_menus();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_menu_item("se-bridge-open-settings", "Stream Deck Bridge Settings")
+                    .debug_selector(|| "se-bridge-open-settings".to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_all_context_menus();
+                        this.set_settings_tab(SettingsTab::Advanced);
+                        this.open_settings_panel();
+                        cx.notify();
+                    })),
+            )
     }
 }

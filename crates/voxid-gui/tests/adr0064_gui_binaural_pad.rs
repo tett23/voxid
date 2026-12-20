@@ -152,7 +152,8 @@ fn adr0064_i8_i9_a5_binaural_pad_mapping_and_inline_controls(cx: &mut gpui::Test
         .unwrap();
     vcx.run_until_parked();
 
-    // Add Binaural Panner node via toolbar button
+    // Add Binaural Panner node via + Add Node palette popover (ADR 0201)
+    click_selector(&mut vcx, "add-node-palette-trigger");
     click_selector(&mut vcx, "add-node-binaural");
 
     let node_id = window
