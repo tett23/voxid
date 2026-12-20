@@ -1,5 +1,6 @@
 //! Integration tests for root ADR 0213: separating Foley-role `LoopAudio` inputs from the
 //! BGM deck, backwards-compatible `serde(default)` TOML loading, and concurrent Foley mixing.
+#![cfg(all(feature = "fs", not(target_arch = "wasm32")))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
