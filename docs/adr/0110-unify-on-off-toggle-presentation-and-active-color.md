@@ -1,6 +1,6 @@
 # ADR 0110: 入出力とノードエディタの ON/OFF トグル表示とアクティブ色の統一
 
-Status: accepted
+Status: superseded {"changes":[{"part":"実装すること 1 と 2、不変条件 I1 と I3（on_off_toggle_presentation(true) と active == true ホバー背景色の ACCENT_BLUE 固定）","by":["docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md"],"kind":"replace"}]}
 
 ## 文脈
 
