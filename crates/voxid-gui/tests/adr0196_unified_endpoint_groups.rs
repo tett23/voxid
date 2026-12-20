@@ -636,3 +636,79 @@ fn adr0196_modal_scrolls_many_conflicts_inside_card_bounds(cx: &mut TestAppConte
         f32::from(modal_bounds.size.height)
     );
 }
+
+#[gpui::test]
+fn adr0196_row_buttons_apply_immediately_and_remove_item_without_batch_button(
+    cx: &mut TestAppContext,
+) {
+    let dir = temp_dir("instant-row-apply");
+    let cfg_path = dir.join("config.toml");
+    let bad_cfg = conflicted_config();
+    vfs::save_config(&cfg_path, &bad_cfg).unwrap();
+
+    let window = cx.add_window(|_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    let initial_count = window
+        .update(&mut vcx, |this, _, _cx| {
+            assert_eq!(this.active_overlay_kind(), OverlayKind::GroupSyncConflict);
+            this.group_sync_conflict_count()
+        })
+        .unwrap();
+    assert!(initial_count >= 2);
+    assert!(
+        vcx.debug_bounds("group-sync-apply-per-conflict").is_none(),
+        "batch apply-per-conflict button must be removed"
+    );
+
+    // Clicking a single conflict row button removes that conflict immediately while keeping modal open if others remain.
+    let btn_bounds = vcx
+        .debug_bounds("group-sync-choice-reassign-0")
+        .or_else(|| vcx.debug_bounds("group-sync-choice-sidebar-0"))
+        .expect("row 0 button bounds");
+    vcx.simulate_click(btn_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    let after_one = window
+        .update(&mut vcx, |this, _, _cx| this.group_sync_conflict_count())
+        .unwrap();
+    assert!(
+        after_one < initial_count,
+        "expected conflict count to shrink after single click: before={initial_count}, after={after_one}"
+    );
+
+    // Continue clicking row 0 until all conflicts are cleared and the modal closes automatically.
+    for _ in 0..32 {
+        let count = window
+            .update(&mut vcx, |this, _, _cx| this.group_sync_conflict_count())
+            .unwrap();
+        if count == 0 {
+            break;
+        }
+        let next_btn = vcx
+            .debug_bounds("group-sync-choice-reassign-0")
+            .or_else(|| vcx.debug_bounds("group-sync-choice-sidebar-0"))
+            .expect("remaining row 0 button bounds");
+        vcx.simulate_click(next_btn.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    window
+        .update(&mut vcx, |this, _, _cx| {
+            let remaining = detect_group_sync_conflicts(&this.desired_config);
+            assert_eq!(
+                remaining.len(),
+                0,
+                "remaining conflicts: {remaining:#?}, last_error={:?}",
+                this.last_error
+            );
+            assert_ne!(this.active_overlay_kind(), OverlayKind::GroupSyncConflict);
+        })
+        .unwrap();
+
+    let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+    assert!(detect_group_sync_conflicts(&saved).is_empty());
+}

@@ -128,6 +128,10 @@ pub enum StateAction {
     ResolveGroupSyncConflicts {
         resolved_config: Box<VoxidConfig>,
     },
+    ResolveSingleGroupSyncConflict {
+        conflict_id: String,
+        resolution: voxid::group_sync::ConflictResolution,
+    },
     SetGroupEnabled {
         id: String,
         enabled: bool,
@@ -524,6 +528,15 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             let next = validate_and_normalize(*resolved_config)?;
             validate_group_sync_invariants(&next)?;
             Ok(next)
+        }
+        StateAction::ResolveSingleGroupSyncConflict {
+            conflict_id,
+            resolution,
+        } => {
+            let resolved =
+                voxid::group_sync::resolve_single_group_sync_conflict(current, &conflict_id, resolution)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            validate_and_normalize(resolved)
         }
         StateAction::SetGroupEnabled { id, enabled } => {
             validate_group_sync_invariants(current)?;
