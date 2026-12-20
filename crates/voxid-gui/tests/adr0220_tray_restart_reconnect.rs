@@ -29,7 +29,8 @@ fn temp_dir(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .subsec_nanos();
-    let dir = PathBuf::from("/tmp").join(format!("vx220-{label}-{}-{n}-{nanos}", std::process::id()));
+    let dir =
+        PathBuf::from("/tmp").join(format!("vx220-{label}-{}-{n}-{nanos}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -164,7 +165,10 @@ fn adr0220_i1_tray_restart_enablement_when_bridge_none(cx: &mut gpui::TestAppCon
 
     cx_attach.update(|_window, app| {
         let model = view_attach.read(app);
-        assert!(model.bridge_mode().is_none(), "expected bridge == None after failed spawner");
+        assert!(
+            model.bridge_mode().is_none(),
+            "expected bridge == None after failed spawner"
+        );
         let snap = model.tray_menu_snapshot();
         assert!(snap.restart_daemon_enabled);
         assert_eq!(snap.daemon_status_label, "Daemon: Disconnected");
@@ -185,7 +189,10 @@ fn adr0220_i1_tray_restart_enablement_when_bridge_none(cx: &mut gpui::TestAppCon
     });
 
     view_embedded.update(cx_embedded, |app, _cx| {
-        assert!(app.bridge_mode().is_none(), "expected bridge == None for invalid TOML");
+        assert!(
+            app.bridge_mode().is_none(),
+            "expected bridge == None for invalid TOML"
+        );
         let snap = app.tray_menu_snapshot();
         assert!(!snap.restart_daemon_enabled);
         assert!(!app.confirm_restart_daemon());
@@ -223,7 +230,10 @@ fn adr0220_i2_i3_tray_restart_transitions_restarting_to_running_and_dedups(
     // Wait briefly so the mock daemon acquires engine.lock before RestartDaemon runs.
     let lock_deadline = Instant::now() + Duration::from_secs(2);
     while !voxid::engine::is_runtime_lock_held(&rt_dir) {
-        assert!(Instant::now() < lock_deadline, "mock daemon did not acquire lock");
+        assert!(
+            Instant::now() < lock_deadline,
+            "mock daemon did not acquire lock"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 
@@ -261,7 +271,10 @@ fn adr0220_i2_i3_tray_restart_transitions_restarting_to_running_and_dedups(
         if done {
             break;
         }
-        assert!(Instant::now() < deadline, "tray restart reconnect timed out");
+        assert!(
+            Instant::now() < deadline,
+            "tray restart reconnect timed out"
+        );
         std::thread::sleep(Duration::from_millis(15));
     }
 
@@ -417,7 +430,10 @@ fn adr0220_i4_tray_restart_while_recording_when_bridge_none(cx: &mut gpui::TestA
         if done {
             break;
         }
-        assert!(Instant::now() < deadline, "recording confirm reinit timed out");
+        assert!(
+            Instant::now() < deadline,
+            "recording confirm reinit timed out"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 

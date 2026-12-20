@@ -2070,7 +2070,8 @@ impl VoxidApp {
         #[cfg(all(unix, not(target_family = "wasm")))]
         {
             if self.bridge_explicit_isolated_shm
-                || self.bridge_attach_policy == Some(crate::bridge::DaemonAttachPolicy::EmbeddedOnly)
+                || self.bridge_attach_policy
+                    == Some(crate::bridge::DaemonAttachPolicy::EmbeddedOnly)
             {
                 voxid::engine::RuntimeMode::EmbeddedInGui
             } else {
@@ -2096,10 +2097,10 @@ impl VoxidApp {
             if self.is_bridge_reinit_in_progress() {
                 return false;
             }
-            let op_id = self
-                .state
-                .loading_tracker
-                .start("Reconnecting audio engine", self.now_ms(), false);
+            let op_id =
+                self.state
+                    .loading_tracker
+                    .start("Reconnecting audio engine", self.now_ms(), false);
             self.bridge_reinit_op_id = Some(op_id);
             if let Some(action) = active_action {
                 self.degraded_diagnosis_modal.active_action = Some(action);
