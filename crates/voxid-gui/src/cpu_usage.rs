@@ -118,7 +118,7 @@ pub fn format_compact_audio_status_label(
     status: &AudioEngineStatus,
     cpu_usage_pct: Option<f32>,
 ) -> String {
-    let sr_khz = if status.sample_rate_hz % 1000 == 0 {
+    let sr_khz = if status.sample_rate_hz.is_multiple_of(1000) {
         format!("{} kHz", status.sample_rate_hz / 1000)
     } else {
         format!("{:.1} kHz", f64::from(status.sample_rate_hz) / 1000.0)
