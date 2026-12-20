@@ -1,6 +1,6 @@
 # ADR 0199: WCAG 2.2 AA ターゲット寸法、テキスト拡大、文字間隔耐性、および 320px リフロー対応
 
-Status: proposed {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md"]}
+Status: accepted-pending {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md"]}
 
 ## 文脈
 

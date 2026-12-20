@@ -1,6 +1,6 @@
 # ADR 0201: UI 情報設計の再構成、段階的開示、および常時表示密度の増築防止ルール
 
-Status: proposed {"depends":["docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md","docs/adr/0196-unify-endpoint-groups-and-conflict-resolution-ui.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md"]}
+Status: accepted-pending {"depends":["docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0195-inspector-routing-alignment-and-labeled-toolbars.md","docs/adr/0196-unify-endpoint-groups-and-conflict-resolution-ui.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md"]}
 
 ## 文脈
 
