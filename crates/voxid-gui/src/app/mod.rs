@@ -115,11 +115,11 @@ pub use crate::quit_guard::{
 };
 
 pub(crate) use crate::ui::controls::{
-    AlignedRouteSlots, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W, aligned_route_header,
-    aligned_route_row, apply_disabled_feedback, apply_interactive_feedback, on_off_toggle,
-    pill_button, pill_button_danger, pill_button_disabled, pill_button_menu_item,
-    pill_button_with_icon, render_zoom_controls, route_column_toggle, small_icon_toggle,
-    small_toggle, small_toggle_disabled, small_toggle_with_icon, toolbar_group,
+    AlignedRouteSlots, GAIN_DB_READOUT_MIN_W_REM, aligned_route_header_with_widths,
+    aligned_route_row_responsive, apply_disabled_feedback, apply_interactive_feedback,
+    on_off_toggle, pill_button, pill_button_danger, pill_button_disabled, pill_button_menu_item,
+    pill_button_with_icon, render_zoom_controls, route_column_toggle, route_column_widths_px,
+    small_icon_toggle, small_toggle, small_toggle_disabled, small_toggle_with_icon, toolbar_group,
 };
 
 mod channels;
@@ -144,7 +144,7 @@ pub use self::views::eq::{
     EQ_FREQ_AXIS_TICKS, EqAxisLabelAlign, EqAxisTickPlacement, EqBandHandleVisualSpec,
     EqFreqTickSpec, eq_band_handle_norm_pos, eq_band_handle_visual_spec,
     eq_curve_drag_params_from_norm, eq_freq_to_norm_x, parse_eq_freq_input,
-    plan_eq_freq_axis_labels,
+    plan_eq_freq_axis_labels, plan_eq_freq_axis_labels_scaled,
 };
 pub use self::views::inspector::{
     PaneHeightDragState, PaneHeightDragTarget, apply_pane_height_drag, clamp_deck_height,
@@ -268,7 +268,8 @@ pub(crate) fn with_truncated_tooltip(
                     .get(target_id.as_ref())
                     .copied()
                     .unwrap_or(0.0);
-                let text_w = measure_text_width_px(window, &full_text, font_size_px);
+                let scale = f32::from(window.rem_size()) / crate::ui::tokens::BASE_REM_SIZE_PX;
+                let text_w = measure_text_width_px(window, &full_text, font_size_px * scale);
                 let content =
                     crate::tooltip::truncated_text_tooltip(&full_text, text_w, available_w);
                 this.begin_tooltip_hover(target_id.as_ref(), content, pos.x.into(), pos.y.into())
@@ -309,6 +310,9 @@ pub struct VoxidApp {
     pub graph_zoom: f32,
     pub waveform_zoom: f32,
     pub waveform_time_zoom: f32,
+    pub ui_text_scale: f32,
+    pub narrow_reflow_pane: NarrowReflowPane,
+    pub(crate) last_viewport_size: Cell<(f32, f32)>,
     pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
     pub(crate) canvas_bounds: Rc<Cell<(f32, f32)>>,
     pub(crate) dragging_endpoint: Option<(crate::node_editor::EndpointDragTarget, f32, f32)>,
@@ -526,6 +530,24 @@ impl Render for VoxidApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_FRAME);
         self.attach_window(window, cx);
+        let rem_px = crate::ui::rem_size_px_for_scale(self.ui_text_scale);
+        window.set_rem_size(px(rem_px));
+        let vp = window.viewport_size();
+        let vp_w: f32 = vp.width.into();
+        let vp_h: f32 = vp.height.into();
+        let safe_vp_w = if vp_w.is_finite() && vp_w > 0.0 {
+            vp_w
+        } else {
+            1360.0
+        };
+        let safe_vp_h = if vp_h.is_finite() && vp_h > 0.0 {
+            vp_h
+        } else {
+            860.0
+        };
+        self.last_viewport_size.set((safe_vp_w, safe_vp_h));
+        let reflow = plan_shell_reflow_layout(safe_vp_w, safe_vp_h);
+
         let mut root = div()
             .relative()
             .size_full()
@@ -581,6 +603,20 @@ impl Render for VoxidApp {
                 let key = event.keystroke.key.as_str();
                 let cmd_or_ctrl =
                     event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+                if cmd_or_ctrl
+                    && !event.keystroke.modifiers.alt
+                    && !this.is_text_input_focused()
+                    && let Some(delta) = ui_text_scale_shortcut_action(&event.keystroke)
+                {
+                    match delta {
+                        UiTextScaleShortcut::ZoomIn => this.step_ui_text_scale(1.0),
+                        UiTextScaleShortcut::ZoomOut => this.step_ui_text_scale(-1.0),
+                        UiTextScaleShortcut::Reset => this.reset_ui_text_scale(),
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if cmd_or_ctrl
                     && !event.keystroke.modifiers.alt
                     && event.keystroke.key.eq_ignore_ascii_case("z")
@@ -736,25 +772,94 @@ impl Render for VoxidApp {
                 }),
             )
             .child(bounds_tracker(Rc::clone(&self.window_root_bounds)))
-            .child(self.render_top_bar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
+            .child(self.render_top_bar(cx));
+
+        root = match reflow.mode {
+            ReflowMode::ThreePane => root
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .overflow_hidden()
+                        .child(self.render_sidebar(cx))
+                        .child(self.render_center_pane(cx))
+                        .child(self.render_right_pane(cx)),
+                )
+                .child(self.render_pane_height_divider(
+                    "deck-height-divider",
+                    PaneHeightDragTarget::BottomDeckHeight,
+                    cx,
+                ))
+                .child(self.render_bottom_bgm_se_deck(window, cx)),
+            ReflowMode::SinglePane => {
+                let active_pane = self.narrow_reflow_pane;
+                let tabs = div()
+                    .id("narrow-pane-tabs")
+                    .debug_selector(|| "narrow-pane-tabs".to_string())
                     .w_full()
+                    .px_2()
+                    .py_1()
+                    .bg(rgb(BG_PANEL))
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
                     .flex()
-                    .flex_row()
-                    .overflow_hidden()
-                    .child(self.render_sidebar(cx))
-                    .child(self.render_center_pane(cx))
-                    .child(self.render_right_pane(cx)),
-            )
-            .child(self.render_pane_height_divider(
-                "deck-height-divider",
-                PaneHeightDragTarget::BottomDeckHeight,
-                cx,
-            ))
-            .child(self.render_bottom_bgm_se_deck(window, cx));
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(
+                        [
+                            (
+                                NarrowReflowPane::Channels,
+                                "Channels",
+                                "narrow-tab-channels",
+                            ),
+                            (
+                                NarrowReflowPane::Workspace,
+                                "Workspace",
+                                "narrow-tab-workspace",
+                            ),
+                            (NarrowReflowPane::Voice, "Voice", "narrow-tab-voice"),
+                            (NarrowReflowPane::Deck, "BGM / SE", "narrow-tab-deck"),
+                        ]
+                        .into_iter()
+                        .map(|(pane, label, id)| {
+                            let dbg_id = id;
+                            pill_button(id, label, active_pane == pane)
+                                .debug_selector(move || dbg_id.to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.narrow_reflow_pane = pane;
+                                    cx.notify();
+                                }))
+                        }),
+                    );
+                let content = match active_pane {
+                    NarrowReflowPane::Channels => {
+                        self.render_sidebar_for_reflow(true, cx).into_any_element()
+                    }
+                    NarrowReflowPane::Workspace => self.render_center_pane(cx).into_any_element(),
+                    NarrowReflowPane::Voice => self.render_right_pane(cx).into_any_element(),
+                    NarrowReflowPane::Deck => self
+                        .render_bottom_bgm_se_deck_for_reflow(true, window, cx)
+                        .into_any_element(),
+                };
+                root.child(tabs).child(
+                    div()
+                        .id("narrow-pane-body")
+                        .debug_selector(|| "narrow-pane-body".to_string())
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .min_w(px(0.0))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(content),
+                )
+            }
+        };
 
         if let Some(toast) = self.render_chain_toast(cx) {
             root = root.child(toast);
@@ -863,6 +968,80 @@ impl Render for VoxidApp {
         }
 
         root
+    }
+}
+
+/// Top-level shell layout mode selected from viewport width (root ADR 0199).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReflowMode {
+    #[default]
+    ThreePane,
+    SinglePane,
+}
+
+/// Active pane displayed when [`ReflowMode::SinglePane`] is active (root ADR 0199).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NarrowReflowPane {
+    Channels,
+    #[default]
+    Workspace,
+    Voice,
+    Deck,
+}
+
+/// Shell layout plan derived purely from viewport dimensions (root ADR 0199).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShellReflowLayoutPlan {
+    pub mode: ReflowMode,
+    pub sidebar_stacks_vertically: bool,
+    pub right_pane_full_width: bool,
+    pub center_stacks_eq_in_scroll: bool,
+}
+
+/// Computes the shell reflow plan for `(viewport_w, viewport_h)` (root ADR 0199).
+#[must_use]
+pub fn plan_shell_reflow_layout(viewport_w: f32, viewport_h: f32) -> ShellReflowLayoutPlan {
+    let _ = viewport_h;
+    let narrow = viewport_w.is_finite()
+        && viewport_w > 0.0
+        && viewport_w < crate::ui::tokens::SHELL_NARROW_REFLOW_BREAKPOINT_PX;
+    if narrow {
+        ShellReflowLayoutPlan {
+            mode: ReflowMode::SinglePane,
+            sidebar_stacks_vertically: true,
+            right_pane_full_width: true,
+            center_stacks_eq_in_scroll: true,
+        }
+    } else {
+        ShellReflowLayoutPlan {
+            mode: ReflowMode::ThreePane,
+            sidebar_stacks_vertically: false,
+            right_pane_full_width: false,
+            center_stacks_eq_in_scroll: false,
+        }
+    }
+}
+
+/// Keyboard shortcut action for adjusting `ui_text_scale` (root ADR 0199).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiTextScaleShortcut {
+    ZoomIn,
+    ZoomOut,
+    Reset,
+}
+
+/// Recognizes `Cmd/Ctrl + =/+`, `Cmd/Ctrl + -`, and `Cmd/Ctrl + 0` (root ADR 0199).
+#[must_use]
+pub fn ui_text_scale_shortcut_action(keystroke: &gpui::Keystroke) -> Option<UiTextScaleShortcut> {
+    let modifiers = &keystroke.modifiers;
+    if !(modifiers.platform || modifiers.control) || modifiers.alt {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "=" | "+" => Some(UiTextScaleShortcut::ZoomIn),
+        "-" | "_" => Some(UiTextScaleShortcut::ZoomOut),
+        "0" => Some(UiTextScaleShortcut::Reset),
+        _ => None,
     }
 }
 
@@ -1194,6 +1373,9 @@ impl VoxidApp {
             graph_zoom: ui_layout.graph_zoom,
             waveform_zoom: ui_layout.waveform_zoom,
             waveform_time_zoom: ui_layout.waveform_time_zoom,
+            ui_text_scale: ui_layout.ui_text_scale,
+            narrow_reflow_pane: NarrowReflowPane::default(),
+            last_viewport_size: Cell::new((1360.0, 860.0)),
             graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             canvas_bounds: Rc::new(Cell::new((0.0, 0.0))),
             dragging_endpoint: None,
@@ -1423,6 +1605,34 @@ impl VoxidApp {
         self.graph_pan = (clamped.graph_pan_x, clamped.graph_pan_y);
         self.waveform_zoom = clamped.waveform_zoom;
         self.waveform_time_zoom = clamped.waveform_time_zoom;
+        self.ui_text_scale = clamped.ui_text_scale;
+    }
+
+    /// Sets `ui_text_scale`, clamping to `[1.0, 2.0]`, and persists `ui_layout` (root ADR 0199).
+    pub fn set_ui_text_scale(&mut self, scale: f32) {
+        let clamped = crate::ui::normalize_text_scale(scale);
+        if (self.ui_text_scale - clamped).abs() > 1e-5 {
+            self.ui_text_scale = clamped;
+            self.persist_ui_layout();
+        }
+    }
+
+    /// Steps `ui_text_scale` by `direction * UI_TEXT_SCALE_STEP`, rounded to one decimal (root ADR 0199).
+    pub fn step_ui_text_scale(&mut self, direction: f32) {
+        let raw = self.ui_text_scale + direction * voxid::config::UI_TEXT_SCALE_STEP;
+        let rounded = (raw * 10.0).round() / 10.0;
+        self.set_ui_text_scale(rounded);
+    }
+
+    /// Resets `ui_text_scale` to `1.0` and persists `ui_layout` (root ADR 0199).
+    pub fn reset_ui_text_scale(&mut self) {
+        self.set_ui_text_scale(voxid::config::UI_TEXT_SCALE_DEFAULT);
+    }
+
+    /// Returns a clone of the root focus handle for keyboard shortcut integration tests.
+    #[must_use]
+    pub fn root_focus_handle_for_test(&self) -> gpui::FocusHandle {
+        self.root_focus.clone()
     }
 
     /// Polls `GuiEngineBridge::poll_config_watch()` and applies any external reload outcome.

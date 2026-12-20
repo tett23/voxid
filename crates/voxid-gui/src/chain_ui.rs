@@ -473,6 +473,7 @@ impl crate::app::VoxidApp {
     }
 
     pub(crate) fn render_chain_export_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (vp_w, vp_h) = self.last_viewport_size.get();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "chain-export-backdrop",
             card_id: "chain-export-modal",
@@ -480,6 +481,7 @@ impl crate::app::VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .viewport_size(vp_w, vp_h)
         .child(
             div()
                 .flex()
@@ -616,6 +618,7 @@ impl crate::app::VoxidApp {
     }
 
     pub(crate) fn render_chain_import_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (vp_w, vp_h) = self.last_viewport_size.get();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "chain-import-backdrop",
             card_id: "chain-import-modal",
@@ -623,6 +626,7 @@ impl crate::app::VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .viewport_size(vp_w, vp_h)
         .child(
             div()
                 .flex()
@@ -875,6 +879,7 @@ impl crate::app::VoxidApp {
                 },
             );
 
+        let (vp_w, vp_h) = self.last_viewport_size.get();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "chain-preview-backdrop",
             card_id: "chain-preview-modal",
@@ -882,6 +887,7 @@ impl crate::app::VoxidApp {
             max_height_px: None,
             border_color: BORDER_SUBTLE,
         })
+        .viewport_size(vp_w, vp_h)
         .child(
                         div()
                             .flex()
@@ -991,7 +997,9 @@ impl crate::app::VoxidApp {
 
     pub(crate) fn render_chain_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let toast = self.chain_toast.as_ref()?;
-        let mut banner = ToastBanner::new("chain-toast", toast.message.clone());
+        let (vp_w, _) = self.last_viewport_size.get();
+        let mut banner =
+            ToastBanner::new("chain-toast", toast.message.clone()).viewport_width(vp_w);
         if toast.can_undo {
             banner = banner.action(
                 pill_button("chain-toast-undo", "Undo", true)

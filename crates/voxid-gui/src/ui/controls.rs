@@ -3,22 +3,24 @@
 
 use gpui::{
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, px, rgb,
+    Styled, div, px, rems, rgb,
 };
 
-use crate::ui::accessibility::{InteractiveButtonKind, button_target_spec, scaled_button_metrics};
+use crate::ui::accessibility::{
+    InteractiveButtonKind, TextSpacingSpec, button_target_spec, scaled_button_metrics,
+};
 use crate::ui::ia::NodePaletteCategory;
 use crate::ui::icons::{
     ICON_SIZE_MD_PX, ICON_SIZE_XS_PX, IconKind, render_chevron_icon, render_svg_icon,
 };
 use crate::ui::primitives::{BadgeTone, badge_colors};
 use crate::ui::tokens::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_CONTROL_ACTIVE,
-    BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER, BG_GHOST_ACTIVE,
-    BG_GHOST_HOVER, BG_SELECTED, BG_SELECTED_ACTIVE, BG_SELECTED_HOVER, BG_TOGGLE_OFF,
-    BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK, BORDER_DANGER_HOVER, BORDER_HOVER,
-    BORDER_SELECTED_HOVER, BORDER_SUBTLE, SPACE_XS_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
-    WCAG_TARGET_MIN_PX,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BASE_REM_SIZE_PX, BG_CARD,
+    BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER,
+    BG_GHOST_ACTIVE, BG_GHOST_HOVER, BG_SELECTED, BG_SELECTED_ACTIVE, BG_SELECTED_HOVER,
+    BG_TOGGLE_OFF, BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK, BORDER_DANGER_HOVER,
+    BORDER_HOVER, BORDER_SELECTED_HOVER, BORDER_SUBTLE, SPACE_XS_PX, TEXT_MUTED, TEXT_ON_ACCENT,
+    TEXT_PRIMARY, WCAG_TARGET_MIN_PX,
 };
 
 /// Visual variant for standardized buttons (root ADR 0178).
@@ -389,7 +391,7 @@ pub fn button_shell(
         .items_center()
         .justify_center()
         .gap(px(m.gap_px))
-        .text_size(px(m.font_size_px))
+        .text_size(rems(m.font_size_rem))
         .text_color(rgb(text_color))
 }
 
@@ -512,7 +514,7 @@ pub fn toggle_button(
             .items_center()
             .justify_center()
             .gap(px(m.gap_px))
-            .text_size(px(m.font_size_px))
+            .text_size(rems(m.font_size_rem))
             .text_color(rgb(palette.default.text_color)),
         palette,
     )
@@ -686,7 +688,7 @@ pub fn small_toggle_with_icon(
             .items_center()
             .justify_center()
             .gap(px(m.gap_px))
-            .text_size(px(m.font_size_px))
+            .text_size(rems(m.font_size_rem))
             .text_color(rgb(palette.default.text_color)),
         palette,
     )
@@ -755,11 +757,56 @@ pub fn small_toggle_disabled(
     .child(label.into())
 }
 
-/// Fixed column widths and inter-column gap (px) for aligned inspector routing rows (ADR 0056 >= 24.0 px).
-pub const ROUTE_TOGGLE_COL_W: f32 = 40.0;
-pub const ROUTE_TAP_COL_W: f32 = 44.0;
-pub const ROUTE_STEP_COL_W: f32 = 30.0;
+/// Rem-scaled column widths and minimum sizes for aligned routing rows and readouts (root ADR 0199).
+pub const ROUTE_TOGGLE_COL_REM: f32 = 2.75;
+pub const ROUTE_TAP_COL_REM: f32 = 3.25;
+pub const ROUTE_STEP_COL_REM: f32 = 2.25;
+pub const GAIN_DB_READOUT_MIN_W_REM: f32 = 4.5;
+pub const ZOOM_LABEL_MIN_W_REM: f32 = 2.25;
+pub const ROUTE_LABEL_MIN_W_PX: f32 = 88.0;
 pub const ROUTE_COL_GAP_PX: f32 = 4.0;
+
+/// Resolved pixel widths for the aligned routing controls cluster (root ADR 0199).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RouteColumnWidthsPx {
+    pub toggle_w: f32,
+    pub tap_w: f32,
+    pub step_w: f32,
+    pub gap_px: f32,
+    pub total_w: f32,
+}
+
+/// Computes rem- and text-spacing-aware column widths for inspector routing rows (root ADR 0199).
+#[must_use]
+pub fn route_column_widths_px(
+    rem_size_px: f32,
+    spacing: Option<TextSpacingSpec>,
+) -> RouteColumnWidthsPx {
+    let rem = if rem_size_px.is_finite() && rem_size_px > 0.0 {
+        rem_size_px
+    } else {
+        BASE_REM_SIZE_PX
+    };
+    let expand = spacing.map_or(1.0, TextSpacingSpec::char_width_expansion_factor);
+    let toggle_w = (ROUTE_TOGGLE_COL_REM * rem * expand)
+        .ceil()
+        .max(WCAG_TARGET_MIN_PX);
+    let tap_w = (ROUTE_TAP_COL_REM * rem * expand)
+        .ceil()
+        .max(WCAG_TARGET_MIN_PX);
+    let step_w = (ROUTE_STEP_COL_REM * rem * expand)
+        .ceil()
+        .max(WCAG_TARGET_MIN_PX);
+    let gap_px = ROUTE_COL_GAP_PX;
+    let total_w = toggle_w + tap_w + step_w * 2.0 + gap_px * 3.0;
+    RouteColumnWidthsPx {
+        toggle_w,
+        tap_w,
+        step_w,
+        gap_px,
+        total_w,
+    }
+}
 
 /// Horizontal wrapping row container for labeled toolbar groups.
 pub fn labeled_toolbar_row() -> gpui::Div {
@@ -814,23 +861,25 @@ fn route_column_spacer(width_px: f32) -> gpui::Div {
         .flex_shrink_0()
 }
 
-/// Renders a fixed-column inspector routing header aligned to [`AlignedRouteSlots`].
-pub fn aligned_route_header(
+/// Renders a rem-scaled inspector routing header aligned to [`AlignedRouteSlots`] (root ADR 0195, root ADR 0199).
+pub fn aligned_route_header_with_widths(
     left_label: &'static str,
     toggle_label: &'static str,
     tap_label: &'static str,
     step_label: &'static str,
+    widths: RouteColumnWidthsPx,
 ) -> gpui::Div {
     div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_1()
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(ROUTE_LABEL_MIN_W_PX))
                 .truncate()
                 .text_xs()
                 .text_color(rgb(TEXT_MUTED))
@@ -840,11 +889,11 @@ pub fn aligned_route_header(
             div()
                 .flex()
                 .items_center()
-                .gap(px(ROUTE_COL_GAP_PX))
+                .gap(px(widths.gap_px))
                 .flex_shrink_0()
                 .child(
                     div()
-                        .w(px(ROUTE_TOGGLE_COL_W))
+                        .w(px(widths.toggle_w))
                         .text_xs()
                         .text_center()
                         .text_color(rgb(TEXT_MUTED))
@@ -853,7 +902,7 @@ pub fn aligned_route_header(
                 )
                 .child(
                     div()
-                        .w(px(ROUTE_TAP_COL_W))
+                        .w(px(widths.tap_w))
                         .text_xs()
                         .text_center()
                         .text_color(rgb(TEXT_MUTED))
@@ -862,7 +911,7 @@ pub fn aligned_route_header(
                 )
                 .child(
                     div()
-                        .w(px(ROUTE_STEP_COL_W * 2.0 + ROUTE_COL_GAP_PX))
+                        .w(px(widths.step_w * 2.0 + widths.gap_px))
                         .text_xs()
                         .text_center()
                         .text_color(rgb(TEXT_MUTED))
@@ -872,48 +921,96 @@ pub fn aligned_route_header(
         )
 }
 
-/// Renders a routing row placing caller-built `label_el` (with truncation/tooltip) and fixed-width right columns.
+/// Renders an inspector routing header using default 1x rem column widths (root ADR 0195, root ADR 0199).
+pub fn aligned_route_header(
+    left_label: &'static str,
+    toggle_label: &'static str,
+    tap_label: &'static str,
+    step_label: &'static str,
+) -> gpui::Div {
+    aligned_route_header_with_widths(
+        left_label,
+        toggle_label,
+        tap_label,
+        step_label,
+        route_column_widths_px(BASE_REM_SIZE_PX, None),
+    )
+}
+
+/// Renders a responsive routing row that wraps into two stacked rows when `available_w` cannot fit
+/// `ROUTE_LABEL_MIN_W_PX + widths.total_w` (root ADR 0199).
+pub fn aligned_route_row_responsive(
+    row_id: impl Into<SharedString>,
+    label_el: impl IntoElement,
+    controls_id: impl Into<SharedString>,
+    slots: AlignedRouteSlots,
+    widths: RouteColumnWidthsPx,
+    available_w: Option<f32>,
+) -> gpui::Stateful<gpui::Div> {
+    let controls_id: SharedString = controls_id.into();
+    let dbg_controls_id = controls_id.to_string();
+    let controls = div()
+        .id(controls_id)
+        .debug_selector(move || dbg_controls_id.clone())
+        .flex()
+        .items_center()
+        .gap(px(widths.gap_px))
+        .flex_shrink_0()
+        .child(slots.toggle)
+        .child(
+            slots
+                .tap
+                .unwrap_or_else(|| route_column_spacer(widths.tap_w).into_any_element()),
+        )
+        .child(
+            slots
+                .step_down
+                .unwrap_or_else(|| route_column_spacer(widths.step_w).into_any_element()),
+        )
+        .child(
+            slots
+                .step_up
+                .unwrap_or_else(|| route_column_spacer(widths.step_w).into_any_element()),
+        );
+    let wrap_stacked =
+        available_w.is_some_and(|w| w.is_finite() && w < ROUTE_LABEL_MIN_W_PX + widths.total_w);
+    if wrap_stacked {
+        div()
+            .id(row_id.into())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().w_full().min_w_0().child(label_el))
+            .child(div().w_full().flex().justify_end().child(controls))
+    } else {
+        div()
+            .id(row_id.into())
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().flex_1().min_w_0().overflow_hidden().child(label_el))
+            .child(controls)
+    }
+}
+
+/// Renders a routing row placing caller-built `label_el` (with truncation/tooltip) and rem-scaled right columns.
 pub fn aligned_route_row(
     row_id: impl Into<SharedString>,
     label_el: impl IntoElement,
     controls_id: impl Into<SharedString>,
     slots: AlignedRouteSlots,
 ) -> gpui::Stateful<gpui::Div> {
-    let controls_id: SharedString = controls_id.into();
-    let dbg_controls_id = controls_id.to_string();
-    div()
-        .id(row_id.into())
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_1()
-        .child(div().flex_1().min_w_0().overflow_hidden().child(label_el))
-        .child(
-            div()
-                .id(controls_id)
-                .debug_selector(move || dbg_controls_id.clone())
-                .flex()
-                .items_center()
-                .gap(px(ROUTE_COL_GAP_PX))
-                .flex_shrink_0()
-                .child(slots.toggle)
-                .child(
-                    slots
-                        .tap
-                        .unwrap_or_else(|| route_column_spacer(ROUTE_TAP_COL_W).into_any_element()),
-                )
-                .child(
-                    slots.step_down.unwrap_or_else(|| {
-                        route_column_spacer(ROUTE_STEP_COL_W).into_any_element()
-                    }),
-                )
-                .child(
-                    slots.step_up.unwrap_or_else(|| {
-                        route_column_spacer(ROUTE_STEP_COL_W).into_any_element()
-                    }),
-                ),
-        )
+    aligned_route_row_responsive(
+        row_id,
+        label_el,
+        controls_id,
+        slots,
+        route_column_widths_px(BASE_REM_SIZE_PX, None),
+        None,
+    )
 }
 
 /// Builds a compact `text_xs` `.border_1()` toggle using `ButtonVariant::Primary` / `Secondary` (`>= WCAG AA` & `>= 24.0 px`).
@@ -990,7 +1087,7 @@ pub fn render_zoom_controls<V: 'static>(
                 .id(ids.label)
                 .debug_selector(move || ids.label.to_string())
                 .flex_shrink_0()
-                .min_w(px(36.0))
+                .min_w(rems(ZOOM_LABEL_MIN_W_REM))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1219,10 +1316,11 @@ mod tests {
 
     #[test]
     fn adr0195_i1_route_column_widths_and_contrast_meet_wcag() {
+        let base = route_column_widths_px(BASE_REM_SIZE_PX, None);
         for (name, width) in [
-            ("ROUTE_TOGGLE_COL_W", ROUTE_TOGGLE_COL_W),
-            ("ROUTE_TAP_COL_W", ROUTE_TAP_COL_W),
-            ("ROUTE_STEP_COL_W", ROUTE_STEP_COL_W),
+            ("toggle_w", base.toggle_w),
+            ("tap_w", base.tap_w),
+            ("step_w", base.step_w),
         ] {
             assert!(
                 width >= WCAG_TARGET_MIN_PX,
@@ -1230,10 +1328,14 @@ mod tests {
             );
         }
         const { assert!(ROUTE_COL_GAP_PX > 0.0) };
-        assert_eq!(
-            ROUTE_TOGGLE_COL_W + ROUTE_TAP_COL_W + ROUTE_STEP_COL_W * 2.0 + ROUTE_COL_GAP_PX * 3.0,
-            156.0
-        );
+        assert_eq!(base.toggle_w, 44.0);
+        assert_eq!(base.tap_w, 52.0);
+        assert_eq!(base.step_w, 36.0);
+        assert_eq!(base.total_w, 180.0);
+        let scaled_2x = route_column_widths_px(BASE_REM_SIZE_PX * 2.0, None);
+        assert_eq!(scaled_2x.toggle_w, 88.0);
+        assert_eq!(scaled_2x.tap_w, 104.0);
+        assert_eq!(scaled_2x.step_w, 72.0);
         for variant in [ButtonVariant::Primary, ButtonVariant::Secondary] {
             let palette = control_visual_palette(variant.to_control_visual_kind());
             for (state, style) in [

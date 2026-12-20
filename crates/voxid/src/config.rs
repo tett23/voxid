@@ -911,6 +911,19 @@ pub const WAVEFORM_TIME_ZOOM_MAX: f32 = 8.0;
 /// Default horizontal time zoom factor for the waveform pane (ADR 0165).
 pub const WAVEFORM_TIME_ZOOM_DEFAULT: f32 = 1.0;
 
+/// Minimum UI text scale factor for WCAG 1.4.4 text resizing (root ADR 0199).
+pub const UI_TEXT_SCALE_MIN: f32 = 1.0;
+/// Maximum UI text scale factor for WCAG 1.4.4 text resizing (root ADR 0199).
+pub const UI_TEXT_SCALE_MAX: f32 = 2.0;
+/// Default UI text scale factor for WCAG 1.4.4 text resizing (root ADR 0199).
+pub const UI_TEXT_SCALE_DEFAULT: f32 = 1.0;
+/// Step increment for UI text scale shortcuts and buttons (root ADR 0199).
+pub const UI_TEXT_SCALE_STEP: f32 = 0.1;
+
+const fn default_ui_text_scale() -> f32 {
+    UI_TEXT_SCALE_DEFAULT
+}
+
 const fn default_inspector_height_px() -> f32 {
     INSPECTOR_HEIGHT_DEFAULT_PX
 }
@@ -1008,6 +1021,13 @@ where
     deserialize_f32_or_default(deserializer, WAVEFORM_TIME_ZOOM_DEFAULT)
 }
 
+fn deserialize_ui_text_scale_or_default<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_f32_or_default(deserializer, UI_TEXT_SCALE_DEFAULT)
+}
+
 fn deserialize_optional_non_empty_string<'de, D>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error>
@@ -1066,6 +1086,11 @@ pub struct UiLayoutConfig {
     pub waveform_zoom: f32,
     #[serde(deserialize_with = "deserialize_waveform_time_zoom_or_default")]
     pub waveform_time_zoom: f32,
+    #[serde(
+        default = "default_ui_text_scale",
+        deserialize_with = "deserialize_ui_text_scale_or_default"
+    )]
+    pub ui_text_scale: f32,
 }
 
 impl Default for UiLayoutConfig {
@@ -1088,6 +1113,7 @@ impl Default for UiLayoutConfig {
             graph_pan_y: GRAPH_PAN_DEFAULT,
             waveform_zoom: WAVEFORM_ZOOM_DEFAULT,
             waveform_time_zoom: WAVEFORM_TIME_ZOOM_DEFAULT,
+            ui_text_scale: UI_TEXT_SCALE_DEFAULT,
         }
     }
 }
@@ -1166,6 +1192,17 @@ impl UiLayoutConfig {
         )
     }
 
+    /// Clamps `ui_text_scale` into `[UI_TEXT_SCALE_MIN, UI_TEXT_SCALE_MAX]`, falling back to `1.0` on non-finite values (root ADR 0199).
+    #[must_use]
+    pub fn clamp_ui_text_scale(scale: f32) -> f32 {
+        clamp_finite(
+            scale,
+            UI_TEXT_SCALE_MIN,
+            UI_TEXT_SCALE_MAX,
+            UI_TEXT_SCALE_DEFAULT,
+        )
+    }
+
     /// Returns a copy with all fields clamped to their valid ranges.
     #[must_use]
     pub fn clamped(&self) -> Self {
@@ -1191,6 +1228,7 @@ impl UiLayoutConfig {
             graph_pan_y: Self::clamp_graph_pan(self.graph_pan_y),
             waveform_zoom: Self::clamp_waveform_zoom(self.waveform_zoom),
             waveform_time_zoom: Self::clamp_waveform_time_zoom(self.waveform_time_zoom),
+            ui_text_scale: Self::clamp_ui_text_scale(self.ui_text_scale),
         }
     }
 }

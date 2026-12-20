@@ -1323,6 +1323,15 @@ impl VoxidApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.render_bottom_bgm_se_deck_for_reflow(false, window, cx)
+    }
+
+    pub(in crate::app) fn render_bottom_bgm_se_deck_for_reflow(
+        &mut self,
+        narrow: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_BGM_SE_DECK);
         let available_width_px = {
             let vp_w = f32::from(window.viewport_size().width);
@@ -1378,13 +1387,10 @@ impl VoxidApp {
                 .child(se_card)
         };
 
-        div()
+        let deck = div()
             .id("bottom-bgm-se-deck")
             .debug_selector(|| "bottom-bgm-se-deck".to_string())
             .w_full()
-            .h(px(effective_h))
-            .flex_shrink_0()
-            .overflow_hidden()
             .bg(rgb(BG_PANEL))
             .border_t_1()
             .border_color(rgb(BORDER_SUBTLE))
@@ -1392,7 +1398,12 @@ impl VoxidApp {
             .py(px(DECK_OUTER_PADDING_Y_PX))
             .flex()
             .flex_col()
-            .child(cards_grid)
+            .child(cards_grid);
+        if narrow {
+            deck.flex_1().min_h(px(0.0)).overflow_y_scroll()
+        } else {
+            deck.h(px(effective_h)).flex_shrink_0().overflow_hidden()
+        }
     }
 
     /// Renders the `bgm-more-menu` overflow popover holding transition mode and fade duration

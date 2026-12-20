@@ -13,11 +13,10 @@ use voxid::config::{GraphPortRef, InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::{CenterPaneMode, ChannelId, SelectionTarget};
 use voxid_gui::app::VoxidApp;
+use voxid_gui::ui::accessibility::TextSpacingSpec;
 use voxid_gui::ui::catalog::{ALL_CATALOG_STATES, UiCatalog, UiCatalogView};
-use voxid_gui::ui::controls::{
-    ROUTE_COL_GAP_PX, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W,
-};
-use voxid_gui::ui::tokens::WCAG_TARGET_MIN_PX;
+use voxid_gui::ui::controls::route_column_widths_px;
+use voxid_gui::ui::tokens::{BASE_REM_SIZE_PX, WCAG_TARGET_MIN_PX};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -53,8 +52,8 @@ fn adr0195_i1_a1_inspector_routing_rows_align_and_never_clip(cx: &mut gpui::Test
     // Structural check: inspector uses aligned_route_header / aligned_route_row / route_column_toggle
     // with with_truncated_tooltip and zero-output empty state preserved.
     let inspector_rs = include_str!("../src/app/views/inspector.rs");
-    assert!(inspector_rs.contains("aligned_route_header(\"Output\", \"Send\", \"Tap\", \"dB\")"));
-    assert!(inspector_rs.contains("aligned_route_row("));
+    assert!(inspector_rs.contains("aligned_route_header_with_widths("));
+    assert!(inspector_rs.contains("aligned_route_row_responsive("));
     assert!(inspector_rs.contains("route_column_toggle("));
     assert!(inspector_rs.contains("with_truncated_tooltip("));
     assert!(inspector_rs.contains("in-route-label-"));
@@ -166,21 +165,26 @@ fn adr0195_i1_a1_inspector_routing_rows_align_and_never_clip(cx: &mut gpui::Test
         "controls right-edge mismatch: {dx_ctrl_right} px ({ctrl_0:?} vs {ctrl_1:?})"
     );
 
-    // Fixed total width = 156.0 px.
-    let expected_cluster_w =
-        ROUTE_TOGGLE_COL_W + ROUTE_TAP_COL_W + ROUTE_STEP_COL_W * 2.0 + ROUTE_COL_GAP_PX * 3.0;
+    // Rem- and text-spacing-aware column widths (root ADR 0199).
+    let expected_widths =
+        route_column_widths_px(BASE_REM_SIZE_PX, Some(TextSpacingSpec::wcag_minimum()));
+    let expected_cluster_w = expected_widths.total_w;
     assert!((f32::from(ctrl_0.size.width) - expected_cluster_w).abs() < 1e-3);
     assert!((f32::from(ctrl_1.size.width) - expected_cluster_w).abs() < 1e-3);
 
-    // Labels must never overlap right controls, and controls must stay within inspector-scroll.
+    // Labels must never overlap right controls (either single-row or stacked 2-row per root ADR 0199),
+    // and controls must stay within inspector-scroll.
+    let disjoint = |a: gpui::Bounds<gpui::Pixels>, b: gpui::Bounds<gpui::Pixels>| {
+        a.right() <= b.left() + px(1e-3) || a.bottom() <= b.top() + px(1e-3)
+    };
     assert!(
-        label_0.right() <= ctrl_0.left() + px(1e-3),
+        disjoint(label_0, ctrl_0),
         "long label {:?} overlaps controls {:?}",
         label_0,
         ctrl_0
     );
     assert!(
-        label_1.right() <= ctrl_1.left() + px(1e-3),
+        disjoint(label_1, ctrl_1),
         "short label {:?} overlaps controls {:?}",
         label_1,
         ctrl_1
@@ -198,13 +202,13 @@ fn adr0195_i1_a1_inspector_routing_rows_align_and_never_clip(cx: &mut gpui::Test
         scroll
     );
 
-    // Fixed column widths and >= 24.0 px target height (ADR 0056).
+    // Column widths and >= 24.0 px target height (ADR 0056, root ADR 0199).
     for (name, bounds, expected_w) in [
-        ("in-route-0", toggle_0, ROUTE_TOGGLE_COL_W),
-        ("in-route-1", toggle_1, ROUTE_TOGGLE_COL_W),
-        ("in-tap-0", tap_0, ROUTE_TAP_COL_W),
-        ("in-send-m-0", send_m_0, ROUTE_STEP_COL_W),
-        ("in-send-p-0", send_p_0, ROUTE_STEP_COL_W),
+        ("in-route-0", toggle_0, expected_widths.toggle_w),
+        ("in-route-1", toggle_1, expected_widths.toggle_w),
+        ("in-tap-0", tap_0, expected_widths.tap_w),
+        ("in-send-m-0", send_m_0, expected_widths.step_w),
+        ("in-send-p-0", send_p_0, expected_widths.step_w),
     ] {
         assert!(
             (f32::from(bounds.size.width) - expected_w).abs() < 1e-3,

@@ -757,7 +757,8 @@ pub(in crate::app) fn paint_peak_hold_tick(
 
 pub(in crate::app) fn render_vertical_stereo_meters(levels: TrackMeterLevels) -> impl IntoElement {
     div()
-        .w(px(108.0))
+        .w(gpui::rems(6.75))
+        .min_w(px(108.0))
         .h_full()
         .flex_shrink_0()
         .bg(rgb(BG_WINDOW))
@@ -932,14 +933,14 @@ pub(in crate::app) fn render_vertical_stereo_meters(levels: TrackMeterLevels) ->
                 )
                 .child(
                     div()
-                        .w(px(22.0))
+                        .min_w(gpui::rems(1.75))
                         .h_full()
                         .flex()
                         .flex_col()
                         .justify_between()
                         .items_end()
-                        .text_size(px(8.0))
-                        .line_height(px(8.0))
+                        .text_size(crate::ui::rem_from_base_px(10.0))
+                        .line_height(gpui::relative(crate::ui::tokens::LINE_HEIGHT_MIN_RATIO))
                         .text_color(rgb(TEXT_MUTED))
                         .child("0")
                         .child("-6")
@@ -955,9 +956,9 @@ pub(in crate::app) fn render_vertical_stereo_meters(levels: TrackMeterLevels) ->
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .pr(px(24.0))
-                .text_size(px(9.0))
-                .line_height(px(10.0))
+                .pr(gpui::rems(1.875))
+                .text_size(crate::ui::rem_from_base_px(11.0))
+                .line_height(gpui::relative(crate::ui::tokens::LINE_HEIGHT_MIN_RATIO))
                 .text_color(rgb(TEXT_MUTED))
                 .child("In")
                 .child("Out"),
@@ -966,6 +967,12 @@ pub(in crate::app) fn render_vertical_stereo_meters(levels: TrackMeterLevels) ->
 
 impl VoxidApp {
     pub(in crate::app) fn render_center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = plan_shell_reflow_layout(
+            self.last_viewport_size.get().0,
+            self.last_viewport_size.get().1,
+        )
+        .mode
+            == ReflowMode::SinglePane;
         let mode = self.state.center_pane_mode;
         let (wf_active, ne_active, eq_active, split_active) = self.center_toolbar_active_states();
 
@@ -1275,32 +1282,34 @@ impl VoxidApp {
         };
 
         let body = match mode {
-            CenterPaneMode::Waveform2D => div()
-                .flex_1()
-                .min_h(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .children(waveform_toolbar)
-                .child(
+            CenterPaneMode::Waveform2D => {
+                let mut wf_col = div().flex().flex_col().children(waveform_toolbar).child(
                     div()
                         .id("waveform-scroll")
                         .debug_selector(|| "waveform-scroll".to_string())
                         .flex_1()
-                        .min_h(px(0.0))
+                        .when(narrow, |el| el.min_h(px(160.0)))
+                        .when(!narrow, |el| el.min_h(px(0.0)))
                         .overflow_y_scroll()
                         .track_scroll(&self.waveform_scroll_handle)
                         .children(tracks),
-                )
-                .into_any_element(),
-            CenterPaneMode::NodeEditor => div()
-                .flex_1()
-                .min_h(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(self.render_node_editor(cx))
-                .into_any_element(),
+                );
+                if narrow {
+                    wf_col = wf_col.w_full().min_h(px(160.0)).flex_shrink_0();
+                } else {
+                    wf_col = wf_col.flex_1().min_h(px(0.0)).overflow_hidden();
+                }
+                wf_col.into_any_element()
+            }
+            CenterPaneMode::NodeEditor => {
+                let mut ne_col = div().flex().flex_col().child(self.render_node_editor(cx));
+                if narrow {
+                    ne_col = ne_col.w_full().min_h(px(220.0)).flex_shrink_0();
+                } else {
+                    ne_col = ne_col.flex_1().min_h(px(0.0)).overflow_hidden();
+                }
+                ne_col.into_any_element()
+            }
             CenterPaneMode::Split => {
                 let ratio = clamp_split_ratio(self.split_ratio);
                 let avail_h = self
@@ -1368,16 +1377,34 @@ impl VoxidApp {
             .flex_col()
             .bg(rgb(BG_WINDOW))
             .child(bounds_tracker(Rc::clone(&self.center_pane_bounds)))
-            .child(center_toolbar)
-            .child(body);
-        if self.show_eq_panel {
-            root_col = root_col
-                .child(self.render_pane_height_divider(
-                    "eq-height-divider",
-                    PaneHeightDragTarget::EqPanelHeight,
-                    cx,
-                ))
-                .child(self.render_eq_panel(cx));
+            .child(center_toolbar);
+        if narrow {
+            let mut scroll_col = div()
+                .id("center-narrow-scroll")
+                .debug_selector(|| "center-narrow-scroll".to_string())
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .w_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .child(body);
+            if self.show_eq_panel {
+                scroll_col = scroll_col.child(self.render_eq_panel(cx));
+            }
+            root_col = root_col.w_full().child(scroll_col);
+        } else {
+            root_col = root_col.child(body);
+            if self.show_eq_panel {
+                root_col = root_col
+                    .child(self.render_pane_height_divider(
+                        "eq-height-divider",
+                        PaneHeightDragTarget::EqPanelHeight,
+                        cx,
+                    ))
+                    .child(self.render_eq_panel(cx));
+            }
         }
         root_col
     }
@@ -1616,8 +1643,13 @@ impl VoxidApp {
                                 div()
                                     .id(SharedString::from(format!("clip-{}", cid.0)))
                                     .debug_selector(move || format!("clip-{}", cid.0))
+                                    .min_w(px(WCAG_TARGET_MIN_PX))
+                                    .min_h(px(WCAG_TARGET_MIN_PX))
                                     .px_2()
-                                    .py(px(1.0))
+                                    .py(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .rounded_sm()
                                     .border_1()
                                     .border_color(rgb(if clip_latched {

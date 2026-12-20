@@ -761,20 +761,20 @@ impl VoxidApp {
         let unity_ratio = gain_bar_ratio(0.0);
         let bounds_map = Rc::clone(&self.fader_bounds_map);
         let bounds_map_down = Rc::clone(&self.fader_bounds_map);
+        let dbg_bar_id = bar_id.clone();
         let bar_id_paint = bar_id.clone();
         let bar_id_down = bar_id.clone();
+        let visual_track_height_px = height_px.max(1.0);
+        let hit_height_px = visual_track_height_px.max(WCAG_TARGET_MIN_PX);
 
         div()
             .id(SharedString::from(bar_id))
+            .debug_selector(move || dbg_bar_id.clone())
             .flex()
             .flex_1()
             .min_w(px(40.0))
-            .h(px(height_px))
-            .min_h(px(height_px))
-            .rounded_sm()
-            .bg(rgb(BG_WINDOW))
-            .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .h(px(hit_height_px))
+            .min_h(px(WCAG_TARGET_MIN_PX))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -812,12 +812,25 @@ impl VoxidApp {
                             .borrow_mut()
                             .insert(bar_id_paint.clone(), (origin_x, w));
 
+                        let track_h = visual_track_height_px.min(h.max(1.0));
+                        let track_y = origin_y + (h - track_h) * 0.5;
+
+                        // Visual track background & border centered inside the 24 px hit target (root ADR 0199).
+                        window.paint_quad(quad(
+                            Bounds::new(point(px(origin_x), px(track_y)), size(px(w), px(track_h))),
+                            gpui::Corners::all(px(4.0)),
+                            rgb(BG_WINDOW),
+                            gpui::Edges::all(px(1.0)),
+                            rgb(BORDER_SUBTLE),
+                            gpui::BorderStyle::Solid,
+                        ));
+
                         let fill_w = (w * ratio).clamp(0.0, w);
                         if fill_w > 0.5 {
                             window.paint_quad(quad(
                                 Bounds::new(
-                                    point(px(origin_x), px(origin_y)),
-                                    size(px(fill_w), px(h)),
+                                    point(px(origin_x), px(track_y)),
+                                    size(px(fill_w), px(track_h)),
                                 ),
                                 gpui::Corners::default(),
                                 rgb(fill_color),
@@ -830,7 +843,10 @@ impl VoxidApp {
                         // 0 dB unity reference tick
                         let unity_x = origin_x + (w * unity_ratio);
                         window.paint_quad(quad(
-                            Bounds::new(point(px(unity_x), px(origin_y)), size(px(1.5), px(h))),
+                            Bounds::new(
+                                point(px(unity_x), px(track_y)),
+                                size(px(1.5), px(track_h)),
+                            ),
                             gpui::Corners::default(),
                             rgba(0xffffff66),
                             gpui::Edges::default(),
@@ -843,7 +859,10 @@ impl VoxidApp {
                         let thumb_x = (origin_x + fill_w - thumb_w * 0.5)
                             .clamp(origin_x, origin_x + (w - thumb_w).max(0.0));
                         window.paint_quad(quad(
-                            Bounds::new(point(px(thumb_x), px(origin_y)), size(px(thumb_w), px(h))),
+                            Bounds::new(
+                                point(px(thumb_x), px(track_y)),
+                                size(px(thumb_w), px(track_h)),
+                            ),
                             gpui::Corners::default(),
                             rgb(TEXT_ON_ACCENT),
                             gpui::Edges::all(px(1.0)),
@@ -969,6 +988,8 @@ impl VoxidApp {
                     .id("recording-target-link")
                     .debug_selector(|| "recording-target-link".to_string())
                     .w_full()
+                    .max_w_full()
+                    .min_w(px(WCAG_TARGET_MIN_PX))
                     .min_h(px(WCAG_TARGET_MIN_PX))
                     .px_2()
                     .py_1()
@@ -983,6 +1004,7 @@ impl VoxidApp {
                     .text_color(rgb(link_palette.default.text_color))
                     .flex()
                     .items_center()
+                    .truncate()
                     .cursor_pointer()
                     .child(target_summary)
                     .on_click(cx.listener(|this, _, _, cx| {

@@ -1,20 +1,22 @@
 //! Interactive GPUI UI component catalog and contract verification metadata
 //! (root ADR 0056, root ADR 0075, root ADR 0178, root ADR 0179).
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
     Styled, Window, div, px, rgb,
 };
 
 use crate::ui::accessibility::{
-    InteractiveButtonKind, button_target_spec, meets_wcag_aa, wcag_contrast_ratio,
+    InteractiveButtonKind, TextSpacingSpec, button_target_spec, meets_wcag_aa,
+    normalize_text_scale, rem_size_px_for_scale, wcag_contrast_ratio,
 };
 use crate::ui::controls::{
     AddNodePaletteMenuSpec, AlignedRouteSlots, ButtonVariant, CollapsibleDetailsSpec,
-    OverflowMenuSpec, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W, ZoomControlIds,
-    add_node_palette_trigger, aligned_route_header, aligned_route_row, button, button_disabled,
-    button_with_icon, collapsible_details_toggle, icon_button, labeled_toolbar_row,
-    on_off_toggle_button, overflow_menu_trigger, render_zoom_controls, route_column_toggle,
+    OverflowMenuSpec, ZoomControlIds, add_node_palette_trigger, aligned_route_header_with_widths,
+    aligned_route_row_responsive, button, button_disabled, button_with_icon,
+    collapsible_details_toggle, icon_button, labeled_toolbar_row, on_off_toggle_button,
+    overflow_menu_trigger, render_zoom_controls, route_column_toggle, route_column_widths_px,
     status_badge, toggle_button, toolbar_divider, toolbar_group,
 };
 use crate::ui::ia::NodePaletteCategory;
@@ -775,11 +777,14 @@ pub enum CatalogOverlayPreview {
     ContextMenu,
 }
 
-/// Interactive scrollable visual catalog of all UI layers and states (root ADR 0178).
+/// Interactive scrollable visual catalog of all UI layers and states (root ADR 0178, root ADR 0199).
 pub struct UiCatalogView {
     pub catalog: UiCatalog,
     pub selected_state: &'static str,
     pub preview_overlay: CatalogOverlayPreview,
+    pub preview_text_scale: f32,
+    pub preview_wcag_spacing: bool,
+    pub preview_narrow_320: bool,
 }
 
 impl Default for UiCatalogView {
@@ -795,6 +800,9 @@ impl UiCatalogView {
             catalog: UiCatalog::DEFAULT,
             selected_state: "Default",
             preview_overlay: CatalogOverlayPreview::None,
+            preview_text_scale: 1.0,
+            preview_wcag_spacing: false,
+            preview_narrow_320: false,
         }
     }
 
@@ -804,7 +812,25 @@ impl UiCatalogView {
             catalog,
             selected_state: "Default",
             preview_overlay: CatalogOverlayPreview::None,
+            preview_text_scale: 1.0,
+            preview_wcag_spacing: false,
+            preview_narrow_320: false,
         }
+    }
+
+    /// Sets the catalog preview text scale clamped to `[1.0, 2.0]` (root ADR 0199).
+    pub fn set_preview_text_scale(&mut self, scale: f32) {
+        self.preview_text_scale = normalize_text_scale(scale);
+    }
+
+    /// Toggles WCAG `1.4.12` spacing margin simulation in the catalog preview (root ADR 0199).
+    pub fn set_preview_wcag_spacing(&mut self, enabled: bool) {
+        self.preview_wcag_spacing = enabled;
+    }
+
+    /// Toggles `320 × 640` narrow reflow width preview in the catalog (root ADR 0199).
+    pub fn set_preview_narrow_320(&mut self, enabled: bool) {
+        self.preview_narrow_320 = enabled;
     }
 
     /// Sets the active preview state if it is listed in [`ALL_CATALOG_STATES`].
@@ -1280,11 +1306,21 @@ impl UiCatalogView {
                     );
                 }
                 "aligned-route-row" => {
+                    let rem_px = rem_size_px_for_scale(self.preview_text_scale);
+                    let spacing = self
+                        .preview_wcag_spacing
+                        .then_some(TextSpacingSpec::wcag_minimum());
+                    let route_widths = route_column_widths_px(rem_px, spacing);
                     let connected_name = self.sample_label(
                         "Main Out",
                         "FOSTEX USB AUDIO HP-A4 Long Virtual Output Device",
                     );
                     let disconnected_name = self.sample_label("Aux Bus", "Secondary Bus");
+                    let avail_w = if self.preview_narrow_320 {
+                        Some(288.0)
+                    } else {
+                        Some(314.0)
+                    };
                     card = card.child(
                         div()
                             .id("cat-aligned-route-row")
@@ -1294,8 +1330,14 @@ impl UiCatalogView {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(aligned_route_header("Output", "Send", "Tap", "dB"))
-                            .child(aligned_route_row(
+                            .child(aligned_route_header_with_widths(
+                                "Output",
+                                "Send",
+                                "Tap",
+                                "dB",
+                                route_widths,
+                            ))
+                            .child(aligned_route_row_responsive(
                                 "cat-route-row-connected",
                                 div()
                                     .w_full()
@@ -1310,7 +1352,7 @@ impl UiCatalogView {
                                         "cat-route-on",
                                         "ON",
                                         !is_disabled,
-                                        ROUTE_TOGGLE_COL_W,
+                                        route_widths.toggle_w,
                                     )
                                     .into_any_element(),
                                     tap: Some(
@@ -1318,7 +1360,7 @@ impl UiCatalogView {
                                             "cat-route-tap",
                                             if is_active { "Pre" } else { "Post" },
                                             is_active,
-                                            ROUTE_TAP_COL_W,
+                                            route_widths.tap_w,
                                         )
                                         .into_any_element(),
                                     ),
@@ -1327,7 +1369,7 @@ impl UiCatalogView {
                                             "cat-route-m",
                                             "-3",
                                             false,
-                                            ROUTE_STEP_COL_W,
+                                            route_widths.step_w,
                                         )
                                         .into_any_element(),
                                     ),
@@ -1336,13 +1378,15 @@ impl UiCatalogView {
                                             "cat-route-p",
                                             "+3",
                                             false,
-                                            ROUTE_STEP_COL_W,
+                                            route_widths.step_w,
                                         )
                                         .into_any_element(),
                                     ),
                                 },
+                                route_widths,
+                                avail_w,
                             ))
-                            .child(aligned_route_row(
+                            .child(aligned_route_row_responsive(
                                 "cat-route-row-disconnected",
                                 div()
                                     .w_full()
@@ -1357,13 +1401,15 @@ impl UiCatalogView {
                                         "cat-route-off",
                                         "OFF",
                                         false,
-                                        ROUTE_TOGGLE_COL_W,
+                                        route_widths.toggle_w,
                                     )
                                     .into_any_element(),
                                     tap: None,
                                     step_down: None,
                                     step_up: None,
                                 },
+                                route_widths,
+                                avail_w,
                             )),
                     );
                 }
@@ -1945,12 +1991,73 @@ impl CatalogDivExt for gpui::Div {
 }
 
 impl Render for UiCatalogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content_width = if self.selected_state == "Narrow" {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(px(rem_size_px_for_scale(self.preview_text_scale)));
+        let content_width = if self.preview_narrow_320 {
+            Some(px(320.0))
+        } else if self.selected_state == "Narrow" {
             Some(px(520.0))
         } else {
             None
         };
+
+        let wcag_preview_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                toggle_button(
+                    "catalog-scale-100",
+                    "100%",
+                    (self.preview_text_scale - 1.0).abs() < 0.01,
+                    1.0,
+                )
+                .debug_selector(|| "catalog-scale-100".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_preview_text_scale(1.0);
+                    cx.notify();
+                })),
+            )
+            .child(
+                toggle_button(
+                    "catalog-scale-200",
+                    "200%",
+                    (self.preview_text_scale - 2.0).abs() < 0.01,
+                    1.0,
+                )
+                .debug_selector(|| "catalog-scale-200".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_preview_text_scale(2.0);
+                    cx.notify();
+                })),
+            )
+            .child(
+                toggle_button(
+                    "catalog-spacing-wcag",
+                    "1.4.12 Spacing",
+                    self.preview_wcag_spacing,
+                    1.0,
+                )
+                .debug_selector(|| "catalog-spacing-wcag".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_preview_wcag_spacing(!this.preview_wcag_spacing);
+                    cx.notify();
+                })),
+            )
+            .child(
+                toggle_button(
+                    "catalog-reflow-320",
+                    "320x640",
+                    self.preview_narrow_320,
+                    1.0,
+                )
+                .debug_selector(|| "catalog-reflow-320".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_preview_narrow_320(!this.preview_narrow_320);
+                    cx.notify();
+                })),
+            );
 
         let state_bar = div().flex().flex_wrap().items_center().gap_1().children(
             ALL_CATALOG_STATES.into_iter().map(|state| {
@@ -2020,7 +2127,8 @@ impl Render for UiCatalogView {
                                 BadgeTone::Info,
                             )),
                     )
-                    .child(state_bar),
+                    .child(state_bar)
+                    .child(wcag_preview_bar),
             )
             .child(
                 div()
@@ -2029,6 +2137,9 @@ impl Render for UiCatalogView {
                     .flex_1()
                     .overflow_y_scroll()
                     .p_4()
+                    .when(self.preview_wcag_spacing, |el| {
+                        el.line_height(gpui::relative(crate::ui::tokens::LINE_HEIGHT_MIN_RATIO))
+                    })
                     .child(body),
             );
 

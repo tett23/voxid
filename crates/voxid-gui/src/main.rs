@@ -199,6 +199,22 @@ fn run_render_tray_preview(out_dir: &std::path::Path) -> Result<(), String> {
 }
 
 #[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+export function read_root_font_size_px() {
+  try {
+    const raw = window.getComputedStyle(document.documentElement).fontSize;
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 16.0;
+  } catch (_err) {
+    return 16.0;
+  }
+}
+"#)]
+extern "C" {
+    fn read_root_font_size_px() -> f32;
+}
+
+#[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn wasm_main() {
     use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
@@ -206,14 +222,23 @@ pub fn wasm_main() {
 
     voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
     gpui_platform::web_init();
-    gpui_platform::single_threaded_web().run(|cx| {
+    let initial_text_scale = voxid_gui::ui::normalize_text_scale(
+        read_root_font_size_px() / voxid_gui::ui::tokens::BASE_REM_SIZE_PX,
+    );
+    gpui_platform::single_threaded_web().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(VoxidApp::new),
+            move |_, cx| {
+                cx.new(|cx| {
+                    let mut app = VoxidApp::new(cx);
+                    app.ui_text_scale = initial_text_scale;
+                    app
+                })
+            },
         )
         .detach();
     });

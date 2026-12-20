@@ -757,6 +757,8 @@ impl crate::app::VoxidApp {
                             .unwrap_or(BORDER_SUBTLE)))
                         .bg(rgb(band_palette.default.bg_color))
                         .flex()
+                        .flex_wrap()
+                        .min_w(px(0.0))
                         .items_center()
                         .justify_between()
                         .gap_2(),
@@ -781,6 +783,8 @@ impl crate::app::VoxidApp {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w(px(0.0))
                         .items_center()
                         .gap_1()
                         .child(
@@ -817,6 +821,8 @@ impl crate::app::VoxidApp {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w(px(0.0))
                         .items_center()
                         .gap_2()
                         .text_xs()
@@ -939,6 +945,7 @@ impl crate::app::VoxidApp {
             );
         }
 
+        let (vp_w, vp_h) = self.last_viewport_size.get();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "foley-editor-overlay",
             card_id: "foley-editor-modal",
@@ -946,15 +953,21 @@ impl crate::app::VoxidApp {
             max_height_px: Some(720.0),
             border_color: BORDER_SUBTLE,
         })
+        .viewport_size(vp_w, vp_h)
         // 1. Header
         .child(
             div()
                 .flex()
+                .flex_wrap()
+                .min_w(px(0.0))
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w(px(0.0))
                         .items_center()
                         .gap_2()
                         .child(
@@ -1019,6 +1032,7 @@ impl crate::app::VoxidApp {
                 .id("foley-editor-overview")
                 .h(px(36.0))
                 .w_full()
+                .min_w(px(0.0))
                 .rounded_sm()
                 .bg(rgb(BG_TRACK))
                 .border_1()
@@ -1050,6 +1064,7 @@ impl crate::app::VoxidApp {
                 .id("foley-editor-waveform")
                 .h(px(160.0))
                 .w_full()
+                .min_w(px(0.0))
                 .rounded_sm()
                 .bg(rgb(BG_TRACK))
                 .border_1()
@@ -1146,12 +1161,16 @@ impl crate::app::VoxidApp {
         .child(
             div()
                 .flex()
+                .flex_wrap()
+                .min_w(px(0.0))
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w(px(0.0))
                         .items_center()
                         .gap_1()
                         .child(
@@ -1347,11 +1366,16 @@ impl crate::app::VoxidApp {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w(px(0.0))
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
+                                .min_w(px(0.0))
                                 .items_center()
                                 .gap_1()
                                 .child(
@@ -1384,6 +1408,8 @@ impl crate::app::VoxidApp {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
+                                .min_w(px(0.0))
                                 .items_center()
                                 .gap_1()
                                 .child(small_toggle("foley-eq-flat", "Flat", false).on_click(
@@ -1473,6 +1499,8 @@ impl crate::app::VoxidApp {
         .child(
             div()
                 .flex()
+                .flex_wrap()
+                .min_w(px(0.0))
                 .items_center()
                 .justify_between()
                 .gap_2()
@@ -1485,6 +1513,8 @@ impl crate::app::VoxidApp {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w(px(0.0))
                         .items_center()
                         .gap_2()
                         .child(small_toggle("foley-save-new", "Save New", false).on_click(

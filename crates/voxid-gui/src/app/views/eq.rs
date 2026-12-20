@@ -165,15 +165,24 @@ pub fn eq_freq_to_norm_x(freq_hz: f32) -> f32 {
     ((clamped.ln() - min_log) / (max_log - min_log)).clamp(0.0, 1.0)
 }
 
-/// Plans visible logarithmic frequency axis labels for `axis_width_px`, thinning by priority (ADR 0068).
+/// Plans visible logarithmic frequency axis labels for `axis_width_px` with `ui_text_scale`
+/// and optional WCAG `1.4.12` spacing expansion (ADR 0068, root ADR 0199).
 #[must_use]
-pub fn plan_eq_freq_axis_labels(axis_width_px: f32) -> Vec<EqAxisTickPlacement> {
+pub fn plan_eq_freq_axis_labels_scaled(
+    axis_width_px: f32,
+    text_scale: f32,
+    spacing: Option<crate::ui::TextSpacingSpec>,
+) -> Vec<EqAxisTickPlacement> {
     if !axis_width_px.is_finite() || axis_width_px <= 0.0 {
         return Vec::new();
     }
+    let scale = crate::ui::normalize_text_scale(text_scale);
+    let expand = spacing.map_or(1.0, crate::ui::TextSpacingSpec::char_width_expansion_factor);
+    let char_w = EQ_AXIS_CHAR_WIDTH_PX * scale * expand;
+    let min_gap = EQ_AXIS_LABEL_MIN_GAP_PX * scale;
 
     let left_spec = EQ_FREQ_AXIS_TICKS[0];
-    let w_left = left_spec.label.len() as f32 * EQ_AXIS_CHAR_WIDTH_PX;
+    let w_left = left_spec.label.len() as f32 * char_w;
     if w_left > axis_width_px {
         return Vec::new();
     }
@@ -189,9 +198,9 @@ pub fn plan_eq_freq_axis_labels(axis_width_px: f32) -> Vec<EqAxisTickPlacement> 
     }];
 
     let right_spec = EQ_FREQ_AXIS_TICKS[EQ_FREQ_AXIS_TICKS.len() - 1];
-    let w_right = right_spec.label.len() as f32 * EQ_AXIS_CHAR_WIDTH_PX;
+    let w_right = right_spec.label.len() as f32 * char_w;
     let right_left_px = axis_width_px - w_right;
-    if w_left + EQ_AXIS_LABEL_MIN_GAP_PX > right_left_px {
+    if w_left + min_gap > right_left_px {
         return placed;
     }
     placed.push(EqAxisTickPlacement {
@@ -211,15 +220,14 @@ pub fn plan_eq_freq_axis_labels(axis_width_px: f32) -> Vec<EqAxisTickPlacement> 
         {
             let norm_x = eq_freq_to_norm_x(tick.freq_hz);
             let cx = norm_x * axis_width_px;
-            let lw = tick.label.len() as f32 * EQ_AXIS_CHAR_WIDTH_PX;
+            let lw = tick.label.len() as f32 * char_w;
             let left_px = cx - lw * 0.5;
             let right_px = cx + lw * 0.5;
             if left_px < 0.0 || right_px > axis_width_px {
                 continue;
             }
             let fits = placed.iter().all(|other| {
-                other.right_px + EQ_AXIS_LABEL_MIN_GAP_PX <= left_px
-                    || right_px + EQ_AXIS_LABEL_MIN_GAP_PX <= other.left_px
+                other.right_px + min_gap <= left_px || right_px + min_gap <= other.left_px
             });
             if fits {
                 placed.push(EqAxisTickPlacement {
@@ -237,6 +245,12 @@ pub fn plan_eq_freq_axis_labels(axis_width_px: f32) -> Vec<EqAxisTickPlacement> 
 
     placed.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
     placed
+}
+
+/// Plans visible logarithmic frequency axis labels for `axis_width_px` at `1.0x` scale (ADR 0068).
+#[must_use]
+pub fn plan_eq_freq_axis_labels(axis_width_px: f32) -> Vec<EqAxisTickPlacement> {
+    plan_eq_freq_axis_labels_scaled(axis_width_px, 1.0, None)
 }
 
 /// Returns `true` when the EQ curve canvas maps vertical drag/handle position to `q` instead of `gain_db` (ADR 0057).
@@ -540,6 +554,12 @@ impl VoxidApp {
     }
 
     pub(in crate::app) fn render_eq_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = plan_shell_reflow_layout(
+            self.last_viewport_size.get().0,
+            self.last_viewport_size.get().1,
+        )
+        .mode
+            == ReflowMode::SinglePane;
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_EQ_PANEL);
         let eq = self.active_eq_config();
         let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
@@ -848,6 +868,12 @@ impl VoxidApp {
             } else {
                 div()
                     .id("eq-freq-edit-btn")
+                    .debug_selector(|| "eq-freq-edit-btn".to_string())
+                    .min_w(px(WCAG_TARGET_MIN_PX))
+                    .min_h(px(WCAG_TARGET_MIN_PX))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .px_1()
                     .rounded_sm()
                     .cursor_pointer()
@@ -1031,14 +1057,24 @@ impl VoxidApp {
         } else {
             320.0
         };
-        let mut axis_inner = div().relative().w_full().h_full();
-        for p in plan_eq_freq_axis_labels(axis_width_px) {
+        let mut axis_inner = div()
+            .id("eq-freq-axis-inner")
+            .debug_selector(|| "eq-freq-axis-inner".to_string())
+            .relative()
+            .w_full()
+            .min_h(gpui::rems(0.75 * crate::ui::tokens::LINE_HEIGHT_MIN_RATIO));
+        for p in plan_eq_freq_axis_labels_scaled(
+            axis_width_px,
+            self.ui_text_scale,
+            Some(crate::ui::TextSpacingSpec::wcag_minimum()),
+        ) {
             let label_el = match p.align {
                 EqAxisLabelAlign::Left => div()
                     .absolute()
                     .left(px(0.0))
                     .top_0()
                     .text_xs()
+                    .line_height(gpui::relative(crate::ui::tokens::LINE_HEIGHT_MIN_RATIO))
                     .text_color(rgb(TEXT_MUTED))
                     .child(p.label),
                 EqAxisLabelAlign::Right => div()
@@ -1046,6 +1082,7 @@ impl VoxidApp {
                     .right(px(0.0))
                     .top_0()
                     .text_xs()
+                    .line_height(gpui::relative(crate::ui::tokens::LINE_HEIGHT_MIN_RATIO))
                     .text_color(rgb(TEXT_MUTED))
                     .child(p.label),
                 EqAxisLabelAlign::Center => div()
@@ -1056,6 +1093,7 @@ impl VoxidApp {
                     .flex()
                     .justify_center()
                     .text_xs()
+                    .line_height(gpui::relative(crate::ui::tokens::LINE_HEIGHT_MIN_RATIO))
                     .text_color(rgb(TEXT_MUTED))
                     .child(p.label),
             };
@@ -1063,11 +1101,12 @@ impl VoxidApp {
         }
         let freq_axis = div()
             .id("eq-freq-axis")
+            .debug_selector(|| "eq-freq-axis".to_string())
             .w_full()
-            .h(px(EQ_FREQ_AXIS_HEIGHT_PX))
+            .min_h(gpui::rems(1.5))
             .flex_shrink_0()
             .px(px(1.0))
-            .overflow_hidden()
+            .py(px(2.0))
             .child(axis_inner);
         let curve_section = div()
             .w_full()
@@ -1079,10 +1118,11 @@ impl VoxidApp {
             .child(curve_box)
             .child(freq_axis);
 
-        div()
-            .h(px(effective_h))
+        let panel = div()
+            .id("eq-panel")
+            .debug_selector(|| "eq-panel".to_string())
+            .w_full()
             .flex_shrink_0()
-            .overflow_hidden()
             .border_t_1()
             .border_color(rgb(BORDER_SUBTLE))
             .bg(rgb(BG_PANEL))
@@ -1093,6 +1133,11 @@ impl VoxidApp {
             .child(header)
             .child(curve_section)
             .child(band_pills)
-            .child(band_controls)
+            .child(band_controls);
+        if narrow {
+            panel.min_h(px(EQ_PANEL_HEIGHT_MIN_PX))
+        } else {
+            panel.h(px(effective_h)).overflow_hidden()
+        }
     }
 }

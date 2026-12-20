@@ -4,10 +4,14 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, SharedString, Styled, Window, div, px, rgb, rgba,
+    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    px, rgb, rgba,
 };
 
-use crate::ui::tokens::{ACCENT_BLUE, BACKDROP_MODAL, BG_CARD, BG_PANEL, TEXT_MUTED, TEXT_PRIMARY};
+use crate::ui::tokens::{
+    ACCENT_BLUE, BACKDROP_MODAL, BG_CARD, BG_PANEL, MODAL_VIEWPORT_MARGIN_PX, TEXT_MUTED,
+    TEXT_PRIMARY,
+};
 
 /// Structural specification for a modal backdrop and centered card (root ADR 0178).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -17,6 +21,31 @@ pub struct ModalFrameSpec {
     pub width_px: f32,
     pub max_height_px: Option<f32>,
     pub border_color: u32,
+}
+
+/// Clamps modal card `(width, max_height)` inside the viewport leaving [`MODAL_VIEWPORT_MARGIN_PX`]
+/// margin total across opposite edges (root ADR 0199).
+#[must_use]
+pub fn clamp_modal_card_bounds(
+    spec: ModalFrameSpec,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> (f32, f32) {
+    let safe_vw = if viewport_w.is_finite() && viewport_w > 0.0 {
+        viewport_w
+    } else {
+        spec.width_px + MODAL_VIEWPORT_MARGIN_PX
+    };
+    let safe_vh = if viewport_h.is_finite() && viewport_h > 0.0 {
+        viewport_h
+    } else {
+        spec.max_height_px.unwrap_or(720.0) + MODAL_VIEWPORT_MARGIN_PX
+    };
+    let max_w = (safe_vw - MODAL_VIEWPORT_MARGIN_PX).max(240.0);
+    let max_h = (safe_vh - MODAL_VIEWPORT_MARGIN_PX).max(160.0);
+    let card_w = spec.width_px.min(max_w);
+    let card_max_h = spec.max_height_px.unwrap_or(f32::INFINITY).min(max_h);
+    (card_w, card_max_h)
 }
 
 type MouseDownHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -37,6 +66,7 @@ fn block_all_pointer_and_scroll(el: gpui::Stateful<gpui::Div>) -> gpui::Stateful
 pub struct ModalFrame {
     spec: ModalFrameSpec,
     card_max_width_px: Option<f32>,
+    viewport_size: Option<(f32, f32)>,
     backdrop_left_down: Option<MouseDownHandler>,
     backdrop_focus: Option<FocusHandle>,
     backdrop_key_down: Option<KeyDownHandler>,
@@ -52,6 +82,7 @@ impl ModalFrame {
         Self {
             spec,
             card_max_width_px: None,
+            viewport_size: None,
             backdrop_left_down: None,
             backdrop_focus: None,
             backdrop_key_down: None,
@@ -71,6 +102,13 @@ impl ModalFrame {
     #[must_use]
     pub fn card_max_width_px(mut self, max_width_px: f32) -> Self {
         self.card_max_width_px = Some(max_width_px);
+        self
+    }
+
+    /// Clamps modal card dimensions to the supplied viewport `(width, height)` in logical px (root ADR 0199).
+    #[must_use]
+    pub fn viewport_size(mut self, viewport_w: f32, viewport_h: f32) -> Self {
+        self.viewport_size = Some((viewport_w, viewport_h));
         self
     }
 
@@ -142,12 +180,31 @@ impl ModalFrame {
         let backdrop_id = self.spec.backdrop_id;
         let card_id = self.spec.card_id;
 
+        let effective_spec = ModalFrameSpec {
+            width_px: match self.card_max_width_px {
+                Some(max_w) => self.spec.width_px.min(max_w),
+                None => self.spec.width_px,
+            },
+            ..self.spec
+        };
         let mut card = div()
             .id(card_id)
-            .debug_selector(move || card_id.to_string())
-            .w(px(self.spec.width_px))
-            .when_some(self.card_max_width_px, |el, max_w| el.max_w(px(max_w)))
-            .when_some(self.spec.max_height_px, |el, max_h| el.max_h(px(max_h)))
+            .debug_selector(move || card_id.to_string());
+        card = match self.viewport_size {
+            Some((vw, vh)) => {
+                let (clamped_w, clamped_max_h) = clamp_modal_card_bounds(effective_spec, vw, vh);
+                card.w(px(clamped_w)).max_w_full().max_h(px(clamped_max_h))
+            }
+            None => card
+                .w(px(effective_spec.width_px))
+                .max_w_full()
+                .when_some(effective_spec.max_height_px, |el, max_h| {
+                    el.max_h(px(max_h))
+                })
+                .max_h_full(),
+        };
+        let mut card = card
+            .overflow_y_scroll()
             .p_4()
             .rounded_md()
             .bg(rgb(BG_PANEL))
@@ -174,6 +231,7 @@ impl ModalFrame {
             .debug_selector(move || backdrop_id.to_string())
             .absolute()
             .inset_0()
+            .p(px(MODAL_VIEWPORT_MARGIN_PX * 0.5))
             .occlude()
             .bg(rgba(BACKDROP_MODAL))
             .flex()
@@ -261,16 +319,27 @@ impl ConfirmDialogFrame {
         self
     }
 
+    /// Clamps dialog card dimensions to the supplied viewport `(width, height)` in logical px (root ADR 0199).
+    #[must_use]
+    pub fn viewport_size(mut self, viewport_w: f32, viewport_h: f32) -> Self {
+        self.frame = self.frame.viewport_size(viewport_w, viewport_h);
+        self
+    }
+
     /// Builds the confirmation dialog element tree.
     #[must_use]
     pub fn build(self) -> gpui::Stateful<gpui::Div> {
         let body = if self.body_lines.len() <= 1 {
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .text_xs()
                 .text_color(rgb(TEXT_MUTED))
                 .children(self.body_lines)
         } else {
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -282,6 +351,8 @@ impl ConfirmDialogFrame {
         self.frame
             .child(
                 div()
+                    .w_full()
+                    .min_w(px(0.0))
                     .text_sm()
                     .text_color(rgb(TEXT_PRIMARY))
                     .child(self.title),
@@ -289,7 +360,9 @@ impl ConfirmDialogFrame {
             .child(body)
             .child(
                 div()
+                    .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_end()
                     .gap_2()
@@ -420,6 +493,7 @@ pub struct ToastBanner {
     id: &'static str,
     bottom_px: f32,
     right_px: f32,
+    max_width_px: Option<f32>,
     border_color: u32,
     message: SharedString,
     actions: Vec<AnyElement>,
@@ -433,10 +507,23 @@ impl ToastBanner {
             id,
             bottom_px: 56.0,
             right_px: 20.0,
+            max_width_px: None,
             border_color: ACCENT_BLUE,
             message: message.into(),
             actions: Vec::new(),
         }
+    }
+
+    /// Clamps the toast width within the given viewport width (root ADR 0199).
+    #[must_use]
+    pub fn viewport_width(mut self, viewport_w: f32) -> Self {
+        if viewport_w.is_finite() && viewport_w > 0.0 {
+            self.max_width_px = Some((viewport_w - 32.0).max(200.0));
+            if viewport_w < 640.0 {
+                self.right_px = self.right_px.min(16.0);
+            }
+        }
+        self
     }
 
     /// Overrides the bottom offset in logical pixels.
@@ -477,6 +564,8 @@ impl ToastBanner {
             .absolute()
             .bottom(px(self.bottom_px))
             .right(px(self.right_px))
+            .max_w_full()
+            .when_some(self.max_width_px, |el, max_w| el.max_w(px(max_w)))
             .occlude()
             .p_3()
             .rounded_md()
@@ -484,6 +573,7 @@ impl ToastBanner {
             .border_1()
             .border_color(rgb(self.border_color))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -492,6 +582,8 @@ impl ToastBanner {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
                     .text_xs()
                     .text_color(rgb(TEXT_PRIMARY))
                     .child(self.message),

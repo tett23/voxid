@@ -540,12 +540,23 @@ Undo および Redo の公開 API は `undo_config` および `redo_config` に�
 テキスト入力フォーカスは `TextFocusTarget` で表現し、`Some(_)` の間はルート `on_key_down` の `Delete`、`Backspace`、および `Cmd/Ctrl+Z` による誤削除と誤 Undo を抑止しつつ、`Cmd+Q` と設定ショートカットは優先受理する。
 
 すべてのモーダルは `ModalFrame`（または 2 択と 3 択に対応する `ConfirmDialogFrame`）を経由し、`.occlude()`、`rgba(BACKDROP_MODAL)`（`0x090d_16cc`）、およびポインタとスクロールイベントの伝播抑止を共通適用する。
+`ModalFrame` は `clamp_modal_card_bounds` および `.viewport_size(viewport_w, viewport_h)`（未指定時も `backdrop` の `8.0 px` パディングとカード側 `.max_w_full().max_h_full()` の二重保護）によりカード幅を `min(spec.width_px, (viewport_w - 16.0).max(240.0))`（`320 px` 幅時は `<= 304.0 px`）、最大高さを `(viewport_h - 16.0).max(160.0)`（`640 px` 高時は `<= 624.0 px`）へ制限し、内部縦スクロール（`.overflow_y_scroll()`）を有効化する（[root ADR 0199](adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md)）。
+`ToastBanner` も `.viewport_width(viewport_w)` と `.flex_wrap()` により狭幅ビューポート内へ収める。
+
+WCAG 2.2 AA のターゲット寸法・テキスト拡大・文字間隔耐性・狭幅リフローは [root ADR 0199](adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md) で規定する。
+小型ボタン群（`bin-dir-*`、`bin-mic-reset`、`recording-target-link`、`clip-{cid}`、`eq-freq-edit-btn`、`asset-import-status-dismiss`、`top_zone_id`）、ゲインフェーダー（`sb-fader-*`、`insp-fader-*`、視覚トラック `10/14 px` を中央維持した `24.0 px` ヒット領域）、4 箇所のペインスプリッタ（`PANE_DIVIDER_HEIGHT_PX = 24.0`、視覚バー `PANE_DIVIDER_VISUAL_HEIGHT_PX = 6.0` を中央維持）、およびノードエディタの縮小表示（`graph_zoom = 0.5..=2.0`、`EndpointZoomLayout` と `scaled_button_metrics`）は常に幅・高さともに `>= 24.0 px` を維持し、[ADR 0116](adr/0116-node-editor-pointer-group-drop-and-zoom-scaling.md) の `24.0 px` 未満縮小規定を置き換える。
+アプリ全体のテキスト拡大率は `UiLayoutConfig.ui_text_scale`（`1.0..=2.0`、非有限値および旧 `config.toml` は `1.0`）として永続化し、`VoxidApp::render` が `window.set_rem_size(px(16.0 * ui_text_scale))` を適用する。
+`ui_text_scale` の操作 UI（`-`、倍率表示、`+`、`Reset 100%`、および `100%`/`125%`/`150%`/`200%` クイックボタン）は [root ADR 0201](adr/0201-ui-information-architecture-and-progressive-disclosure.md) に従い `Settings -> Appearance` タブのみに配置し、全画面共通の `Cmd/Ctrl + =/+`、`Cmd/Ctrl + -`、および `Cmd/Ctrl + 0` ショートカットでも変更できる。
+WASM 版では起動時に `getComputedStyle(document.documentElement).fontSize` から初期倍率を取り込み、`crates/voxid-gui/index.html` の CSS に `1.4.12` 基準（行高 `1.5`、字間 `0.12em`、語間 `0.16em`、段落後間隔 `2em`）を適用する。
+ネイティブ GPUI 側では `TextSpacingSpec::wcag_minimum()` と `relative(1.5)` の行高を適用し、`eq-freq-axis` の固定高とクリッピングを廃止して `axis_inner` に `min_h` を付与するとともに `plan_eq_freq_axis_labels_scaled` でスケールと余白係数に応じてラベルを間引く（[ADR 0068](adr/0068-eq-panel-frequency-axis-labels.md) の固定高・スケール無考慮規定を置換）。
+また、インスペクタ出力ルーティング行は固定 `px` 幅から `rems` および文字間隔連動の `route_column_widths_px`（`ROUTE_TOGGLE_COL_REM = 2.75`、`ROUTE_TAP_COL_REM = 3.25`、`ROUTE_STEP_COL_REM = 2.25`）と狭幅時の 2 段折り返し `aligned_route_row_responsive` へ移行し、ズーム倍率ラベルは `min_w(rems(ZOOM_LABEL_MIN_W_REM))`（`2.25 rem`）、ゲイン数値は `min_w(rems(GAIN_DB_READOUT_MIN_W_REM))`（`4.5 rem`）へ改めている（[ADR 0195](adr/0195-inspector-routing-alignment-and-labeled-toolbars.md) の固定 `px` 列幅規定を置換）。
+主画面は `plan_shell_reflow_layout(viewport_w, viewport_h)` により `viewport_w < 640.0 px`（`SHELL_NARROW_REFLOW_BREAKPOINT_PX`）で `ReflowMode::SinglePane` へ切り替わり、`top-bar` 直下の `narrow-pane-tabs`（`Channels`、`Workspace`、`Voice`、`BGM / SE`）で単一ペインを全幅表示しつつ縦スクロールで全内容へ到達でき、`viewport_w >= 640.0 px` では既存の `ReflowMode::ThreePane` を維持する。
 すべてのコンテキストメニューは `ContextMenuFrame` で描画する。
 `Escape` キーは `handle_escape_key` において、高優先度確認モーダル（`QuitConfirmation`、`RestartConfirmation`）、コンテキストメニューおよびピッカー、インラインテキスト編集、一般モーダルオーバーレイの優先順で処理する。
 確認モーダルが既存オーバーレイを上書きした後の `Escape` は `OverlayState::None` へ戻る。
 ただし、`Settings` 表示中に開いた `ConsentAction::UninstallDriver` 同意モーダル（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)、[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md)）は例外とし、`Settings` を背面に描画したまま、確定時とキャンセル時の双方で `OverlayState::Settings`（`active_settings_tab`）へ戻る。
 
-あわせて、`ui/catalog.rs` は `Tokens`、`Primitives`、`Controls`、`Overlays`、および `Domain Parts` の 5 層を登録する `UiCatalog` と、実 GPUI 上で各状態（`Default`、`Active`、`Disabled`、`Danger`、`Warning`、`LongText`、`Narrow`）を一覧表示する `UiCatalogView` を提供する。
+あわせて、`ui/catalog.rs` は `Tokens`、`Primitives`、`Controls`、`Overlays`、および `Domain Parts` の 5 層を登録する `UiCatalog` と、実 GPUI 上で各状態（`Default`、`Active`、`Disabled`、`Danger`、`Warning`、`LongText`、`Narrow`）に加えて `100%` / `200%` テキスト倍率、`1.4.12 Spacing`、および `320x640` 狭幅リフロー切替を一覧表示する `UiCatalogView` を提供する（[root ADR 0199](adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md)）。
 `voxid-gui` は CLI オプションとして `--catalog` と `--help`（短縮形 `-h`）を備える。
 `--help` と `-h` は全フラグの構文と排他規則を標準出力へ表示して終了コード 0 で返す。
 `--catalog` は `1360x860` の単独ウィンドウで `UiCatalogView` を起動し、`--features native-window` ビルド時のみ利用できる。

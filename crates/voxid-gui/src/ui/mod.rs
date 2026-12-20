@@ -11,8 +11,9 @@ pub mod primitives;
 pub mod tokens;
 
 pub use accessibility::{
-    ButtonTargetSpec, InteractiveButtonKind, ScaledButtonMetrics, button_target_spec,
-    meets_wcag_aa, normalize_layout_scale, scaled_button_metrics, wcag_contrast_ratio,
+    ButtonTargetSpec, InteractiveButtonKind, ScaledButtonMetrics, TextSpacingSpec,
+    button_target_spec, meets_wcag_aa, normalize_layout_scale, normalize_text_scale,
+    rem_from_base_px, rem_size_px_for_scale, scaled_button_metrics, wcag_contrast_ratio,
     wcag_relative_luminance,
 };
 pub use catalog::{
@@ -21,9 +22,11 @@ pub use catalog::{
 };
 pub use controls::{
     AddNodePaletteMenuSpec, AlignedRouteSlots, ButtonVariant, CollapsibleDetailsSpec,
-    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, OnOffTogglePresentation,
-    OverflowMenuSpec, ROUTE_COL_GAP_PX, ROUTE_STEP_COL_W, ROUTE_TAP_COL_W, ROUTE_TOGGLE_COL_W,
-    ZoomControlIds, add_node_palette_trigger, aligned_route_header, aligned_route_row,
+    ControlVisualKind, ControlVisualPalette, ControlVisualStyle, GAIN_DB_READOUT_MIN_W_REM,
+    OnOffTogglePresentation, OverflowMenuSpec, ROUTE_COL_GAP_PX, ROUTE_LABEL_MIN_W_PX,
+    ROUTE_STEP_COL_REM, ROUTE_TAP_COL_REM, ROUTE_TOGGLE_COL_REM, RouteColumnWidthsPx,
+    ZOOM_LABEL_MIN_W_REM, ZoomControlIds, add_node_palette_trigger, aligned_route_header,
+    aligned_route_header_with_widths, aligned_route_row, aligned_route_row_responsive,
     apply_button_feedback, apply_disabled_feedback, apply_interactive_feedback,
     audio_status_pill_palette, button, button_disabled, button_scaled, button_shell,
     button_with_icon, collapsible_details, collapsible_details_toggle, control_visual_palette,
@@ -31,9 +34,9 @@ pub use controls::{
     on_off_toggle_presentation, on_off_toggle_scaled, overflow_menu_trigger, pill_button,
     pill_button_colors, pill_button_danger, pill_button_disabled, pill_button_menu_item,
     pill_button_scaled, pill_button_with_icon, pill_icon_button, render_zoom_controls,
-    route_column_toggle, small_icon_toggle, small_toggle, small_toggle_disabled,
-    small_toggle_scaled, small_toggle_with_icon, status_badge, toggle_button, toolbar_divider,
-    toolbar_group,
+    route_column_toggle, route_column_widths_px, small_icon_toggle, small_toggle,
+    small_toggle_disabled, small_toggle_scaled, small_toggle_with_icon, status_badge,
+    toggle_button, toolbar_divider, toolbar_group,
 };
 pub use ia::{
     ADD_NODE_GROUP_ITEM_ID, NodePaletteCategory, REGION_DENSITY_BUDGETS, RegionDensityBudget,
@@ -45,7 +48,7 @@ pub use icons::{
 };
 pub use overlay::{
     AddNodePaletteMenuFrame, ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec,
-    OverflowMenuFrame, ToastBanner, TooltipCard,
+    OverflowMenuFrame, ToastBanner, TooltipCard, clamp_modal_card_bounds,
 };
 pub use primitives::{
     BadgeTone, badge, badge_colors, divider_horizontal, divider_vertical, empty_state_card,

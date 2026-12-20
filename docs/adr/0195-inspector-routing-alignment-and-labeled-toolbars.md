@@ -1,6 +1,6 @@
 # ADR 0195: インスペクタ出力ルーティング行の縦揃えとラベル付きツールバーの整理
 
-Status: superseded {"changes":[{"part":"実装すること / 3. 波形ツールバーの 2 段構成とラベル明確化, 実装すること / 4. ノードエディタツールバーの 2 段構成とラベル明確化, I2, I3","by":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}],"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0082-top-bar-buf-and-show-voice-layout.md","docs/adr/0144-waveform-zoom-and-node-editor-reset-button.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md","docs/adr/0165-high-resolution-waveform-zoom-and-detail.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3. 波形ツールバーの 2 段構成とラベル明確化, 実装すること / 4. ノードエディタツールバーの 2 段構成とラベル明確化, I2, I3","by":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]},{"part":"実装すること / 1. および 2. (固定列ルーティング行幅 40/44/30 px と単一行配置および min_w(px(36.0))), 型とデータ構造 (ROUTE_TOGGLE_COL_W, ROUTE_TAP_COL_W, ROUTE_STEP_COL_W), 不変条件 / I1 (固定列幅前提)","by":["docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md"]}],"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0082-top-bar-buf-and-show-voice-layout.md","docs/adr/0144-waveform-zoom-and-node-editor-reset-button.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md","docs/adr/0165-high-resolution-waveform-zoom-and-detail.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md"]}
 
 ## 文脈
 

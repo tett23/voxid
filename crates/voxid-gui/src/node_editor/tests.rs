@@ -2554,7 +2554,9 @@ fn adr0116_i5_i6_a1_zoom_out_scales_interior_layout_and_preserves_wcag_at_1x() {
     assert!((layout_half.header_pad_y - 2.0).abs() < 1e-6);
     assert!((layout_half.title_font_size - 7.0).abs() < 1e-6);
     assert!((layout_half.badge_font_size - 6.0).abs() < 1e-6);
-    assert!((layout_half.port_chip_min_h - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+    // Root ADR 0199 supersedes the <24 px shrink rule: port chips and buttons retain >= 24.0 px hit targets.
+    assert!(layout_half.port_chip_min_w >= WCAG_TARGET_MIN_PX);
+    assert!(layout_half.port_chip_min_h >= WCAG_TARGET_MIN_PX);
     assert!((layout_half.port_chip_icon_size - ICON_SIZE_XS_PX * 0.5).abs() < 1e-6);
     assert!((layout_half.group_port_offset_x - 2.0).abs() < 1e-6);
 
@@ -2562,20 +2564,21 @@ fn adr0116_i5_i6_a1_zoom_out_scales_interior_layout_and_preserves_wcag_at_1x() {
         crate::ui::accessibility::InteractiveButtonKind::SmallToggle,
         0.5,
     );
-    assert!((toggle_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
-    assert!((toggle_half.min_height_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
+    assert!(toggle_half.min_width_px >= WCAG_TARGET_MIN_PX);
+    assert!(toggle_half.min_height_px >= WCAG_TARGET_MIN_PX);
     assert!((toggle_half.font_size_px - 7.0).abs() < 1e-6);
 
     let pill_half = crate::ui::accessibility::scaled_button_metrics(
         crate::ui::accessibility::InteractiveButtonKind::PillButton,
         0.5,
     );
-    assert!((pill_half.min_width_px - WCAG_TARGET_MIN_PX * 0.5).abs() < 1e-6);
-    assert!(pill_half.min_height_px >= WCAG_TARGET_MIN_PX * 0.5);
+    assert!(pill_half.min_width_px >= WCAG_TARGET_MIN_PX);
+    assert!(pill_half.min_height_px >= WCAG_TARGET_MIN_PX);
 
     for zoom in [1.0_f32, 1.5] {
         let layout = EndpointZoomLayout::from_zoom(zoom);
         assert!((layout.scale - 1.0).abs() < 1e-6);
+        assert!(layout.port_chip_min_w >= WCAG_TARGET_MIN_PX);
         assert!(layout.port_chip_min_h >= WCAG_TARGET_MIN_PX);
         let toggle = crate::ui::accessibility::scaled_button_metrics(
             crate::ui::accessibility::InteractiveButtonKind::SmallToggle,

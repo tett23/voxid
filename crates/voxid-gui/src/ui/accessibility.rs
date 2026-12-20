@@ -2,9 +2,11 @@
 //! (root ADR 0056, root ADR 0116, root ADR 0178).
 
 use crate::ui::tokens::{
-    FONT_SIZE_MD_PX, PRIMARY_ACTION_MIN_HEIGHT_PX, SPACE_MD_PX, SPACE_SM_PX, SPACE_XS_PX,
-    WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+    BASE_REM_SIZE_PX, FONT_SIZE_MD_PX, LINE_HEIGHT_MIN_RATIO, PRIMARY_ACTION_MIN_HEIGHT_PX,
+    SPACE_MD_PX, SPACE_SM_PX, SPACE_XS_PX, TEXT_SPACING_LETTER_EM, TEXT_SPACING_PARA_RATIO,
+    TEXT_SPACING_WORD_EM, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
 };
+use voxid::config::{UI_TEXT_SCALE_DEFAULT, UI_TEXT_SCALE_MAX, UI_TEXT_SCALE_MIN};
 
 /// Categories of interactive button primitives audited under ADR 0056.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +50,7 @@ pub const fn button_target_spec(kind: InteractiveButtonKind) -> ButtonTargetSpec
     }
 }
 
-/// Zoom-scaled dimensions for an interactive button (ADR 0116).
+/// Zoom-scaled dimensions for an interactive button (ADR 0116, root ADR 0199).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScaledButtonMetrics {
     pub scale: f32,
@@ -58,6 +60,7 @@ pub struct ScaledButtonMetrics {
     pub pad_y_px: f32,
     pub gap_px: f32,
     pub font_size_px: f32,
+    pub font_size_rem: f32,
 }
 
 /// Clamps a layout scale factor to `[0.1, 1.0]`, falling back to `1.0` for non-finite inputs.
@@ -70,7 +73,58 @@ pub fn normalize_layout_scale(scale: f32) -> f32 {
     }
 }
 
-/// Computes zoom-scaled dimensions for `kind` at `scale` (ADR 0116).
+/// Clamps a UI text scale factor to `[1.0, 2.0]`, falling back to `1.0` for non-finite inputs (root ADR 0199).
+#[must_use]
+pub fn normalize_text_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(UI_TEXT_SCALE_MIN, UI_TEXT_SCALE_MAX)
+    } else {
+        UI_TEXT_SCALE_DEFAULT
+    }
+}
+
+/// Converts a UI text scale factor into the root GPUI `rem_size` in logical pixels (root ADR 0199).
+#[must_use]
+pub fn rem_size_px_for_scale(scale: f32) -> f32 {
+    BASE_REM_SIZE_PX * normalize_text_scale(scale)
+}
+
+/// Converts a logical pixel font size measured at `1.0x` scale (`16 px` rem) into `gpui::Rems` (root ADR 0199).
+#[must_use]
+pub fn rem_from_base_px(px_at_1x: f32) -> gpui::Rems {
+    gpui::rems(px_at_1x / BASE_REM_SIZE_PX)
+}
+
+/// WCAG 2.2 `1.4.12` text spacing minimums and expansion multiplier (root ADR 0199).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextSpacingSpec {
+    pub line_height_ratio: f32,
+    pub paragraph_spacing_ratio: f32,
+    pub letter_spacing_em: f32,
+    pub word_spacing_em: f32,
+}
+
+impl TextSpacingSpec {
+    /// Returns the WCAG 2.2 `1.4.12` minimum text spacing specification.
+    #[must_use]
+    pub const fn wcag_minimum() -> Self {
+        Self {
+            line_height_ratio: LINE_HEIGHT_MIN_RATIO,
+            paragraph_spacing_ratio: TEXT_SPACING_PARA_RATIO,
+            letter_spacing_em: TEXT_SPACING_LETTER_EM,
+            word_spacing_em: TEXT_SPACING_WORD_EM,
+        }
+    }
+
+    /// Returns the character advance expansion multiplier for `1.4.12` layout margin budgets
+    /// (while native GPUI `TextStyle` applies `line_height_ratio` directly and WASM CSS applies all 4 properties).
+    #[must_use]
+    pub const fn char_width_expansion_factor(self) -> f32 {
+        1.0 + self.letter_spacing_em + self.word_spacing_em
+    }
+}
+
+/// Computes zoom-scaled dimensions for `kind` at `scale`, enforcing `>= WCAG_TARGET_MIN_PX` floors (ADR 0116, root ADR 0199).
 #[must_use]
 pub fn scaled_button_metrics(kind: InteractiveButtonKind, scale: f32) -> ScaledButtonMetrics {
     let s = normalize_layout_scale(scale);
@@ -82,14 +136,16 @@ pub fn scaled_button_metrics(kind: InteractiveButtonKind, scale: f32) -> ScaledB
         | InteractiveButtonKind::SePadButton
         | InteractiveButtonKind::NodeCardToggle => (SPACE_SM_PX, 3.0),
     };
+    let font_size_px = FONT_SIZE_MD_PX * s;
     ScaledButtonMetrics {
         scale: s,
-        min_width_px: spec.min_width_px * s,
-        min_height_px: spec.min_height_px * s,
+        min_width_px: (spec.min_width_px * s).max(WCAG_TARGET_MIN_PX),
+        min_height_px: (spec.min_height_px * s).max(WCAG_TARGET_MIN_PX),
         pad_x_px: base_px * s,
         pad_y_px: base_py * s,
         gap_px: SPACE_XS_PX * s,
-        font_size_px: FONT_SIZE_MD_PX * s,
+        font_size_px,
+        font_size_rem: font_size_px / BASE_REM_SIZE_PX,
     }
 }
 

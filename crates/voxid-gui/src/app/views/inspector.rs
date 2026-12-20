@@ -5,8 +5,8 @@ use crate::app::*;
 /// Minimum height reserved for the center main pane body + toolbar (ADR 0060).
 pub const MAIN_PANE_MIN_HEIGHT_PX: f32 = 120.0;
 
-/// Thickness of horizontal pane height splitters in logical pixels (ADR 0060).
-pub const PANE_DIVIDER_HEIGHT_PX: f32 = 6.0;
+/// Hit-target thickness of horizontal pane height splitters in logical pixels (ADR 0060, root ADR 0199).
+pub const PANE_DIVIDER_HEIGHT_PX: f32 = crate::ui::tokens::PANE_DIVIDER_HIT_HEIGHT_PX;
 
 /// Active splitter target during a vertical pane-height drag (ADR 0060, ADR 0084).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +153,23 @@ impl VoxidApp {
     }
 
     pub(in crate::app) fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = plan_shell_reflow_layout(
+            self.last_viewport_size.get().0,
+            self.last_viewport_size.get().1,
+        )
+        .mode
+            == ReflowMode::SinglePane;
+        let rem_px = crate::ui::rem_size_px_for_scale(self.ui_text_scale);
+        let route_widths =
+            route_column_widths_px(rem_px, Some(crate::ui::TextSpacingSpec::wcag_minimum()));
+        let insp_avail_w = if narrow {
+            let (vp_w, _) = self.last_viewport_size.get();
+            Some((vp_w - 16.0).max(0.0))
+        } else {
+            self.sidebar_body_bounds
+                .borrow()
+                .map(|b| (f32::from(b.size.width) - 16.0).max(0.0))
+        };
         let mut content = div().flex().flex_col().gap_2();
 
         match self.state.selected_target {
@@ -686,8 +703,13 @@ impl VoxidApp {
                                     ),
                             );
                         } else {
-                            content =
-                                content.child(aligned_route_header("Output", "Send", "Tap", "dB"));
+                            content = content.child(aligned_route_header_with_widths(
+                                "Output",
+                                "Send",
+                                "Tap",
+                                "dB",
+                                route_widths,
+                            ));
                             for (bus_idx, _out_cid, out_name) in outputs {
                                 let bus_id = BusId(bus_idx as u32);
                                 let existing = ch.bus_sends.iter().find(|s| s.bus_id == bus_id);
@@ -724,7 +746,7 @@ impl VoxidApp {
                                     format!("in-route-{}-{bus_idx}", cid.0),
                                     if connected { "ON" } else { "OFF" },
                                     connected,
-                                    ROUTE_TOGGLE_COL_W,
+                                    route_widths.toggle_w,
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_send_update(cid, bus_id, level_db, mode, !connected);
@@ -738,7 +760,7 @@ impl VoxidApp {
                                             tap_id.clone(),
                                             tap_label,
                                             mode == PrePostMode::PreFader,
-                                            ROUTE_TAP_COL_W,
+                                            route_widths.tap_w,
                                         )
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
@@ -761,7 +783,7 @@ impl VoxidApp {
                                         format!("in-send-m-{}-{bus_idx}", cid.0),
                                         "-3",
                                         false,
-                                        ROUTE_STEP_COL_W,
+                                        route_widths.step_w,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.apply_send_update(
@@ -778,7 +800,7 @@ impl VoxidApp {
                                         format!("in-send-p-{}-{bus_idx}", cid.0),
                                         "+3",
                                         false,
-                                        ROUTE_STEP_COL_W,
+                                        route_widths.step_w,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.apply_send_update(
@@ -795,7 +817,7 @@ impl VoxidApp {
                                 } else {
                                     (None, None, None)
                                 };
-                                content = content.child(aligned_route_row(
+                                content = content.child(aligned_route_row_responsive(
                                     format!("in-route-row-{}-{bus_idx}", cid.0),
                                     label_el,
                                     format!("in-route-controls-{}-{bus_idx}", cid.0),
@@ -805,6 +827,8 @@ impl VoxidApp {
                                         step_down,
                                         step_up,
                                     },
+                                    route_widths,
+                                    insp_avail_w,
                                 ));
                             }
                         }
@@ -1574,17 +1598,21 @@ impl VoxidApp {
             None => desired_h,
         };
 
-        div()
+        let insp = div()
             .id("inspector-scroll")
             .debug_selector(|| "inspector-scroll".to_string())
-            .h(px(effective_h))
             .flex_shrink_0()
             .p_2()
             .border_t_1()
             .border_color(rgb(BORDER_SUBTLE))
             .bg(rgb(BG_CARD))
             .overflow_y_scroll()
-            .child(content)
+            .child(content);
+        if narrow {
+            insp.w_full().min_h(px(160.0))
+        } else {
+            insp.h(px(effective_h))
+        }
     }
 
     pub(in crate::app) fn begin_pane_height_drag(
@@ -1675,6 +1703,7 @@ impl VoxidApp {
             graph_pan_y: self.graph_pan.1,
             waveform_zoom: self.waveform_zoom,
             waveform_time_zoom: self.waveform_time_zoom,
+            ui_text_scale: self.ui_text_scale,
         };
         if let Some(bridge) = &mut self.bridge {
             bridge.set_ui_layout(layout);
@@ -1699,15 +1728,15 @@ impl VoxidApp {
         div()
             .id(id)
             .debug_selector(move || id.to_string())
+            .group(id)
             .w_full()
             .h(px(PANE_DIVIDER_HEIGHT_PX))
+            .min_h(px(WCAG_TARGET_MIN_PX))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .cursor_row_resize()
-            .bg(rgb(BG_WINDOW))
-            .hover(|s| s.bg(rgb(BORDER_SUBTLE)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1718,10 +1747,20 @@ impl VoxidApp {
             )
             .child(
                 div()
-                    .w(px(36.0))
-                    .h(px(2.0))
-                    .rounded_full()
-                    .bg(rgb(BORDER_SUBTLE)),
+                    .w_full()
+                    .h(px(crate::ui::tokens::PANE_DIVIDER_VISUAL_HEIGHT_PX))
+                    .bg(rgb(BG_WINDOW))
+                    .group_hover(id, |s| s.bg(rgb(BORDER_SUBTLE)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .h(px(2.0))
+                            .rounded_full()
+                            .bg(rgb(BORDER_SUBTLE)),
+                    ),
             )
     }
 
