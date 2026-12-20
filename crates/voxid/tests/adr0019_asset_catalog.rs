@@ -109,6 +109,10 @@ fn adr0019_i1_catalog_scans_three_categories_and_deduplicates() {
     );
     assert_eq!(
         resolve_drop_source_kind(AudioAssetCategory::Recorded, None),
+        (InputSourceKind::LoopAudio, true)
+    );
+    assert_eq!(
+        resolve_drop_source_kind(AudioAssetCategory::Recorded, Some(false)),
         (InputSourceKind::OneShotAudio, false)
     );
     assert_eq!(

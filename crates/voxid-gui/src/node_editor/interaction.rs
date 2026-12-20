@@ -1233,11 +1233,7 @@ impl crate::app::VoxidApp {
         }
     }
 
-    pub(crate) fn drop_asset_on_node_editor(
-        &mut self,
-        dragged: &DraggedAsset,
-        position: NodePosition,
-    ) {
+    pub fn drop_asset_on_node_editor(&mut self, dragged: &DraggedAsset, position: NodePosition) {
         let entry = AudioAssetEntry {
             id: dragged.asset_id.clone(),
             name: dragged.name.clone(),
@@ -1265,8 +1261,10 @@ impl crate::app::VoxidApp {
         };
         match outcome {
             Ok((input_id, node_res)) => {
-                if entry.category == voxid::config::AudioAssetCategory::Bgm {
-                    self.file_loop_playing.insert(input_id, true);
+                let (source_kind, auto_play) =
+                    voxid::asset_catalog::resolve_drop_source_kind(entry.category, None);
+                if source_kind == voxid::config::InputSourceKind::LoopAudio {
+                    self.file_loop_playing.insert(input_id, auto_play);
                 }
                 self.sync_desired_from_bridge();
                 match node_res {
