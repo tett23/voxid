@@ -20,6 +20,48 @@ pub fn config_pan_to_ui_pan(config_pan: f32) -> f32 {
     clamp_pan(config_pan / 100.0)
 }
 
+/// Generates an unused `(id, display_name)` pair for a new input device against `config`.
+#[must_use]
+pub fn next_unique_input_id_in(config: &VoxidConfig) -> (String, String) {
+    let mut n = config.inputs.len() + 1;
+    loop {
+        let id = format!("in-{n}");
+        if !config.inputs.iter().any(|d| d.id == id) && !config.outputs.iter().any(|d| d.id == id) {
+            return (id, format!("Input {n:02}"));
+        }
+        n += 1;
+    }
+}
+
+/// Generates an unused `(id, display_name)` pair for a new virtual output device against `config`.
+#[must_use]
+pub fn next_unique_output_id_in(config: &VoxidConfig) -> (String, String) {
+    let mut n = config.outputs.len() + 1;
+    loop {
+        let id = format!("out-{n}");
+        if !config.outputs.iter().any(|d| d.id == id) && !config.inputs.iter().any(|d| d.id == id) {
+            return (id, format!("Virtual Out {n:02}"));
+        }
+        n += 1;
+    }
+}
+
+/// Generates unused `("Virtual In {n}", "Virtual Out {n}")` display names against `config`.
+#[must_use]
+pub fn next_unique_virtual_io_pair_names_in(config: &VoxidConfig) -> (String, String) {
+    let mut n = 1usize;
+    loop {
+        let in_name = format!("Virtual In {n}");
+        let out_name = format!("Virtual Out {n}");
+        if !config.inputs.iter().any(|d| d.name == in_name)
+            && !config.outputs.iter().any(|d| d.name == out_name)
+        {
+            return (in_name, out_name);
+        }
+        n += 1;
+    }
+}
+
 impl GuiEngineBridge {
     /// Resolves a UI `ChannelId` back to its persistent config device ID.
     pub fn channel_config_id(&self, cid: ChannelId) -> Option<String> {
@@ -40,30 +82,18 @@ impl GuiEngineBridge {
 
     /// Generates an unused `(id, display_name)` pair for a new input device.
     pub fn next_unique_input_id(&self) -> (String, String) {
-        let mut n = self.config.inputs.len() + 1;
-        loop {
-            let id = format!("in-{n}");
-            if !self.config.inputs.iter().any(|d| d.id == id)
-                && !self.config.outputs.iter().any(|d| d.id == id)
-            {
-                return (id, format!("Input {n:02}"));
-            }
-            n += 1;
-        }
+        next_unique_input_id_in(&self.config)
     }
 
     /// Generates an unused `(id, display_name)` pair for a new virtual output device.
     pub fn next_unique_output_id(&self) -> (String, String) {
-        let mut n = self.config.outputs.len() + 1;
-        loop {
-            let id = format!("out-{n}");
-            if !self.config.outputs.iter().any(|d| d.id == id)
-                && !self.config.inputs.iter().any(|d| d.id == id)
-            {
-                return (id, format!("Virtual Out {n:02}"));
-            }
-            n += 1;
-        }
+        next_unique_output_id_in(&self.config)
+    }
+
+    /// Generates unused `("Virtual In {n}", "Virtual Out {n}")` display names.
+    #[must_use]
+    pub fn next_unique_virtual_io_pair_names(&self) -> (String, String) {
+        next_unique_virtual_io_pair_names_in(&self.config)
     }
 
     /// Generates an unused `(id, display_name)` pair for a new channel group of the given kind

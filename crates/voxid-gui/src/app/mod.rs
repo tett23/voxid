@@ -7,7 +7,10 @@ pub mod quit_controller;
 pub mod state;
 
 pub use self::actions::{AppAction, AppEffect, BridgeEffect, SessionAudioState, StateAction};
-pub use self::driver_assets::{AudioFilePicker, SystemAudioFilePicker};
+pub use self::driver_assets::{
+    AudioFilePicker, SystemAudioFilePicker, VIRTUAL_INPUT_PICKER_LABEL,
+    VIRTUAL_IO_PAIR_PICKER_LABEL, VIRTUAL_OUTPUT_PICKER_LABEL, matches_virtual_io_pair_query,
+};
 pub use self::quit_controller::execute_quit_action;
 pub use self::state::{
     ContextMenuState, EscapeOutcome, GroupSyncConflictModalState, ModalFocusHandles,
@@ -148,6 +151,7 @@ pub use self::views::eq::{
     eq_curve_drag_params_from_norm, eq_freq_to_norm_x, parse_eq_freq_input,
     plan_eq_freq_axis_labels, plan_eq_freq_axis_labels_scaled,
 };
+pub use self::views::inspector::resolve_channel_inspector_role;
 pub use self::views::inspector::{
     PaneHeightDragState, PaneHeightDragTarget, apply_pane_height_drag, clamp_deck_height,
     clamp_eq_panel_height, clamp_inspector_height, clamp_split_ratio, effective_panel_height,

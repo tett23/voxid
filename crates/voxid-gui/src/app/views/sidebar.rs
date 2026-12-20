@@ -647,6 +647,25 @@ impl VoxidApp {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                        let changed = if *hovered {
+                            let pos = window.mouse_position();
+                            this.begin_tooltip_hover(
+                                "virtual-outputs-header",
+                                Some(crate::tooltip::TooltipContent {
+                                    title: "Virtual Outputs (OS Input)".to_string(),
+                                    description: "Mixed audio outputs. Virtual outputs appear as OS input (microphone) devices in OBS or recording apps.".to_string(),
+                                }),
+                                pos.x.into(),
+                                pos.y.into(),
+                            )
+                        } else {
+                            this.end_tooltip_hover("virtual-outputs-header")
+                        };
+                        if changed {
+                            cx.notify();
+                        }
+                    }))
                     .child(
                         div()
                             .text_xs()

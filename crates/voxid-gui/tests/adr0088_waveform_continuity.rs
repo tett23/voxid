@@ -42,6 +42,7 @@ const ALLOWED_STRUCTURAL_CALLERS: &[&str] = &[
     "remove_ducking_rule",
     "add_input_from_source",
     "add_output_from_target",
+    "add_virtual_io_pair",
     "add_input_device",
     "add_file_audio_input",
     "add_file_audio_input_from_asset",

@@ -164,6 +164,41 @@ pub(crate) fn effective_route_text_spacing() -> Option<crate::ui::TextSpacingSpe
     None
 }
 
+/// Resolves the inspector role label and optional OS direction hint from `config`
+/// (root ADR 0221).
+#[must_use]
+pub fn resolve_channel_inspector_role(
+    config: &VoxidConfig,
+    cid: ChannelId,
+    is_output: bool,
+) -> (&'static str, Option<&'static str>) {
+    if is_output {
+        match cid
+            .0
+            .checked_sub(crate::bridge::OUTPUT_CHANNEL_ID_OFFSET)
+            .and_then(|idx| config.outputs.get(idx as usize))
+            .map(|d| d.target_kind)
+        {
+            Some(OutputTargetKind::Virtual) => (
+                VIRTUAL_OUTPUT_PICKER_LABEL,
+                Some(
+                    "OS role: Input (microphone). Apps such as OBS record mixed audio from this output.",
+                ),
+            ),
+            Some(OutputTargetKind::PhysicalDevice) => ("Physical Output", None),
+            None => ("Output", None),
+        }
+    } else {
+        match config.inputs.get(cid.0 as usize).map(|d| d.source_kind) {
+            Some(InputSourceKind::Virtual) => (
+                VIRTUAL_INPUT_PICKER_LABEL,
+                Some("OS role: Output (playback device). Apps play audio into this Voxid input."),
+            ),
+            _ => ("Input", None),
+        }
+    }
+}
+
 impl VoxidApp {
     pub(crate) fn render_input_channel_mode_row(
         &self,
@@ -226,7 +261,8 @@ impl VoxidApp {
             Some(SelectionTarget::Channel(cid)) => {
                 if let Some(ch) = self.state.channel(cid) {
                     let is_output = ch.direction == IoDirection::Output;
-                    let role_tag = if is_output { "Virtual Output" } else { "Input" };
+                    let (role_tag, virtual_direction_hint) =
+                        resolve_channel_inspector_role(&self.desired_config, cid, is_output);
                     let file_source_info = if !is_output {
                         self.input_source_info(cid)
                     } else {
@@ -245,6 +281,7 @@ impl VoxidApp {
                             .child(
                                 div()
                                     .id("insp-title-dev")
+                                    .debug_selector(|| "insp-title-dev".to_string())
                                     .text_xs()
                                     .text_color(rgb(TEXT_PRIMARY))
                                     .on_click(cx.listener(
@@ -339,6 +376,16 @@ impl VoxidApp {
                         }));
                     content = content
                         .child(header)
+                        .when_some(virtual_direction_hint, |col, hint| {
+                            col.child(
+                                div()
+                                    .id("insp-virtual-direction-hint")
+                                    .debug_selector(|| "insp-virtual-direction-hint".to_string())
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(hint),
+                            )
+                        })
                         .when_some(
                             file_source_info,
                             |col, (str_id, kind, path_opt)| match kind {

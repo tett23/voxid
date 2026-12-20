@@ -1,6 +1,6 @@
 # ADR 0221: 仮想 I/O の OS 側向き表記統一とペア追加動線
 
-Status: proposed {"depends":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
+Status: accepted {"depends":["docs/adr/0201-ui-information-architecture-and-progressive-disclosure.md"]}
 
 ## 文脈
 
