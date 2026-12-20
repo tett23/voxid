@@ -1,6 +1,6 @@
 # ADR 0119: ノードエディタのグループコンテキストメニュー追加とバッファプリセット選択表示の同期
 
-Status: accepted
+Status: superseded [{"part":"型とデータ構造 / GROUP_CONTEXT_MENU_HEIGHT","by":["docs/adr/0206-node-editor-context-menu-flip-and-dynamic-height.md"],"kind":"supplement","note":"項目寸法定数からの算出値（278.0 px）へ更新"}]
 
 ## 文脈
 
