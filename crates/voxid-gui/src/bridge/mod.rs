@@ -84,7 +84,9 @@ mod tests;
 
 #[cfg(not(target_family = "wasm"))]
 pub use self::assets::PREVIEW_POLL_INTERVAL;
-pub use self::assets::{ensure_virtual_io_pair_graph_nodes, resolve_external_drop_category};
+pub use self::assets::{
+    IpcRecordingUpdate, ensure_virtual_io_pair_graph_nodes, resolve_external_drop_category,
+};
 pub use self::audio_io::BufferSwitchPoll;
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::bridge) use self::audio_io::MonitorSwitchOutcome;
