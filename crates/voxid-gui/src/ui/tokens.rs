@@ -94,6 +94,7 @@ pub const PRIMARY_ACTION_MIN_HEIGHT_PX: f32 = 28.0;
 pub const WCAG_AA_MIN_CONTRAST_RATIO: f64 = 4.5;
 /// Height of every operable control at text scale `1.0` (root ADR 0235).
 pub const CONTROL_HEIGHT_BASE_PX: f32 = 32.0;
+pub const CONTROL_PAD_Y_PX: f32 = 3.0;
 pub const SE_SEARCH_BOX_MIN_WIDTH_PX: f32 = 160.0;
 pub const BASE_REM_SIZE_PX: f32 = 16.0;
 pub const LINE_HEIGHT_MIN_RATIO: f32 = 1.5;

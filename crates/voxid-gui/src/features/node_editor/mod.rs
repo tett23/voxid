@@ -23,7 +23,7 @@ use crate::ui::icons::ICON_SIZE_XS_PX;
 use crate::ui::primitives::BadgeTone;
 use crate::ui::tokens::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BINAURAL_GUIDE_COLOR, BINAURAL_RING_COLOR,
-    BORDER_SUBTLE, TEXT_MUTED, WCAG_TARGET_MIN_PX,
+    BORDER_SUBTLE, CONTROL_HEIGHT_BASE_PX, TEXT_MUTED, WCAG_TARGET_MIN_PX,
 };
 
 mod geometry;
@@ -157,7 +157,7 @@ pub(crate) const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
 
 pub(crate) const CONTEXT_MENU_CHROME_Y_PX: f32 = 10.0;
 
-pub(crate) const CONTEXT_MENU_ITEM_HEIGHT_PX: f32 = 30.0;
+pub(crate) const CONTEXT_MENU_ITEM_HEIGHT_PX: f32 = CONTROL_HEIGHT_BASE_PX;
 
 pub(crate) const CONTEXT_MENU_ITEM_GAP_PX: f32 = 4.0;
 

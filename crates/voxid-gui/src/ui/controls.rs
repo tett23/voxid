@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::ui::accessibility::{
-    InteractiveButtonKind, TextSpacingSpec, button_target_spec, scaled_button_metrics,
+    InteractiveButtonKind, TextSpacingSpec, normalize_layout_scale, scaled_button_metrics,
 };
 use crate::ui::ia::NodePaletteCategory;
 use crate::ui::icons::{
@@ -19,8 +19,9 @@ use crate::ui::tokens::{
     BG_CONTROL_ACTIVE, BG_CONTROL_HOVER, BG_DANGER, BG_DANGER_ACTIVE, BG_DANGER_HOVER,
     BG_GHOST_ACTIVE, BG_GHOST_HOVER, BG_SELECTED, BG_SELECTED_ACTIVE, BG_SELECTED_HOVER,
     BG_TOGGLE_OFF, BG_TOGGLE_OFF_ACTIVE, BG_TOGGLE_OFF_HOVER, BG_TRACK, BORDER_DANGER_HOVER,
-    BORDER_HOVER, BORDER_SELECTED_HOVER, BORDER_SUBTLE, FOCUS_RING_COLOR, FOCUS_RING_WIDTH_PX,
-    SPACE_XS_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, WCAG_TARGET_MIN_PX,
+    BORDER_HOVER, BORDER_SELECTED_HOVER, BORDER_SUBTLE, CONTROL_HEIGHT_BASE_PX, CONTROL_PAD_Y_PX,
+    FOCUS_RING_COLOR, FOCUS_RING_WIDTH_PX, SPACE_XS_PX, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
+    WCAG_TARGET_MIN_PX,
 };
 
 /// Visual variant for standardized buttons (root ADR 0178).
@@ -393,6 +394,75 @@ pub fn apply_button_feedback(
         })
 }
 
+/// Applies the height and vertical padding shared by every control (root ADR 0235).
+///
+/// This is the only place that decides them. The height is a minimum, so a label that wraps grows
+/// the control. `scale` is the node editor `zoom`, and `1.0` everywhere else.
+pub fn apply_control_height<E: Styled>(el: E, scale: f32) -> E {
+    let s = normalize_layout_scale(scale);
+    let height = rems(CONTROL_HEIGHT_BASE_PX * s / BASE_REM_SIZE_PX);
+    let el = el.py(px(CONTROL_PAD_Y_PX * s));
+    if s < 1.0 {
+        // Labels stay on one line in a zoomed-out node editor, so fix the height and keep the
+        // WCAG floor as the minimum.
+        el.h(height).min_h(px(WCAG_TARGET_MIN_PX))
+    } else {
+        el.min_h(height)
+    }
+}
+
+/// An element that deliberately does not use [`apply_control_height`] (root ADR 0235).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlHeightException {
+    /// Text contained in the source of the `.id(` argument.
+    pub id_source: &'static str,
+    pub reason: &'static str,
+}
+
+const fn height_exception(id_source: &'static str, reason: &'static str) -> ControlHeightException {
+    ControlHeightException { id_source, reason }
+}
+
+const EXCEPT_PORT: &str = "port chips stack in a card; edge ends depend on their height";
+const EXCEPT_DRAG: &str = "dragged; only the hit area is wider than the thin visual";
+const EXCEPT_CHECKBOX: &str = "a checkbox whose explanation wraps";
+const EXCEPT_ROW: &str = "a list row that holds controls";
+const EXCEPT_NAME: &str = "plain text that a double click renames";
+const EXCEPT_PANEL: &str = "a panel that only holds focus for its inputs";
+const EXCEPT_FIGURE: &str = "a figure, canvas, or card operated by dragging";
+
+/// Every element whose height is deliberately different. Adding one needs a new ADR
+/// (root ADR 0235).
+pub const CONTROL_HEIGHT_EXCEPTIONS: &[ControlHeightException] = &[
+    height_exception("debug_id", EXCEPT_PORT),
+    height_exception("picker-search-clear", "fits inside the search field"),
+    height_exception("slider_id", EXCEPT_DRAG),
+    height_exception("bar_id", EXCEPT_DRAG),
+    height_exception("divider_id", EXCEPT_DRAG),
+    height_exception("se-pad-", "a card that shows the pad name and its queue"),
+    height_exception("consent-remove-user-data-checkbox", EXCEPT_CHECKBOX),
+    height_exception("onboarding-daemon-toggle", EXCEPT_CHECKBOX),
+    height_exception("group-row-", EXCEPT_ROW),
+    height_exception("ch-row-", EXCEPT_ROW),
+    height_exception("asset-row-", EXCEPT_ROW),
+    height_exception("prof_row_id", EXCEPT_ROW),
+    height_exception("foley-eq-band-", EXCEPT_ROW),
+    height_exception("grp_name_id", EXCEPT_NAME),
+    height_exception("ch_name_id", EXCEPT_NAME),
+    height_exception("insp-title-dev", EXCEPT_NAME),
+    height_exception("insp-title-grp", EXCEPT_NAME),
+    height_exception("assets-panel-drop-target", EXCEPT_PANEL),
+    height_exception("picker-panel-container", EXCEPT_PANEL),
+    height_exception("foley-editor-overview", EXCEPT_FIGURE),
+    height_exception("foley-editor-waveform", EXCEPT_FIGURE),
+    height_exception("eq-curve-box", EXCEPT_FIGURE),
+    height_exception("pad_id", EXCEPT_FIGURE),
+    height_exception("elev_id", EXCEPT_FIGURE),
+    height_exception("node-editor-canvas", EXCEPT_FIGURE),
+    height_exception("card_debug_id", EXCEPT_FIGURE),
+    height_exception("frame_dbg", EXCEPT_FIGURE),
+];
+
 /// Builds the base layout shell for a pill-sized button scaled by `scale`.
 pub fn button_shell(
     id: impl Into<SharedString>,
@@ -401,13 +471,13 @@ pub fn button_shell(
     text_color: u32,
     scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
     let m = scaled_button_metrics(InteractiveButtonKind::PillButton, scale);
-    div()
-        .id(id.into())
+    apply_control_height(div(), scale)
+        .debug_selector(|| id.to_string())
+        .id(id)
         .min_w(px(m.min_width_px))
-        .min_h(px(m.min_height_px))
         .px(px(m.pad_x_px))
-        .py(px(m.pad_y_px))
         .rounded_sm()
         .border_1()
         .border_color(rgb(border_color))
@@ -491,17 +561,16 @@ pub fn icon_button(
         !label.is_empty(),
         "icon_button({id}) requires a non-empty accessibility label"
     );
-    let spec = button_target_spec(InteractiveButtonKind::SmallIconToggle);
+    let m = scaled_button_metrics(InteractiveButtonKind::SmallIconToggle, 1.0);
     let palette = control_visual_palette(variant.to_control_visual_kind());
     apply_focus_ring(
         apply_button_feedback(
-            div()
+            apply_control_height(div(), 1.0)
                 .id(id.clone())
-                .min_w(px(spec.min_width_px))
-                .min_h(px(spec.min_height_px))
+                .debug_selector(|| id.to_string())
+                .min_w(px(m.min_width_px))
                 .flex_shrink_0()
-                .px_1()
-                .py(px(3.0))
+                .px(px(m.pad_x_px))
                 .rounded_sm()
                 .border_1()
                 .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
@@ -559,12 +628,11 @@ pub fn toggle_button(
     let palette = control_visual_palette(ControlVisualKind::SmallToggle { active });
     apply_focus_ring(
         apply_button_feedback(
-            div()
+            apply_control_height(div(), scale)
                 .id(id.clone())
+                .debug_selector(|| id.to_string())
                 .min_w(px(m.min_width_px))
-                .min_h(px(m.min_height_px))
                 .px(px(m.pad_x_px))
-                .py(px(m.pad_y_px))
                 .rounded_sm()
                 .border_1()
                 .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
@@ -750,12 +818,11 @@ pub fn small_toggle_with_icon(
     let palette = control_visual_palette(ControlVisualKind::SmallToggle { active });
     apply_focus_ring(
         apply_button_feedback(
-            div()
+            apply_control_height(div(), 1.0)
                 .id(id.clone())
+                .debug_selector(|| id.to_string())
                 .min_w(px(m.min_width_px))
-                .min_h(px(m.min_height_px))
                 .px(px(m.pad_x_px))
-                .py(px(m.pad_y_px))
                 .rounded_sm()
                 .border_1()
                 .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
@@ -842,20 +909,25 @@ pub fn small_toggle_disabled(
 ) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
     let label: SharedString = label.into();
+    let m = scaled_button_metrics(InteractiveButtonKind::SmallToggle, 1.0);
     apply_disabled_feedback(
-        div()
+        apply_control_height(div(), 1.0)
             .id(id.clone())
+            .debug_selector(|| id.to_string())
             .role(gpui::Role::Switch)
             .accessibility_id(id)
             .aria_label(label.clone())
             .tab_stop(false)
-            .px(px(5.0))
-            .py(px(1.0))
+            .min_w(px(m.min_width_px))
+            .px(px(m.pad_x_px))
             .rounded_sm()
             .border_1()
             .border_color(rgb(BORDER_SUBTLE))
             .bg(rgb(BG_CARD))
-            .text_xs()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(rems(m.font_size_rem))
             .text_color(rgb(TEXT_MUTED)),
     )
     .child(label)
@@ -1135,14 +1207,12 @@ pub fn route_column_toggle(
     let palette = control_visual_palette(variant.to_control_visual_kind());
     apply_focus_ring(
         apply_button_feedback(
-            div()
+            apply_control_height(div(), 1.0)
                 .id(id.clone())
                 .debug_selector(move || dbg_id.clone())
                 .w(px(width_px))
                 .min_w(px(width_px))
-                .min_h(px(WCAG_TARGET_MIN_PX))
                 .px(px(SPACE_XS_PX))
-                .py(px(3.0))
                 .rounded_sm()
                 .border_1()
                 .border_color(rgb(palette.default.border_color.unwrap_or(BORDER_SUBTLE)))
@@ -1273,14 +1343,12 @@ pub fn overflow_menu_trigger(spec: OverflowMenuSpec, open: bool) -> gpui::Statef
     let trigger_id = spec.trigger_id;
     apply_focus_ring(
         apply_interactive_feedback(
-            div()
+            apply_control_height(div(), 1.0)
                 .id(trigger_id)
                 .debug_selector(move || trigger_id.to_string())
                 .flex_shrink_0()
                 .min_w(px(WCAG_TARGET_MIN_PX))
-                .min_h(px(WCAG_TARGET_MIN_PX))
                 .px_2()
-                .py_1()
                 .rounded_sm()
                 .border_1()
                 .flex()
@@ -1309,14 +1377,12 @@ pub fn collapsible_details_toggle(spec: CollapsibleDetailsSpec) -> gpui::Statefu
     let toggle_id = spec.toggle_id;
     apply_focus_ring(
         apply_interactive_feedback(
-            div()
+            apply_control_height(div(), 1.0)
                 .id(toggle_id)
                 .debug_selector(move || toggle_id.to_string())
                 .flex_shrink_0()
                 .min_w(px(WCAG_TARGET_MIN_PX))
-                .min_h(px(WCAG_TARGET_MIN_PX))
                 .px_2()
-                .py_1()
                 .rounded_sm()
                 .border_1()
                 .flex()
@@ -1375,14 +1441,12 @@ pub fn add_node_palette_trigger(
     let trigger_id = spec.trigger_id;
     apply_focus_ring(
         apply_interactive_feedback(
-            div()
+            apply_control_height(div(), 1.0)
                 .id(trigger_id)
                 .debug_selector(move || trigger_id.to_string())
                 .flex_shrink_0()
                 .min_w(px(WCAG_TARGET_MIN_PX))
-                .min_h(px(WCAG_TARGET_MIN_PX))
                 .px_2()
-                .py_1()
                 .rounded_sm()
                 .border_1()
                 .flex()

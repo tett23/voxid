@@ -3898,24 +3898,24 @@ fn adr0206_i1_a1_clamp_context_menu_flips_above_and_left_on_overflow() {
 #[test]
 fn adr0206_i2_a2_dynamic_context_menu_heights_match_item_counts() {
     assert_eq!(context_menu_height_for_items(0), 10.0);
-    assert_eq!(context_menu_height_for_items(1), 40.0);
-    assert_eq!(context_menu_height_for_items(8), 278.0);
+    assert_eq!(context_menu_height_for_items(1), 42.0);
+    assert_eq!(context_menu_height_for_items(8), 294.0);
     for n in 1..=10 {
         let diff = context_menu_height_for_items(n + 1) - context_menu_height_for_items(n);
-        assert_eq!(diff, 34.0, "expected +34.0px step for n={n}");
+        assert_eq!(diff, 36.0, "expected +36.0px step for n={n}");
     }
 
     assert_eq!(node_context_menu_item_count(false, false, 0), 8);
-    assert_eq!(node_context_menu_height(false, false, 0), 278.0);
+    assert_eq!(node_context_menu_height(false, false, 0), 294.0);
     assert_eq!(node_context_menu_item_count(false, true, 3), 12);
-    assert_eq!(node_context_menu_height(false, true, 3), 414.0);
+    assert_eq!(node_context_menu_height(false, true, 3), 438.0);
     assert_eq!(node_context_menu_item_count(true, false, 0), 8);
     assert_eq!(node_context_menu_item_count(true, true, 2), 11);
-    assert_eq!(node_context_menu_height(true, true, 2), 380.0);
+    assert_eq!(node_context_menu_height(true, true, 2), 402.0);
 
     const {
-        assert!(GROUP_CONTEXT_MENU_HEIGHT == 278.0);
-        assert!(EDGE_CONTEXT_MENU_HEIGHT == 301.0);
+        assert!(GROUP_CONTEXT_MENU_HEIGHT == 294.0);
+        assert!(EDGE_CONTEXT_MENU_HEIGHT == 303.0);
         assert!(EDGE_CONTEXT_MENU_WIDTH == 180.0);
     }
 
