@@ -23,7 +23,8 @@
 | `docs/research/` | 技術調査の記録と図解 |
 | `docs/mockups/` | UI モックと画面構成の解説 |
 | `.githooks/pre-commit` | `adr-guard pre-commit` を実行する Git フック |
-| `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルド、および WASI テストを実行する CI ワークフロー |
+| `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルド、および WASI テストを実行する CI ワークフロー。Rust のキャッシュは `main` への push でだけ保存し、`windows-test` は復元だけを行う（[root ADR 0236](adr/0236-save-windows-rust-cache-outside-ci-budget.md)） |
+| `.github/workflows/windows-cache.yml` | `windows-test` が復元する Windows の Rust キャッシュを、`main` への push、毎日 02:00（JST）、`main` での手動の起動で保存するワークフロー。キーが一致するキャッシュがあるときは、ビルドも保存もしない（上限 20 分、必須のチェックには含めない、[root ADR 0236](adr/0236-save-windows-rust-cache-outside-ci-budget.md)） |
 | `scripts/ci-docs-only.sh` | 文書のみの変更を判定するスクリプト |
 | `scripts/macos/build-driver-bundle.sh` | macOS 用の `Voxid.driver` バンドルを組み立てるスクリプト（`--target`、`--skip-build` 対応、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)） |
 | `scripts/macos/generate-icns.sh` | `assets/icon.svg` から 10 サイズ（`16, 32, 128, 256, 512` ポイントおよび各 `@2x`）の `assets/Voxid.icns` を再生成するスクリプト（[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)） |
