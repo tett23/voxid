@@ -56,11 +56,18 @@ pub const fn resolve_external_drop_category(
     }
 }
 
+/// Shortest interval between two recording-state polls of the attached daemon in
+/// [`GuiEngineBridge::take_ipc_recording_update`] (ADR 0070, root ADR 0226).
+#[cfg(not(target_family = "wasm"))]
+pub const RECORDING_STATE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
 impl GuiEngineBridge {
-    /// Replaces the [`AudioSourceCatalog`] implementation (useful for mock testing).
+    /// Replaces the [`AudioSourceCatalog`] implementation (useful for mock testing). The
+    /// replacement is used instead of the attached daemon's catalog.
     pub fn set_catalog(&mut self, catalog: Box<dyn AudioSourceCatalog>) {
         self.catalog = catalog;
         self.last_catalog = None;
+        self.catalog_overridden = true;
     }
 
     /// Returns the most recently fetched [`CatalogSnapshot`], if any.
@@ -73,6 +80,7 @@ impl GuiEngineBridge {
     pub fn refresh_catalog(&mut self) -> Result<CatalogSnapshot, EngineError> {
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient
+            && !self.catalog_overridden
             && let Ok(IpcResponse::Catalog(snap)) =
                 self.send_attached_request(&IpcRequest::CatalogList)
         {
@@ -875,13 +883,47 @@ impl GuiEngineBridge {
             .is_some_and(|rt| rt.status().recording_active)
     }
 
-    /// Returns the latest status once when recording state or output dir changed via IPC (ADR 0070).
+    /// Returns the daemon status once when another IPC client changed the recording state or
+    /// output path (ADR 0070). Polls the attached daemon at most every
+    /// [`RECORDING_STATE_POLL_INTERVAL`] (root ADR 0226).
     pub fn take_ipc_recording_update(&mut self) -> Option<AudioEngineStatus> {
-        if std::mem::take(&mut self.ipc_recording_dirty) {
-            Some(self.status())
-        } else {
-            None
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if self.mode != RuntimeMode::AttachedClient || self.shut_down {
+                return None;
+            }
+            let now = Instant::now();
+            if self
+                .last_recording_poll
+                .is_some_and(|last| now.duration_since(last) < RECORDING_STATE_POLL_INTERVAL)
+            {
+                return None;
+            }
+            self.last_recording_poll = Some(now);
+            let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status)
+            else {
+                return None;
+            };
+            self.observe_recording_status(&status).then_some(status)
         }
+        #[cfg(target_family = "wasm")]
+        None
+    }
+
+    /// Records the daemon's recording state and returns `true` when it differs from the
+    /// state seen before (root ADR 0226).
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn observe_recording_status(&mut self, status: &AudioEngineStatus) -> bool {
+        let seen = (
+            status.recording_active,
+            status.recording_output_path.clone(),
+        );
+        let changed = self
+            .observed_recording
+            .as_ref()
+            .is_some_and(|prev| *prev != seen);
+        self.observed_recording = Some(seen);
+        changed
     }
 
     /// Starts audio recording using `config.recording.target` and `config.recording.output_dir`.
@@ -895,7 +937,10 @@ impl GuiEngineBridge {
             }
             if self.mode == RuntimeMode::AttachedClient {
                 match self.send_attached_request(&IpcRequest::StartRecording { target })? {
-                    IpcResponse::Status(status) => return Ok(status),
+                    IpcResponse::Status(status) => {
+                        self.observe_recording_status(&status);
+                        return Ok(status);
+                    }
                     IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                     _ => return Ok(self.status()),
                 }
@@ -920,7 +965,10 @@ impl GuiEngineBridge {
             }
             if self.mode == RuntimeMode::AttachedClient {
                 match self.send_attached_request(&IpcRequest::StopRecording)? {
-                    IpcResponse::Status(status) => return Ok(status),
+                    IpcResponse::Status(status) => {
+                        self.observe_recording_status(&status);
+                        return Ok(status);
+                    }
                     IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
                     _ => return Ok(self.status()),
                 }

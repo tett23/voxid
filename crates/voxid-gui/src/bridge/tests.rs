@@ -95,10 +95,16 @@ fn adr0129_a4_daemon_ipc_mute_and_group_enabled_use_live_commands() {
             IpcResponse::Ok
         ));
     }
+    // The daemon applies these as live engine commands and keeps its config equal to
+    // config.toml (`voxid::host` dispatch), so the GUI config stays as on disk.
     bridge.sync_remote_config_if_stale().unwrap();
-    assert!(bridge.config().inputs[0].mute);
-    assert!(bridge.config().outputs[0].mute);
-    assert!(!bridge.config().groups[0].enabled);
+    assert!(!bridge.config().inputs[0].mute);
+    assert!(!bridge.config().outputs[0].mute);
+    assert!(bridge.config().groups[0].enabled);
+    assert!(matches!(
+        bridge.send_ipc_request_for_test(IpcRequest::Status),
+        IpcResponse::Status(_)
+    ));
 
     // ReloadConfig reconciles the daemon with the disk state.
     assert!(matches!(
@@ -283,4 +289,22 @@ fn adr0145_i3_shared_arena_matches_backend_and_io_driver() {
 #[test]
 fn adr0145_a1_a2_bridge_shm_selection_and_wiring() {
     adr0145_i3_shared_arena_matches_backend_and_io_driver();
+}
+
+#[test]
+fn adr0226_unseen_warnings_returns_only_new_ring_entries() {
+    use super::audio_io::unseen_warnings;
+    let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+    assert_eq!(unseen_warnings(&[], &s(&["a", "b"])), s(&["a", "b"]));
+    assert_eq!(unseen_warnings(&s(&["a", "b"]), &s(&["a", "b"])), s(&[]));
+    assert_eq!(
+        unseen_warnings(&s(&["a", "b"]), &s(&["a", "b", "c"])),
+        s(&["c"])
+    );
+    // The ring evicted "a" and appended "c" and "d".
+    assert_eq!(
+        unseen_warnings(&s(&["a", "b", "c"]), &s(&["b", "c", "d"])),
+        s(&["d"])
+    );
+    assert_eq!(unseen_warnings(&s(&["x"]), &s(&["y"])), s(&["y"]));
 }

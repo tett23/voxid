@@ -615,6 +615,7 @@ impl GuiEngineBridge {
             }
         } else if self.mode == RuntimeMode::AttachedClient {
             let _ = self.send_attached_request(&IpcRequest::ReloadConfig);
+            let _ = self.refresh_io_diagnostics();
         }
     }
 
@@ -727,9 +728,23 @@ impl GuiEngineBridge {
         if let Some(driver) = &mut self.io_driver {
             self.backend_warnings.extend(driver.take_warnings());
         }
-        let warnings = core::mem::take(&mut self.backend_warnings);
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+        let mut warnings = core::mem::take(&mut self.backend_warnings);
         for w in &warnings {
             crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, w.clone());
+        }
+        // The attached daemon's driver warnings arrive in the cached `IoDiagnostics`; they
+        // are already in `recent_io_warnings`, so only the unseen ones are returned (ADR 0111,
+        // root ADR 0226).
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(diag) = &self.last_attached_io_diagnostics
+            && !diag.recent_warnings.is_empty()
+        {
+            warnings.extend(unseen_warnings(
+                &self.seen_daemon_warnings,
+                &diag.recent_warnings,
+            ));
+            self.seen_daemon_warnings = diag.recent_warnings.clone();
         }
         warnings
     }
@@ -971,4 +986,16 @@ impl GuiEngineBridge {
             false
         }
     }
+}
+
+/// Returns the entries of `current` that follow the longest suffix of `seen` that `current`
+/// starts with. Both are the daemon's recent-warning ring, oldest first (root ADR 0226).
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub(crate) fn unseen_warnings(seen: &[String], current: &[String]) -> Vec<String> {
+    let overlap = (0..=seen.len().min(current.len()))
+        .rev()
+        .find(|&k| seen[seen.len() - k..] == current[..k])
+        .unwrap_or(0);
+    current[overlap..].to_vec()
 }

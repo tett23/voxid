@@ -197,6 +197,9 @@ pub struct GuiEngineBridge {
     config_revision: u64,
     catalog: Box<dyn AudioSourceCatalog>,
     last_catalog: Option<CatalogSnapshot>,
+    /// `true` after [`GuiEngineBridge::set_catalog`]; the injected catalog then wins over the
+    /// attached daemon's `CatalogList` (root ADR 0226).
+    catalog_overridden: bool,
     platform: Platform,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     hal_dir: PathBuf,
@@ -217,7 +220,15 @@ pub struct GuiEngineBridge {
     last_attached_io_diagnostics: Option<voxid::engine::IoDiagnosticsSnapshot>,
     #[cfg(not(target_family = "wasm"))]
     io_diagnostics_unavailable_over_ipc: bool,
-    ipc_recording_dirty: bool,
+    /// Daemon warnings already returned by `take_warnings` (root ADR 0226).
+    #[cfg(not(target_family = "wasm"))]
+    seen_daemon_warnings: Vec<String>,
+    /// Recording state (`recording_active`, `recording_output_path`) last seen from the
+    /// attached daemon; a change made by another IPC client is reported once (ADR 0070).
+    #[cfg(not(target_family = "wasm"))]
+    observed_recording: Option<(bool, Option<String>)>,
+    #[cfg(not(target_family = "wasm"))]
+    last_recording_poll: Option<Instant>,
     structural_graph_swap_count: u64,
     /// In-process daemon of [`GuiEngineBridge::startup_for_test`]; stopped on shutdown.
     #[cfg(not(target_family = "wasm"))]
@@ -564,19 +575,20 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Exposes the most recent `IoDriver::set_output_enabled` call for integration tests.
-    #[cfg(not(target_family = "wasm"))]
+    /// Returns the engine's current [`VoxidConfig`] for integration tests (ADR 0158): the
+    /// in-process runtime's on `wasm32`, or the attached daemon's via `GetConfig` (root ADR 0226).
     #[must_use]
-    pub fn last_output_enabled_call_for_test(&self) -> Option<(usize, bool)> {
-        self.io_driver
-            .as_ref()
-            .and_then(|d| d.last_output_enabled_call())
-    }
-
-    /// Returns the in-process runtime's current [`VoxidConfig`] for integration tests (ADR 0158).
-    #[must_use]
-    pub fn runtime_config_for_test(&self) -> Option<&VoxidConfig> {
-        self.runtime.as_ref().map(AudioEngineRuntime::config)
+    pub fn runtime_config_for_test(&self) -> Option<VoxidConfig> {
+        if let Some(rt) = &self.runtime {
+            return Some(rt.config().clone());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.mode == RuntimeMode::AttachedClient
+            && let Ok(IpcResponse::Config(cfg)) = self.send_attached_request(&IpcRequest::GetConfig)
+        {
+            return Some(cfg.normalized());
+        }
+        None
     }
 
     fn take_core(&mut self) -> BridgeCore {

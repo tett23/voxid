@@ -67,7 +67,12 @@ impl TestDaemon {
                 "file:{}",
                 runtime_dir.join("telemetry.shm").display()
             )),
-            virtual_shm_file: Some(runtime_dir.join("voxid-shm-v1")),
+            // `VOXID_TEST_SHM_FILE` wins, as for the daemon itself (ADR 0148); otherwise the
+            // SHM stays in the test's runtime directory, away from the driver's file.
+            virtual_shm_file: Some(
+                std::env::var_os("VOXID_TEST_SHM_FILE")
+                    .map_or_else(|| runtime_dir.join("voxid-shm-v1"), PathBuf::from),
+            ),
             log_dir: Some(runtime_dir.join("logs")),
         };
         let config_path = config_path.to_path_buf();
@@ -529,6 +534,7 @@ impl GuiEngineBridge {
             config_revision: info.config_revision,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
             last_catalog: None,
+            catalog_overridden: false,
             platform: Platform::current(),
             hal_dir: default_hal_dir(),
             mic_provider,
@@ -544,14 +550,17 @@ impl GuiEngineBridge {
             last_attached_status: std::sync::Mutex::new(None),
             last_attached_io_diagnostics: None,
             io_diagnostics_unavailable_over_ipc: false,
-            ipc_recording_dirty: false,
+            seen_daemon_warnings: Vec::new(),
+            observed_recording: None,
+            last_recording_poll: None,
             structural_graph_swap_count: 0,
             test_daemon,
         };
-        if let Ok(IpcResponse::Status(status)) = bridge.send_attached_request(&IpcRequest::Status)
-            && let Ok(mut guard) = bridge.last_attached_status.lock()
-        {
-            *guard = Some(status);
+        if let Ok(IpcResponse::Status(status)) = bridge.send_attached_request(&IpcRequest::Status) {
+            bridge.observe_recording_status(&status);
+            if let Ok(mut guard) = bridge.last_attached_status.lock() {
+                *guard = Some(status);
+            }
         }
         bridge.refresh_io_diagnostics();
         bridge
@@ -657,6 +666,7 @@ impl GuiEngineBridge {
             config_revision: 0,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
             last_catalog: None,
+            catalog_overridden: false,
             platform: Platform::Other,
             hal_dir: PathBuf::from(HAL_PLUGIN_DIR),
             mic_provider,
@@ -676,7 +686,12 @@ impl GuiEngineBridge {
             last_attached_io_diagnostics: None,
             #[cfg(not(target_family = "wasm"))]
             io_diagnostics_unavailable_over_ipc: false,
-            ipc_recording_dirty: false,
+            #[cfg(not(target_family = "wasm"))]
+            seen_daemon_warnings: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            observed_recording: None,
+            #[cfg(not(target_family = "wasm"))]
+            last_recording_poll: None,
             structural_graph_swap_count: 0,
             #[cfg(not(target_family = "wasm"))]
             test_daemon: None,

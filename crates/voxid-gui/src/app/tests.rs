@@ -576,10 +576,18 @@ fn adr0119_i5_apply_buffer_frames_short_circuits_only_when_config_and_status_mat
             assert_eq!(this.last_error, None);
             assert_eq!(this.state.audio_status.block_size_frames, 256);
 
-            // Config is 256, target is 128 -> starts async worker switch
+            // Config is 256, target is 128 -> the attached daemon applies the switch
+            // synchronously; the async worker existed only for the in-process engine
+            // (root ADR 0226).
             this.apply_buffer_frames(128);
-            assert!(this.is_buffer_switch_in_progress());
-            assert_eq!(this.buffer_switch_target_frames, Some(128));
+            assert!(!this.is_buffer_switch_in_progress());
+            assert_eq!(this.buffer_switch_target_frames, None);
+            assert_eq!(
+                this.bridge_for_test().unwrap().config().audio.buffer_frames,
+                128,
+                "last_error: {:?}",
+                this.last_error
+            );
         })
         .unwrap();
 
