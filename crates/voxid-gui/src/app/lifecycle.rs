@@ -3,10 +3,35 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Window};
+use gpui::{Context, Pixels, Size, Window, WindowBounds};
+use voxid::config::WindowBoundsConfig;
 
 use super::{VoxidApp, quit_controller};
 use crate::quit_guard::QuitRequestSource;
+
+/// Builds the window bounds to persist: the restorable position and the content size, which can
+/// be passed back to `WindowOptions::window_bounds` as is (root ADR 0234).
+///
+/// Returns `None` while maximized or fullscreen, and for content smaller than 320x240.
+#[must_use]
+pub fn persisted_window_bounds(
+    window_bounds: WindowBounds,
+    content_size: Size<Pixels>,
+    display_uuid: Option<String>,
+) -> Option<WindowBoundsConfig> {
+    let WindowBounds::Windowed(bounds) = window_bounds else {
+        return None;
+    };
+    let width = f32::from(content_size.width);
+    let height = f32::from(content_size.height);
+    (width >= 320.0 && height >= 240.0).then(|| WindowBoundsConfig {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width,
+        height,
+        display_uuid,
+    })
+}
 
 /// Registers window-level lifecycle callbacks (`on_window_should_close`, activation, and bounds
 /// observers) once per window attachment so `Render::render` stays free of inline wiring.
@@ -37,19 +62,13 @@ pub fn attach_window(app: &mut VoxidApp, window: &mut Window, cx: &mut Context<V
     })
     .detach();
     cx.observe_window_bounds(window, |this, window, cx| {
-        let b = window.bounds();
         let display_uuid = window
             .display(cx)
             .and_then(|d| d.uuid().ok())
             .map(|u| u.to_string());
-        let wb = voxid::config::WindowBoundsConfig {
-            x: b.origin.x.into(),
-            y: b.origin.y.into(),
-            width: b.size.width.into(),
-            height: b.size.height.into(),
-            display_uuid,
-        };
-        if wb.width >= 320.0 && wb.height >= 240.0 {
+        if let Some(wb) =
+            persisted_window_bounds(window.window_bounds(), window.viewport_size(), display_uuid)
+        {
             let _ = this.dispatch_effect(super::actions::BridgeEffect::SetWindowBounds(wb));
         }
     })

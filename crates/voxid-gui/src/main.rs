@@ -270,116 +270,10 @@ pub fn wasm_main() {
     });
 }
 
-#[cfg(all(target_os = "macos", feature = "native-window"))]
-fn macos_cocoa_screen_rect(display_id: gpui::DisplayId, cx: &gpui::App) -> (f64, f64, f64) {
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CGPoint {
-        x: f64,
-        y: f64,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CGSize {
-        width: f64,
-        height: f64,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CGRect {
-        origin: CGPoint,
-        size: CGSize,
-    }
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGMainDisplayID() -> u32;
-        fn CGDisplayBounds(display: u32) -> CGRect;
-    }
-
-    let target_id = u64::from(display_id) as u32;
-    let primary_id = cx.primary_display().map_or_else(
-        || unsafe { CGMainDisplayID() },
-        |d| u64::from(d.id()) as u32,
-    );
-    unsafe {
-        let primary_rect = CGDisplayBounds(primary_id);
-        let target_rect = CGDisplayBounds(target_id);
-        let sx = target_rect.origin.x;
-        let sy = primary_rect.size.height - (target_rect.origin.y + target_rect.size.height);
-        (sx, sy, target_rect.size.height)
-    }
-}
-
-#[cfg(all(target_os = "macos", feature = "native-window"))]
-fn apply_macos_window_frame(x: f64, y: f64, width: f64, height: f64) {
-    use std::ffi::{c_char, c_void};
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct NSPoint {
-        x: f64,
-        y: f64,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct NSSize {
-        width: f64,
-        height: f64,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct NSRect {
-        origin: NSPoint,
-        size: NSSize,
-    }
-
-    #[link(name = "objc", kind = "dylib")]
-    unsafe extern "C" {
-        fn objc_getClass(name: *const c_char) -> *mut c_void;
-        fn sel_registerName(name: *const c_char) -> *mut c_void;
-        fn objc_msgSend();
-    }
-
-    unsafe {
-        let ns_app_cls = objc_getClass(c"NSApplication".as_ptr());
-        if ns_app_cls.is_null() {
-            return;
-        }
-        let shared_app: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
-            std::mem::transmute(objc_msgSend as *const ());
-        let ns_app = shared_app(ns_app_cls, sel_registerName(c"sharedApplication".as_ptr()));
-        if ns_app.is_null() {
-            return;
-        }
-        let windows = shared_app(ns_app, sel_registerName(c"orderedWindows".as_ptr()));
-        if windows.is_null() {
-            return;
-        }
-        let win = shared_app(windows, sel_registerName(c"firstObject".as_ptr()));
-        if win.is_null() {
-            return;
-        }
-        let set_frame: extern "C" fn(*mut c_void, *mut c_void, NSRect, bool) =
-            std::mem::transmute(objc_msgSend as *const ());
-        let rect = NSRect {
-            origin: NSPoint { x, y },
-            size: NSSize { width, height },
-        };
-        set_frame(
-            win,
-            sel_registerName(c"setFrame:display:".as_ptr()),
-            rect,
-            true,
-        );
-    }
-}
-
 #[cfg(all(not(target_family = "wasm"), feature = "native-window"))]
 struct InitialWindowPlacement {
     display_id: Option<gpui::DisplayId>,
     bounds: gpui::Bounds<gpui::Pixels>,
-    #[cfg(target_os = "macos")]
-    macos_frame: Option<(f64, f64, f64, f64)>,
 }
 
 #[cfg(all(not(target_family = "wasm"), feature = "native-window"))]
@@ -423,55 +317,29 @@ fn resolve_initial_window_bounds(
                 .find(|e| e.uuid.as_deref() == Some(target_uuid))
             && wb.is_visible_within_displays(&[entry.rect])
         {
-            #[cfg(target_os = "macos")]
-            let macos_frame = {
-                let (sx, sy, sh) = macos_cocoa_screen_rect(entry.id, cx);
-                Some((
-                    sx + f64::from(wb.x),
-                    (sy + sh) - (f64::from(wb.y) + f64::from(wb.height)),
-                    f64::from(wb.width),
-                    f64::from(wb.height),
-                ))
-            };
             return InitialWindowPlacement {
                 display_id: Some(entry.id),
                 bounds: Bounds {
                     origin: point(px(wb.x), px(wb.y)),
                     size: size(px(wb.width), px(wb.height)),
                 },
-                #[cfg(target_os = "macos")]
-                macos_frame,
             };
         }
 
         let rects: Vec<(f32, f32, f32, f32)> = displays_info.iter().map(|e| e.rect).collect();
         if wb.is_visible_within_displays(&rects) {
-            #[cfg(target_os = "macos")]
-            let macos_frame = displays_info.first().map(|entry| {
-                let (sx, sy, sh) = macos_cocoa_screen_rect(entry.id, cx);
-                (
-                    sx + f64::from(wb.x),
-                    (sy + sh) - (f64::from(wb.y) + f64::from(wb.height)),
-                    f64::from(wb.width),
-                    f64::from(wb.height),
-                )
-            });
             return InitialWindowPlacement {
                 display_id: None,
                 bounds: Bounds {
                     origin: point(px(wb.x), px(wb.y)),
                     size: size(px(wb.width), px(wb.height)),
                 },
-                #[cfg(target_os = "macos")]
-                macos_frame,
             };
         }
     }
     InitialWindowPlacement {
         display_id: None,
         bounds: Bounds::centered(None, size(px(1360.0), px(860.0)), cx),
-        #[cfg(target_os = "macos")]
-        macos_frame: None,
     }
 }
 
@@ -596,10 +464,6 @@ fn main() {
                 entity
             },
         );
-        #[cfg(target_os = "macos")]
-        if let Some((fx, fy, fw, fh)) = placement.macos_frame {
-            apply_macos_window_frame(fx, fy, fw, fh);
-        }
         #[cfg(feature = "system-tray")]
         start_system_tray_loop(window_handle, cx);
         #[cfg(not(feature = "system-tray"))]
