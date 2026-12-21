@@ -1,6 +1,7 @@
 use super::geometry::{edge_bezier_geometry, eval_cubic_bezier};
 use super::layout::{
-    find_drop_target_group_id, find_drop_target_group_id_at, node_context_menu_item_count,
+    EndpointFrameBorder, FrameDropState, find_drop_target_group_id, find_drop_target_group_id_at,
+    node_context_menu_item_count,
 };
 use super::*;
 use std::collections::BTreeMap;
@@ -16,9 +17,13 @@ use voxid::config::{
 use voxid::ui_state::GraphSelectionTarget;
 
 use crate::bridge::GuiEngineBridge;
+use crate::ui::accessibility::{blend_srgb_over, meets_wcag_aa_non_text};
 use crate::ui::icons::ICON_SIZE_XS_PX;
 use crate::ui::overlay::ContextMenuFrame;
-use crate::ui::tokens::{ACCENT_GREEN, ACCENT_RED, WCAG_TARGET_MIN_PX};
+use crate::ui::tokens::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_WINDOW, BORDER_SUBTLE,
+    WCAG_TARGET_MIN_PX,
+};
 
 fn test_node(id: &str, x: f32, y: f32) -> GraphNodeConfig {
     GraphNodeConfig {
@@ -1762,11 +1767,15 @@ fn adr0105_i6_a1_find_drop_target_group_id_highlights_compatible_target() {
         Some("grp-b".to_string())
     );
     assert_eq!(
-        group_frame_border_color(
-            Some(&DropTargetEvaluation::Compatible(grp_b.id.clone())),
+        endpoint_frame_border(
+            group_frame_drop_state(
+                Some(&DropTargetEvaluation::Compatible(grp_b.id.clone())),
+                &grp_b.id,
+            ),
             false,
-            &grp_b,
-        ),
+            grp_b.enabled,
+        )
+        .color,
         ACCENT_GREEN
     );
 
@@ -3597,7 +3606,12 @@ fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
         DropTargetEvaluation::Compatible("g-in".to_string())
     );
     assert_eq!(
-        group_frame_border_color(Some(&ok_eval), false, &g_in),
+        endpoint_frame_border(
+            group_frame_drop_state(Some(&ok_eval), &g_in.id),
+            false,
+            g_in.enabled
+        )
+        .color,
         ACCENT_GREEN
     );
 
@@ -3609,7 +3623,12 @@ fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
         DropTargetEvaluation::Incompatible { ref group_id, .. } if group_id == "g-in"
     ));
     assert_eq!(
-        group_frame_border_color(Some(&bad_mix), false, &g_in),
+        endpoint_frame_border(
+            group_frame_drop_state(Some(&bad_mix), &g_in.id),
+            false,
+            g_in.enabled
+        )
+        .color,
         ACCENT_RED
     );
     assert_eq!(
@@ -3644,13 +3663,7 @@ fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
     );
     let mut g_off = g_in.clone();
     g_off.enabled = false;
-    assert_eq!(
-        group_frame_state_badge(None, false, &g_off),
-        Some(super::layout::GroupStateBadge {
-            label: "OFF",
-            tone: crate::ui::primitives::BadgeTone::Neutral,
-        })
-    );
+    assert_eq!(group_frame_state_badge(None, false, &g_off), None);
     assert_eq!(group_frame_state_badge(None, false, &g_in), None);
 
     // Splitter dropped into InputEndpoint -> Incompatible (find_drop_target wrapper still None)
@@ -4184,4 +4197,124 @@ fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn adr0231_group(enabled: bool, bypass: bool) -> NodeGroupConfig {
+    NodeGroupConfig {
+        id: "g".to_string(),
+        name: "Group".to_string(),
+        node_ids: Vec::new(),
+        enabled,
+        bypass,
+        position: NodePosition { x: 0.0, y: 0.0 },
+    }
+}
+
+/// `None`, compatible / incompatible with `g`, and compatible / incompatible with another group.
+fn adr0231_drop_evals() -> [Option<DropTargetEvaluation>; 5] {
+    let incompatible = |id: &str| DropTargetEvaluation::Incompatible {
+        group_id: id.to_string(),
+        reason: "test".to_string(),
+    };
+    [
+        None,
+        Some(DropTargetEvaluation::Compatible("g".to_string())),
+        Some(incompatible("g")),
+        Some(DropTargetEvaluation::Compatible("other".to_string())),
+        Some(incompatible("other")),
+    ]
+}
+
+#[test]
+fn adr0231_i3_a1_group_badge_never_says_off() {
+    for (i, eval) in adr0231_drop_evals().iter().enumerate() {
+        for selected in [false, true] {
+            for enabled in [false, true] {
+                for bypass in [false, true] {
+                    let label = group_frame_state_badge(
+                        eval.as_ref(),
+                        selected,
+                        &adr0231_group(enabled, bypass),
+                    )
+                    .map(|b| b.label);
+                    let expected = match (i, selected, enabled, bypass) {
+                        (1, ..) => Some("DROP OK"),
+                        (2, ..) => Some("INCOMPATIBLE"),
+                        (_, true, ..) => Some("SEL"),
+                        (_, false, true, true) => Some("BYP"),
+                        _ => None,
+                    };
+                    assert_eq!(
+                        label, expected,
+                        "eval={eval:?} selected={selected} enabled={enabled} bypass={bypass}"
+                    );
+                    assert_ne!(label, Some("OFF"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0231_i4_i5_a1_endpoint_frame_border_rules() {
+    let evals = adr0231_drop_evals();
+    let states = evals
+        .each_ref()
+        .map(|e| group_frame_drop_state(e.as_ref(), "g"));
+    assert_eq!(
+        states,
+        [
+            None,
+            Some(FrameDropState::Compatible),
+            Some(FrameDropState::Incompatible),
+            None,
+            None,
+        ]
+    );
+
+    for drop in states {
+        for selected in [false, true] {
+            for enabled in [false, true] {
+                let (color, width_px) = match (drop, selected, enabled) {
+                    (Some(FrameDropState::Compatible), ..) => (ACCENT_GREEN, 2.0),
+                    (Some(FrameDropState::Incompatible), ..) => (ACCENT_RED, 2.0),
+                    (None, true, _) => (ACCENT_AMBER, 2.0),
+                    (None, false, true) => (ACCENT_BLUE, 1.0),
+                    (None, false, false) => (BORDER_SUBTLE, 1.0),
+                };
+                assert_eq!(
+                    endpoint_frame_border(drop, selected, enabled),
+                    EndpointFrameBorder { color, width_px },
+                    "drop={drop:?} selected={selected} enabled={enabled}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0231_i6_a1_frame_colors_meet_non_text_contrast() {
+    let group_inner = blend_srgb_over(0x1f2633, BG_WINDOW, 0x44);
+    assert_eq!(group_inner, 0x15181f);
+    let mut colors = std::collections::BTreeSet::new();
+    for drop in [
+        None,
+        Some(FrameDropState::Compatible),
+        Some(FrameDropState::Incompatible),
+    ] {
+        for selected in [false, true] {
+            for enabled in [false, true] {
+                colors.insert(endpoint_frame_border(drop, selected, enabled).color);
+            }
+        }
+    }
+    assert_eq!(colors.len(), 5);
+    for color in colors {
+        for bg in [BG_WINDOW, group_inner, BG_CARD] {
+            assert!(
+                meets_wcag_aa_non_text(color, bg),
+                "0x{color:06x} on 0x{bg:06x} is below 3:1"
+            );
+        }
+    }
 }

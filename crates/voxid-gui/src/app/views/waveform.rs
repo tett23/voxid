@@ -790,8 +790,33 @@ pub(in crate::app) fn paint_peak_hold_tick(
     ));
 }
 
-pub(in crate::app) fn render_vertical_stereo_meters(levels: TrackMeterLevels) -> impl IntoElement {
+/// Number of dB scale labels stacked beside the meter bars (root ADR 0231).
+pub const METER_SCALE_LABEL_COUNT: usize = 5;
+/// Font size (px at `1.0x`) of the dB scale labels (root ADR 0231).
+pub const METER_SCALE_LABEL_FONT_PX: f32 = 10.0;
+/// Font size (px at `1.0x`) of the `In` / `Out` labels (root ADR 0231).
+pub const METER_IO_LABEL_FONT_PX: f32 = 11.0;
+/// Unscaled meter chrome: borders `2` + vertical padding `6` + row gap `2` (root ADR 0231).
+pub const METER_FIXED_CHROME_PX: f32 = 10.0;
+
+/// Row height (px) that fits the whole meter content at `text_scale` (root ADR 0231).
+///
+/// Each text line is rounded up so pixel snapping never leaves the row short.
+#[must_use]
+pub fn waveform_meter_row_height_px(text_scale: f32) -> f32 {
+    let scale = crate::ui::normalize_text_scale(text_scale);
+    let line = |font_px: f32| (font_px * crate::ui::tokens::LINE_HEIGHT_MIN_RATIO * scale).ceil();
+    METER_FIXED_CHROME_PX
+        + METER_SCALE_LABEL_COUNT as f32 * line(METER_SCALE_LABEL_FONT_PX)
+        + line(METER_IO_LABEL_FONT_PX)
+}
+
+pub(in crate::app) fn render_vertical_stereo_meters(
+    cid: ChannelId,
+    levels: TrackMeterLevels,
+) -> impl IntoElement {
     div()
+        .debug_selector(move || format!("meter-box-{}", cid.0))
         .w(gpui::rems(6.75))
         .min_w(px(108.0))
         .h_full()
@@ -974,7 +999,7 @@ pub(in crate::app) fn render_vertical_stereo_meters(levels: TrackMeterLevels) ->
                         .flex_col()
                         .justify_between()
                         .items_end()
-                        .text_size(crate::ui::rem_from_base_px(10.0))
+                        .text_size(crate::ui::rem_from_base_px(METER_SCALE_LABEL_FONT_PX))
                         .line_height(gpui::relative(crate::ui::tokens::LINE_HEIGHT_MIN_RATIO))
                         .text_color(rgb(TEXT_MUTED))
                         .child("0")
@@ -986,13 +1011,15 @@ pub(in crate::app) fn render_vertical_stereo_meters(levels: TrackMeterLevels) ->
         )
         .child(
             div()
+                .debug_selector(move || format!("meter-io-labels-{}", cid.0))
                 .w_full()
+                .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .pr(gpui::rems(1.875))
-                .text_size(crate::ui::rem_from_base_px(11.0))
+                .text_size(crate::ui::rem_from_base_px(METER_IO_LABEL_FONT_PX))
                 .line_height(gpui::relative(crate::ui::tokens::LINE_HEIGHT_MIN_RATIO))
                 .text_color(rgb(TEXT_MUTED))
                 .child("In")
@@ -1755,7 +1782,7 @@ impl VoxidApp {
             .child(
                 div()
                     .w_full()
-                    .h(px(84.0))
+                    .h(px(waveform_meter_row_height_px(self.ui_text_scale)))
                     .flex()
                     .flex_row()
                     .items_stretch()
@@ -1791,7 +1818,7 @@ impl VoxidApp {
                                 .size_full(),
                             ),
                     )
-                    .child(render_vertical_stereo_meters(meter_levels)),
+                    .child(render_vertical_stereo_meters(cid, meter_levels)),
             )
     }
 

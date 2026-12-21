@@ -882,13 +882,11 @@ impl crate::app::VoxidApp {
             let gw = gw_w * zoom;
             let gh = gh_w * zoom;
             let is_group_selected = self.selected_graph_group.as_deref() == Some(group.id.as_str());
-            let is_group_drop_target = drop_target_eval.as_ref().is_some_and(|eval| match eval {
-                DropTargetEvaluation::Compatible(id) => id == &group.id,
-                DropTargetEvaluation::Incompatible { group_id, .. } => group_id == &group.id,
-            });
-            let use_thick_group_border = is_group_selected || is_group_drop_target;
-            let border_color =
-                group_frame_border_color(drop_target_eval.as_ref(), is_group_selected, group);
+            let frame_border = endpoint_frame_border(
+                group_frame_drop_state(drop_target_eval.as_ref(), &group.id),
+                is_group_selected,
+                group.enabled,
+            );
             let group_state_badge =
                 group_frame_state_badge(drop_target_eval.as_ref(), is_group_selected, group);
             let group_kind = derive_group_kind(group, &graph.nodes);
@@ -923,9 +921,8 @@ impl crate::app::VoxidApp {
                     .min_h(px(gh))
                     .overflow_hidden()
                     .rounded_md()
-                    .when(use_thick_group_border, |el| el.border_2())
-                    .when(!use_thick_group_border, |el| el.border_1())
-                    .border_color(rgb(border_color))
+                    .border(px(frame_border.width_px))
+                    .border_color(rgb(frame_border.color))
                     .bg(gpui::rgba(0x1f263344))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1116,6 +1113,7 @@ impl crate::app::VoxidApp {
             let param_badge = dsp_node_param_summary_for_graph(node, &graph);
             let card_debug_id = format!("graph-node-{}", node.id);
             let badge_debug_id = format!("node-param-badge-{}", node.id);
+            let frame_border = endpoint_frame_border(None, is_selected, node.enabled);
             let card = div()
                 .id(card_debug_id.clone())
                 .debug_selector(move || card_debug_id.clone())
@@ -1125,13 +1123,8 @@ impl crate::app::VoxidApp {
                 .w(px(NODE_WIDTH * zoom))
                 .overflow_hidden()
                 .rounded_md()
-                .when(is_selected, |el| el.border_2())
-                .when(!is_selected, |el| el.border_1())
-                .border_color(rgb(if is_selected {
-                    ACCENT_BLUE
-                } else {
-                    BORDER_SUBTLE
-                }))
+                .border(px(frame_border.width_px))
+                .border_color(rgb(frame_border.color))
                 .bg(rgb(BG_CARD))
                 .on_mouse_down(
                     MouseButton::Left,

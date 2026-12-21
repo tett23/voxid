@@ -93,12 +93,14 @@ async fn adr0214_i1_i4_a1_unmodified_canvas_scroll_reaches_bottom_track(
     );
 
     // 1. Waveform2D (waveform-scroll) and Split (waveform-scroll-split) at desktop size.
+    // The window is tall enough for the Split viewport to hold one whole 102 px waveform row
+    // (root ADR 0231).
     let dir = temp_dir("scroll");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
     save_config(&cfg_path, &sample_config_with_channels(12)).unwrap();
 
-    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+    let window = cx.open_window(size(px(1360.0), px(920.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
