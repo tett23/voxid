@@ -163,7 +163,7 @@ features → bridge
 - `F02` の残り: IO のポンプを波形の tick から切り離し、独自の周期で回すこと。ウィンドウが見えないときにポンプが止まる経路の解消を含む。
 - `F04` の残り: `VoxidApp` を状態のスライス（[root ADR 0178](0178-gui-architecture-and-ui-component-catalog.md) の `FormDrafts`、`InteractionState`、`AsyncOpsState`、`LayoutBoundsCache`）に分けること。
 - `F05`〜`F10`、`F12`〜`F15`: ファイル名と中身の不一致、`GuiEngineBridge` の分割と `#[cfg]` の閉じ込め、設定変更の二経路、オーバーレイ状態の二重保持、コアクレートと HAL ドライバの依存、`config.rs` の分割、`io.rs` の分割、OS 出力ミュートの置き場所、エラーの集約、`app` 層と `main.rs` からの直接呼び出し。
-- `F11`: BGM と SE の扱いは root ADR 0223（ブランチ `docs/adr-0223-bgm-se-deck-inputs` の `docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md`）が扱う。
+- `F11`: BGM と SE の扱いは root [ADR 0223](0223-bgm-and-se-assets-play-through-deck-inputs.md)（ブランチ `docs/adr-0223-bgm-se-deck-inputs` の `docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md`）が扱う。
 - `F16` の残り: `state_actions.rs` の `app/actions.rs` への統合、`quit_guard.rs` の `app/quit_controller.rs` への移動など、`ui/icons.rs` の移動を除く計画との差。
 - `F17`〜`F20`: 設定の移行、`engine/` の中身、ライブ変更の経路（[root ADR 0166](0166-binary-ipc-and-live-diff-commit.md) が受容済み）、CLI の `main.rs` のコマンド実装。
 - ゲインの値域 `MIN_GAIN_DB` と `clamp_gain_db`（`crates/voxid/src/ui_state/mod.rs:23,284`）を `ui_state` の外へ移すこと。今はコアのほかのモジュールから参照されていない。
@@ -269,4 +269,4 @@ rg -n --type rust '\.poll_ipc\(' crates/voxid-gui/src -g '!*tests*'
 - [root ADR 0166](0166-binary-ipc-and-live-diff-commit.md): バイナリ IPC とライブ差分のコミット（`F19` の受容）。
 - [root ADR 0178](0178-gui-architecture-and-ui-component-catalog.md): GUI のアーキテクチャと `I5`。
 - [root ADR 0222](0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md)（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）: 波形の再描画範囲の分離と更新間隔。
-- root ADR 0223（ブランチ `docs/adr-0223-bgm-se-deck-inputs` の `docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md`）: BGM と SE のアセットとデッキの入力。
+- root [ADR 0223](0223-bgm-and-se-assets-play-through-deck-inputs.md)（ブランチ `docs/adr-0223-bgm-se-deck-inputs` の `docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md`）: BGM と SE のアセットとデッキの入力。

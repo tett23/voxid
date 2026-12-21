@@ -79,9 +79,9 @@ GUI で試聴スロットを使うのは、`Assets` タブの `Play` とフォ�
 
 テストのためのデーモン `TestDaemon` は `crates/voxid-gui/src/bridge/startup.rs:49` にあり、本物の `run_headless_daemon_with` をテストのプロセスのスレッドで動かす。
 
-### 7. root ADR 0223 との関係
+### 7. root [ADR 0223](0223-bgm-and-se-assets-play-through-deck-inputs.md) との関係
 
-root ADR 0223（ブランチ `docs/adr-0223-bgm-se-deck-inputs`、`proposed`）は、BGM と SE のアセットを入力にせずにデッキから流す提案である。
+root [ADR 0223](0223-bgm-and-se-assets-play-through-deck-inputs.md)（ブランチ `docs/adr-0223-bgm-se-deck-inputs`、`proposed`）は、BGM と SE のアセットを入力にせずにデッキから流す提案である。
 同 ADR は「実装しないこと」で、試聴スロットとフォーリー波形エディタを変えないと書いている（262 行目）。
 本 ADR も入力とデッキを変えないので、二つはどちらを先に採択してもよい。
 
