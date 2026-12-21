@@ -1714,7 +1714,6 @@ impl VoxidApp {
                                 small_toggle_disabled(format!("se-pad-{}", btn.id), label)
                                     .debug_selector(move || format!("se-pad-{bid_dbg}"))
                                     .min_w(px(145.0))
-                                    .min_h(px(WCAG_TARGET_MIN_PX))
                                     .on_mouse_down(MouseButton::Right, on_right_click)
                             };
                             pad_list = pad_list.child(pad);

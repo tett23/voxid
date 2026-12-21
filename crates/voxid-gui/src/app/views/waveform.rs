@@ -1790,13 +1790,11 @@ impl VoxidApp {
                                     .child(format_meter_readout(true_peak, lufs)),
                             )
                             .child(
-                                div()
+                                apply_control_height(div(), 1.0)
                                     .id(SharedString::from(format!("clip-{}", cid.0)))
                                     .debug_selector(move || format!("clip-{}", cid.0))
                                     .min_w(px(WCAG_TARGET_MIN_PX))
-                                    .min_h(px(WCAG_TARGET_MIN_PX))
                                     .px_2()
-                                    .py(px(3.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()

@@ -204,7 +204,7 @@ impl crate::app::VoxidApp {
             && let Some((ren_id, buf, focus_handle)) = &self.group_rename_input
             && ren_id == &id
         {
-            div()
+            apply_control_height(div(), layout.scale)
                 .id(SharedString::from(title_id.clone()))
                 .debug_selector(move || title_dbg.clone())
                 .flex_1()
@@ -223,7 +223,17 @@ impl crate::app::VoxidApp {
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                     this.handle_group_rename_key_down(event, cx);
                 }))
-                .child(format!("{buf}|"))
+                .flex()
+                .flex_col()
+                .justify_center()
+                // The header is one line high, so keep the end being typed visible.
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .child(format!("{buf}|")),
+                )
         } else {
             let mut title_div = div()
                 .id(SharedString::from(title_id.clone()))
