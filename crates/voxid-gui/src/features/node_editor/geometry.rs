@@ -44,15 +44,17 @@ pub(crate) struct NodeGraphCacheKey {
     pub zoom_bits: u32,
     pub pan_x_bits: u32,
     pub pan_y_bits: u32,
+    pub text_scale_bits: u32,
 }
 
 impl NodeGraphCacheKey {
-    pub(crate) fn new(graph_revision: u64, zoom: f32, pan: (f32, f32)) -> Self {
+    pub(crate) fn new(graph_revision: u64, zoom: f32, pan: (f32, f32), text_scale: f32) -> Self {
         Self {
             graph_revision,
             zoom_bits: zoom.to_bits(),
             pan_x_bits: pan.0.to_bits(),
             pan_y_bits: pan.1.to_bits(),
+            text_scale_bits: text_scale.to_bits(),
         }
     }
 }
@@ -65,7 +67,13 @@ pub(crate) struct GraphRenderCache {
 }
 
 impl GraphRenderCache {
-    pub(crate) fn build(graph: &AudioGraphConfig, pan: (f32, f32), zoom: f32) -> Self {
+    pub(crate) fn build(
+        graph: &AudioGraphConfig,
+        pan: (f32, f32),
+        zoom: f32,
+        text_scale: f32,
+    ) -> Self {
+        let group_port_y = group_chrome_metrics(zoom, text_scale).port_center_y;
         let mut endpoint_rects: BTreeMap<String, (f32, f32, f32)> = graph
             .nodes
             .iter()
@@ -81,15 +89,20 @@ impl GraphRenderCache {
             })
             .collect();
         for group in &graph.node_groups {
-            if let Some((gx_w, gy_w, gw_w, _)) = compute_group_bounds(group, &graph.nodes) {
-                endpoint_rects.insert(
-                    group.id.clone(),
-                    ((gx_w + pan.0) * zoom, (gy_w + pan.1) * zoom, gw_w * zoom),
-                );
+            if let Some(bounds) = compute_group_bounds(group, &graph.nodes) {
+                let (gx, gy, gw, _) = group_frame_rect_px(bounds, pan, zoom, text_scale);
+                endpoint_rects.insert(group.id.clone(), (gx, gy, gw));
             }
         }
         let (edge_obstacles, edge_exclusions) =
-            build_edge_obstacles_and_exclusions(graph, pan, zoom);
+            build_edge_obstacles_and_exclusions(graph, pan, zoom, text_scale);
+        let port_y = |id: &str| {
+            if graph.node_groups.iter().any(|g| g.id == id) {
+                group_port_y
+            } else {
+                node_port_offset_y(zoom)
+            }
+        };
         let mut routed_edges = BTreeMap::new();
         for edge in &graph.edges {
             let (Some(&(fx, fy, fw)), Some(&(tx, ty, _))) = (
@@ -107,6 +120,7 @@ impl GraphRenderCache {
                 (fx, fy),
                 fw,
                 (tx, ty),
+                (port_y(&edge.from.node_id), port_y(&edge.to.node_id)),
                 zoom,
                 &edge_obstacles,
                 &excluded_refs,
@@ -166,17 +180,23 @@ pub(crate) fn hit_test_edge_with_cache(
     best
 }
 
+/// Distance from a node card top to the ends of its edges, in screen px.
+pub(crate) fn node_port_offset_y(zoom: f32) -> f32 {
+    (NODE_HEADER_HEIGHT + 12.0) * zoom
+}
+
+/// Computes the default curve between two endpoints whose tops are `from` and `to`.
+///
+/// `port_offsets_y` holds the distance from each top to the `(from, to)` port center.
 pub fn edge_bezier_geometry_with_width(
     from: (f32, f32),
     from_width_screen: f32,
     to: (f32, f32),
+    port_offsets_y: (f32, f32),
     zoom: f32,
 ) -> BezierQuad {
-    let start = (
-        from.0 + from_width_screen,
-        from.1 + (NODE_HEADER_HEIGHT + 12.0) * zoom,
-    );
-    let end = (to.0, to.1 + (NODE_HEADER_HEIGHT + 12.0) * zoom);
+    let start = (from.0 + from_width_screen, from.1 + port_offsets_y.0);
+    let end = (to.0, to.1 + port_offsets_y.1);
     let dx = ((end.0 - start.0).abs() * 0.5).max(40.0 * zoom);
     let ctrl1 = (start.0 + dx, start.1);
     let ctrl2 = (end.0 - dx, end.1);
@@ -185,7 +205,8 @@ pub fn edge_bezier_geometry_with_width(
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
-    edge_bezier_geometry_with_width(from, NODE_WIDTH * zoom, to, zoom)
+    let port_y = node_port_offset_y(zoom);
+    edge_bezier_geometry_with_width(from, NODE_WIDTH * zoom, to, (port_y, port_y), zoom)
 }
 
 pub(crate) fn eval_cubic_bezier(
@@ -284,11 +305,13 @@ pub fn edge_routed_segments(
     from: (f32, f32),
     from_width_screen: f32,
     to: (f32, f32),
+    port_offsets_y: (f32, f32),
     zoom: f32,
     obstacles: &[EdgeObstacleRect],
     excluded_ids: &[&str],
 ) -> Vec<BezierQuad> {
-    let default_quad = edge_bezier_geometry_with_width(from, from_width_screen, to, zoom);
+    let default_quad =
+        edge_bezier_geometry_with_width(from, from_width_screen, to, port_offsets_y, zoom);
     let margin = EDGE_AVOID_MARGIN_PX * zoom;
     let active: Vec<(RectF32, RectF32)> = obstacles
         .iter()
@@ -464,8 +487,16 @@ pub fn hit_test_edge_with_obstacles(
             .get(&key)
             .map(|ids| ids.iter().map(String::as_str).collect())
             .unwrap_or_default();
-        let segments =
-            edge_routed_segments((fx, fy), fw, (tx, ty), zoom, obstacles, &excluded_refs);
+        let port_y = node_port_offset_y(zoom);
+        let segments = edge_routed_segments(
+            (fx, fy),
+            fw,
+            (tx, ty),
+            (port_y, port_y),
+            zoom,
+            obstacles,
+            &excluded_refs,
+        );
         if segments.is_empty() {
             continue;
         }
@@ -511,6 +542,7 @@ pub(crate) fn build_edge_obstacles_and_exclusions(
     graph: &AudioGraphConfig,
     pan: (f32, f32),
     zoom: f32,
+    text_scale: f32,
 ) -> (Vec<EdgeObstacleRect>, EdgeExclusionMap) {
     let mut obstacles = Vec::new();
     for node in &graph.nodes {
@@ -529,15 +561,10 @@ pub(crate) fn build_edge_obstacles_and_exclusions(
     let mut group_members: BTreeMap<&str, &[String]> = BTreeMap::new();
     for group in &graph.node_groups {
         group_members.insert(group.id.as_str(), group.node_ids.as_slice());
-        if let Some((gx_w, gy_w, gw_w, gh_w)) = compute_group_bounds(group, &graph.nodes) {
+        if let Some(bounds) = compute_group_bounds(group, &graph.nodes) {
             obstacles.push(EdgeObstacleRect {
                 id: group.id.clone(),
-                rect: (
-                    (gx_w + pan.0) * zoom,
-                    (gy_w + pan.1) * zoom,
-                    gw_w * zoom,
-                    gh_w * zoom,
-                ),
+                rect: group_frame_rect_px(bounds, pan, zoom, text_scale),
             });
         }
     }

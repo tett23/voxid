@@ -73,6 +73,60 @@ impl EndpointZoomLayout {
     }
 }
 
+/// Vertical dimensions of a group frame in screen px (root ADR 0235).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GroupChromeMetrics {
+    /// Header height, which is also the port top measured from the inside of the border.
+    pub(crate) header_h: f32,
+    pub(crate) port_h: f32,
+    /// Distance from the frame top to the port center, where edges end. The cache does not know
+    /// the selection, so this assumes a border midway between 1 px and 2 px.
+    pub(crate) port_center_y: f32,
+    /// How far the frame grows upward to fit the header and the port row.
+    pub(crate) extra_top: f32,
+}
+
+#[must_use]
+pub(crate) fn group_chrome_metrics(zoom: f32, text_scale: f32) -> GroupChromeMetrics {
+    const BORDER_MAX_PX: f32 = 2.0;
+    const BORDER_MID_PX: f32 = 1.5;
+    /// Default GPUI line height ratio.
+    const LINE_HEIGHT_RATIO: f32 = 1.618_034;
+    let layout = EndpointZoomLayout::from_zoom(zoom);
+    let header_h = (control_height_px(layout.scale, text_scale) + 2.0 * layout.header_pad_y).ceil();
+    let line =
+        (layout.port_chip_font_size * normalize_text_scale(text_scale) * LINE_HEIGHT_RATIO).round();
+    // The chip itself has a 1 px border on each side.
+    let port_h = (line + 2.0 * layout.port_chip_pad_y + 2.0)
+        .max(layout.port_chip_min_h)
+        .ceil();
+    GroupChromeMetrics {
+        header_h,
+        port_h,
+        port_center_y: BORDER_MID_PX + header_h + port_h / 2.0,
+        extra_top: (BORDER_MAX_PX + header_h + port_h - GROUP_PAD_TOP * zoom).max(0.0),
+    }
+}
+
+/// Maps `compute_group_bounds` output to the screen and grows its top by `extra_top`
+/// (root ADR 0235).
+#[must_use]
+pub(crate) fn group_frame_rect_px(
+    bounds_world: RectF32,
+    pan: (f32, f32),
+    zoom: f32,
+    text_scale: f32,
+) -> RectF32 {
+    let (x, y, w, h) = bounds_world;
+    let extra_top = group_chrome_metrics(zoom, text_scale).extra_top;
+    (
+        (x + pan.0) * zoom,
+        (y + pan.1) * zoom - extra_top,
+        w * zoom,
+        h * zoom + extra_top,
+    )
+}
+
 /// Builds the next `AudioGraphConfig` after deleting `node_id`.
 ///
 /// Intermediate nodes (anything other than `Input` or `Output`) automatically

@@ -172,7 +172,8 @@ fn adr0101_i2_a2_edge_geometry_shared_between_draw_and_hit_test() {
     let to = (500.0, 140.0);
     let zoom = 1.0;
 
-    let (p0, p1, p2, p3) = edge_bezier_geometry_with_width(from, from_width_screen, to, zoom);
+    let (p0, p1, p2, p3) =
+        edge_bezier_geometry_with_width(from, from_width_screen, to, (42.0, 42.0), zoom);
     let mid = (
         0.125 * p0.0 + 0.375 * p1.0 + 0.375 * p2.0 + 0.125 * p3.0,
         0.125 * p0.1 + 0.375 * p1.1 + 0.375 * p2.1 + 0.125 * p3.1,

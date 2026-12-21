@@ -564,7 +564,7 @@ pub struct VoxidApp {
     last_se_queue_poll_ms: Option<u64>,
     eq_curve_cache: Rc<RefCell<EqCurveCache>>,
     graph_revision: u64,
-    graph_render_cache: RefCell<
+    pub(crate) graph_render_cache: RefCell<
         Option<(
             crate::node_editor::NodeGraphCacheKey,
             Rc<crate::node_editor::GraphRenderCache>,
@@ -589,7 +589,7 @@ pub struct VoxidApp {
     #[cfg(test)]
     channel_row_build_count_for_test: Cell<usize>,
     #[cfg(test)]
-    graph_cache_rebuild_count_for_test: Cell<usize>,
+    pub(crate) graph_cache_rebuild_count_for_test: Cell<usize>,
     #[cfg(test)]
     pub(crate) node_editor_build_count_for_test: Cell<usize>,
 }

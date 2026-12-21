@@ -12,7 +12,7 @@ pub mod tokens;
 
 pub use accessibility::{
     ButtonTargetSpec, InteractiveButtonKind, ScaledButtonMetrics, TextSpacingSpec,
-    WCAG_NON_TEXT_MIN_CONTRAST_RATIO, button_target_spec, meets_wcag_aa,
+    WCAG_NON_TEXT_MIN_CONTRAST_RATIO, button_target_spec, control_height_px, meets_wcag_aa,
     meets_wcag_non_text_contrast, normalize_layout_scale, normalize_text_scale, rem_from_base_px,
     rem_size_px_for_scale, scaled_button_metrics, wcag_contrast_ratio, wcag_relative_luminance,
 };
