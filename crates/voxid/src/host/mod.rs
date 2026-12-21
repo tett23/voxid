@@ -294,11 +294,11 @@ pub fn run_headless_daemon_with(
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let virtual_shm_arena: Option<crate::backend::SharedShmArena> = None;
-    let mut startup_file_warnings = Vec::new();
+    let mut startup_warnings = Vec::new();
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
         let msg = format!("failed to load audio file for `{id}`: {err}");
         logger.warn("file_source", &msg);
-        startup_file_warnings.push(msg);
+        startup_warnings.push(msg);
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
     let mut io_driver = prepare_daemon_io_driver(
@@ -315,8 +315,11 @@ pub fn run_headless_daemon_with(
             runtime.config(),
             "audio driver startup",
         );
+        // Driver start fallbacks also go to `IoDiagnostics.recent_warnings`, which the GUI
+        // shows (ADR 0111, root ADR 0226).
         for warning in outcome.warnings {
             logger.warn("io", &warning);
+            startup_warnings.push(warning);
         }
         if let Some(unrecovered) = outcome.unrecovered_graph {
             runtime.restore_graph(unrecovered);
@@ -338,7 +341,7 @@ pub fn run_headless_daemon_with(
     );
     let mut last_metrics_eval_at = Instant::now();
     let mut recent_io_warnings: VecDeque<String> = VecDeque::new();
-    for warning in startup_file_warnings {
+    for warning in startup_warnings {
         crate::diagnostics::push_recent_io_warning(&mut recent_io_warnings, warning);
     }
 

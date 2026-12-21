@@ -171,6 +171,7 @@ impl TelemetryHistoryBuffer {
 /// # Safety
 /// `base` must point to a valid, exclusively-written mapping of at least
 /// [`telemetry_shm_byte_len`] bytes aligned to `align_of::<TelemetryShmHeader>()`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 unsafe fn init_header_and_slots(base: *mut u8, pid: u32) -> u64 {
     let hdr = unsafe { &mut *(base.cast::<TelemetryShmHeader>()) };
     let prev_valid = hdr.magic == TELEMETRY_SHM_MAGIC
@@ -209,6 +210,7 @@ unsafe fn init_header_and_slots(base: *mut u8, pid: u32) -> u64 {
 /// # Safety
 /// `base` must point to a valid mapping initialized by [`init_header_and_slots`],
 /// with at most one writer at any time.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 unsafe fn write_bucket_at(base: *mut u8, bucket: WaveformBucket) -> u64 {
     let hdr = unsafe { &*(base.cast::<TelemetryShmHeader>()) };
     let seq = hdr.write_seq.load(Ordering::Relaxed);
@@ -254,6 +256,7 @@ unsafe fn write_bucket_at(base: *mut u8, bucket: WaveformBucket) -> u64 {
 /// # Safety
 /// `base` must point to a valid read-accessible mapping of at least
 /// [`telemetry_shm_byte_len`] bytes.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 unsafe fn read_slot_seqlock(base: *const u8, expected_seq: u64) -> Option<WaveformBucket> {
     let idx = (expected_seq as usize) % TELEMETRY_SHM_CAPACITY;
     let slot = unsafe {
