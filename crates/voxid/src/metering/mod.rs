@@ -5,7 +5,7 @@
 //! and [`LevelMeter::process_interleaved`] perform zero heap allocations and zero locks.
 
 use crate::mixer::StereoFrame;
-use crate::ui_state::{ChannelId, WaveformBucket};
+use crate::telemetry::{ChannelId, WaveformBucket};
 
 /// Only sampling rate accepted by [`LevelMeter`].
 pub const METER_SAMPLE_RATE_HZ: u32 = 48_000;

@@ -13,7 +13,7 @@ use crate::config::{
     EqBandConfig, EqFilterType, HowlingProtectionMode, InputChannelMode, MAX_EQ_BANDS,
 };
 use crate::mixer::{BusId, GroupId, InputId, SendTap, SoloMode};
-use crate::ui_state::{AudioEngineStatus, DeviceLatencyMetrics, IoClockMode};
+use crate::telemetry::{AudioEngineStatus, DeviceLatencyMetrics, IoClockMode};
 
 use super::compiled_graph::{GraphNodeParamKey, ParametricEqSnapshot};
 use super::{EngineCommand, EngineError};

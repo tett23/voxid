@@ -35,7 +35,7 @@ use voxid::fs as vfs;
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 use voxid::mixer::SoloMode;
-use voxid::ui_state::AudioEngineStatus;
+use voxid::telemetry::AudioEngineStatus;
 
 pub type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -788,11 +788,11 @@ fn push_recent_io_warning(buf: &mut VecDeque<String>, warning: String) {
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn is_unexpected_timer_fallback(stats: voxid::io::IoDriverStats, config: &VoxidConfig) -> bool {
-    if stats.clock_mode != voxid::ui_state::IoClockMode::TimerFallback {
+    if stats.clock_mode != voxid::telemetry::IoClockMode::TimerFallback {
         return false;
     }
     voxid::io::select_clock_plan_with_resolver(config, |_| None).mode
-        != voxid::ui_state::IoClockMode::TimerFallback
+        != voxid::telemetry::IoClockMode::TimerFallback
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -878,7 +878,7 @@ fn build_io_diagnostics_snapshot(
         .map_or_else(
             || {
                 (
-                    voxid::ui_state::IoClockMode::default(),
+                    voxid::telemetry::IoClockMode::default(),
                     0,
                     Vec::new(),
                     Vec::new(),
@@ -1882,7 +1882,7 @@ mod tests {
     #[test]
     fn adr0180_i6_a4_merge_io_driver_stats_propagates_latency_and_clock_mode() {
         use voxid::io::IoDriverStats;
-        use voxid::ui_state::{DeviceLatencyMetrics, IoClockMode};
+        use voxid::telemetry::{DeviceLatencyMetrics, IoClockMode};
 
         let base_metrics = DeviceLatencyMetrics {
             actual_buffer_frames: 512,
@@ -1959,7 +1959,7 @@ mod tests {
     fn adr0192_i6_a2_recent_io_warnings_ring_cap_and_clear_rules() {
         use voxid::config::{OutputDevice, VoxidConfig};
         use voxid::io::IoDriverStats;
-        use voxid::ui_state::IoClockMode;
+        use voxid::telemetry::IoClockMode;
 
         let mut buf = VecDeque::new();
         for i in 0..40 {

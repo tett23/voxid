@@ -34,6 +34,8 @@ pub mod mixer;
 pub mod profiler;
 pub mod recording;
 pub mod rt_workgroup;
+pub mod telemetry;
+pub mod ui_layout;
 pub mod ui_state;
 pub mod web_trial;
 

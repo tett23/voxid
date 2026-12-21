@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
-use crate::ui_state::{ChannelId, WaveformBucket};
+use crate::telemetry::{ChannelId, WaveformBucket};
 
 /// Magic tag (`"VOXT"`) stored in [`TelemetryShmHeader::magic`].
 pub const TELEMETRY_SHM_MAGIC: u32 = 0x564F_5854;
@@ -293,7 +293,7 @@ mod unix {
         init_header_and_slots, read_slot_seqlock, telemetry_shm_byte_len, write_bucket_at,
     };
     use crate::engine::EngineError;
-    use crate::ui_state::WaveformBucket;
+    use crate::telemetry::WaveformBucket;
 
     #[derive(Debug, Clone)]
     enum ShmBacking {

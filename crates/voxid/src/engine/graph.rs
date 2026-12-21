@@ -20,7 +20,7 @@ use crate::profiler::span::{
     SPAN_GRAPH_STAGE5_OUTPUT, SPAN_GRAPH_STAGE6_METERING,
 };
 use crate::recording::{RecordingProducer, RecordingTap};
-use crate::ui_state::{ChannelId, WaveformBucket, WaveformProducer};
+use crate::telemetry::{ChannelId, WaveformBucket, WaveformProducer};
 
 use super::compiled_graph::{
     CompiledAudioGraph, CompiledDuckingRule, GraphReturnProducer, MAX_DUCKING_RULES,
@@ -631,7 +631,7 @@ impl AudioGraph {
     /// Must be called off the audio thread (for example while `AudioIoDriver` is stopped).
     pub fn rebuild_from_config(&mut self, config: &VoxidConfig) -> Result<(), EngineError> {
         let (_, dummy_cmd_rx) = super::queue::EngineCommandQueue::new(1);
-        let (dummy_wf_tx, _) = crate::ui_state::WaveformRing::new(1);
+        let (dummy_wf_tx, _) = crate::telemetry::WaveformRing::new(1);
         let mut rebuilt = Self::from_config(config, dummy_cmd_rx, dummy_wf_tx)?;
         std::mem::swap(&mut self.cmd_rx, &mut rebuilt.cmd_rx);
         std::mem::swap(&mut self.waveform_tx, &mut rebuilt.waveform_tx);

@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ui_state::{CenterPaneMode, SidebarTab, Timebase, WaveformScope};
+use crate::ui_layout::{CenterPaneMode, SidebarTab, Timebase, WaveformScope};
 
 pub use crate::graph::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,

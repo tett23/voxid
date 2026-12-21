@@ -16,7 +16,7 @@ use crate::engine::smoothing::{
 };
 use crate::engine::{AudioGraph, EngineError};
 use crate::mixer::StereoFrame;
-pub use crate::ui_state::{DeviceLatencyMetrics, IoClockMode};
+pub use crate::telemetry::{DeviceLatencyMetrics, IoClockMode};
 
 /// CoreAudio `kAudioDevicePropertyMute` (`'mute'`) のスコープ解決と読み書きを抽象化するトレイト。
 pub trait OsOutputMuteBackend {
@@ -3508,7 +3508,7 @@ mod tests {
 
         let (mut cmd_tx, cmd_rx) =
             crate::engine::EngineCommandQueue::new(crate::engine::DEFAULT_COMMAND_QUEUE_CAPACITY);
-        let (wf_tx, _wf_rx) = crate::ui_state::WaveformRing::new(64);
+        let (wf_tx, _wf_rx) = crate::telemetry::WaveformRing::new(64);
         let graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).expect("graph");
         let mut proc = DirectCallbackProcessor::from_plan_with_fade(
             graph,

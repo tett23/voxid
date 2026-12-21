@@ -41,7 +41,7 @@ use crate::config::{
 use crate::file_source::{DecodedAudioClip, FilePlaybackMode};
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::recording::RecordingTap;
-use crate::ui_state::{AudioEngineStatus, WaveformBucket};
+use crate::telemetry::{AudioEngineStatus, WaveformBucket};
 
 /// Explicit IPC wire protocol version negotiated during `IpcRequest::Hello` (ADR 0162).
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
@@ -652,7 +652,7 @@ pub fn classify_fault_reason(raw_error: &str, is_file_source: bool) -> FaultReas
 /// Non-destructive I/O diagnostics snapshot returned by `IpcRequest::IoDiagnostics` (ADR 0192, ADR 0197).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IoDiagnosticsSnapshot {
-    pub clock_mode: crate::ui_state::IoClockMode,
+    pub clock_mode: crate::telemetry::IoClockMode,
     pub faulted_slots: u32,
     #[serde(default)]
     pub recent_warnings: Vec<String>,
@@ -712,7 +712,7 @@ pub enum RuntimeMode {
 #[cfg(all(test, feature = "ipc"))]
 mod adr0197_tests {
     use super::*;
-    use crate::ui_state::IoClockMode;
+    use crate::telemetry::IoClockMode;
 
     #[test]
     fn adr0197_i1_io_diagnostics_snapshot_legacy_compat_and_roundtrip() {
