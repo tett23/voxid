@@ -1,6 +1,6 @@
 # ADR 0031: デスクトップウィンドウの位置・サイズ永続化とマルチディスプレイ復元
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 2. observe_window_bounds と GuiEngineBridge::set_window_bounds による保存","by":["docs/adr/0234-window-content-size-persistence-and-tray-ampersand.md"],"kind":"replace"},{"part":"実装すること / 4. macOS NSWindow スクリーン原点補正","by":["docs/adr/0234-window-content-size-persistence-and-tray-ampersand.md"],"kind":"replace"},{"part":"受けいれ条件 / A3","by":["docs/adr/0234-window-content-size-persistence-and-tray-ampersand.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -817,7 +817,10 @@ impl ParametricEqConfig {
     }
 }
 
-/// Persisted desktop window position and size in logical pixels.
+/// Persisted desktop window position and content size in logical pixels (root ADR 0234).
+///
+/// `x` and `y` are the restorable window position. `width` and `height` are the content size,
+/// without the title bar and window borders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowBoundsConfig {
     pub x: f32,
