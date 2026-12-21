@@ -1,6 +1,6 @@
 # ADR 0162: 常駐デーモンライフサイクルとヘッドレス永続化
 
-Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 4. GUI のシームレスなアタッチ、自動起動、およびデタッチ（手順 3）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"replace"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
 
 ## 文脈
 
