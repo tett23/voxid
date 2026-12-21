@@ -23,6 +23,8 @@
 cargo test --workspace
 ```
 
+`voxid-cli` の結合テストで `voxid` を起動するときは、`isolated_voxid`（`crates/voxid-cli/tests/common/mod.rs`）を使う。このヘルパーは、手元の常駐デーモン、設定、ログにテストが触れないようにする（[root ADR 0224](docs/adr/0224-test-isolation-from-resident-daemon.md)）。
+
 CLI は設定をプレーンテキストの TOML ファイルに保存する。
 `--config <PATH>` と環境変数 `VOXID_CONFIG` のどちらも指定しないとき、CLI はカレントディレクトリの `config.toml` を使う。
 次のコマンドは、デバイスを追加し、デバイスを一覧し、状態を表示し、設定を検証してからヘッドレス実行ループを開始する。
