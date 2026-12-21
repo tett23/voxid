@@ -1,7 +1,9 @@
 //! CLI tests for root ADR 0223: `voxid bgm add-track` / `remove-track` and `voxid foley`.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use voxid::config::{InputSourceKind, VoxidConfig};
 
@@ -13,9 +15,7 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn voxid(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_voxid"))
-        .env_remove("VOXID_CONFIG")
-        .env("VOXID_RUNTIME_DIR", dir.join("rt"))
+    common::isolated_voxid(dir)
         .current_dir(dir)
         .arg("--config")
         .arg(dir.join("config.toml"))

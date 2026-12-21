@@ -116,6 +116,11 @@ fn adr0015_a4_cli_and_gui_bridge_control_deck_tracks() {
         .join("target/debug/voxid");
     if voxid_bin.exists() {
         let out = Command::new(&voxid_bin)
+            // Keep the CLI away from the resident daemon (root ADR 0224).
+            .env_remove("VOXID_CONFIG")
+            .env("HOME", dir.join("home"))
+            .env("VOXID_RUNTIME_DIR", dir.join("rt-cli"))
+            .env("VOXID_SERVICE_COMMAND_LOG", dir.join("service.log"))
             .arg("--config")
             .arg(&cli_cfg)
             .args([
