@@ -14,7 +14,7 @@ use voxid::engine::{
 };
 use voxid::fs as vfs;
 use voxid::ui_state::{ChannelId, WaveformBucket};
-use voxid_gui::bridge::{DaemonAttachPolicy, GuiEngineBridge, resolve_daemon_attach_policy};
+use voxid_gui::bridge::GuiEngineBridge;
 
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -113,12 +113,11 @@ fn adr0162_i3_a3_attached_client_detach_keeps_daemon_alive() {
     let (daemon_rt, stop, shutdown_count, handle) = spawn_mock_daemon(&rt_dir, cfg.clone(), None);
 
     {
-        let mut attached = GuiEngineBridge::startup_with_policy_and_spawner(
+        let mut attached = GuiEngineBridge::startup_with_spawner(
             cfg_path.clone(),
             rt_dir.clone(),
-            DaemonAttachPolicy::AttachOrAutoStart,
             Duration::from_secs(1),
-            |_, _| Err(EngineError::Ipc("should not spawn".to_string())),
+            |_, _, _| Err(EngineError::Ipc("should not spawn".to_string())),
         )
         .unwrap();
         assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
@@ -150,12 +149,11 @@ fn adr0162_i3_a3_attached_client_detach_keeps_daemon_alive() {
     }
 
     // Reconnecting GUI sees the updated config and revision immediately.
-    let mut reattached = GuiEngineBridge::startup_with_policy_and_spawner(
+    let mut reattached = GuiEngineBridge::startup_with_spawner(
         cfg_path,
         rt_dir,
-        DaemonAttachPolicy::AttachOrAutoStart,
         Duration::from_secs(1),
-        |_, _| Err(EngineError::Ipc("should not spawn".to_string())),
+        |_, _, _| Err(EngineError::Ipc("should not spawn".to_string())),
     )
     .unwrap();
     assert_eq!(reattached.mode(), RuntimeMode::AttachedClient);
@@ -189,12 +187,11 @@ fn adr0162_i4_a3_attached_client_receives_live_waveform_buckets() {
     let (_daemon_rt, stop, _shutdown_count, handle) =
         spawn_mock_daemon(&rt_dir, cfg, Some(shm_spec));
 
-    let mut attached = GuiEngineBridge::startup_with_policy_and_spawner(
+    let mut attached = GuiEngineBridge::startup_with_spawner(
         cfg_path,
         rt_dir,
-        DaemonAttachPolicy::AttachOrAutoStart,
         Duration::from_secs(1),
-        |_, _| Err(EngineError::Ipc("should not spawn".to_string())),
+        |_, _, _| Err(EngineError::Ipc("should not spawn".to_string())),
     )
     .unwrap();
     assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
@@ -238,24 +235,7 @@ fn adr0162_i4_a3_attached_client_receives_live_waveform_buckets() {
 }
 
 #[test]
-fn adr0162_i5_a4_autostart_embedded_flag_and_mismatch_policy() {
-    assert_eq!(
-        resolve_daemon_attach_policy(true, false, None),
-        DaemonAttachPolicy::EmbeddedOnly
-    );
-    assert_eq!(
-        resolve_daemon_attach_policy(false, false, Some("1")),
-        DaemonAttachPolicy::EmbeddedOnly
-    );
-    assert_eq!(
-        resolve_daemon_attach_policy(false, true, None),
-        DaemonAttachPolicy::AttachOrAutoStartWithFallback
-    );
-    assert_eq!(
-        resolve_daemon_attach_policy(false, false, None),
-        DaemonAttachPolicy::AttachOrAutoStart
-    );
-
+fn adr0162_i5_a4_autostart_and_mismatch_policy() {
     let dir = temp_dir("policy");
     let rt_dir = dir.join("rt");
     let cfg_path = dir.join("config.toml");
@@ -267,12 +247,11 @@ fn adr0162_i5_a4_autostart_embedded_flag_and_mismatch_policy() {
     let holder_cb = Arc::clone(&spawn_holder);
     let rt_cb = rt_dir.clone();
     let cfg_cb = cfg.clone();
-    let mut autostarted = GuiEngineBridge::startup_with_policy_and_spawner(
+    let mut autostarted = GuiEngineBridge::startup_with_spawner(
         cfg_path.clone(),
         rt_dir.clone(),
-        DaemonAttachPolicy::AttachOrAutoStart,
         Duration::from_secs(3),
-        move |_c, _r| {
+        move |_c, _r, _| {
             let spawned = spawn_mock_daemon(&rt_cb, cfg_cb, None);
             *holder_cb.lock().unwrap() = Some(spawned);
             Ok(())
@@ -286,18 +265,7 @@ fn adr0162_i5_a4_autostart_embedded_flag_and_mismatch_policy() {
         handle.join().unwrap();
     }
 
-    // 2. --embedded launches EmbeddedInGui directly.
-    let emb_rt = dir.join("rt-emb");
-    let mut embedded = GuiEngineBridge::startup_with_policy(
-        cfg_path.clone(),
-        emb_rt,
-        DaemonAttachPolicy::EmbeddedOnly,
-    )
-    .unwrap();
-    assert_eq!(embedded.mode(), RuntimeMode::EmbeddedInGui);
-    embedded.shutdown().unwrap();
-
-    // 3. Protocol mismatch MUST NOT fall back to EmbeddedInGui even under fallback policy.
+    // 2. Protocol mismatch fails without auto-start or any in-process fallback (root ADR 0226).
     let mm_rt = dir.join("rt-mismatch");
     let mm_sock = socket_file_path(&mm_rt);
     let mm_server = IpcServer::bind(&mm_sock).unwrap();
@@ -319,12 +287,11 @@ fn adr0162_i5_a4_autostart_embedded_flag_and_mismatch_policy() {
         }
     });
 
-    let err = GuiEngineBridge::startup_with_policy_and_spawner(
+    let err = GuiEngineBridge::startup_with_spawner(
         cfg_path.clone(),
         mm_rt,
-        DaemonAttachPolicy::AttachOrAutoStartWithFallback,
         Duration::from_millis(200),
-        |_, _| panic!("must not auto-start on protocol mismatch"),
+        |_, _, _| panic!("must not auto-start on protocol mismatch"),
     )
     .err()
     .expect("protocol mismatch must error");
@@ -335,14 +302,13 @@ fn adr0162_i5_a4_autostart_embedded_flag_and_mismatch_policy() {
     mm_stop.store(true, Ordering::Relaxed);
     mm_thread.join().unwrap();
 
-    // 4. AttachOrAutoStart fails (does not fall back) if auto-start fails.
+    // 3. Startup fails (does not fall back) if auto-start fails.
     let fail_rt = dir.join("rt-fail");
-    let fail_err = GuiEngineBridge::startup_with_policy_and_spawner(
+    let fail_err = GuiEngineBridge::startup_with_spawner(
         cfg_path,
         fail_rt,
-        DaemonAttachPolicy::AttachOrAutoStart,
         Duration::from_millis(100),
-        |_, _| Err(EngineError::Ipc("spawn disabled".to_string())),
+        |_, _, _| Err(EngineError::Ipc("spawn disabled".to_string())),
     );
     assert!(fail_err.is_err());
 

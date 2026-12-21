@@ -14,7 +14,7 @@ use voxid::config::{
 };
 use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
-    socket_file_path,
+    engine_endpoint,
 };
 use voxid::fs as vfs;
 use voxid::ui_state::{AudioEngineStatus, BusId, ChannelId, GroupId, PrePostMode, VoxidShellState};
@@ -358,7 +358,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
         &mut bridge,
         &cfg_path,
         |b| {
-            let resp = b.handle_ipc_request_for_test(IpcRequest::BgmSetFade { fade_seconds: 1.25 });
+            let resp = b.send_ipc_request_for_test(IpcRequest::BgmSetFade { fade_seconds: 1.25 });
             assert!(matches!(resp, IpcResponse::Ok));
         },
         |s| assert!((s.bgm_deck.fade_seconds - 1.25).abs() < 1e-4),
@@ -542,7 +542,7 @@ fn adr0072_i1_i2_a2_continuous_drag_trailing_debounce_and_no_mid_drag_io(
 
 #[test]
 fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
-    // 1. EmbeddedInGui shutdown
+    // 1. Shutdown attached to the in-process test daemon
     {
         let dir = temp_dir("shutdown-embedded");
         let cfg_path = dir.join("config.toml");
@@ -584,7 +584,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
         vfs::save_config(&cfg_path, &cfg).unwrap();
 
         let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
-        let sock_path = socket_file_path(&rt_dir);
+        let sock_path = engine_endpoint(&rt_dir);
         let server = IpcServer::bind(&sock_path).unwrap();
         let runtime =
             AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();

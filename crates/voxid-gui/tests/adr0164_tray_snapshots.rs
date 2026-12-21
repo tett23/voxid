@@ -328,7 +328,8 @@ fn adr0164_i4_a2_bidirectional_bypass_and_os_mute_sync(cx: &mut TestAppContext) 
     std::fs::create_dir_all(&rt_dir).unwrap();
     voxid::fs::save_config(&cfg_path, &cfg).unwrap();
 
-    let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app =
+        cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     let (mock_mute, mute_state) = MockOsMuteBackend::new(false);
     let mut tray = MockTrayBackend::default();
 
@@ -393,7 +394,7 @@ fn adr0164_i5_a2_quit_modes_and_restore_os_mute(cx: &mut TestAppContext) {
     };
     use voxid::fs as vfs;
 
-    // Pure snapshot check for AttachedClient vs EmbeddedInGui.
+    // Pure snapshot check for AttachedClient (root ADR 0226 removed the embedded mode).
     let st = base_status();
     let attached_snap = build_tray_menu_snapshot(TrayStatusInputs {
         daemon_connected: true,
@@ -408,20 +409,6 @@ fn adr0164_i5_a2_quit_modes_and_restore_os_mute(cx: &mut TestAppContext) {
         cpu_usage_pct: Some(1.0),
     });
     assert!(attached_snap.quit_gui_enabled);
-
-    let embedded_snap = build_tray_menu_snapshot(TrayStatusInputs {
-        daemon_connected: true,
-        daemon_lifecycle: &DaemonLifecycleState::Embedded,
-        degraded: false,
-        master_bypass: false,
-        os_muted: false,
-        window_visible: true,
-        tray_resident: false,
-        runtime_mode: RuntimeMode::EmbeddedInGui,
-        status: Some(&st),
-        cpu_usage_pct: Some(1.0),
-    });
-    assert!(!embedded_snap.quit_gui_enabled);
 
     let disconnected_attached_snap = build_tray_menu_snapshot(TrayStatusInputs {
         daemon_connected: false,
@@ -511,7 +498,8 @@ fn adr0164_i5_a2_quit_modes_and_restore_os_mute(cx: &mut TestAppContext) {
     // Case A: QuitGuiKeepDaemon detaches without sending Shutdown.
     let cfg_a = cfg_path.clone();
     let rt_a = rt_dir.clone();
-    let app_a = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_a, rt_a));
+    let app_a =
+        cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_a, rt_a));
     app_a.update(cx, |this, _| {
         assert_eq!(
             this.bridge_for_test().unwrap().mode(),
@@ -536,7 +524,8 @@ fn adr0164_i5_a2_quit_modes_and_restore_os_mute(cx: &mut TestAppContext) {
     // Case B: StopEngineAndQuit restores OS mute and sends Shutdown.
     let cfg_b = cfg_path.clone();
     let rt_b = rt_dir.clone();
-    let app_b = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_b, rt_b));
+    let app_b =
+        cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_b, rt_b));
     let (mock_mute, mute_state) = MockOsMuteBackend::new(false);
     app_b.update(cx, |this, _| {
         this.set_os_output_mute_backend_for_test(Box::new(mock_mute));

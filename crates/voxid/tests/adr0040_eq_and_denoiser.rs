@@ -151,7 +151,7 @@ fn adr0040_i1_a1_parametric_eq_zero_alloc_and_finite_output() {
     rt_cfg.inputs.push(InputDevice::new("in-1", "Mic"));
     rt_cfg.outputs.push(OutputDevice::new("out-1", "Main"));
     let mut runtime =
-        AudioEngineRuntime::new_in_process(rt_cfg, RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(rt_cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let new_eq = ParametricEqConfig {
         bypass: false,
         bands: sample_eq_bands(4),

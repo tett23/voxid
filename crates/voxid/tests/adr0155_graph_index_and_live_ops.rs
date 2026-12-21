@@ -91,7 +91,7 @@ fn adr0155_i1_a1_sorted_node_ids_excludes_groups_and_matches_compiled_nodes() {
     assert_eq!(compiled.node_index("g-a"), None);
 
     let rt =
-        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui).expect("rt");
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).expect("rt");
     assert_eq!(rt.graph_node_index("n-gain"), Some(0));
     assert_eq!(rt.graph_node_index("n-in"), Some(1));
     assert_eq!(rt.graph_node_index("n-lim"), Some(2));

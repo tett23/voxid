@@ -166,7 +166,7 @@ fn adr0037_i1_a1_zero_alloc_dsp_processing_and_live_param_update() {
 
     // Also verify EngineCommand::SetGraphNodeParam through AudioEngineRuntime without allocation.
     let mut runtime =
-        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
     let compiled = CompiledAudioGraph::compile(&cfg, 256).unwrap();
     let rt_eq_idx = compiled.node_index("n-eq").unwrap();
     runtime

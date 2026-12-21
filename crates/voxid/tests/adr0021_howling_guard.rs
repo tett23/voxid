@@ -110,7 +110,7 @@ fn run_blocks(
 #[test]
 fn adr0021_i1_realtime_zero_alloc_process_block() {
     let cfg = sample_config(HowlingProtectionMode::AutoAttenuate);
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let mut graph = rt.take_graph().unwrap();
 
     let n = 128;
@@ -166,7 +166,7 @@ fn adr0021_i1_realtime_zero_alloc_process_block() {
 #[test]
 fn adr0021_i2_short_speech_transient_does_not_trip() {
     let cfg = sample_config(HowlingProtectionMode::AutoAttenuate);
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let mut graph = rt.take_graph().unwrap();
 
     let n = 128; // ~2.667 ms per block at 48 kHz; 80 ms = 3840 samples = 30 blocks
@@ -197,7 +197,7 @@ fn adr0021_i3_a1_auto_attenuate_reduces_gain_and_clamps_ceiling() {
     let ceiling = db_to_linear(cfg.howling_guard.safety_ceiling_dbfs);
     let expected_atten_db = cfg.howling_guard.attenuation_db;
 
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let mut graph = rt.take_graph().unwrap();
 
     let n = 128;
@@ -232,7 +232,7 @@ fn adr0021_i3_a1_auto_attenuate_reduces_gain_and_clamps_ceiling() {
 #[test]
 fn adr0021_i4_a2_auto_disable_mutes_until_reset() {
     let cfg = sample_config(HowlingProtectionMode::AutoDisable);
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let mut graph = rt.take_graph().unwrap();
 
     let n = 128;
@@ -296,7 +296,7 @@ fn adr0021_i5_off_mode_bypasses_and_reset_clears_trip() {
 
     // Now test tripping in AutoAttenuate and switching to Off.
     let cfg_att = sample_config(HowlingProtectionMode::AutoAttenuate);
-    let mut rt = AudioEngineRuntime::new_in_process(cfg_att, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg_att, RuntimeMode::HeadlessDaemon).unwrap();
     let mut graph_att = rt.take_graph().unwrap();
     for _ in 0..40 {
         fill_sine(&mut sine, 1000.0, 48_000.0, 1.3, &mut phase);

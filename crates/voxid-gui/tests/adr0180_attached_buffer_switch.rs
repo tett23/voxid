@@ -19,7 +19,7 @@ use voxid::engine::{
 use voxid::fs as vfs;
 use voxid::ui_state::{AudioEngineStatus, DeviceLatencyMetrics, IoClockMode};
 use voxid_gui::app::VoxidApp;
-use voxid_gui::bridge::{DaemonAttachPolicy, GuiEngineBridge};
+use voxid_gui::bridge::GuiEngineBridge;
 use voxid_gui::cpu_usage::{
     format_audio_status_details, format_audio_status_label, format_compact_audio_status_label,
 };
@@ -150,12 +150,11 @@ impl Drop for MockDaemon {
 }
 
 fn attach_bridge(cfg_path: &Path, rt_dir: &Path) -> GuiEngineBridge {
-    let bridge = GuiEngineBridge::startup_with_policy_and_spawner(
+    let bridge = GuiEngineBridge::startup_with_spawner(
         cfg_path.to_path_buf(),
         rt_dir.to_path_buf(),
-        DaemonAttachPolicy::AttachOrAutoStart,
         Duration::from_secs(1),
-        |_, _| Err(EngineError::Ipc("should not spawn".to_string())),
+        |_, _, _| Err(EngineError::Ipc("should not spawn".to_string())),
     )
     .expect("attach to mock daemon");
     assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);

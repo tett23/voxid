@@ -715,12 +715,13 @@ pub enum IpcResponse {
 }
 
 /// Placement of the audio engine according to the launch mode.
+///
+/// `voxid-gui` never embeds the engine on native targets; it is always an
+/// `AttachedClient` (root ADR 0226).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeMode {
     /// Headless daemon started via `voxid run`.
     HeadlessDaemon,
-    /// In-process engine embedded inside `voxid-gui`.
-    EmbeddedInGui,
     /// `voxid-gui` attached to an existing headless daemon over IPC.
     AttachedClient,
     /// In-process engine running in `wasm32` without IPC.

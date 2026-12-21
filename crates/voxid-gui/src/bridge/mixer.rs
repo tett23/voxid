@@ -245,7 +245,7 @@ impl GuiEngineBridge {
             enabled,
         );
         self.mark_dirty();
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if let Some(driver) = &mut self.io_driver {
             let _ = driver.set_input_enabled(idx, enabled);
         }
@@ -526,7 +526,7 @@ impl GuiEngineBridge {
             dev.enabled = enabled;
             (dev.id.clone(), !enabled || dev.mute)
         };
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if let Some(driver) = &mut self.io_driver {
             let _ = driver.set_output_enabled(bus_idx as usize, enabled);
         }

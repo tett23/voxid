@@ -1784,7 +1784,7 @@ impl VoxidApp {
     }
 
     /// Backdates the bridge dirty timestamp for tests (ADR 0072).
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub fn backdate_dirty_for_test(&mut self, elapsed: Duration) {
         if let Some(ref mut bridge) = self.bridge {
             bridge.backdate_dirty_for_test(elapsed);

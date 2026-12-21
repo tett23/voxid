@@ -98,19 +98,6 @@ fn adr0175_i2_a1_resolve_quit_target_mode_matrix() {
             attached_disconnected, expected_ac_disc,
             "AC+disc for {source:?}"
         );
-
-        // EmbeddedInGui (connected true and false)
-        for connected in [true, false] {
-            let embedded = resolve_quit_target_mode(source, RuntimeMode::EmbeddedInGui, connected);
-            let expected_emb = match source {
-                QuitRequestSource::TrayQuitGui => None,
-                _ => Some(QuitTargetMode::StopEngine),
-            };
-            assert_eq!(
-                embedded, expected_emb,
-                "Embedded connected={connected} for {source:?}"
-            );
-        }
     }
 }
 
@@ -303,7 +290,9 @@ mod unix_integration {
         let daemon = MockDaemon::start("i3", true, 0);
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
 
         app.update(cx, |this, _| {
             assert_eq!(
@@ -371,45 +360,6 @@ mod unix_integration {
             assert!(this.bridge_for_test().unwrap().is_connected());
             assert_eq!(daemon.shutdown_calls.load(Ordering::SeqCst), 0);
         });
-
-        // Also verify EmbeddedInGui produces StopEngine 2-choice plan via cached/live recording.
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos();
-        let emb_dir =
-            PathBuf::from("/tmp").join(format!("vx175-i3-emb-{}-{nanos}", std::process::id()));
-        let emb_rt = emb_dir.join("rt");
-        let emb_cfg = emb_dir.join("config.toml");
-        let _ = fs::remove_dir_all(&emb_dir);
-        fs::create_dir_all(&emb_rt).unwrap();
-        let mut cfg = VoxidConfig::default();
-        cfg.inputs.push(InputDevice::new("mic", "Mic"));
-        cfg.outputs.push(OutputDevice::new("out", "Stream"));
-        vfs::save_config(&emb_cfg, &cfg).unwrap();
-
-        let emb_plan = build_quit_confirmation_plan(
-            QuitTargetMode::StopEngine,
-            vec![QuitGuardReason::RecordingActive { elapsed_ms: 5_000 }],
-        )
-        .expect("plan");
-        assert_eq!(emb_plan.keep_running_label, None);
-        assert_eq!(emb_plan.stop_and_quit_label, "Stop Recording & Quit");
-        assert!(emb_plan.message.contains("00:05"));
-
-        let emb_app =
-            cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, emb_cfg, emb_rt));
-        emb_app.update(cx, |this, _| {
-            assert_eq!(
-                this.bridge_for_test().unwrap().mode(),
-                RuntimeMode::EmbeddedInGui
-            );
-            assert_eq!(
-                this.request_quit(QuitRequestSource::TrayQuitGui),
-                QuitRequestOutcome::Ignored
-            );
-        });
-        let _ = fs::remove_dir_all(&emb_dir);
     }
 
     #[gpui::test]
@@ -419,7 +369,8 @@ mod unix_integration {
         let cfg_a = daemon.cfg_path.clone();
         let rt_a = daemon.rt_dir.clone();
         let (mock_mute_a, mute_state_a) = MockOsMuteBackend::new(false);
-        let app_a = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_a, rt_a));
+        let app_a =
+            cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_a, rt_a));
         app_a.update(cx, |this, _| {
             this.set_os_output_mute_backend_for_test(Box::new(mock_mute_a));
             this.toggle_os_output_mute();
@@ -462,7 +413,8 @@ mod unix_integration {
         let cfg_b = daemon.cfg_path.clone();
         let rt_b = daemon.rt_dir.clone();
         let (mock_mute_b, mute_state_b) = MockOsMuteBackend::new(false);
-        let app_b = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_b, rt_b));
+        let app_b =
+            cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_b, rt_b));
         app_b.update(cx, |this, _| {
             this.set_os_output_mute_backend_for_test(Box::new(mock_mute_b));
             this.toggle_os_output_mute();
@@ -500,7 +452,9 @@ mod unix_integration {
         let daemon = MockDaemon::start("i5", true, 12_500);
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
 
         app.update(cx, |this, _| {
             let first = this.request_quit(QuitRequestSource::CmdQ);
@@ -554,7 +508,9 @@ mod unix_integration {
         daemon.fail_stop_recording.store(true, Ordering::Relaxed);
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
 
         app.update(cx, |this, _| {
             this.last_error = None;
@@ -598,7 +554,9 @@ mod unix_integration {
         let daemon = MockDaemon::start("i7", false, 0);
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
 
         app.update(cx, |this, _| {
             // Default predicates allow immediate quit when not recording.

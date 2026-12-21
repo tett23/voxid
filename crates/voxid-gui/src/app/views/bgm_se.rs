@@ -1142,7 +1142,8 @@ impl VoxidApp {
             || (false, voxid::config::DEFAULT_LOCAL_BRIDGE_PORT, None),
             |b| {
                 let cfg = &b.config().local_bridge;
-                (cfg.enabled, cfg.port, b.local_bridge_addr())
+                // The daemon owns the local bridge; the GUI does not know its bound address.
+                (cfg.enabled, cfg.port, None)
             },
         );
         let bridge_pres = stream_deck_bridge_presentation(bridge_enabled, bridge_port, bridge_addr);

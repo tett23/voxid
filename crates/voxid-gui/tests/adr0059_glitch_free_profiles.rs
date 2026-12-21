@@ -11,7 +11,7 @@ use voxid::config::{
 use voxid::edit;
 use voxid::engine::{
     AudioEngineRuntime, CompiledAudioGraph, EngineCommand, GraphNodeParamKey, IpcRequest,
-    IpcResponse, IpcServer, RuntimeLock, RuntimeMode, socket_file_path,
+    IpcResponse, IpcServer, RuntimeLock, RuntimeMode, engine_endpoint,
 };
 use voxid::fs as vfs;
 use voxid_gui::bridge::GuiEngineBridge;
@@ -188,7 +188,7 @@ fn adr0059_i1_a1_switch_profile_noop_when_active_and_synced() {
         .normalized();
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
-    // Verify in EmbeddedInGui mode
+    // Verify with the in-process test daemon
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     assert_eq!(bridge.active_profile_id(), Some("prof-a"));
     assert!(!bridge.pending_save());
@@ -204,7 +204,7 @@ fn adr0059_i1_a1_switch_profile_noop_when_active_and_synced() {
     let rt_dir_att = dir.join("r2");
     fs::create_dir_all(&rt_dir_att).unwrap();
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_att).unwrap();
-    let sock_path = socket_file_path(&rt_dir_att);
+    let sock_path = engine_endpoint(&rt_dir_att);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
@@ -276,7 +276,7 @@ fn adr0059_i2_a2_switch_profile_updates_voice_conversion_without_stop() {
         .normalized();
     vfs::save_config(&cfg_path, &initial_cfg).unwrap();
 
-    // 1. EmbeddedInGui: switching A -> B sets pending_save without synchronous disk write
+    // 1. In-process test daemon: switching A -> B sets pending_save without synchronous disk write
     let mut embedded = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let disk_before = fs::read_to_string(&cfg_path).unwrap();
     embedded.switch_profile("prof-b").unwrap();
@@ -300,7 +300,7 @@ fn adr0059_i2_a2_switch_profile_updates_voice_conversion_without_stop() {
     let rt_dir_att = dir.join("r2");
     fs::create_dir_all(&rt_dir_att).unwrap();
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_att).unwrap();
-    let sock_path = socket_file_path(&rt_dir_att);
+    let sock_path = engine_endpoint(&rt_dir_att);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(initial_cfg.clone(), RuntimeMode::HeadlessDaemon)

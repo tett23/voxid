@@ -676,7 +676,7 @@ pub fn format_tray_snapshot_summary_table() -> String {
                 os_muted: true,
                 window_visible: true,
                 tray_resident: false,
-                runtime_mode: RuntimeMode::EmbeddedInGui,
+                runtime_mode: RuntimeMode::AttachedClient,
                 status: Some(&base_status),
                 cpu_usage_pct: Some(6.0),
             },

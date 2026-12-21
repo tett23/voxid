@@ -6,11 +6,11 @@ impl GuiEngineBridge {
     /// Returns a human-readable OBS WebSocket connection lifecycle label.
     #[must_use]
     pub fn obs_connection_state_label(&self) -> &'static str {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.obs_connection_state.label()
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             if self.config.obs_websocket.enabled {
                 "Disconnected"
@@ -41,7 +41,7 @@ impl GuiEngineBridge {
         if let Some(rt) = self.runtime.as_mut() {
             rt.sync_config(self.config.clone());
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.obs_ws_client = None;
             if obs_cfg.enabled {
@@ -78,7 +78,7 @@ impl GuiEngineBridge {
 
     /// Non-blockingly drains pending OBS WebSocket events and applies scene bindings
     /// through `EngineReconciler::diff_with_crossfade` / `commit_config_on_runtime_with_crossfade`.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub fn poll_obs_events(&mut self) {
         let mut events = Vec::new();
         if let Some(client) = self.obs_ws_client.as_ref() {
@@ -89,7 +89,7 @@ impl GuiEngineBridge {
         }
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn handle_obs_event(&mut self, event: ObsInboundEvent) {
         match event {
             ObsInboundEvent::StateChanged(st) => {
@@ -116,7 +116,7 @@ impl GuiEngineBridge {
         }
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn apply_obs_scene(&mut self, scene_name: &str) -> Result<(), EngineError> {
         let Some(binding) = find_obs_scene_binding(&self.config.obs_websocket, scene_name).cloned()
         else {
@@ -176,7 +176,7 @@ impl GuiEngineBridge {
         Ok(())
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn apply_obs_disconnect(&mut self) -> Result<(), EngineError> {
         if self.config.obs_websocket.on_disconnect
             == voxid::config::ObsDisconnectPolicy::KeepCurrent

@@ -71,7 +71,7 @@ impl GuiEngineBridge {
 
     /// Refreshes and caches the [`CatalogSnapshot`] from the engine IPC or local catalog.
     pub fn refresh_catalog(&mut self) -> Result<CatalogSnapshot, EngineError> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient
             && let Ok(IpcResponse::Catalog(snap)) =
                 self.send_attached_request(&IpcRequest::CatalogList)
@@ -208,11 +208,11 @@ impl GuiEngineBridge {
     #[must_use]
     pub fn asset_scan_spec(&self) -> (Option<PathBuf>, AudioAssetLibraryConfig, AssetScanOptions) {
         let base_dir = {
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             {
                 Some(vfs::base_dir(&self.config_path).to_path_buf())
             }
-            #[cfg(not(all(unix, not(target_family = "wasm"))))]
+            #[cfg(target_family = "wasm")]
             {
                 None
             }
@@ -539,7 +539,7 @@ impl GuiEngineBridge {
             };
             return rt.send_command(EngineCommand::TriggerOneShot { id: input_id });
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             return match self
                 .send_attached_request(&IpcRequest::InputTrigger { id: id.to_string() })?
@@ -560,7 +560,7 @@ impl GuiEngineBridge {
             };
             return rt.send_command(EngineCommand::StopFileSource { id: input_id });
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             return match self
                 .send_attached_request(&IpcRequest::InputStop { id: id.to_string() })?
@@ -629,7 +629,7 @@ impl GuiEngineBridge {
             self.mark_dirty();
             return Ok(());
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             match self.send_attached_request(&IpcRequest::BgmPlay {
                 track_id: track_id.map(str::to_string),
@@ -655,7 +655,7 @@ impl GuiEngineBridge {
         if let Some(rt) = &mut self.runtime {
             return rt.bgm_stop(mode, fade_seconds);
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             return match self.send_attached_request(&IpcRequest::BgmStop { mode, fade_seconds })? {
                 IpcResponse::Ok => Ok(()),
@@ -688,7 +688,7 @@ impl GuiEngineBridge {
             self.mark_dirty();
             return Ok(());
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             match self.send_attached_request(&IpcRequest::BgmSwitch {
                 track_id: track_id.to_string(),
@@ -715,7 +715,7 @@ impl GuiEngineBridge {
             self.mark_dirty();
             return Ok(());
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             match self.send_attached_request(&IpcRequest::BgmSetFade {
                 fade_seconds: clamped,
@@ -747,7 +747,7 @@ impl GuiEngineBridge {
         if let Some(rt) = &mut self.runtime {
             return rt.se_enqueue(queue_id, button_or_asset_id);
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             return match self.send_attached_request(&IpcRequest::SeEnqueue {
                 queue_id: queue_id.to_string(),
@@ -767,7 +767,7 @@ impl GuiEngineBridge {
         if let Some(rt) = &mut self.runtime {
             return rt.se_clear_queue(queue_id);
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             return match self.send_attached_request(&IpcRequest::SeClearQueue {
                 queue_id: queue_id.to_string(),
@@ -788,7 +788,7 @@ impl GuiEngineBridge {
         if let Some(rt) = &self.runtime {
             return rt.se_queue_status(queue_id);
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             return match self.send_attached_request(&IpcRequest::SeQueueStatus {
                 queue_id: queue_id.map(str::to_string),
@@ -825,7 +825,7 @@ impl GuiEngineBridge {
                 playing,
             });
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             return match self.send_attached_request(&IpcRequest::InputLoopPlay {
                 id: id.to_string(),
@@ -842,14 +842,14 @@ impl GuiEngineBridge {
     /// Returns the effective recording output directory (ADR 0026).
     #[must_use]
     pub fn effective_recording_dir(&self) -> PathBuf {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             vfs::resolve_recording_dir(
                 &self.config_path,
                 self.config.recording.output_dir.as_deref(),
             )
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             PathBuf::from("recordings")
         }
@@ -886,7 +886,7 @@ impl GuiEngineBridge {
 
     /// Starts audio recording using `config.recording.target` and `config.recording.output_dir`.
     pub fn start_recording(&mut self) -> Result<AudioEngineStatus, EngineError> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let target = Some(self.config.recording.target.clone());
             if let Some(rt) = self.runtime.as_mut() {
@@ -902,7 +902,7 @@ impl GuiEngineBridge {
             }
             Err(EngineError::NotRunning)
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             Err(EngineError::UnsupportedTarget(
                 "local WAV recording is unavailable in browser trial mode".to_string(),
@@ -912,7 +912,7 @@ impl GuiEngineBridge {
 
     /// Stops the active audio recording and finalizes the WAV header.
     pub fn stop_recording(&mut self) -> Result<AudioEngineStatus, EngineError> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if let Some(rt) = self.runtime.as_mut() {
                 let _ = rt.stop_recording()?;
@@ -927,7 +927,7 @@ impl GuiEngineBridge {
             }
             Err(EngineError::NotRunning)
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             Err(EngineError::UnsupportedTarget(
                 "local WAV recording is unavailable in browser trial mode".to_string(),
@@ -954,7 +954,7 @@ impl GuiEngineBridge {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.save_config_and_record(&next)?;
             if let Some(rt) = self.runtime.as_mut() {
@@ -973,7 +973,7 @@ impl GuiEngineBridge {
         }
         self.config = next;
         self.pending_save = false;
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.last_dirty_at = None;
         }

@@ -326,19 +326,16 @@ pub struct VoxidApp {
     bridge_config_path: PathBuf,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     bridge_runtime_dir: PathBuf,
+    /// Reinitialization restarts the in-process test daemon (root ADR 0226 section 11).
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    bridge_explicit_isolated_shm: bool,
-    #[cfg(all(unix, not(target_family = "wasm")))]
-    bridge_attach_policy: Option<crate::bridge::DaemonAttachPolicy>,
+    bridge_in_process_test_daemon: bool,
     pub bridge_reinit_op_id: Option<OperationId>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) bridge_reinit_rx:
         Option<std::sync::mpsc::Receiver<Result<crate::bridge::PreparedBridgeReinit, String>>>,
     disconnected_daemon_lifecycle: crate::tray::DaemonLifecycleState,
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     bridge_reinit_spawner: Option<crate::bridge::DaemonSpawnerFn>,
-    #[cfg(all(unix, not(target_family = "wasm")))]
-    bridge_isolate_shm_on_policy_reinit: bool,
     daemon_log_opener_override: Option<Box<dyn crate::bridge::DaemonLogOpener>>,
     pub last_error: Option<String>,
     pub graph_pan: (f32, f32),
@@ -1124,6 +1121,23 @@ pub fn ui_text_scale_shortcut_action(keystroke: &gpui::Keystroke) -> Option<UiTe
     }
 }
 
+/// Daemon lifecycle shown after the GUI failed to attach at startup (root ADR
+/// 0226 section 3): `Error` for a protocol mismatch, so the diagnosis reports
+/// `ProtocolMismatch`, and `Disconnected` for every other failure.
+#[must_use]
+pub fn startup_failure_lifecycle(
+    err: &voxid::engine::EngineError,
+) -> crate::tray::DaemonLifecycleState {
+    match err {
+        voxid::engine::EngineError::ProtocolMismatch { .. } => {
+            crate::tray::DaemonLifecycleState::Error {
+                message: err.to_string(),
+            }
+        }
+        _ => crate::tray::DaemonLifecycleState::Disconnected,
+    }
+}
+
 /// Returns whether `keystroke` matches the OS-standard settings shortcut
 /// (`Cmd+,` on macOS, `Ctrl+,` on other platforms).
 #[must_use]
@@ -1150,35 +1164,11 @@ impl VoxidApp {
     }
 
     pub fn new_with_config(cx: &mut Context<Self>, config_path: PathBuf) -> Self {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         let runtime_dir = voxid::engine::default_runtime_dir();
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         let runtime_dir = PathBuf::new();
         Self::new_with_config_and_runtime_dir(cx, config_path, runtime_dir)
-    }
-
-    pub fn new_with_config_and_policy(
-        cx: &mut Context<Self>,
-        config_path: PathBuf,
-        policy: crate::bridge::DaemonAttachPolicy,
-    ) -> Self {
-        let _ = policy;
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        let runtime_dir = voxid::engine::default_runtime_dir();
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
-        let runtime_dir = PathBuf::new();
-        Self::new_with_config_and_runtime_dir_inner(
-            cx,
-            config_path,
-            runtime_dir,
-            false,
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            Some(policy),
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            None,
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            false,
-        )
     }
 
     pub fn new_with_config_and_runtime_dir(
@@ -1191,17 +1181,14 @@ impl VoxidApp {
             config_path,
             runtime_dir,
             false,
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             None,
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            None,
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            false,
         )
     }
 
-    /// Test-friendly constructor that isolates file-backed SHM under `runtime_dir/voxid-shm-v1`
-    /// even when `voxid-gui` is compiled without `cfg(test)` (ADR 0145).
+    /// Test-friendly constructor that attaches to a daemon running on a thread
+    /// of the test process with everything under `runtime_dir`
+    /// ([`GuiEngineBridge::startup_for_test`], root ADR 0226 section 11).
     pub fn new_with_config_and_runtime_dir_for_test(
         cx: &mut Context<Self>,
         config_path: PathBuf,
@@ -1212,48 +1199,29 @@ impl VoxidApp {
             config_path,
             runtime_dir,
             true,
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             None,
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            None,
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            false,
         )
     }
 
-    /// Test-friendly constructor with explicit [`crate::bridge::DaemonAttachPolicy`] and optional
-    /// daemon auto-start spawner while isolating `runtime_dir` and SHM (root ADR 0220).
-    #[cfg(all(unix, not(target_family = "wasm")))]
-    pub fn new_with_config_and_runtime_dir_and_policy_for_test(
+    /// Test-friendly constructor with an explicit daemon auto-start spawner used
+    /// by startup and reinitialization (root ADR 0220, root ADR 0226).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn new_with_config_and_runtime_dir_and_spawner_for_test(
         cx: &mut Context<Self>,
         config_path: PathBuf,
         runtime_dir: PathBuf,
-        policy: crate::bridge::DaemonAttachPolicy,
         spawner: Option<crate::bridge::DaemonSpawnerFn>,
     ) -> Self {
-        Self::new_with_config_and_runtime_dir_inner(
-            cx,
-            config_path,
-            runtime_dir,
-            false,
-            Some(policy),
-            spawner,
-            true,
-        )
+        Self::new_with_config_and_runtime_dir_inner(cx, config_path, runtime_dir, false, spawner)
     }
 
     fn new_with_config_and_runtime_dir_inner(
         cx: &mut Context<Self>,
         config_path: PathBuf,
         runtime_dir: PathBuf,
-        explicit_isolated_shm: bool,
-        #[cfg(all(unix, not(target_family = "wasm")))] attach_policy: Option<
-            crate::bridge::DaemonAttachPolicy,
-        >,
-        #[cfg(all(unix, not(target_family = "wasm")))] reinit_spawner: Option<
-            crate::bridge::DaemonSpawnerFn,
-        >,
-        #[cfg(all(unix, not(target_family = "wasm")))] isolate_shm_on_policy_reinit: bool,
+        in_process_test_daemon: bool,
+        #[cfg(not(target_family = "wasm"))] reinit_spawner: Option<crate::bridge::DaemonSpawnerFn>,
     ) -> Self {
         voxid::profiler::alloc::set_thread_kind(voxid::profiler::ThreadKind::Ui);
         let mut state = VoxidShellState::new(
@@ -1311,37 +1279,26 @@ impl VoxidApp {
 
         let bridge_config_path = config_path.clone();
         let bridge_runtime_dir = runtime_dir.clone();
-        let bridge_explicit_isolated_shm = explicit_isolated_shm;
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        let bridge_attach_policy = attach_policy;
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        let bridge_in_process_test_daemon = in_process_test_daemon;
+        #[cfg(not(target_family = "wasm"))]
         let bridge_reinit_spawner = reinit_spawner;
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        let bridge_isolate_shm_on_policy_reinit = isolate_shm_on_policy_reinit;
 
         let mut last_error = None;
         #[cfg(not(target_family = "wasm"))]
-        let mut bridge = match if explicit_isolated_shm {
+        let mut disconnected_daemon_lifecycle = crate::tray::DaemonLifecycleState::Disconnected;
+        #[cfg(target_family = "wasm")]
+        let disconnected_daemon_lifecycle = crate::tray::DaemonLifecycleState::Disconnected;
+        #[cfg(not(target_family = "wasm"))]
+        let mut bridge = match if in_process_test_daemon {
             GuiEngineBridge::startup_for_test(config_path, runtime_dir)
         } else {
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            if let Some(policy) = attach_policy {
-                if isolate_shm_on_policy_reinit || reinit_spawner.is_some() {
-                    GuiEngineBridge::startup_with_policy_and_spawner_isolated_for_test(
-                        config_path,
-                        runtime_dir,
-                        policy,
-                        Duration::from_secs(5),
-                        reinit_spawner,
-                    )
-                } else {
-                    GuiEngineBridge::startup_with_policy(config_path, runtime_dir, policy)
-                }
-            } else {
-                GuiEngineBridge::startup(config_path, runtime_dir)
-            }
-            #[cfg(not(all(unix, not(target_family = "wasm"))))]
-            GuiEngineBridge::startup(config_path, runtime_dir)
+            GuiEngineBridge::prepare_reinit(
+                config_path,
+                runtime_dir,
+                crate::bridge::DAEMON_AUTOSTART_TIMEOUT,
+                reinit_spawner,
+            )
+            .map(GuiEngineBridge::finish_reinit)
         } {
             Ok(mut b) => {
                 b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
@@ -1352,13 +1309,14 @@ impl VoxidApp {
                 Some(b)
             }
             Err(err) => {
+                disconnected_daemon_lifecycle = startup_failure_lifecycle(&err);
                 last_error = Some(err.to_string());
                 None
             }
         };
         #[cfg(target_family = "wasm")]
         let mut bridge = {
-            let _ = (config_path, runtime_dir, explicit_isolated_shm);
+            let _ = (config_path, runtime_dir, in_process_test_daemon);
             match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
                 Ok(b) => {
                     b.sync_into_shell_state(&mut state, &mut output_monitor_enabled);
@@ -1516,17 +1474,13 @@ impl VoxidApp {
             bridge,
             bridge_config_path,
             bridge_runtime_dir,
-            bridge_explicit_isolated_shm,
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            bridge_attach_policy,
+            bridge_in_process_test_daemon,
             bridge_reinit_op_id: None,
             #[cfg(not(target_family = "wasm"))]
             bridge_reinit_rx: None,
-            disconnected_daemon_lifecycle: crate::tray::DaemonLifecycleState::Disconnected,
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            disconnected_daemon_lifecycle,
+            #[cfg(not(target_family = "wasm"))]
             bridge_reinit_spawner,
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            bridge_isolate_shm_on_policy_reinit,
             daemon_log_opener_override: None,
             last_error,
             graph_pan: (ui_layout.graph_pan_x, ui_layout.graph_pan_y),
@@ -2064,27 +2018,17 @@ impl VoxidApp {
         }
     }
 
-    /// Returns the expected [`voxid::engine::RuntimeMode`] when `self.bridge` is `None` (root ADR 0220).
+    /// Returns the expected [`voxid::engine::RuntimeMode`] when `self.bridge` is `None`:
+    /// `AttachedClient` on every native OS (root ADR 0220, root ADR 0226 section 3).
     #[must_use]
     pub fn disconnected_runtime_mode(&self) -> voxid::engine::RuntimeMode {
         #[cfg(target_family = "wasm")]
         {
             voxid::engine::RuntimeMode::WasmInProcess
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
-            if self.bridge_explicit_isolated_shm
-                || self.bridge_attach_policy
-                    == Some(crate::bridge::DaemonAttachPolicy::EmbeddedOnly)
-            {
-                voxid::engine::RuntimeMode::EmbeddedInGui
-            } else {
-                voxid::engine::RuntimeMode::AttachedClient
-            }
-        }
-        #[cfg(not(any(unix, target_family = "wasm")))]
-        {
-            voxid::engine::RuntimeMode::EmbeddedInGui
+            voxid::engine::RuntimeMode::AttachedClient
         }
     }
 
@@ -2117,38 +2061,20 @@ impl VoxidApp {
             }
             let config_path = self.bridge_config_path.clone();
             let runtime_dir = self.bridge_runtime_dir.clone();
-            let explicit_isolated_shm = self.bridge_explicit_isolated_shm;
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            let attach_policy = self.bridge_attach_policy;
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            let in_process_test_daemon = self.bridge_in_process_test_daemon;
             let reinit_spawner = self.bridge_reinit_spawner;
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            let isolate_shm = self.bridge_isolate_shm_on_policy_reinit;
             let (tx, rx) = std::sync::mpsc::channel();
             self.bridge_reinit_rx = Some(rx);
             std::thread::spawn(move || {
-                let res = if explicit_isolated_shm {
-                    GuiEngineBridge::prepare_reinit(config_path, runtime_dir, true)
+                let res = if in_process_test_daemon {
+                    GuiEngineBridge::prepare_for_test(config_path, runtime_dir)
                 } else {
-                    #[cfg(all(unix, not(target_family = "wasm")))]
-                    {
-                        if let Some(policy) = attach_policy {
-                            GuiEngineBridge::prepare_reinit_with_policy_and_spawner(
-                                config_path,
-                                runtime_dir,
-                                policy,
-                                Duration::from_secs(5),
-                                isolate_shm,
-                                reinit_spawner,
-                            )
-                        } else {
-                            GuiEngineBridge::prepare_reinit(config_path, runtime_dir, false)
-                        }
-                    }
-                    #[cfg(not(all(unix, not(target_family = "wasm"))))]
-                    {
-                        GuiEngineBridge::prepare_reinit(config_path, runtime_dir, false)
-                    }
+                    GuiEngineBridge::prepare_reinit(
+                        config_path,
+                        runtime_dir,
+                        crate::bridge::DAEMON_AUTOSTART_TIMEOUT,
+                        reinit_spawner,
+                    )
                 };
                 let _ = tx.send(res.map_err(|e| e.to_string()));
             });

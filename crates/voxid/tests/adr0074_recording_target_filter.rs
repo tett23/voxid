@@ -411,7 +411,7 @@ fn adr0074_i3_adr0090_i3_unconnected_fallback_and_off_target_retained() {
         },
     };
     let mut rt_disabled =
-        AudioEngineRuntime::new_in_process(cfg_disabled, RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg_disabled, RuntimeMode::HeadlessDaemon).unwrap();
     let tap_ok = rt_disabled.resolve_recording_tap(&RecordingTarget::Input {
         id: "in-1".to_string(),
     });
@@ -434,7 +434,7 @@ fn adr0074_i3_adr0090_i3_unconnected_fallback_and_off_target_retained() {
         },
     };
     let mut rt_unconn =
-        AudioEngineRuntime::new_in_process(cfg_unconn, RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg_unconn, RuntimeMode::HeadlessDaemon).unwrap();
     assert!(matches!(
         rt_unconn.resolve_recording_tap(&RecordingTarget::Input {
             id: "in-1".to_string()

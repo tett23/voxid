@@ -17,7 +17,7 @@ use voxid::config::{
 use voxid::engine::audio_edit::encode_wav_f32_stereo;
 use voxid::engine::{
     AudioEngineRuntime, AudioGraph, EngineCommand, EngineCommandQueue, IpcRequest, IpcResponse,
-    IpcServer, RuntimeLock, RuntimeMode, socket_file_path,
+    IpcServer, RuntimeLock, RuntimeMode, engine_endpoint,
 };
 use voxid::file_source::{DEFAULT_FILE_RETURN_CAPACITY, DecodedAudioClip, FileClipReturnQueue};
 use voxid::fs::save_config;
@@ -511,7 +511,7 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
     let rt_dir_att = dir.join("r");
     fs::create_dir_all(&rt_dir_att).unwrap();
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_att).unwrap();
-    let sock_path = socket_file_path(&rt_dir_att);
+    let sock_path = engine_endpoint(&rt_dir_att);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();

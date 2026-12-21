@@ -289,7 +289,7 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
         let start_resp = this
             .bridge_mut()
             .unwrap()
-            .handle_ipc_request_for_test(IpcRequest::StartRecording { target: None });
+            .send_ipc_request_for_test(IpcRequest::StartRecording { target: None });
         assert!(matches!(start_resp, IpcResponse::Status(_)));
         assert!(this.tick_ui());
         assert!(this.state.audio_status.recording_active);
@@ -298,7 +298,7 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
         let stop_resp = this
             .bridge_mut()
             .unwrap()
-            .handle_ipc_request_for_test(IpcRequest::StopRecording);
+            .send_ipc_request_for_test(IpcRequest::StopRecording);
         assert!(matches!(stop_resp, IpcResponse::Status(_)));
 
         assert!(this.tick_ui());

@@ -10,7 +10,7 @@ use voxid::config::{
 };
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, IpcRequest, IpcResponse, IpcServer, RuntimeLock,
-    RuntimeMode, socket_file_path,
+    RuntimeMode, engine_endpoint,
 };
 use voxid::fs as vfs;
 use voxid::ui_state::ChannelId;
@@ -109,7 +109,7 @@ fn adr0156_a4_i4_attached_client_forwards_node_enabled_and_bypass_via_ipc() {
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
     let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
-    let sock_path = socket_file_path(&rt_dir);
+    let sock_path = engine_endpoint(&rt_dir);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
@@ -206,7 +206,7 @@ fn adr0156_a5_i5_bridge_and_runtime_config_stay_synchronized() {
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
-    assert_eq!(bridge.mode(), RuntimeMode::EmbeddedInGui);
+    assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);
     assert_eq!(bridge.runtime_config(), Some(bridge.config()));
 
     // Disable mic input -> runtime.config() must reflect disabled state immediately.

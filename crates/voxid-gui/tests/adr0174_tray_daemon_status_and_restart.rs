@@ -185,7 +185,7 @@ fn adr0174_i2_a1_restart_and_quit_enablement_matrix() {
     ];
     let modes = [
         RuntimeMode::AttachedClient,
-        RuntimeMode::EmbeddedInGui,
+        RuntimeMode::AttachedClient,
         RuntimeMode::WasmInProcess,
     ];
 
@@ -292,7 +292,8 @@ fn adr0174_i3_a1_restart_while_recording_requests_confirmation(cx: &mut TestAppC
     });
 
     let (controller, calls) = MockRestartController::new(Duration::ZERO);
-    let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app =
+        cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app.update(cx, |this, _| {
         this.bridge_mut_for_test()
             .unwrap()
@@ -382,7 +383,8 @@ fn adr0174_i4_a2_restart_flushes_config_dedups_and_keeps_os_mute(cx: &mut TestAp
 
     let (controller, calls) = MockRestartController::new(Duration::from_millis(80));
     let (mock_mute, mute_state) = MockOsMuteBackend::new(false);
-    let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+    let app =
+        cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
 
     app.update(cx, |this, _| {
         this.set_os_output_mute_backend_for_test(Box::new(mock_mute));
@@ -577,7 +579,9 @@ fn adr0174_i5_a2_restart_reconnects_hello_resets_shm_epoch_and_refuses_fallback(
 
     let cfg_path_a = cfg_path.clone();
     let rt_dir_a = rt_dir.clone();
-    let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path_a, rt_dir_a));
+    let app = cx.new(move |cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path_a, rt_dir_a)
+    });
 
     app.update(cx, |this, _| {
         let mut drained_before = 0usize;
@@ -620,7 +624,7 @@ fn adr0174_i5_a2_restart_reconnects_hello_resets_shm_epoch_and_refuses_fallback(
         assert_eq!(received.len(), 1);
         assert!((received[0].peak_l_linear - 0.75).abs() < 1e-5);
 
-        // Case 2: protocol_mismatch transitions to Error and NEVER falls back to EmbeddedInGui.
+        // Case 2: protocol_mismatch transitions to Error and NEVER falls back to an in-process engine.
         mismatch_mode.store(true, Ordering::Relaxed);
         let (ctrl_mm, _) = MockRestartController::new(Duration::from_millis(10));
         this.bridge_mut_for_test()
@@ -649,7 +653,7 @@ fn adr0174_i5_a2_restart_reconnects_hello_resets_shm_epoch_and_refuses_fallback(
         assert_eq!(
             this.bridge_for_test().unwrap().mode(),
             RuntimeMode::AttachedClient,
-            "must never fall back to EmbeddedInGui on protocol_mismatch"
+            "must never fall back to an in-process engine on protocol_mismatch"
         );
         assert!(matches!(
             this.bridge_for_test().unwrap().daemon_lifecycle_state(),

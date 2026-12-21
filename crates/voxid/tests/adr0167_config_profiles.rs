@@ -237,7 +237,7 @@ fn adr0167_i2_a1_crud_export_import_and_path_traversal_rejected() {
 fn adr0167_i3_a2_switch_plan_classification_without_unnecessary_rebuild() {
     let base = base_config();
     let mut rt =
-        AudioEngineRuntime::new_in_process(base.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(base.clone(), RuntimeMode::HeadlessDaemon).unwrap();
 
     // 1. Parameter-only change -> LiveCommands (no stream rebuild, no SwapCompiledGraph).
     let mut param_cfg = base.clone();
@@ -350,7 +350,7 @@ fn adr0167_i4_a2_failed_switch_rolls_back_completely() {
     let orig_toml = fs::read_to_string(&cfg_path).unwrap();
 
     let mut rt =
-        AudioEngineRuntime::new_in_process(base.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(base.clone(), RuntimeMode::HeadlessDaemon).unwrap();
 
     // Missing profile.
     assert!(vfs::switch_active_config_profile(&cfg_path, &base, "missing").is_err());
@@ -481,7 +481,7 @@ fn adr0167_i1_i3_i4_a3_obs_binding_merges_config_profile_snapshot_and_voice() {
     vp.params.pitch_semitones = 4.0;
 
     let mut rt =
-        AudioEngineRuntime::new_in_process(base.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(base.clone(), RuntimeMode::HeadlessDaemon).unwrap();
 
     // Config-profile-only binding works.
     let only_cp =

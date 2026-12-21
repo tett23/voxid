@@ -40,7 +40,7 @@ fn adr0148_i1_a1_gui_bridge_tmpdir_runtime_uses_canonical_shm_unless_test_env_se
         std::env::set_var("VOXID_TEST_SHM_FILE", &isolated_shm);
     }
 
-    let mut bridge = GuiEngineBridge::startup(cfg_path, runtime_dir.clone()).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, runtime_dir.clone()).unwrap();
 
     // SAFETY: Restoring process environment immediately after startup.
     unsafe {

@@ -306,7 +306,7 @@ fn adr0011_i5_legacy_sends_conversion_and_atomic_rollback() {
     let mut valid_cfg = cfg.clone();
     valid_cfg.graph = Some(converted);
     let mut runtime =
-        AudioEngineRuntime::new_in_process(valid_cfg.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(valid_cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
 
     let mut invalid_cfg = valid_cfg.clone();
     if let Some(g) = invalid_cfg.graph.as_mut() {

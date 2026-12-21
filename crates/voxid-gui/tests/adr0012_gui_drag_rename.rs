@@ -162,7 +162,8 @@ fn adr0012_i6_inline_rename_commit_and_cancel_state_transitions(cx: &mut gpui::T
     let cfg_path = dir.join("config.toml");
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
-    let app = cx.new(|cx| VoxidApp::new_with_config(cx, cfg_path));
+    let rt_dir = dir.join("rt");
+    let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
 
     app.update(cx, |this, cx| {
         // 1. Start inline rename on Channel 0 (without Window via InlineRenameState)

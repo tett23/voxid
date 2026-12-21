@@ -841,7 +841,11 @@ fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppCon
     let cfg_path = dir.join("config.toml");
     voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -904,7 +908,11 @@ fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
     let cfg_path = dir.join("config.toml");
     voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -962,7 +970,11 @@ fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::Te
     let cfg_path = dir.join("config.toml");
     voxid::fs::save_config(&cfg_path, &adr0093_test_app_config()).unwrap();
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1185,7 +1197,7 @@ fn adr0098_i1_group_drag_moves_group_and_all_members() {
     assert_eq!(gy_g, Some(300.0));
 
     // 4. move_node_group updates group.position and moves all member nodes without stopping audio
-    let mut bridge = GuiEngineBridge::startup(cfg_path, dir.clone()).unwrap();
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, dir.clone()).unwrap();
     bridge
         .move_node_group("grp-1", NodePosition { x: 320.0, y: 176.0 })
         .unwrap();
@@ -1263,7 +1275,11 @@ fn adr0105_i1_a1_drag_grouped_node_outside_detaches_and_keeps_empty_group(
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1329,7 +1345,11 @@ fn adr0105_i2_a1_drag_grouped_node_inside_reorders_by_y(cx: &mut gpui::TestAppCo
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1403,7 +1423,11 @@ fn adr0105_i3_a1_drag_grouped_node_into_other_group_moves_membership(
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1473,7 +1497,11 @@ fn adr0105_i4_a1_drop_ungrouped_node_intersects_empty_and_nonempty_groups(
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1583,7 +1611,11 @@ fn adr0105_i5_a1_undo_restores_group_membership_in_one_step(cx: &mut gpui::TestA
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1810,7 +1842,11 @@ fn adr0114_i1_a1_node_click_clears_selected_group(cx: &mut gpui::TestAppContext)
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1878,7 +1914,11 @@ fn adr0114_i2_a1_marquee_select_node_inside_group_does_not_select_group(
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1929,7 +1969,11 @@ fn adr0114_i3_a1_group_click_clears_selected_nodes(cx: &mut gpui::TestAppContext
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1980,7 +2024,11 @@ fn adr0114_i4_a1_drag_single_member_node_to_adjacent_group_moves_it(cx: &mut gpu
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -2068,7 +2116,11 @@ fn adr0114_i5_a1_drop_connected_node_into_single_member_group_avoids_self_loop(
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -2424,7 +2476,11 @@ fn adr0116_i2_a1_mouse_up_drops_into_pointer_contacted_group(cx: &mut gpui::Test
     .unwrap();
 
     let window = cx.add_window(|_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -2682,7 +2738,11 @@ fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
     let cfg_path = dir.join("config.toml");
     voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
     let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -2773,7 +2833,11 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
     let cfg_path = dir.join("config.toml");
     voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
     let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -2838,7 +2902,11 @@ fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::Test
     let cfg_path = dir.join("config.toml");
     voxid::fs::save_config(&cfg_path, &adr0119_test_app_config()).unwrap();
     let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -3176,7 +3244,11 @@ fn adr0136_setup_node_editor(
     }
     voxid::fs::save_config(&cfg_path, &cfg).unwrap();
     let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -3973,7 +4045,11 @@ fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
     }
     voxid::fs::save_config(&cfg_path, &cfg.normalized()).unwrap();
     let window = cx.open_window(gpui::size(px(1280.0), px(720.0)), |_, cx| {
-        crate::app::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), dir.clone())
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

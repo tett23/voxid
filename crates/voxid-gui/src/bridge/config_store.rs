@@ -318,11 +318,8 @@ impl GuiEngineBridge {
         let mut core = self.take_core();
         #[cfg(not(target_family = "wasm"))]
         let mut became_dirty = false;
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        let mut adapter = platform::unix::UnixBridgePlatformAdapter::default()
-            .with_dirty_hook(|_| became_dirty = true);
-        #[cfg(target_os = "windows")]
-        let mut adapter = platform::windows::WindowsBridgePlatformAdapter::default()
+        #[cfg(not(target_family = "wasm"))]
+        let mut adapter = platform::NativeBridgePlatformAdapter::default()
             .with_dirty_hook(|_| became_dirty = true);
         #[cfg(target_family = "wasm")]
         let mut adapter = platform::wasm::WasmBridgePlatformAdapter;

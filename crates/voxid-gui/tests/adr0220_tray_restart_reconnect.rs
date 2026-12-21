@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use voxid::config::VoxidConfig;
@@ -14,7 +14,7 @@ use voxid::engine::{
 };
 use voxid::ui_state::AudioEngineStatus;
 use voxid_gui::app::{BridgeEffect, VoxidApp};
-use voxid_gui::bridge::{DaemonAttachPolicy, GuiEngineBridge};
+use voxid_gui::bridge::{GuiEngineBridge, TestDaemon};
 use voxid_gui::degraded::DegradedAction;
 use voxid_gui::tray::{
     TRAY_LABEL_RESTARTING_DAEMON, TrayAction, TrayBackend, TrayDispatchOutcome, TrayIconState,
@@ -45,11 +45,30 @@ fn write_valid_config(path: &Path) -> VoxidConfig {
     cfg
 }
 
-fn failing_spawner(_cfg: &Path, _rt: &Path) -> Result<(), EngineError> {
+fn failing_spawner(_cfg: &Path, _rt: &Path, _config_exists: bool) -> Result<(), EngineError> {
     Err(EngineError::NotRunning)
 }
 
-fn noop_spawner(_cfg: &Path, _rt: &Path) -> Result<(), EngineError> {
+fn noop_spawner(_cfg: &Path, _rt: &Path, _config_exists: bool) -> Result<(), EngineError> {
+    Ok(())
+}
+
+/// Daemons started by [`in_process_daemon_spawner`]; dropping one stops it.
+static SPAWNED_DAEMONS: Mutex<Vec<TestDaemon>> = Mutex::new(Vec::new());
+
+/// Stands in for the detached `voxid run --allow-missing-config` child with a daemon
+/// on a thread of this test process (root ADR 0226 section 11).
+fn in_process_daemon_spawner(
+    cfg: &Path,
+    rt: &Path,
+    config_exists: bool,
+) -> Result<(), EngineError> {
+    assert!(
+        !config_exists,
+        "only the missing-config path reaches this spawner"
+    );
+    let daemon = TestDaemon::start(cfg, rt)?;
+    SPAWNED_DAEMONS.lock().unwrap().push(daemon);
     Ok(())
 }
 
@@ -146,19 +165,16 @@ fn spawn_delayed_mock_daemon(
 fn adr0220_i1_tray_restart_enablement_when_bridge_none(cx: &mut gpui::TestAppContext) {
     let root = temp_dir("i1-enable");
     let rt_attach = root.join("rt-attach");
-    let rt_embedded = root.join("rt-embedded");
     fs::create_dir_all(&rt_attach).unwrap();
-    fs::create_dir_all(&rt_embedded).unwrap();
 
     let cfg_attach = root.join("attach").join("config.toml");
     write_valid_config(&cfg_attach);
 
     let (view_attach, cx_attach) = cx.add_window_view(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_and_policy_for_test(
+        VoxidApp::new_with_config_and_runtime_dir_and_spawner_for_test(
             cx,
             cfg_attach.clone(),
             rt_attach.clone(),
-            DaemonAttachPolicy::AttachOrAutoStart,
             Some(failing_spawner),
         )
     });
@@ -172,32 +188,6 @@ fn adr0220_i1_tray_restart_enablement_when_bridge_none(cx: &mut gpui::TestAppCon
         let snap = model.tray_menu_snapshot();
         assert!(snap.restart_daemon_enabled);
         assert_eq!(snap.daemon_status_label, "Daemon: Disconnected");
-    });
-
-    let cfg_embedded = root.join("embedded").join("config.toml");
-    fs::create_dir_all(cfg_embedded.parent().unwrap()).unwrap();
-    fs::write(&cfg_embedded, "invalid = [toml\n").unwrap();
-
-    let (view_embedded, cx_embedded) = cx.add_window_view(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_and_policy_for_test(
-            cx,
-            cfg_embedded.clone(),
-            rt_embedded.clone(),
-            DaemonAttachPolicy::EmbeddedOnly,
-            Some(failing_spawner),
-        )
-    });
-
-    view_embedded.update(cx_embedded, |app, _cx| {
-        assert!(
-            app.bridge_mode().is_none(),
-            "expected bridge == None for invalid TOML"
-        );
-        let snap = app.tray_menu_snapshot();
-        assert!(!snap.restart_daemon_enabled);
-        assert!(!app.confirm_restart_daemon());
-        assert!(!app.dispatch_effect(BridgeEffect::StartDaemonRestart));
-        assert!(!app.is_bridge_reinit_in_progress());
     });
 
     let _ = fs::remove_dir_all(&root);
@@ -214,11 +204,10 @@ fn adr0220_i2_i3_tray_restart_transitions_restarting_to_running_and_dedups(
     let cfg = write_valid_config(&cfg_path);
 
     let (view, cx) = cx.add_window_view(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_and_policy_for_test(
+        VoxidApp::new_with_config_and_runtime_dir_and_spawner_for_test(
             cx,
             cfg_path.clone(),
             rt_dir.clone(),
-            DaemonAttachPolicy::AttachOrAutoStart,
             Some(failing_spawner),
         )
     });
@@ -300,7 +289,7 @@ fn adr0220_i2_i3_tray_restart_transitions_restarting_to_running_and_dedups(
 }
 
 #[gpui::test]
-fn adr0220_i3_i4_tray_restart_error_and_clean_embedded_without_creating_config(
+fn adr0220_i3_i4_tray_restart_error_and_clean_autostart_without_creating_config(
     cx: &mut gpui::TestAppContext,
 ) {
     let root = temp_dir("i3-i4-err-clean");
@@ -312,12 +301,11 @@ fn adr0220_i3_i4_tray_restart_error_and_clean_embedded_without_creating_config(
     fs::write(&cfg_path, "invalid = [toml\n").unwrap();
 
     let (view, cx) = cx.add_window_view(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_and_policy_for_test(
+        VoxidApp::new_with_config_and_runtime_dir_and_spawner_for_test(
             cx,
             cfg_path.clone(),
             rt_dir.clone(),
-            DaemonAttachPolicy::AttachOrAutoStart,
-            Some(failing_spawner),
+            Some(in_process_daemon_spawner),
         )
     });
 
@@ -355,7 +343,8 @@ fn adr0220_i3_i4_tray_restart_error_and_clean_embedded_without_creating_config(
         assert!(model.degraded_diagnosis_modal.feedback.is_none());
     });
 
-    // Remove config.toml and its parent dir; restarting must succeed as EmbeddedInGui without recreating it.
+    // Remove config.toml and its parent dir; restarting auto-starts the daemon with the
+    // defaults in memory and attaches without recreating it (root ADR 0226).
     fs::remove_dir_all(&cfg_dir).unwrap();
     view.update(cx, |app, _cx| {
         tray.push_action(TrayAction::RestartDaemon);
@@ -372,19 +361,27 @@ fn adr0220_i3_i4_tray_restart_error_and_clean_embedded_without_creating_config(
         if done {
             break;
         }
-        assert!(Instant::now() < deadline, "clean embedded reinit timed out");
+        assert!(
+            Instant::now() < deadline,
+            "clean autostart reinit timed out"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 
     cx.update(|_window, app| {
         let model = view.read(app);
         assert!(model.bridge_mode().is_some());
-        assert_eq!(model.bridge_mode(), Some(RuntimeMode::EmbeddedInGui));
-        let snap = tray.last_snapshot().expect("embedded snapshot");
-        assert_eq!(snap.daemon_status_label, "Daemon: Embedded");
+        assert_eq!(model.bridge_mode(), Some(RuntimeMode::AttachedClient));
+        let snap = tray.last_snapshot().expect("attached snapshot");
+        assert!(
+            snap.daemon_status_label.starts_with("Daemon: Running"),
+            "unexpected status label: {}",
+            snap.daemon_status_label
+        );
         assert!(!cfg_path.exists() && !cfg_dir.exists());
     });
 
+    SPAWNED_DAEMONS.lock().unwrap().clear();
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -397,11 +394,10 @@ fn adr0220_i4_tray_restart_while_recording_when_bridge_none(cx: &mut gpui::TestA
     write_valid_config(&cfg_path);
 
     let (view, cx) = cx.add_window_view(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_and_policy_for_test(
+        VoxidApp::new_with_config_and_runtime_dir_and_spawner_for_test(
             cx,
             cfg_path.clone(),
             rt_dir.clone(),
-            DaemonAttachPolicy::AttachOrAutoStart,
             Some(failing_spawner),
         )
     });
@@ -460,14 +456,13 @@ fn adr0220_i5_reinit_avoids_duplicate_spawn_when_runtime_lock_held() {
 
         let spawns = Arc::new(AtomicUsize::new(0));
         let spawns_cb = Arc::clone(&spawns);
-        let mut bridge = GuiEngineBridge::startup_with_policy_and_spawner(
+        let mut bridge = GuiEngineBridge::startup_with_spawner(
             cfg_path,
             rt_dir,
-            DaemonAttachPolicy::AttachOrAutoStart,
             Duration::from_secs(2),
-            move |cfg, rt| {
+            move |cfg, rt, _| {
                 spawns_cb.fetch_add(1, Ordering::SeqCst);
-                noop_spawner(cfg, rt)
+                noop_spawner(cfg, rt, true)
             },
         )
         .expect("should attach to delayed daemon");
@@ -491,14 +486,13 @@ fn adr0220_i5_reinit_avoids_duplicate_spawn_when_runtime_lock_held() {
         let _lock = RuntimeLock::acquire(&rt_dir).expect("acquire lock");
         let spawns = Arc::new(AtomicUsize::new(0));
         let spawns_cb = Arc::clone(&spawns);
-        let err = GuiEngineBridge::startup_with_policy_and_spawner(
+        let err = GuiEngineBridge::startup_with_spawner(
             cfg_path,
             rt_dir,
-            DaemonAttachPolicy::AttachOrAutoStartWithFallback,
             Duration::from_millis(120),
-            move |cfg, rt| {
+            move |cfg, rt, _| {
                 spawns_cb.fetch_add(1, Ordering::SeqCst);
-                noop_spawner(cfg, rt)
+                noop_spawner(cfg, rt, true)
             },
         )
         .err()
@@ -528,14 +522,13 @@ fn adr0220_i5_reinit_avoids_duplicate_spawn_when_runtime_lock_held() {
 
         let spawns = Arc::new(AtomicUsize::new(0));
         let spawns_cb = Arc::clone(&spawns);
-        let err = GuiEngineBridge::startup_with_policy_and_spawner(
+        let err = GuiEngineBridge::startup_with_spawner(
             cfg_path,
             rt_dir,
-            DaemonAttachPolicy::AttachOrAutoStart,
             Duration::from_millis(200),
-            move |cfg, rt| {
+            move |cfg, rt, _| {
                 spawns_cb.fetch_add(1, Ordering::SeqCst);
-                noop_spawner(cfg, rt)
+                noop_spawner(cfg, rt, true)
             },
         )
         .err()

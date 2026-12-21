@@ -297,7 +297,7 @@ fn adr0155_i2_a2_node_group_toggle_dispatches_lightweight_command_without_swap(
             }
             let mut rt = voxid::engine::AudioEngineRuntime::new_in_process(
                 audio_cfg,
-                voxid::engine::RuntimeMode::EmbeddedInGui,
+                voxid::engine::RuntimeMode::AttachedClient,
             )
             .unwrap();
             let grp_idx = rt.graph_node_group_index(&gid).unwrap();

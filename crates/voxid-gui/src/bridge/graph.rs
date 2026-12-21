@@ -280,7 +280,7 @@ impl GuiEngineBridge {
                     if let Some(idx) = self.config.inputs.iter().position(|d| d.id == dev_id)
                         && let Ok(input_idx) = u32::try_from(idx)
                     {
-                        #[cfg(all(unix, not(target_family = "wasm")))]
+                        #[cfg(not(target_family = "wasm"))]
                         if let Some(driver) = &mut self.io_driver {
                             let _ = driver.set_input_enabled(idx, enabled);
                         }
@@ -294,7 +294,7 @@ impl GuiEngineBridge {
                     if let Some(idx) = self.config.outputs.iter().position(|d| d.id == dev_id)
                         && let Ok(bus_idx) = u32::try_from(idx)
                     {
-                        #[cfg(all(unix, not(target_family = "wasm")))]
+                        #[cfg(not(target_family = "wasm"))]
                         if let Some(driver) = &mut self.io_driver {
                             let _ = driver.set_output_enabled(idx, enabled);
                         }

@@ -15,7 +15,7 @@ use voxid::config::{
 use voxid::edit;
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, GraphNodeParamKey, IpcRequest, IpcResponse, IpcServer,
-    RuntimeLock, RuntimeMode, socket_file_path,
+    RuntimeLock, RuntimeMode, engine_endpoint,
 };
 use voxid::fs as vfs;
 use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
@@ -220,7 +220,7 @@ async fn adr0067_i1_i3_a1_async_calibration_polls_and_applies_live(cx: &mut gpui
     let rt_dir_att = dir.join("rt-attached");
     fs::create_dir_all(&rt_dir_att).unwrap();
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_att).unwrap();
-    let sock_path = socket_file_path(&rt_dir_att);
+    let sock_path = engine_endpoint(&rt_dir_att);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(vc_config(), RuntimeMode::HeadlessDaemon).unwrap();

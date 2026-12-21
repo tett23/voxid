@@ -126,11 +126,7 @@ fn find_unapproved_structural_callers(src: &str, allowlist: &[&str]) -> Vec<(usi
         let trimmed = line.trim();
         // Skip function definition itself and comments.
         if !trimmed.starts_with("fn ") && !trimmed.starts_with("//") {
-            let mut fn_name =
-                enclosing_fn_name(body, abs).unwrap_or_else(|| "<unknown>".to_string());
-            if fn_name == "handle_embedded_ipc" {
-                fn_name = "poll_ipc".to_string();
-            }
+            let fn_name = enclosing_fn_name(body, abs).unwrap_or_else(|| "<unknown>".to_string());
             if !allowlist.contains(&fn_name.as_str()) {
                 let line_no = body[..abs].bytes().filter(|b| *b == b'\n').count() + 1;
                 violations.push((line_no, fn_name));

@@ -16,7 +16,7 @@ use voxid::config::{
 };
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, IpcRequest, IpcResponse, IpcServer, RuntimeLock,
-    RuntimeMode, socket_file_path,
+    RuntimeMode, engine_endpoint,
 };
 use voxid::fs as vfs;
 use voxid::ui_state::CenterPaneMode;
@@ -182,7 +182,7 @@ fn adr0178_i4_a3_master_bypass_and_actions_rollback_on_bridge_error(cx: &mut gpu
     vfs::save_config(&cfg_path_err, &cfg).unwrap();
 
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_err).unwrap();
-    let sock_path = socket_file_path(&rt_dir_err);
+    let sock_path = engine_endpoint(&rt_dir_err);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();

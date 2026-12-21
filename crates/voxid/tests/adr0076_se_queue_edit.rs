@@ -37,7 +37,7 @@ fn adr0076_i1_a1_edit_add_se_queue_input_links_and_rejects_duplicates() {
             .any(|n| n.id == "in-se-queue-1" && n.kind == GraphNodeKind::Input)
     );
 
-    let mut rt = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui)
+    let mut rt = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
         .expect("AudioEngineRuntime::new_in_process should succeed");
     let graph = rt.take_graph().expect("graph should be present");
     assert_eq!(graph.se_queue_input_indices(), &[Some(0)]);
@@ -79,7 +79,7 @@ fn adr0076_i1_a1_edit_add_se_queue_input_links_and_rejects_duplicates() {
     assert_eq!(linked.inputs[0].source_kind, InputSourceKind::SeQueue);
 
     let mut linked_rt =
-        AudioEngineRuntime::new_in_process(linked.clone(), RuntimeMode::EmbeddedInGui)
+        AudioEngineRuntime::new_in_process(linked.clone(), RuntimeMode::HeadlessDaemon)
             .expect("AudioEngineRuntime::new_in_process should succeed");
     let linked_graph = linked_rt.take_graph().expect("graph should be present");
     assert_eq!(linked_graph.se_queue_input_indices(), &[Some(0)]);

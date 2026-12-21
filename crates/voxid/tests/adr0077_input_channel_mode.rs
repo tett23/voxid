@@ -310,5 +310,5 @@ fn adr0077_i2_a1_a3_audio_graph_and_compiled_graph_routing() {
         out_buf[64]
     );
 
-    let _ = RuntimeMode::EmbeddedInGui;
+    let _ = RuntimeMode::HeadlessDaemon;
 }

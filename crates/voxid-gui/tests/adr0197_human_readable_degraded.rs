@@ -18,14 +18,14 @@ use voxid::driver::{Compatibility, MicrophonePermission, PreflightReport, System
 use voxid::engine::{
     AudioEngineRuntime, FaultReasonKind, FaultedDeviceDirection, FaultedDeviceEntry,
     FaultedSourceKind, IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, RuntimeLock,
-    RuntimeMode, classify_fault_reason, commit_config_on_runtime, negotiate_hello_response,
-    socket_file_path,
+    RuntimeMode, classify_fault_reason, commit_config_on_runtime, engine_endpoint,
+    negotiate_hello_response,
 };
 use voxid::file_source::SymphoniaAudioDecoder;
 use voxid::fs as vfs;
 use voxid::ui_state::{AudioEngineStatus, ChannelId, DeviceLatencyMetrics, IoClockMode};
 use voxid_gui::app::{AudioFilePicker, PickerKind, VoxidApp};
-use voxid_gui::bridge::{DaemonAttachPolicy, GuiEngineBridge, OUTPUT_CHANNEL_ID_OFFSET};
+use voxid_gui::bridge::{GuiEngineBridge, OUTPUT_CHANNEL_ID_OFFSET};
 use voxid_gui::degraded::{
     DegradedAction, DegradedDiagnosisInput, DiagnosisSeverity, SAFE_BUFFER_FRAMES,
     describe_faulted_device, diagnose_degraded_status,
@@ -233,7 +233,7 @@ fn adr0197_i1_a2_faulted_device_snapshot_compat_file_missing_and_redaction() {
         shortcut: None,
     });
 
-    let mut rt = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui)
+    let mut rt = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::AttachedClient)
         .expect("runtime");
     let failures = rt.load_file_sources(&SymphoniaAudioDecoder);
     assert_eq!(failures.len(), 2);
@@ -397,7 +397,7 @@ fn adr0197_i3_a4_modal_no_duplicate_title_and_advanced_collapsed(cx: &mut gpui::
     let lifecycle = DaemonLifecycleState::Running { pid: Some(1) };
     let preflight = compatible_preflight();
     let d = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 512,
@@ -486,7 +486,7 @@ fn adr0197_i4_a3_safe_buffer_hidden_when_at_or_above_512() {
         let mut status = healthy_status(frames);
         status.clock_mode = IoClockMode::TimerFallback;
         let d = diagnose_degraded_status(&DegradedDiagnosisInput {
-            runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+            runtime_mode: Some(RuntimeMode::AttachedClient),
             audio_status: &status,
             planned_clock_mode: IoClockMode::OutputCallbackDirect,
             configured_buffer_frames: frames,
@@ -533,7 +533,7 @@ fn adr0197_i5_a4_reason_specific_actions_and_legacy_daemon_fallback() {
         ..Default::default()
     };
     let d_se = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 512,
@@ -578,7 +578,7 @@ fn adr0197_i5_a4_reason_specific_actions_and_legacy_daemon_fallback() {
         ..Default::default()
     };
     let d_master = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 512,
@@ -609,7 +609,7 @@ fn adr0197_i5_a4_reason_specific_actions_and_legacy_daemon_fallback() {
         ..compatible_preflight()
     };
     let d_non_macos = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 512,
@@ -809,7 +809,7 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
     });
     vfs::save_config(&rt_cfg_path, &attached_cfg).unwrap();
     let _lock = RuntimeLock::acquire(&rt_dir).expect("lock");
-    let sock_path = socket_file_path(&rt_dir);
+    let sock_path = engine_endpoint(&rt_dir);
     let server = IpcServer::bind(&sock_path).expect("bind");
     let runtime = Arc::new(Mutex::new(
         AudioEngineRuntime::new_in_process(attached_cfg.clone(), RuntimeMode::HeadlessDaemon)
@@ -862,10 +862,15 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
         }
     });
 
-    let mut bridge = GuiEngineBridge::startup_with_policy(
+    let mut bridge = GuiEngineBridge::startup_with_spawner(
         rt_dir.join("config.toml"),
         rt_dir.clone(),
-        DaemonAttachPolicy::AttachOrAutoStart,
+        Duration::from_secs(1),
+        |_, _, _| {
+            Err(voxid::engine::EngineError::Ipc(
+                "should not spawn".to_string(),
+            ))
+        },
     )
     .expect("attach");
     assert!(bridge.is_audio_degraded());

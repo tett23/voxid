@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use voxid::config::{InputDevice, InputSoloMode, VoxidConfig};
 use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
-    lock_file_path, socket_file_path,
+    engine_endpoint, lock_file_path, socket_file_path,
 };
 use voxid::fs as vfs;
 use voxid::ui_state::ChannelId;
@@ -54,7 +54,7 @@ fn adr0009_i1_a1_gui_startup_selects_attached_or_embedded_mode() {
 
     let mut bridge =
         GuiEngineBridge::startup_for_test(cfg_path_embedded, rt_dir_embedded.clone()).unwrap();
-    assert_eq!(bridge.mode(), RuntimeMode::EmbeddedInGui);
+    assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);
     assert!(lock_file_path(&rt_dir_embedded).exists());
     assert!(socket_file_path(&rt_dir_embedded).exists());
     bridge.shutdown().unwrap();
@@ -67,7 +67,7 @@ fn adr0009_i1_a1_gui_startup_selects_attached_or_embedded_mode() {
     vfs::save_config(&cfg_path_attached, &cfg).unwrap();
 
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_attached).unwrap();
-    let sock_path = socket_file_path(&rt_dir_attached);
+    let sock_path = engine_endpoint(&rt_dir_attached);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
