@@ -172,7 +172,7 @@ features → bridge
 ## 指示者が決める点
 
 1. `F01` の統合の形: GUI の `EmbeddedInGui` が `voxid::host` の IPC の処理を呼ぶ形にするか（`host` に GUI の tick から呼べる入口を足す）、`EmbeddedInGui` をやめて GUI は常に常駐デーモンに `AttachedClient` で接続するか。前者は `host` の API を増やし、後者は [root ADR 0162](0162-resident-daemon-lifecycle-and-headless-persistence.md) の起動の契約を変える。
-2. `F02` のポンプの周期: ポンプを `tick_ui` から外して独自のタイマーで回すか、`tick_ui` のウィンドウが見えないときの分岐でも `pump_engine_io` を呼ぶか。前者は周期の値（今は UI の tick と同じ）を新たに決めることになる。どちらも、波形の更新間隔を変える root ADR 0222（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）と同じ関数（`tick_waveform`、`tick_ui`）にかかわる。
+2. `F02` のポンプの周期: ポンプを `tick_ui` から外して独自のタイマーで回すか、`tick_ui` のウィンドウが見えないときの分岐でも `pump_engine_io` を呼ぶか。前者は周期の値（今は UI の tick と同じ）を新たに決めることになる。どちらも、波形の更新間隔を変える [root ADR 0222](0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md)（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）と同じ関数（`tick_waveform`、`tick_ui`）にかかわる。
 3. `features → bridge` の依存（`features/node_editor/layout.rs:1588` の `place_or_move_channel_node_at`）を認めるか、`app/views/` のアダプタへ移して `features` を `ui` とコアだけに依存させるか。
 
 ## 不変条件
@@ -268,5 +268,5 @@ rg -n --type rust '\.poll_ipc\(' crates/voxid-gui/src -g '!*tests*'
 - [root ADR 0162](0162-resident-daemon-lifecycle-and-headless-persistence.md): 常駐デーモンのライフサイクル。
 - [root ADR 0166](0166-binary-ipc-and-live-diff-commit.md): バイナリ IPC とライブ差分のコミット（`F19` の受容）。
 - [root ADR 0178](0178-gui-architecture-and-ui-component-catalog.md): GUI のアーキテクチャと `I5`。
-- root ADR 0222（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）: 波形の再描画範囲の分離と更新間隔。
+- [root ADR 0222](0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md)（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）: 波形の再描画範囲の分離と更新間隔。
 - root ADR 0223（ブランチ `docs/adr-0223-bgm-se-deck-inputs` の `docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md`）: BGM と SE のアセットとデッキの入力。

@@ -1899,6 +1899,7 @@ impl VoxidApp {
             waveform_zoom: self.waveform_zoom,
             waveform_time_zoom: self.waveform_time_zoom,
             ui_text_scale: self.ui_text_scale,
+            waveform_refresh_rate: self.waveform_refresh_rate,
         };
         if let Some(bridge) = &mut self.bridge {
             bridge.set_ui_layout(layout);

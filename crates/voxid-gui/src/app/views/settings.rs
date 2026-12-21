@@ -2007,6 +2007,60 @@ impl VoxidApp {
                     )
                     .child(preset_row),
             )
+            .child(self.render_waveform_refresh_rate_row(cx))
+    }
+
+    /// `Waveform refresh rate` row with 30 / 15 / 10 fps choices (root ADR 0222).
+    fn render_waveform_refresh_rate_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use voxid::config::WaveformRefreshRate;
+        let current = self.waveform_refresh_rate;
+        let choices = [
+            (
+                WaveformRefreshRate::Fps30,
+                "30 fps",
+                "waveform-refresh-fps30",
+            ),
+            (
+                WaveformRefreshRate::Fps15,
+                "15 fps",
+                "waveform-refresh-fps15",
+            ),
+            (
+                WaveformRefreshRate::Fps10,
+                "10 fps",
+                "waveform-refresh-fps10",
+            ),
+        ];
+        div()
+            .id("settings-waveform-refresh-rate")
+            .debug_selector(|| "settings-waveform-refresh-rate".to_string())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child("Waveform refresh rate"),
+            )
+            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                "Lower the rate to reduce CPU load when running alongside OBS or other capture software. Default: 30 fps.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(choices.into_iter().map(|(rate, label, id)| {
+                        pill_button(id, label, current == rate)
+                            .debug_selector(move || id.to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_waveform_refresh_rate(rate);
+                                cx.notify();
+                            }))
+                    })),
+            )
     }
 
     pub(in crate::app) fn render_settings_advanced_tab(

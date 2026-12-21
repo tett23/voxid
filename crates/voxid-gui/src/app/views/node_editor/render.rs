@@ -261,6 +261,12 @@ impl crate::app::VoxidApp {
 
     pub(crate) fn render_node_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_NODE_EDITOR);
+        #[cfg(test)]
+        self.node_editor_build_count_for_test.set(
+            self.node_editor_build_count_for_test
+                .get()
+                .saturating_add(1),
+        );
         let graph: AudioGraphConfig = self
             .drag_preview_graph
             .clone()

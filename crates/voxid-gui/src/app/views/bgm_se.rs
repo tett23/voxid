@@ -1830,6 +1830,20 @@ impl VoxidApp {
         }
     }
 
+    /// Height of the three-pane bottom deck after clamping to the window (root ADR 0222 cached region style).
+    pub(in crate::app) fn bottom_deck_effective_height_px(&self) -> f32 {
+        let desired_h = clamp_deck_height(self.deck_height_px);
+        match *self.window_root_bounds.borrow() {
+            Some(b) => effective_panel_height(
+                desired_h,
+                DECK_HEIGHT_MIN_PX,
+                (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0),
+                MAIN_PANE_MIN_HEIGHT_PX,
+            ),
+            None => desired_h,
+        }
+    }
+
     pub(in crate::app) fn render_bottom_bgm_se_deck(
         &mut self,
         window: &Window,
@@ -1857,17 +1871,7 @@ impl VoxidApp {
             }
         };
         let deck_layout = plan_bottom_deck_cards_layout(available_width_px);
-
-        let desired_h = clamp_deck_height(self.deck_height_px);
-        let effective_h = match *self.window_root_bounds.borrow() {
-            Some(b) => effective_panel_height(
-                desired_h,
-                DECK_HEIGHT_MIN_PX,
-                (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0),
-                MAIN_PANE_MIN_HEIGHT_PX,
-            ),
-            None => desired_h,
-        };
+        let effective_h = self.bottom_deck_effective_height_px();
 
         let cards_grid = if narrow {
             let bgm_card = self.render_bgm_deck_card(false, 0.0, false, cx);
