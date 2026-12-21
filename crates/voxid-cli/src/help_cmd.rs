@@ -256,6 +256,10 @@ fn examples_for_path(path: &[String]) -> Vec<&'static str> {
         "voxid driver" => vec!["voxid driver status"],
         "voxid service" => vec!["voxid service status"],
         "voxid record" => vec!["voxid record status"],
+        "voxid record repair" => vec![
+            "voxid record repair take.wav",
+            "voxid record repair --write take.wav",
+        ],
         "voxid ducking" => vec!["voxid ducking list"],
         _ => Vec::new(),
     }

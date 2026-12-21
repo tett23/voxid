@@ -1,6 +1,6 @@
 # ADR 0026: 録音パイプラインと保存先ディレクトリ設定および管理 UI
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 2.（サイズを録音の停止時だけ書く部分）","by":["docs/adr/0233-crash-safe-recording-wav-header.md"],"kind":"replace"},{"part":"CLI の呼び出しとヘルプ","by":["docs/adr/0233-crash-safe-recording-wav-header.md"],"kind":"supplement"}]
 
 ## 文脈
 
