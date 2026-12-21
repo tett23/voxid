@@ -1,6 +1,6 @@
 # ADR 0231: ノードの枠で ON を示し、グループの OFF バッジをやめ、メーターの In/Out の欠けを直す
 
-Status: proposed {"depends":["docs/adr/0104-node-group-off-bypasses-remove-byp-button.md","docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md"]}
+Status: accepted-pending {"depends":["docs/adr/0104-node-group-off-bypasses-remove-byp-button.md","docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md"]}
 
 ## 文脈
 

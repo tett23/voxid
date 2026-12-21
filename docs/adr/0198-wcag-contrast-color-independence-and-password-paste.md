@@ -1,6 +1,6 @@
 # ADR 0198: WCAG 2.2 コントラスト比および非色依存表現と OBS パスワード貼り付け対応
 
-Status: accepted-pending {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0110-unify-on-off-toggle-presentation-and-active-color.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0179-ui-control-hover-and-active-feedback.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること 4 の 4、不変条件 I3（group_frame_state_badge が無効なグループに返す OFF のバッジ）","by":["docs/adr/0231-node-frame-on-state-and-meter-label-clipping.md"],"kind":"replace"}],"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0110-unify-on-off-toggle-presentation-and-active-color.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0179-ui-control-hover-and-active-feedback.md"]}
 
 ## 文脈
 
