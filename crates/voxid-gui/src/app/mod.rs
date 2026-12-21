@@ -129,12 +129,15 @@ pub(crate) use crate::ui::controls::{
 mod channels;
 mod driver_assets;
 mod overlay_state;
+mod regions;
 #[cfg(test)]
 mod tests;
 pub mod tray_controller;
 mod views;
 
 pub use self::driver_assets::VoiceCalibrationOutcome;
+pub use self::regions::UiTickOutcome;
+pub(crate) use self::regions::{AppRegionKind, AppRegions, WaveformFrameGate};
 pub use self::tray_controller::{
     TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS, apply_tray_resident_hide, apply_tray_resident_show,
 };
@@ -554,6 +557,13 @@ pub struct VoxidApp {
     >,
     waveform_scratch_buckets: Rc<RefCell<Vec<WaveformBucket>>>,
     waveform_scratch_cols: Rc<RefCell<Vec<DecimatedWaveformColumn>>>,
+    /// Cached child views created by the first `render` (root ADR 0222).
+    pub(crate) regions: Option<AppRegions>,
+    /// `true` when the last `render` embedded the `WaveformTracks` region as a cached view (root ADR 0222).
+    waveform_region_embedded: bool,
+    /// Waveform redraw rate persisted in `[ui_layout]` (root ADR 0222).
+    pub waveform_refresh_rate: voxid::config::WaveformRefreshRate,
+    waveform_frame_gate: WaveformFrameGate,
     #[cfg(test)]
     se_queue_poll_count_for_test: usize,
     #[cfg(test)]
@@ -562,6 +572,8 @@ pub struct VoxidApp {
     channel_row_build_count_for_test: Cell<usize>,
     #[cfg(test)]
     graph_cache_rebuild_count_for_test: Cell<usize>,
+    #[cfg(test)]
+    pub(crate) node_editor_build_count_for_test: Cell<usize>,
 }
 
 impl Drop for VoxidApp {
@@ -592,6 +604,13 @@ impl Render for VoxidApp {
         };
         self.last_viewport_size.set((safe_vp_w, safe_vp_h));
         let reflow = plan_shell_reflow_layout(safe_vp_w, safe_vp_h);
+        if self.regions.is_none() {
+            let app = cx.entity();
+            self.regions = Some(AppRegions::new(&app, cx));
+        }
+        // Regions are cached only in ThreePane, where every region has a definite size (root ADR 0222).
+        self.waveform_region_embedded = reflow.mode == ReflowMode::ThreePane
+            && self.state.center_pane_mode.is_waveform_visible();
 
         let mut root = div()
             .relative()
@@ -851,9 +870,9 @@ impl Render for VoxidApp {
                         .flex()
                         .flex_row()
                         .overflow_hidden()
-                        .child(self.render_sidebar(cx))
+                        .child(self.cached_region(AppRegionKind::Sidebar))
                         .child(self.render_center_pane(cx))
-                        .child(self.render_right_pane(cx)),
+                        .child(self.cached_region(AppRegionKind::RightPane)),
                 );
                 if let Some(toast) = inline_toast {
                     next = next.child(toast);
@@ -863,7 +882,7 @@ impl Render for VoxidApp {
                     PaneHeightDragTarget::BottomDeckHeight,
                     cx,
                 ))
-                .child(self.render_bottom_bgm_se_deck(window, cx))
+                .child(self.cached_region(AppRegionKind::BottomDeck))
             }
             ReflowMode::SinglePane => {
                 let active_pane = self.narrow_reflow_pane;
@@ -1269,9 +1288,8 @@ impl VoxidApp {
                     .timer(Duration::from_millis(UI_TICK_INTERVAL_MS))
                     .await;
                 let updated = this.update(cx, |app, cx| {
-                    if app.tick_ui() {
-                        cx.notify();
-                    }
+                    let outcome = app.tick_ui_outcome();
+                    app.apply_tick_outcome(outcome, cx);
                 });
                 if updated.is_err() {
                     break;
@@ -1695,6 +1713,10 @@ impl VoxidApp {
             graph_render_cache: RefCell::new(None),
             waveform_scratch_buckets: Rc::new(RefCell::new(Vec::new())),
             waveform_scratch_cols: Rc::new(RefCell::new(Vec::new())),
+            regions: None,
+            waveform_region_embedded: false,
+            waveform_refresh_rate: ui_layout.waveform_refresh_rate,
+            waveform_frame_gate: WaveformFrameGate::new(),
             #[cfg(test)]
             se_queue_poll_count_for_test: 0,
             #[cfg(test)]
@@ -1703,6 +1725,8 @@ impl VoxidApp {
             channel_row_build_count_for_test: Cell::new(0),
             #[cfg(test)]
             graph_cache_rebuild_count_for_test: Cell::new(0),
+            #[cfg(test)]
+            node_editor_build_count_for_test: Cell::new(0),
         };
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         app.project_selected_monitor_device_idx();
@@ -1829,6 +1853,7 @@ impl VoxidApp {
         self.waveform_zoom = clamped.waveform_zoom;
         self.waveform_time_zoom = clamped.waveform_time_zoom;
         self.ui_text_scale = clamped.ui_text_scale;
+        self.waveform_refresh_rate = clamped.waveform_refresh_rate;
     }
 
     /// Sets `ui_text_scale`, clamping to `[1.0, 2.0]`, and persists `ui_layout` (root ADR 0199).
@@ -2216,16 +2241,27 @@ impl VoxidApp {
 
     /// Runs one periodic UI tick (waveform, loading, and recording clock checks)
     /// and returns `true` when the view should be redrawn (`cx.notify()`).
+    ///
+    /// Compatibility wrapper equal to `app_dirty || waveform_dirty` of
+    /// [`Self::tick_ui_outcome`] (root ADR 0222 I3).
     pub fn tick_ui(&mut self) -> bool {
+        let outcome = self.tick_ui_outcome();
+        outcome.app_dirty || outcome.waveform_dirty
+    }
+
+    /// Runs one periodic UI tick and splits the redraw need into a root redraw
+    /// (`app_dirty`) and a waveform-region-only redraw (`waveform_dirty`) gated by
+    /// [`voxid::config::WaveformRefreshRate`] (root ADR 0222).
+    pub fn tick_ui_outcome(&mut self) -> UiTickOutcome {
         if !self.window_visible {
             let _ = self.poll_bridge_reinit();
             let _ = self.poll_daemon_restart();
             let _ = self.poll_config_watch();
             let _ = self.dispatch_effect(BridgeEffect::FlushDebouncedSave);
-            return false;
+            return UiTickOutcome::default();
         }
-        let mut dirty = self.tick_waveform();
-        dirty |= self.tick_loading();
+        let waveform_updated = self.tick_waveform();
+        let mut dirty = self.tick_loading();
         dirty |= self.poll_daemon_restart();
         if let Some(bridge) = &mut self.bridge {
             if let Some(status) = bridge.take_ipc_recording_update() {
@@ -2265,7 +2301,40 @@ impl VoxidApp {
         } else {
             dirty |= self.tooltip_state.tick(now_ms);
         }
-        dirty
+        let waveform_dirty =
+            self.waveform_frame_gate
+                .on_tick(waveform_updated, dirty, self.waveform_refresh_rate);
+        UiTickOutcome {
+            app_dirty: dirty,
+            waveform_dirty,
+        }
+    }
+
+    /// Notifies the root for `app_dirty`, otherwise only the `WaveformTracks` region for
+    /// `waveform_dirty` (root ADR 0222). Falls back to the root before the regions exist or
+    /// while the waveform region is not embedded as a cached view.
+    pub fn apply_tick_outcome(&mut self, outcome: UiTickOutcome, cx: &mut Context<Self>) {
+        if outcome.app_dirty {
+            cx.notify();
+            return;
+        }
+        if !outcome.waveform_dirty {
+            return;
+        }
+        match self.regions.as_ref() {
+            Some(regions) if self.waveform_region_embedded => {
+                regions.waveform_tracks.update(cx, |_, cx| cx.notify());
+            }
+            _ => cx.notify(),
+        }
+    }
+
+    /// Sets the waveform refresh rate and persists `ui_layout` (root ADR 0222).
+    pub fn set_waveform_refresh_rate(&mut self, rate: voxid::config::WaveformRefreshRate) {
+        if self.waveform_refresh_rate != rate {
+            self.waveform_refresh_rate = rate;
+            self.persist_ui_layout();
+        }
     }
 
     /// Starts or updates delayed hover tooltip tracking for `target_id`.
@@ -2341,6 +2410,66 @@ impl VoxidApp {
             )
             .description(content.description.clone()),
         )
+    }
+
+    /// Layout style of the cached view for `kind`; mirrors the region's outer `div` (root ADR 0222).
+    fn region_cached_style(&self, kind: AppRegionKind) -> gpui::StyleRefinement {
+        let style = gpui::StyleRefinement::default();
+        match kind {
+            AppRegionKind::Sidebar => style.w(px(views::sidebar::SIDEBAR_WIDTH_PX)).h_full(),
+            AppRegionKind::RightPane if self.state.right_pane_collapsed => {
+                style.w(px(0.0)).h_full()
+            }
+            AppRegionKind::RightPane => style
+                .w(px(views::right_pane::RIGHT_PANE_WIDTH_PX))
+                .h_full()
+                .flex_shrink_0(),
+            AppRegionKind::BottomDeck => style
+                .w_full()
+                .h(px(self.bottom_deck_effective_height_px()))
+                .flex_shrink_0(),
+            AppRegionKind::NodeEditor | AppRegionKind::WaveformTracks => {
+                style.flex_1().min_h(px(0.0)).w_full()
+            }
+        }
+    }
+
+    /// Embeds the region `kind` as a cached child view (root ADR 0222).
+    pub(in crate::app) fn cached_region(&self, kind: AppRegionKind) -> gpui::AnyElement {
+        let regions = self
+            .regions
+            .as_ref()
+            .expect("regions are created at the start of VoxidApp::render");
+        let entity = match kind {
+            AppRegionKind::Sidebar => &regions.sidebar,
+            AppRegionKind::NodeEditor => &regions.node_editor,
+            AppRegionKind::RightPane => &regions.right_pane,
+            AppRegionKind::BottomDeck => &regions.bottom_deck,
+            AppRegionKind::WaveformTracks => &regions.waveform_tracks,
+        };
+        entity
+            .clone()
+            .cached(self.region_cached_style(kind))
+            .into_any_element()
+    }
+
+    /// Renders the content of the cached region `kind` (root ADR 0222).
+    pub(crate) fn render_region(
+        &mut self,
+        kind: AppRegionKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let content = match kind {
+            AppRegionKind::Sidebar => self.render_sidebar(cx).into_any_element(),
+            AppRegionKind::NodeEditor => self.render_node_editor(cx).into_any_element(),
+            AppRegionKind::RightPane => self.render_right_pane(cx).into_any_element(),
+            AppRegionKind::BottomDeck => self
+                .render_bottom_bgm_se_deck(window, cx)
+                .into_any_element(),
+            AppRegionKind::WaveformTracks => self.render_waveform_scroll(false, cx),
+        };
+        regions::region_frame(content)
     }
 
     /// Registers window-level lifecycle callbacks once per attachment (root ADR 0178 Phase 4).
