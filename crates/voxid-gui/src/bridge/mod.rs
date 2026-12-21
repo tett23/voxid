@@ -791,11 +791,17 @@ impl GuiEngineBridge {
             };
 
             if let Some(payload) = live_payload {
+                // Driver toggles open or close devices in the daemon (ADR 0111, root ADR 0226).
+                let toggles_drivers = !payload.input_driver_toggles.is_empty()
+                    || !payload.output_driver_toggles.is_empty();
                 match self.send_attached_request(&IpcRequest::LiveCommit(payload))? {
                     IpcResponse::Ack(ack) => {
                         self.config = norm;
                         self.config_revision = ack.config_revision;
                         self.mark_dirty();
+                        if toggles_drivers {
+                            let _ = self.refresh_io_diagnostics();
+                        }
                         return Ok(());
                     }
                     IpcResponse::RevisionMismatch(_mm) => {
@@ -866,7 +872,9 @@ impl GuiEngineBridge {
                 #[cfg(not(target_family = "wasm"))]
                 if self.mode == RuntimeMode::AttachedClient {
                     match self.send_attached_request(&IpcRequest::ReloadConfig)? {
-                        IpcResponse::Ok => {}
+                        IpcResponse::Ok => {
+                            let _ = self.refresh_io_diagnostics();
+                        }
                         IpcResponse::Error { message, .. } => {
                             return Err(EngineError::Ipc(message));
                         }
@@ -917,7 +925,10 @@ impl GuiEngineBridge {
             #[cfg(not(target_family = "wasm"))]
             if self.mode == RuntimeMode::AttachedClient {
                 match self.send_attached_request(&IpcRequest::ReloadConfig)? {
-                    IpcResponse::Ok => {}
+                    IpcResponse::Ok => {
+                        // The daemon may rebuild its I/O on reload (ADR 0111, root ADR 0226).
+                        let _ = self.refresh_io_diagnostics();
+                    }
                     IpcResponse::Error { message, .. } => {
                         return Err(EngineError::Ipc(message));
                     }

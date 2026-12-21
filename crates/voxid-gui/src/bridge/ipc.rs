@@ -586,6 +586,9 @@ impl GuiEngineBridge {
         })
     }
 
+    /// Commits `norm` to the attached daemon in full. The daemon may rebuild its I/O for
+    /// the change, so the driver warnings are read back for `take_warnings` (ADR 0111,
+    /// root ADR 0226).
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn send_full_config_commit(&mut self, norm: VoxidConfig) -> Result<(), EngineError> {
         match self.send_attached_request(&IpcRequest::CommitConfig {
@@ -598,11 +601,13 @@ impl GuiEngineBridge {
                     self.config_revision = st.config_revision;
                 }
                 self.mark_dirty();
+                let _ = self.refresh_io_diagnostics();
                 Ok(())
             }
             IpcResponse::Ok => {
                 self.config = norm;
                 self.mark_dirty();
+                let _ = self.refresh_io_diagnostics();
                 Ok(())
             }
             IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),

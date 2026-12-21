@@ -1017,6 +1017,7 @@ impl GuiEngineBridge {
                     _ => {}
                 }
                 let _ = self.send_attached_request(&IpcRequest::ReloadConfig)?;
+                let _ = self.refresh_io_diagnostics();
             }
         }
         self.config = next;
