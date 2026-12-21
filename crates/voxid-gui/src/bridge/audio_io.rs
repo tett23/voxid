@@ -590,6 +590,17 @@ impl GuiEngineBridge {
     }
 
     pub fn set_monitor_device(&mut self, device: Option<String>) -> Result<(), EngineError> {
+        // The daemon restarts its I/O driver only on a committed config change, so the
+        // attached GUI commits the new monitor device and reads the driver warnings back
+        // (ADR 0111, root ADR 0226).
+        #[cfg(not(target_family = "wasm"))]
+        if self.runtime.is_none() && self.mode == RuntimeMode::AttachedClient {
+            let mut next = self.config.clone();
+            next.monitor_device = device;
+            self.commit(next)?;
+            let _ = self.refresh_io_diagnostics();
+            return Ok(());
+        }
         self.config.monitor_device = device.clone();
         self.mark_dirty();
         let res = self.dispatch_command(EngineCommand::SetMonitorDevice(device));
