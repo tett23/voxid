@@ -222,8 +222,9 @@ async fn adr0214_i1_i4_a1_unmodified_canvas_scroll_reaches_bottom_track(
     );
     let mut reached_bottom_track = false;
     let mut last_after = last_before;
-    for _ in 0..30 {
-        simulate_scroll(&mut nvcx, scroll_point, 0.0, -160.0, Modifiers::default());
+    // The step must be shorter than viewport height - row height, or a row can be skipped over.
+    for _ in 0..60 {
+        simulate_scroll(&mut nvcx, scroll_point, 0.0, -80.0, Modifiers::default());
         last_after = debug_bounds_dyn(&mut nvcx, format!("waveform-canvas-{last_cid}"))
             .expect("last waveform-canvas must exist after scroll in narrow mode");
         if last_after.bottom() <= narrow_bounds.bottom() + px(2.0)

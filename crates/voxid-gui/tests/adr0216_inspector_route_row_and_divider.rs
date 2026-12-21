@@ -183,12 +183,14 @@ fn adr0216_i1_a1_normal_1x_330px_route_rows_single_line_without_floating_off(
     // Both connected and disconnected rows must stay on a single line at 1.0x / 330px sidebar.
     let dy_0 = (f32::from(label_0.center().y) - f32::from(toggle_0.center().y)).abs();
     let dy_1 = (f32::from(label_1.center().y) - f32::from(toggle_1.center().y)).abs();
+    // Centers may differ by one device pixel, because GPUI snaps edges to the 0.5 px grid. A row
+    // that wraps differs by at least one line.
     assert!(
-        dy_0 < 1e-3,
+        dy_0 <= 0.5,
         "connected row wrapped onto 2 lines: dy={dy_0} ({label_0:?} vs {toggle_0:?})"
     );
     assert!(
-        dy_1 < 1e-3,
+        dy_1 <= 0.5,
         "disconnected row wrapped onto 2 lines (floating OFF): dy={dy_1} ({label_1:?} vs {toggle_1:?})"
     );
 
