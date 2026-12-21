@@ -1,7 +1,7 @@
 //! Design tokens for colors, spacing, typography, radii, icon sizes, and WCAG thresholds
 //! (root ADR 0056, root ADR 0178, root ADR 0179, root ADR 0198).
 
-pub use crate::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX};
+pub use crate::ui::icons::{ICON_SIZE_MD_PX, ICON_SIZE_SM_PX, ICON_SIZE_XS_PX};
 
 // Surfaces and borders
 pub const BG_WINDOW: u32 = 0x111318;

@@ -25,7 +25,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::icons::{IconKind, render_svg_icon};
 #[cfg(test)]
 pub(in crate::app) use crate::ui::accessibility::wcag_contrast_ratio;
 pub(in crate::app) use crate::ui::accessibility::{InteractiveButtonKind, button_target_spec};
@@ -38,6 +37,7 @@ pub(in crate::app) use crate::ui::controls::{
 pub(in crate::app) use crate::ui::icons::{
     ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
 };
+use crate::ui::icons::{IconKind, render_svg_icon};
 pub(in crate::app) use crate::ui::overlay::{
     ConfirmDialogFrame, ContextMenuFrame, ModalFrame, ModalFrameSpec, OverflowMenuFrame,
     TooltipCard,
