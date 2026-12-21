@@ -2382,6 +2382,7 @@ impl VoxidApp {
         }
     }
 
+    /// Starts, switches, or stops the preview of `entry` (root ADR 0205, root ADR 0230).
     pub fn toggle_asset_preview(&mut self, entry: &AudioAssetEntry) {
         if let Some(prev_asset_id) = self.previewing_asset_input.take() {
             let _ = self.dispatch_effect(BridgeEffect::StopFoleyPreview);
@@ -2392,34 +2393,41 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        if bridge.mode() == voxid::engine::RuntimeMode::AttachedClient {
-            self.previewing_asset_input = None;
-            self.last_error = Some(
-                "デーモン接続モード（AttachedClient）では Assets 試聴は未対応です（IPC 拡張対象外のためローカル再生モードでのみ試聴できます）"
-                    .to_string(),
-            );
-            return;
-        }
-        if let Some(session) = &mut self.foley_editor
-            && session.preview_playing
-        {
+        if let Some(session) = &mut self.foley_editor {
             session.preview_playing = false;
         }
-        let clip = match bridge.decode_audio_file_for_editor(std::path::Path::new(&entry.path)) {
-            Ok(clip) => clip,
-            Err(err) => {
-                self.previewing_asset_input = None;
-                self.last_error = Some(err.to_string());
-                return;
+        match bridge.start_asset_preview(std::path::Path::new(&entry.path)) {
+            Ok(()) => {
+                self.previewing_asset_input = Some(entry.id.clone());
+                self.last_error = None;
+                self.apply_preview_events();
             }
-        };
-        if let Err(err) = bridge.load_foley_preview_clip(clip, true) {
-            self.previewing_asset_input = None;
-            self.last_error = Some(err.to_string());
-        } else {
-            self.previewing_asset_input = Some(entry.id.clone());
-            self.last_error = None;
+            Err(message) => self.last_error = Some(message),
         }
+    }
+
+    /// Reflects a preview that ended in the daemon, and messages about it, in the `Play`
+    /// buttons and `last_error` (root ADR 0230).
+    pub(crate) fn apply_preview_events(&mut self) {
+        let Some(bridge) = &mut self.bridge else {
+            return;
+        };
+        let crate::bridge::PreviewEvents { ended, message } = bridge.take_preview_events();
+        if ended {
+            self.clear_preview_state();
+        }
+        if message.is_some() {
+            self.last_error = message;
+            self.preview_ui_dirty = true;
+        }
+    }
+
+    pub(crate) fn clear_preview_state(&mut self) {
+        self.previewing_asset_input = None;
+        if let Some(session) = &mut self.foley_editor {
+            session.preview_playing = false;
+        }
+        self.preview_ui_dirty = true;
     }
 }
 

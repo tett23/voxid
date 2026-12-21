@@ -76,11 +76,14 @@ mod graph;
 mod ipc;
 mod mixer;
 mod obs;
+mod preview;
 mod profiles;
 mod startup;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
 
+#[cfg(not(target_family = "wasm"))]
+pub use self::assets::PREVIEW_POLL_INTERVAL;
 pub use self::assets::{ensure_virtual_io_pair_graph_nodes, resolve_external_drop_category};
 pub use self::audio_io::BufferSwitchPoll;
 #[cfg(not(target_family = "wasm"))]
@@ -109,6 +112,7 @@ pub use self::mixer::{
     config_pan_to_ui_pan, next_unique_input_id_in, next_unique_output_id_in,
     next_unique_virtual_io_pair_names_in, ui_pan_to_config_pan,
 };
+pub use self::preview::{PreviewEvents, preview_playhead_frames};
 pub(in crate::bridge) use self::profiles::toml_f32;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::startup::PreparedBridgeReinit;
@@ -230,6 +234,9 @@ pub struct GuiEngineBridge {
     #[cfg(not(target_family = "wasm"))]
     last_recording_poll: Option<Instant>,
     structural_graph_swap_count: u64,
+    /// Preview this GUI asked the daemon for (root ADR 0230).
+    #[cfg(not(target_family = "wasm"))]
+    preview: preview::PreviewClient,
     /// In-process daemon of [`GuiEngineBridge::startup_for_test`]; stopped on shutdown.
     #[cfg(not(target_family = "wasm"))]
     test_daemon: Option<TestDaemon>,
@@ -638,6 +645,8 @@ impl GuiEngineBridge {
     /// shuts down the local bridge (used only by explicit "Stop Engine & Quit" actions).
     pub fn stop_engine_and_shutdown(&mut self) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
+        self.shutdown_preview();
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             let _ = self.send_attached_request(&IpcRequest::Shutdown);
         }
@@ -655,6 +664,7 @@ impl GuiEngineBridge {
         }
         #[cfg(not(target_family = "wasm"))]
         {
+            self.shutdown_preview();
             self.config_watcher.take();
             self.config_watch_rx.take();
             self.pending_config_reload_at = None;

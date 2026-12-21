@@ -582,6 +582,50 @@ pub enum IpcRequest {
     },
     /// On-demand non-destructive I/O diagnostics snapshot over cold JSON IPC (ADR 0192).
     IoDiagnostics,
+    /// Replaces the current preview with the audio file at the absolute `path` and answers
+    /// without waiting for the decode (root ADR 0230).
+    PreviewPlay {
+        path: String,
+    },
+    /// Stops the preview only while `preview_id` is the current one (root ADR 0230).
+    PreviewStop {
+        preview_id: u64,
+    },
+    /// Reads the preview state and renews the lease of the current preview (root ADR 0230).
+    PreviewStatus {
+        preview_id: u64,
+    },
+}
+
+/// Phase of a preview owned by the daemon (root ADR 0230).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreviewPhase {
+    /// Waiting for the decoder or decoding.
+    Loading,
+    /// The clip was sent to the audio thread.
+    Playing,
+    /// Played to the end, or stopped by another client's `SendCommand(StopPreview)`.
+    Ended,
+    /// Stopped by a request, by lease expiry, or by a newer preview; also an unknown id.
+    Stopped,
+    /// The file could not be read or decoded.
+    Failed,
+}
+
+/// Answer to every `Preview*` request (root ADR 0230).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewSnapshot {
+    pub preview_id: u64,
+    pub phase: PreviewPhase,
+    /// `0` unless `Playing`, and until the audio thread has taken the clip.
+    pub cursor_frames: u64,
+    /// `0` until the decode finishes.
+    pub total_frames: u64,
+    /// `false` when the monitor bus reaches no device.
+    pub monitor_audible: bool,
+    /// `Some` only when `Failed`.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Source category of a faulted audio device or file entry (ADR 0197).
@@ -708,6 +752,8 @@ pub enum IpcResponse {
     ProfilerReport(crate::profiler::ProfilerReport),
     ProfilerTraceJson(String),
     IoDiagnostics(IoDiagnosticsSnapshot),
+    /// State of a preview (root ADR 0230).
+    Preview(PreviewSnapshot),
     Error {
         code: String,
         message: String,

@@ -1,6 +1,6 @@
 # ADR 0063: フォーリー録音済み音声の波形エディタとトリムおよびオフライン EQ 書き出し
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 3 の GUI が LoadPreviewClip を送りカーソルを直接読む部分、4 の 3 番の再生位置を preview_cursor_frames から求める部分","by":["docs/adr/0230-daemon-asset-preview-over-ipc.md"],"kind":"replace"}]
 
 ## 文脈
 

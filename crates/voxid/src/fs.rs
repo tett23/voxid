@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::chain::{
     ChainExportError, ChainImportError, MAX_CHAIN_BYTES, PortableChainPreset, parse_portable_chain,
@@ -1308,9 +1309,53 @@ pub fn save_edited_wav(
     )
 }
 
+/// Removes the regular `.wav` files directly under `dir` whose last change is more than
+/// `max_age` before `now`. Failures are ignored; the files are temporary (root ADR 0230).
+pub fn remove_stale_wav_files(dir: &Path, max_age: Duration, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let stale = path.extension().is_some_and(|ext| ext == "wav")
+            && entry
+                .metadata()
+                .ok()
+                .filter(fs::Metadata::is_file)
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > max_age);
+        if stale {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr0230_i11_only_stale_wav_files_are_removed() {
+        let dir = std::env::temp_dir().join(format!("vx230-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dir.wav")).unwrap();
+        for name in ["1-0.wav", "note.txt"] {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        let hour = Duration::from_secs(3_600);
+        let modified = fs::metadata(dir.join("1-0.wav"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        remove_stale_wav_files(&dir, hour, modified + hour);
+        assert!(dir.join("1-0.wav").exists());
+        remove_stale_wav_files(&dir, hour, modified + hour * 2);
+        assert!(!dir.join("1-0.wav").exists());
+        assert!(dir.join("note.txt").exists() && dir.join("dir.wav").exists());
+        remove_stale_wav_files(&dir.join("missing"), hour, modified);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn entity_paths_reject_traversal() {

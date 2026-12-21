@@ -99,9 +99,9 @@ impl VoxidApp {
     }
 
     /// Pumps the engine-facing work that is not waveform rendering: OBS events, monitor
-    /// switch, and I/O stall recovery (`poll_ipc`), then the debounced config save (root ADR
-    /// 0178 `lifecycle.rs`, ADR 0072, ADR 0124). IPC requests are served only by the daemon
-    /// (root ADR 0226).
+    /// switch, I/O stall recovery, and the preview (`poll_ipc`), then the debounced config save
+    /// (root ADR 0178 `lifecycle.rs`, ADR 0072, ADR 0124, root ADR 0230). IPC requests are
+    /// served only by the daemon (root ADR 0226).
     ///
     /// Only the `spawn_engine_io_pump` timer calls this outside tests (root ADR 0228 `I1`).
     /// Every call increments `engine_io_pump_count`, even without a bridge.
@@ -114,6 +114,7 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
             }
         }
+        self.apply_preview_events();
     }
 
     /// Number of `pump_engine_io` calls since the app was created (root ADR 0228).

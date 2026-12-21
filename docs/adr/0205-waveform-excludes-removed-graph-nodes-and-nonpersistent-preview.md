@@ -1,6 +1,6 @@
 # ADR 0205: ノード削除後の波形一覧残留の解消と Assets 試聴の非永続プレビュースロット化
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 3 の手順 3、実装しないこと（IPC と自然終了の 2 項目）、I4 の再生の開始の部分と境界の表の AttachedClient の行、A2 の AttachedClient の部分、トレードオフ（第二の自動クリアと第三）","by":["docs/adr/0230-daemon-asset-preview-over-ipc.md"],"kind":"replace"}]
 
 ## 文脈
 

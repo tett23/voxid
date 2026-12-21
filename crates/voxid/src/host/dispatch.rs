@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use crate::config::InputSoloMode;
 use crate::engine::{AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse};
@@ -14,6 +15,7 @@ use super::io_health::{
     build_io_diagnostics_snapshot, drain_io_driver_warnings,
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
 };
+use super::preview::{PreviewHost, monitor_audible};
 use super::{DaemonLogger, reload_from_disk};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +35,7 @@ pub(super) fn handle_ipc_request(
     telemetry: &DaemonTelemetryContext<'_>,
     logger: &mut DaemonLogger,
     recent_io_warnings: &mut VecDeque<String>,
+    preview: &mut PreviewHost,
 ) -> IpcResponse {
     if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
         return resp;
@@ -524,6 +527,20 @@ pub(super) fn handle_ipc_request(
                 recent_io_warnings,
             ))
         }
+        IpcRequest::PreviewPlay { path } => preview.play(
+            &path,
+            monitor_audible(runtime, io_driver.as_deref()),
+            Instant::now(),
+        ),
+        IpcRequest::PreviewStop { preview_id } => {
+            preview.stop(preview_id, monitor_audible(runtime, io_driver.as_deref()))
+        }
+        IpcRequest::PreviewStatus { preview_id } => preview.status(
+            preview_id,
+            runtime,
+            monitor_audible(runtime, io_driver.as_deref()),
+            Instant::now(),
+        ),
         IpcRequest::BgmPlay { .. }
         | IpcRequest::BgmStop { .. }
         | IpcRequest::BgmSwitch { .. }

@@ -15,6 +15,7 @@
 mod dispatch;
 mod io_health;
 mod logger;
+mod preview;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -35,6 +36,7 @@ use io_health::{
     prepare_daemon_io_driver, spawn_io_restart,
 };
 pub use logger::DaemonLogger;
+use preview::PreviewHost;
 
 /// Result type of the engine host entry points.
 pub type HostResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -380,6 +382,7 @@ pub fn run_headless_daemon_with(
     let mut last_snap_mtime =
         active_snapshot_path(path, runtime.config()).and_then(|p| file_mtime(&p));
     let mut pending_reload_at: Option<Instant> = None;
+    let mut preview = PreviewHost::new();
 
     while !stop_flag.load(Ordering::SeqCst) {
         if let Some(rx) = &io_restart_rx {
@@ -509,6 +512,7 @@ pub fn run_headless_daemon_with(
                 &telemetry_ctx,
                 &mut logger,
                 &mut recent_io_warnings,
+                &mut preview,
             )
         });
         if let Some(ref bridge) = local_bridge {
@@ -522,9 +526,13 @@ pub fn run_headless_daemon_with(
                     &telemetry_ctx,
                     &mut logger,
                     &mut recent_io_warnings,
+                    &mut preview,
                 )
             });
         }
+        // After both request sources, so a `PreviewStatus` that waited behind a long pause of
+        // this loop renews the lease before it is checked (root ADR 0230).
+        preview.tick(&mut runtime, Instant::now());
         if let Some(ref client) = obs_client {
             let mut events = Vec::new();
             client.poll(|ev| events.push(ev));

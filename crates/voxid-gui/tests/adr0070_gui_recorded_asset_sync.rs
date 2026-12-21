@@ -143,9 +143,17 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
                 .expect("recorded WAV must be immediately registered in asset_catalog");
             assert_eq!(entry.category, AudioAssetCategory::Recorded);
 
-            // Assets preview playback is not available while attached to the daemon
-            // (driver_assets.rs `toggle_asset_preview`); since root ADR 0226 the GUI is always
-            // attached, so only adding to an input is checked here.
+            // Preview playback and adding to input are both accepted right after recording.
+            // Without a monitor device `last_error` holds the notice of root ADR 0230.
+            this.toggle_asset_preview(&entry);
+            assert_eq!(
+                this.previewing_asset_input.as_deref(),
+                Some(entry.id.as_str()),
+                "{:?}",
+                this.last_error
+            );
+            this.last_error = None;
+
             let inputs_before = this.state.channels.len();
             this.add_asset_to_input(&entry, None);
             assert_eq!(this.last_error, None);
