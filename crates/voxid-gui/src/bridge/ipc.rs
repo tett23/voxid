@@ -267,6 +267,28 @@ impl GuiEngineBridge {
         (cached.recording_active, cached.recording_elapsed_ms)
     }
 
+    /// Returns whether `path` is the file being recorded now, using the in-process runtime
+    /// or a live daemon probe (falling back to `cached` if unreachable) (root ADR 0233).
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub fn is_active_recording_file(
+        &self,
+        cached: &AudioEngineStatus,
+        path: &std::path::Path,
+    ) -> bool {
+        let live = if let Some(rt) = &self.runtime {
+            Some(rt.status())
+        } else if self.mode == RuntimeMode::AttachedClient
+            && self.daemon_lifecycle_state.is_connected()
+            && let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status)
+        {
+            Some(status)
+        } else {
+            None
+        };
+        voxid::recording::is_active_recording_file(live.as_ref().unwrap_or(cached), path)
+    }
+
     /// Probes the resident daemon once with `IpcRequest::Status` without draining
     /// waveform buckets or applying internal throttling (ADR 0185).
     ///

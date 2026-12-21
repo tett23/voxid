@@ -11,6 +11,7 @@ mod mixer_cmd;
 mod obs_cmd;
 mod perf_cmd;
 mod profile_cmd;
+mod record_repair_cmd;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -292,6 +293,17 @@ enum RecordCommand {
             help = "Reset to platform default directory"
         )]
         reset: bool,
+    },
+    #[command(about = "Recover the length of recordings left unfinished by a crash")]
+    Repair {
+        #[arg(
+            required = true,
+            value_name = "FILE",
+            help = "Recording WAV files to check"
+        )]
+        files: Vec<PathBuf>,
+        #[arg(long, help = "Update the WAV header in place (default: only report)")]
+        write: bool,
     },
 }
 
@@ -1262,6 +1274,7 @@ fn run_record(path: &Path, command: RecordCommand) -> CliResult<()> {
             engine_cmd::send_live_command(IpcRequest::StartRecording { target: parsed })
         }
         RecordCommand::Stop => engine_cmd::send_live_command(IpcRequest::StopRecording),
+        RecordCommand::Repair { files, write } => record_repair_cmd::run_repair(&files, write),
         RecordCommand::Dir {
             path: dir_arg,
             reset,

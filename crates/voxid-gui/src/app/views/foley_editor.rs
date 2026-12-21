@@ -39,6 +39,15 @@ impl VoxidApp {
             self.recording_status_notice = Some("audio bridge is unavailable".to_string());
             return;
         };
+        // `Overwrite (Backup)` must not replace a file that is still being written.
+        #[cfg(not(target_family = "wasm"))]
+        if bridge.is_active_recording_file(&self.state.audio_status, path) {
+            self.recording_status_notice = Some(
+                "波形エディタを開けません: 録音中のファイルです。録音を停止してから開いてください"
+                    .to_string(),
+            );
+            return;
+        }
         const ZERO_FRAME_EDITOR_NOTICE: &str =
             "波形エディタを開けません: 音声データが 0 フレームの空 WAV ファイルです";
         match bridge.decode_audio_file_for_editor(path) {
