@@ -675,6 +675,8 @@ pub(crate) struct GroupStateBadge {
 }
 
 /// Returns the non-color status badge for a node group frame (root ADR 0198).
+///
+/// An OFF group gets no badge: its header toggle already reads `OFF` (root ADR 0231).
 #[must_use]
 pub(crate) fn group_frame_state_badge(
     drop_eval: Option<&DropTargetEvaluation>,
@@ -703,12 +705,7 @@ pub(crate) fn group_frame_state_badge(
             label: "SEL",
             tone: BadgeTone::Info,
         })
-    } else if !group.enabled {
-        Some(GroupStateBadge {
-            label: "OFF",
-            tone: BadgeTone::Neutral,
-        })
-    } else if group.bypass {
+    } else if group.enabled && group.bypass {
         Some(GroupStateBadge {
             label: "BYP",
             tone: BadgeTone::Warning,
@@ -718,29 +715,51 @@ pub(crate) fn group_frame_state_badge(
     }
 }
 
-pub(crate) fn group_frame_border_color(
+/// Drop feedback for the frame currently under a dragged node (root ADR 0231).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameDropState {
+    Compatible,
+    Incompatible,
+}
+
+/// Border color and width shared by node cards and group frames (root ADR 0231).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EndpointFrameBorder {
+    pub color: u32,
+    pub width_px: f32,
+}
+
+/// Returns the drop feedback of `drop_eval` when it targets `group_id` (root ADR 0231).
+#[must_use]
+pub(crate) fn group_frame_drop_state(
     drop_eval: Option<&DropTargetEvaluation>,
-    is_group_selected: bool,
-    group: &NodeGroupConfig,
-) -> u32 {
-    if let Some(eval) = drop_eval {
-        match eval {
-            DropTargetEvaluation::Compatible(id) if id == &group.id => return ACCENT_GREEN,
-            DropTargetEvaluation::Incompatible { group_id, .. } if group_id == &group.id => {
-                return ACCENT_RED;
-            }
-            _ => {}
+    group_id: &str,
+) -> Option<FrameDropState> {
+    match drop_eval? {
+        DropTargetEvaluation::Compatible(id) if id == group_id => Some(FrameDropState::Compatible),
+        DropTargetEvaluation::Incompatible { group_id: id, .. } if id == group_id => {
+            Some(FrameDropState::Incompatible)
         }
+        _ => None,
     }
-    if is_group_selected {
-        ACCENT_AMBER
-    } else if !group.enabled {
-        TEXT_MUTED
-    } else if group.bypass {
-        ACCENT_AMBER
-    } else {
-        ACCENT_BLUE
-    }
+}
+
+/// Frame border rule in priority order: drop feedback, selection, then the endpoint's own ON/OFF
+/// state (root ADR 0231).
+#[must_use]
+pub(crate) fn endpoint_frame_border(
+    drop: Option<FrameDropState>,
+    is_selected: bool,
+    enabled: bool,
+) -> EndpointFrameBorder {
+    let (color, width_px) = match (drop, is_selected, enabled) {
+        (Some(FrameDropState::Compatible), ..) => (ACCENT_GREEN, 2.0),
+        (Some(FrameDropState::Incompatible), ..) => (ACCENT_RED, 2.0),
+        (None, true, _) => (ACCENT_AMBER, 2.0),
+        (None, false, true) => (ACCENT_BLUE, 1.0),
+        (None, false, false) => (BORDER_SUBTLE, 1.0),
+    };
+    EndpointFrameBorder { color, width_px }
 }
 
 pub(crate) fn reorder_group_members_by_y(
