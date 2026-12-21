@@ -499,6 +499,7 @@ impl VoxidApp {
                     let ghost_label = entry.name.clone();
                     let ghost_cat = entry.category;
                     let row_dbg = entry.id.clone();
+                    let add_dbg = format!("asset-add-{}", entry.id);
                     panel = panel.child(
                         div()
                             .id(SharedString::from(format!("asset-row-{}", entry.id)))
@@ -608,12 +609,17 @@ impl VoxidApp {
                                                 ICON_SIZE_XS_PX,
                                                 TEXT_PRIMARY,
                                             ),
-                                            format!("Add {}", entry.name),
+                                            format!(
+                                                "Add {} to {}",
+                                                entry.name,
+                                                AssetDeck::for_category(entry.category).label()
+                                            ),
                                             false,
                                         )
+                                        .debug_selector(move || add_dbg.clone())
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                this.add_asset_to_input(&entry_add, None);
+                                                this.add_asset_to_default_deck(&entry_add);
                                                 cx.notify();
                                             }),
                                         ),
@@ -623,35 +629,6 @@ impl VoxidApp {
                 }
             }
         }
-
-        // Dedicated input drop zone while on the Assets tab (ADR 0019)
-        panel = panel.child(
-            div()
-                .id("assets-input-drop-zone")
-                .mt_2()
-                .p_2()
-                .rounded_sm()
-                .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .bg(rgb(BG_TRACK))
-                .drag_over::<DraggedAsset>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
-                })
-                .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
-                    let entry = AudioAssetEntry {
-                        id: dragged.asset_id.clone(),
-                        name: dragged.name.clone(),
-                        path: dragged.path.clone(),
-                        category: dragged.category,
-                        is_manual: false,
-                    };
-                    this.add_asset_to_input(&entry, None);
-                    cx.notify();
-                }))
-                .text_xs()
-                .text_color(rgb(TEXT_MUTED))
-                .child("Drop asset here to add as Input"),
-        );
 
         panel
     }
@@ -911,53 +888,27 @@ impl VoxidApp {
                     }
                 }
 
-                if matches_query("Loop Audio (BGM)") {
-                    list_body = list_body
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Loop Audio (BGM)"),
-                        )
-                        .child(
-                            pill_button("pick-loop-audio", "Loop Audio (BGM)", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.add_picked_file_input(
-                                        "BGM Loop",
-                                        InputSourceKind::LoopAudio,
-                                        "assets/bgm_loop.wav",
-                                        true,
-                                    );
-                                    cx.notify();
-                                }),
-                            ),
-                        );
-                }
-
-                if matches_query("Foley / One-Shot Audio (SFX)") {
-                    list_body = list_body
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("Foley / One-Shot Audio"),
-                        )
-                        .child(
-                            pill_button(
-                                "pick-oneshot-audio",
-                                "Foley / One-Shot Audio (SFX)",
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.add_picked_file_input(
-                                    "SFX One-Shot",
-                                    InputSourceKind::OneShotAudio,
-                                    "assets/sfx.wav",
-                                    false,
-                                );
+                for (deck, id) in [
+                    (TrackDeck::Bgm, "pick-bgm-deck"),
+                    (TrackDeck::Foley, "pick-foley-loops"),
+                ] {
+                    let label = Self::deck_picker_label(deck);
+                    if !matches_query(label) {
+                        continue;
+                    }
+                    let button = if self.has_deck_input(deck) {
+                        pill_button_disabled(id, format!("{label} (already added)"))
+                    } else {
+                        pill_button(id, label, false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.add_picked_deck_input(deck);
                                 cx.notify();
-                            })),
-                        );
+                            },
+                        ))
+                    };
+                    list_body = list_body
+                        .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(label))
+                        .child(button.debug_selector(move || id.to_string()));
                 }
 
                 let unlinked_queues = self

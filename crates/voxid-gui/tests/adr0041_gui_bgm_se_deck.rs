@@ -1,13 +1,15 @@
 //! GUI bottom BGM deck, SE shortcut dispatch, and large-scale compact SE UI tests (ADR 0041).
 
+mod deck_support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::AppContext as _;
 use voxid::config::{
-    AudioFileSourceConfig, BgmTransitionMode, InputDevice, InputSourceKind, OutputDevice,
-    SeButtonConfig, SeQueueConfig, VoxidConfig,
+    BgmTransitionMode, InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig,
+    VoxidConfig,
 };
 use voxid::fs::{load_config, save_config};
 use voxid_gui::app::{SE_COMPACT_LIST_THRESHOLD, SE_PAGE_SIZE, VoxidApp};
@@ -28,24 +30,12 @@ fn temp_dir(label: &str) -> PathBuf {
 fn sample_bgm_se_config(num_se_buttons: usize) -> VoxidConfig {
     let mut cfg = VoxidConfig::default();
 
-    let mut bgm1 = InputDevice::new("bgm-1", "BGM 1");
-    bgm1.source_kind = InputSourceKind::LoopAudio;
-    bgm1.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm1.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    let mut bgm2 = InputDevice::new("bgm-2", "BGM 2");
-    bgm2.source_kind = InputSourceKind::LoopAudio;
-    bgm2.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm2.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
     let mut se_in = InputDevice::new("q-main", "SE Main");
     se_in.source_kind = InputSourceKind::SeQueue;
 
-    cfg.inputs = vec![bgm1, bgm2, se_in];
+    cfg.inputs = vec![se_in];
+    deck_support::add_bgm_track(&mut cfg, "bgm-1", "BGM 1", "bgm1.wav");
+    deck_support::add_bgm_track(&mut cfg, "bgm-2", "BGM 2", "bgm2.wav");
     cfg.outputs = vec![OutputDevice::new("main", "Main")];
     cfg.se_queues = vec![SeQueueConfig {
         id: "q-main".to_string(),

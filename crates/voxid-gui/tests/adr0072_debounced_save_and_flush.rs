@@ -1,5 +1,7 @@
 //! Tests for ADR 0072: 5-second trailing debounce for all edits and guaranteed flush on exit.
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,10 +9,10 @@ use std::time::Duration;
 
 use gpui::AppContext;
 use voxid::config::{
-    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, BgmTransitionMode, ChannelGroup,
-    EqBandConfig, GraphNodeConfig, GraphNodeKind, GroupKind, HowlingProtectionMode, InputDevice,
-    InputSoloMode, InputSourceKind, MixerSend, NodePosition, OutputDevice, RecordingTarget,
-    SendTap, UiLayoutConfig, VoiceTuningMode, VoxidConfig, WindowBoundsConfig,
+    AudioAssetCategory, AudioGraphConfig, BgmTransitionMode, ChannelGroup, EqBandConfig,
+    GraphNodeConfig, GraphNodeKind, GroupKind, HowlingProtectionMode, InputDevice, InputSoloMode,
+    MixerSend, NodePosition, OutputDevice, RecordingTarget, SendTap, UiLayoutConfig,
+    VoiceTuningMode, VoxidConfig, WindowBoundsConfig,
 };
 use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
@@ -140,22 +142,10 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     create_dummy_wav(&bgm_wav);
 
     let mut cfg = sample_config();
-    let mut bgm1 = InputDevice::new("z-bgm-1", "BGM 1");
-    bgm1.source_kind = InputSourceKind::LoopAudio;
-    bgm1.audio_file = Some(AudioFileSourceConfig {
-        path: bgm_wav.display().to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    let mut bgm2 = InputDevice::new("z-bgm-2", "BGM 2");
-    bgm2.source_kind = InputSourceKind::LoopAudio;
-    bgm2.audio_file = Some(AudioFileSourceConfig {
-        path: bgm_wav.display().to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    cfg.inputs.push(bgm1);
-    cfg.inputs.push(bgm2);
+    deck_support::add_bgm_track(&mut cfg, "z-bgm-1", "BGM 1", bgm_wav.display().to_string());
+    deck_support::add_bgm_track(&mut cfg, "z-bgm-2", "BGM 2", bgm_wav.display().to_string());
+    // Inputs are ordered by id; keep the mic first.
+    cfg.inputs.last_mut().unwrap().id = "z-bgm-deck".to_string();
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir.clone()).unwrap();

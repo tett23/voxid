@@ -1,7 +1,9 @@
 //! GUI integration tests for root ADR 0213: independent `foley-loops-card`, drag-and-drop
-//! separation from `bgm-deck-card`, concurrent `foley-play-{id}`, Inspector `insp-loop-role`
-//! round-trip with Undo/Redo, responsive 3-card layout, and density/`.hover(` budgets.
+//! separation from `bgm-deck-card`, concurrent `foley-play-{id}`, moving a track between the
+//! decks with Undo/Redo, responsive 3-card layout, and density/`.hover(` budgets.
 #![cfg(not(target_arch = "wasm32"))]
+
+mod deck_support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,18 +11,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
 use voxid::asset_catalog::AudioAssetEntry;
-use voxid::config::{
-    AudioAssetCategory, AudioFileSourceConfig, InputDevice, InputSourceKind, LoopAudioRole,
-    NodePosition, OutputDevice, VoxidConfig,
-};
+use voxid::config::{AudioAssetCategory, InputSourceKind, OutputDevice, VoxidConfig};
+use voxid::edit::TrackDeck;
 use voxid::fs::save_config;
 use voxid::recording::write_wav_header_bytes;
-use voxid::ui_state::SelectionTarget;
 use voxid_gui::app::{
     BottomDeckCardsMode, DECK_THREE_COLUMN_MIN_WIDTH_PX, SidebarTab, VoxidApp,
     plan_bottom_deck_cards_layout,
 };
-use voxid_gui::node_editor::DraggedAsset;
 use voxid_gui::ui::ia::{UiRegionId, region_density_budget};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -169,20 +167,20 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
         })
         .unwrap();
 
-    // 2. Dropping Bgm, Sfx, Recorded onto foley-loops-card creates Foley role with auto_play = false.
+    // 2. Dropping Bgm, Sfx, Recorded onto foley-loops-card registers stopped foley loops, and
+    //    adds the Foley Loops input once.
     for row in ["asset-row-a-bgm", "asset-row-a-sfx", "asset-row-a-rec"] {
         drag_selector_to_selector(&mut vcx, row, "foley-loops-card");
     }
     window
         .update(&mut vcx, |app, _, cx| {
             assert_eq!(app.last_error, None);
-            assert_eq!(app.desired_config.inputs.len(), 3);
-            for dev in &app.desired_config.inputs {
-                assert_eq!(dev.source_kind, InputSourceKind::LoopAudio);
-                assert_eq!(dev.loop_audio_role(), Some(LoopAudioRole::Foley));
-                assert!(!dev.audio_file.as_ref().unwrap().auto_play);
-                assert_eq!(app.file_loop_playing.get(&dev.id), Some(&false));
-            }
+            assert_eq!(app.desired_config.inputs.len(), 1);
+            assert_eq!(
+                app.desired_config.inputs[0].source_kind,
+                InputSourceKind::FoleyLoops
+            );
+            assert!(app.foley_playing.is_empty());
             assert!(!app.is_bgm_deck_enabled());
             assert!(app.bgm_tracks().is_empty());
             assert_eq!(app.foley_loop_tracks().len(), 3);
@@ -191,34 +189,17 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
 
             // Undo one drop cleanly.
             assert!(app.undo_config());
-            assert_eq!(app.desired_config.inputs.len(), 2);
+            assert_eq!(app.foley_loop_tracks().len(), 2);
             cx.notify();
         })
         .unwrap();
 
-    // 3. Recorded `+` add and node-editor drop create Foley role with auto_play = true.
+    // 3. Recorded `+` add also registers a foley loop without touching the BGM deck.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.add_asset_to_input(&rec_entry, None);
+            app.add_asset_to_default_deck(&rec_entry);
             assert_eq!(app.last_error, None);
-            let plus_dev = app.desired_config.inputs.last().unwrap();
-            assert_eq!(plus_dev.loop_audio_role(), Some(LoopAudioRole::Foley));
-            assert!(plus_dev.audio_file.as_ref().unwrap().auto_play);
-            assert_eq!(app.file_loop_playing.get(&plus_dev.id), Some(&true));
-
-            let dragged = DraggedAsset {
-                asset_id: rec_entry.id.clone(),
-                name: rec_entry.name.clone(),
-                path: rec_entry.path.clone(),
-                category: AudioAssetCategory::Recorded,
-            };
-            app.drop_asset_on_node_editor(&dragged, NodePosition { x: 200.0, y: 120.0 });
-            assert_eq!(app.last_error, None);
-            let drop_dev = app.desired_config.inputs.last().unwrap();
-            assert_eq!(drop_dev.loop_audio_role(), Some(LoopAudioRole::Foley));
-            assert!(drop_dev.audio_file.as_ref().unwrap().auto_play);
-            assert_eq!(app.file_loop_playing.get(&drop_dev.id), Some(&true));
-
+            assert_eq!(app.foley_loop_tracks().len(), 3);
             assert!(!app.is_bgm_deck_enabled());
             assert!(app.bgm_tracks().is_empty());
             cx.notify();
@@ -229,7 +210,7 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
 }
 
 #[gpui::test]
-fn adr0213_i3_i5_a2_concurrent_foley_playing_and_inspector_role_round_trip(
+fn adr0213_i3_i5_a2_concurrent_foley_playing_and_move_between_decks_round_trip(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = temp_dir("role-rt");
@@ -237,38 +218,13 @@ fn adr0213_i3_i5_a2_concurrent_foley_playing_and_inspector_role_round_trip(
     let rt_dir = dir.join("run");
     let wav = dir.join("tone.wav");
     write_test_wav(&wav);
-    let wav_str = wav.to_string_lossy().to_string();
+    let path = wav.to_string_lossy().to_string();
 
     let mut cfg = base_config();
-    let mut f1 = InputDevice::new("f-1", "Rain");
-    f1.source_kind = InputSourceKind::LoopAudio;
-    f1.audio_file = Some(AudioFileSourceConfig {
-        path: wav_str.clone(),
-        auto_play: false,
-        role: LoopAudioRole::Foley,
-    });
-    let mut f2 = InputDevice::new("f-2", "Wind");
-    f2.source_kind = InputSourceKind::LoopAudio;
-    f2.audio_file = Some(AudioFileSourceConfig {
-        path: wav_str.clone(),
-        auto_play: false,
-        role: LoopAudioRole::Foley,
-    });
-    let mut b1 = InputDevice::new("b-1", "BGM One");
-    b1.source_kind = InputSourceKind::LoopAudio;
-    b1.audio_file = Some(AudioFileSourceConfig {
-        path: wav_str.clone(),
-        auto_play: false,
-        role: LoopAudioRole::Bgm,
-    });
-    let mut b2 = InputDevice::new("b-2", "BGM Two");
-    b2.source_kind = InputSourceKind::LoopAudio;
-    b2.audio_file = Some(AudioFileSourceConfig {
-        path: wav_str,
-        auto_play: false,
-        role: LoopAudioRole::Bgm,
-    });
-    cfg.inputs = vec![f1, f2, b1, b2];
+    deck_support::add_foley_track(&mut cfg, "f-1", "Rain", &path);
+    deck_support::add_foley_track(&mut cfg, "f-2", "Wind", &path);
+    deck_support::add_bgm_track(&mut cfg, "b-1", "BGM One", &path);
+    deck_support::add_bgm_track(&mut cfg, "b-2", "BGM Two", &path);
     save_config(&cfg_path, &cfg).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(1000.0)), |_window, cx| {
@@ -289,93 +245,40 @@ fn adr0213_i3_i5_a2_concurrent_foley_playing_and_inspector_role_round_trip(
     click_selector(&mut vcx, "foley-play-f-1");
     click_selector(&mut vcx, "foley-play-f-2");
     window
-        .read_with(&vcx, |app, _| {
-            assert_eq!(app.file_loop_playing.get("f-1"), Some(&true));
-            assert_eq!(app.file_loop_playing.get("f-2"), Some(&true));
-        })
-        .unwrap();
-
-    // Select f-1 via foley-select-f-1 -> Inspector renders insp-loop-role.
-    click_selector(&mut vcx, "foley-select-f-1");
-    let (f1_idx, b1_idx) = window
-        .read_with(&vcx, |app, _| {
-            let f1 = app
-                .desired_config
-                .inputs
-                .iter()
-                .position(|d| d.id == "f-1")
-                .expect("f-1 input");
-            let b1 = app
-                .desired_config
-                .inputs
-                .iter()
-                .position(|d| d.id == "b-1")
-                .expect("b-1 input");
-            assert_eq!(
-                app.state.selected_target,
-                Some(SelectionTarget::Channel(voxid::ui_state::ChannelId(
-                    f1 as u32
-                )))
-            );
-            (f1, b1)
-        })
-        .unwrap();
-    let _ = f1_idx;
-    assert!(vcx.debug_bounds("insp-loop-role").is_some());
-
-    // Start BGM playback on b-1, then switch b-1 from Bgm -> Foley (with b-2 remaining).
-    window
-        .update(&mut vcx, |app, _, cx| {
-            app.bgm_selected_track_id = Some("b-1".to_string());
-            app.bgm_play();
-            assert!(app.bgm_playing);
-            app.state.selected_target = Some(SelectionTarget::Channel(voxid::ui_state::ChannelId(
-                b1_idx as u32,
-            )));
-            cx.notify();
-        })
-        .unwrap();
-    vcx.run_until_parked();
-
-    click_selector(&mut vcx, "insp-loop-role");
-    window
-        .update(&mut vcx, |app, _, cx| {
-            assert_eq!(app.last_error, None);
-            assert!(
-                !app.bgm_playing,
-                "Bgm -> Foley must sync bgm_playing = false even with remaining BGM tracks"
-            );
-            assert_eq!(app.bgm_selected_track_id.as_deref(), Some("b-2"));
-            let b1 = &app.desired_config.inputs[b1_idx];
-            assert_eq!(b1.loop_audio_role(), Some(LoopAudioRole::Foley));
-            assert!(!b1.audio_file.as_ref().unwrap().auto_play);
-            assert_eq!(app.file_loop_playing.get("b-1"), Some(&false));
-
-            // Switch b-1 back to Bgm via Inspector button.
-            cx.notify();
-        })
-        .unwrap();
-    vcx.run_until_parked();
-
-    click_selector(&mut vcx, "insp-loop-role");
-    window
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
+            assert!(app.foley_playing.contains("f-1"));
+            assert!(app.foley_playing.contains("f-2"));
+
+            // Moving the playing BGM track to the foley deck stops it and leaves it stopped there.
+            app.bgm_switch_track("b-1");
+            assert!(app.bgm_playing);
+            assert!(app.move_deck_track(TrackDeck::Bgm, "b-1"));
+            assert_eq!(app.last_error, None);
+            assert!(!app.bgm_playing);
+            assert_eq!(app.bgm_selected_track_id.as_deref(), Some("b-2"));
             assert_eq!(
-                app.desired_config.inputs[b1_idx].loop_audio_role(),
-                Some(LoopAudioRole::Bgm)
+                deck_support::track_ids(&app.desired_config, TrackDeck::Bgm),
+                ["b-2"]
             );
-            assert_eq!(app.file_loop_playing.get("b-1"), Some(&false));
+            assert_eq!(
+                deck_support::track_ids(&app.desired_config, TrackDeck::Foley).len(),
+                3
+            );
+            assert_eq!(app.foley_playing.len(), 2);
+
+            // Undo and redo move the track back and forth without stopping the foley loops.
             assert!(app.undo_config());
             assert_eq!(
-                app.desired_config.inputs[b1_idx].loop_audio_role(),
-                Some(LoopAudioRole::Foley)
+                deck_support::track_ids(&app.desired_config, TrackDeck::Bgm),
+                ["b-1", "b-2"]
             );
-            assert!(app.undo_config());
+            assert!(app.redo_config());
             assert_eq!(
-                app.desired_config.inputs[b1_idx].loop_audio_role(),
-                Some(LoopAudioRole::Bgm)
+                deck_support::track_ids(&app.desired_config, TrackDeck::Bgm),
+                ["b-2"]
             );
+            assert_eq!(app.foley_playing.len(), 2);
         })
         .unwrap();
 
@@ -404,14 +307,7 @@ fn adr0213_i6_a2_three_card_responsive_geometry_and_budget_constraints(
     let wav = dir.join("f.wav");
     write_test_wav(&wav);
     let mut cfg = base_config();
-    let mut f1 = InputDevice::new("f-1", "Rain");
-    f1.source_kind = InputSourceKind::LoopAudio;
-    f1.audio_file = Some(AudioFileSourceConfig {
-        path: wav.to_string_lossy().to_string(),
-        auto_play: false,
-        role: LoopAudioRole::Foley,
-    });
-    cfg.inputs.push(f1);
+    deck_support::add_foley_track(&mut cfg, "f-1", "Rain", wav.to_string_lossy());
     save_config(&cfg_path, &cfg).unwrap();
 
     // 1. Wide (1280x800): 3 columns left-to-right.

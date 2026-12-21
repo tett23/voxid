@@ -291,15 +291,11 @@ impl VoxidApp {
             let Some(str_id) = bridge.channel_config_id(cid) else {
                 return;
             };
-            let prev_inputs_len = self.desired_config.inputs.len();
             if let Err(err) = bridge.remove_device(&str_id) {
                 self.last_error = Some(err.to_string());
                 return;
             }
             self.sync_desired_from_bridge();
-            if self.desired_config.inputs.len() != prev_inputs_len {
-                self.bgm_playing = false;
-            }
             self.last_error = None;
             return;
         }
@@ -1059,35 +1055,31 @@ impl VoxidApp {
             self.state.audio_status = bridge.status();
         }
         self.project_selected_monitor_device_idx();
-        let had_invalid_selection = self
-            .bgm_selected_track_id
-            .as_deref()
-            .is_some_and(|selected| !self.desired_config.is_loop_audio_input_enabled(selected));
+        let bgm_deck = &self.desired_config.bgm_deck;
         if self
             .bgm_selected_track_id
             .as_deref()
-            .is_none_or(|selected| !self.desired_config.is_loop_audio_input_enabled(selected))
+            .is_none_or(|selected| !bgm_deck.has_track(selected))
         {
-            self.bgm_selected_track_id = self
-                .desired_config
-                .bgm_deck
-                .active_track_id
-                .as_deref()
-                .filter(|id| self.desired_config.is_loop_audio_input_enabled(id))
-                .map(str::to_string)
-                .or_else(|| {
-                    self.desired_config
-                        .inputs
-                        .iter()
-                        .find(|d| d.enabled && d.is_bgm_loop_audio())
-                        .map(|d| d.id.clone())
-                });
+            self.bgm_selected_track_id = initial_bgm_selection(bgm_deck);
         }
-        if had_invalid_selection || !self.is_bgm_deck_enabled() {
+        // The engine keeps decks playing across edits, except when the playing track or the
+        // deck's enabled input goes away (ADR 0223).
+        let playing_track_gone = self
+            .bgm_playing_track_id
+            .as_deref()
+            .is_some_and(|id| !bgm_deck.has_track(id));
+        if playing_track_gone || !self.is_bgm_deck_enabled() {
             self.bgm_playing = false;
+            self.bgm_playing_track_id = None;
         }
-        self.file_loop_playing
-            .retain(|id, _| self.desired_config.inputs.iter().any(|d| d.id == *id));
+        if self.is_foley_deck_enabled() {
+            let tracks = &self.desired_config.foley_loops.tracks;
+            self.foley_playing
+                .retain(|id| tracks.iter().any(|t| t.id == *id));
+        } else {
+            self.foley_playing.clear();
+        }
     }
 
     /// Increments the cached node graph revision so [`GraphRenderCache`] invalidates on the next render (ADR 0181).

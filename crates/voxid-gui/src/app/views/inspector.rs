@@ -376,245 +376,74 @@ impl VoxidApp {
                         }));
                     content = content
                         .child(header)
-                        .when_some(
-                            file_source_info,
-                            |col, (str_id, kind, path_opt)| match kind {
-                                InputSourceKind::LoopAudio => {
-                                    let playing = self
-                                        .file_loop_playing
-                                        .get(&str_id)
-                                        .copied()
-                                        .unwrap_or(false);
-                                    let is_foley = self
-                                        .desired_config
-                                        .inputs
-                                        .iter()
-                                        .find(|d| d.id == str_id)
-                                        .is_some_and(|d| d.is_foley_loop_audio());
-                                    let role_label = if is_foley {
-                                        "Role: Foley"
-                                    } else {
-                                        "Role: BGM"
-                                    };
-                                    col.child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .min_w(px(0.0))
-                                                    .overflow_hidden()
-                                                    .text_xs()
-                                                    .text_color(rgb(TEXT_MUTED))
-                                                    .child(format!(
-                                                        "Loop WAV: {}",
-                                                        path_opt.as_deref().unwrap_or("(none)")
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_wrap()
-                                                    .flex_shrink_0()
-                                                    .gap_1()
-                                                    .child(
-                                                        small_toggle(
-                                                            "insp-loop-play",
-                                                            if playing { "Stop" } else { "Play" },
-                                                            playing,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.toggle_loop_channel(cid);
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        small_toggle(
-                                                            "insp-loop-role",
-                                                            role_label,
-                                                            is_foley,
-                                                        )
-                                                        .debug_selector(|| {
-                                                            "insp-loop-role".to_string()
-                                                        })
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.toggle_loop_audio_role(cid);
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        small_toggle(
-                                                            "insp-loop-mode",
-                                                            "Loop",
-                                                            true,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.toggle_file_loop_mode(
-                                                                    cid, false,
-                                                                );
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    ),
+                        .when_some(file_source_info, |col, (str_id, kind)| match kind {
+                            InputSourceKind::SeQueue => {
+                                let status = self
+                                    .cached_se_queue_statuses
+                                    .iter()
+                                    .find(|q| q.queue_id == str_id);
+                                let summary = status.as_ref().map_or_else(
+                                    || format!("SE Queue: {str_id} (0 active, 0 queued)"),
+                                    |q| {
+                                        format!(
+                                            "SE Queue: {} ({} active, {} queued)",
+                                            q.name, q.active, q.queued
+                                        )
+                                    },
+                                );
+                                let qid = str_id.clone();
+                                col.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child(summary),
+                                        )
+                                        .child(
+                                            small_toggle("insp-se-clr", "Clear", false).on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.clear_se_queue(&qid);
+                                                    cx.notify();
+                                                }),
                                             ),
-                                    )
-                                }
-                                InputSourceKind::OneShotAudio => {
-                                    let id_for_pad = str_id.clone();
-                                    col.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div().text_xs().text_color(rgb(TEXT_MUTED)).child(
-                                                    format!(
-                                                        "One-Shot WAV: {}",
-                                                        path_opt.as_deref().unwrap_or("(none)")
-                                                    ),
-                                                ),
+                                        ),
+                                )
+                            }
+                            InputSourceKind::SystemAudio => {
+                                let mute_direct = self.is_system_audio_mute_direct(cid);
+                                col.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child("System Audio"),
+                                        )
+                                        .child(
+                                            small_toggle(
+                                                "insp-sys-mute-direct",
+                                                "Mute OS Direct",
+                                                mute_direct,
                                             )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .gap_1()
-                                                    .child(
-                                                        small_toggle(
-                                                            "insp-sfx-trig",
-                                                            "Trigger",
-                                                            false,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.trigger_one_shot_channel(cid);
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        small_toggle(
-                                                            "insp-add-to-se-pad",
-                                                            "Add to SE Pad",
-                                                            false,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.start_add_oneshot_input_as_se_button(
-                                                                    &id_for_pad,
-                                                                );
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        small_toggle(
-                                                            "insp-oneshot-loop",
-                                                            "Loop",
-                                                            false,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.toggle_file_loop_mode(
-                                                                    cid, true,
-                                                                );
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        small_toggle(
-                                                            "insp-sfx-stop",
-                                                            "Stop",
-                                                            false,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.stop_file_channel(cid);
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                    ),
-                                            ),
-                                    )
-                                }
-                                InputSourceKind::SeQueue => {
-                                    let status = self
-                                        .cached_se_queue_statuses
-                                        .iter()
-                                        .find(|q| q.queue_id == str_id);
-                                    let summary = status.as_ref().map_or_else(
-                                        || format!("SE Queue: {str_id} (0 active, 0 queued)"),
-                                        |q| {
-                                            format!(
-                                                "SE Queue: {} ({} active, {} queued)",
-                                                q.name, q.active, q.queued
-                                            )
-                                        },
-                                    );
-                                    let qid = str_id.clone();
-                                    col.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(TEXT_MUTED))
-                                                    .child(summary),
-                                            )
-                                            .child(
-                                                small_toggle("insp-se-clr", "Clear", false)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.clear_se_queue(&qid);
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                }
-                                InputSourceKind::SystemAudio => {
-                                    let mute_direct = self.is_system_audio_mute_direct(cid);
-                                    col.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(TEXT_MUTED))
-                                                    .child("System Audio"),
-                                            )
-                                            .child(
-                                                small_toggle(
-                                                    "insp-sys-mute-direct",
-                                                    "Mute OS Direct",
-                                                    mute_direct,
-                                                )
-                                                .debug_selector(|| {
-                                                    "insp-sys-mute-direct".to_string()
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                            .debug_selector(|| "insp-sys-mute-direct".to_string())
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
                                                     this.toggle_system_audio_mute_direct(cid);
                                                     cx.notify();
-                                                })),
+                                                }),
                                             ),
-                                    )
-                                }
-                                _ => col,
-                            },
-                        )
+                                        ),
+                                )
+                            }
+                            _ => col,
+                        })
                         .child(
                             div()
                                 .flex()

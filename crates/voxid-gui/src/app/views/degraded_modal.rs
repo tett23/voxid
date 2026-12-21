@@ -314,7 +314,9 @@ impl VoxidApp {
                             )
                         }),
                     FaultedSourceKind::MasterOutput => Some((None, PickerKind::MonitorDevice)),
-                    FaultedSourceKind::SeButton => None,
+                    FaultedSourceKind::SeButton
+                    | FaultedSourceKind::BgmTrack
+                    | FaultedSourceKind::FoleyTrack => None,
                 };
                 let Some((replace_cid, picker_kind)) = resolved else {
                     self.degraded_diagnosis_modal.feedback =
@@ -349,7 +351,13 @@ impl VoxidApp {
                     return false;
                 };
                 let state_action = match source_kind {
-                    FaultedSourceKind::Input => StateAction::SetInputAudioFile {
+                    FaultedSourceKind::BgmTrack => StateAction::SetTrackAudioFile {
+                        deck: TrackDeck::Bgm,
+                        id: source_id,
+                        path,
+                    },
+                    FaultedSourceKind::FoleyTrack => StateAction::SetTrackAudioFile {
+                        deck: TrackDeck::Foley,
                         id: source_id,
                         path,
                     },

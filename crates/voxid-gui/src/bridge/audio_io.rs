@@ -737,11 +737,11 @@ impl GuiEngineBridge {
         if let Some(driver) = &mut self.io_driver {
             self.backend_warnings.extend(driver.take_warnings());
         }
-        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
         let mut warnings = core::mem::take(&mut self.backend_warnings);
         for w in &warnings {
             crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, w.clone());
         }
+        warnings.append(&mut self.notices);
         // The attached daemon's driver warnings arrive in the cached `IoDiagnostics`; they
         // are already in `recent_io_warnings`, so only the unseen ones are returned (ADR 0111,
         // root ADR 0226). File-source load failures stay in diagnostics only.

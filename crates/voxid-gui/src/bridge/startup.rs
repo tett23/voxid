@@ -37,6 +37,8 @@ pub(crate) struct PreparedBridgeReinit {
     config_path: PathBuf,
     runtime_dir: PathBuf,
     info: Box<AttachedDaemonInfo>,
+    /// Set when loading `config.toml` moved file inputs to decks (root ADR 0223).
+    migration: Option<voxid::config::MigrationReport>,
     test_daemon: Option<TestDaemon>,
 }
 
@@ -355,9 +357,14 @@ impl GuiEngineBridge {
             config_path,
             runtime_dir,
             info,
+            migration,
             test_daemon,
         } = prepared;
-        Self::new_attached(config_path, runtime_dir, *info, test_daemon)
+        let mut bridge = Self::new_attached(config_path, runtime_dir, *info, test_daemon);
+        if let Some(report) = migration {
+            bridge.announce_migration(&report);
+        }
+        bridge
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -367,10 +374,11 @@ impl GuiEngineBridge {
         autostart_timeout: Duration,
         spawn_daemon: impl FnOnce(&Path, &Path, bool) -> Result<(), EngineError>,
     ) -> Result<PreparedBridgeReinit, EngineError> {
-        let loaded = vfs::load_config(&config_path)
+        let loaded = vfs::load_config_with_report(&config_path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let config_exists = loaded.is_some();
-        let config = loaded.unwrap_or_default().normalized();
+        let (config, migration) = loaded.unwrap_or_default();
+        let config = config.normalized();
         config
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -381,6 +389,7 @@ impl GuiEngineBridge {
                 config_path,
                 runtime_dir,
                 info: Box::new(info),
+                migration: migration.clone(),
                 test_daemon: None,
             }
         };
@@ -546,6 +555,7 @@ impl GuiEngineBridge {
             profiles,
             config_profiles,
             backend_warnings: Vec::new(),
+            notices: Vec::new(),
             recent_io_warnings: std::collections::VecDeque::new(),
             last_attached_status: std::sync::Mutex::new(None),
             last_attached_io_diagnostics: None,
@@ -680,6 +690,7 @@ impl GuiEngineBridge {
             profiles: Vec::new(),
             config_profiles: Vec::new(),
             backend_warnings: Vec::new(),
+            notices: Vec::new(),
             recent_io_warnings: std::collections::VecDeque::new(),
             #[cfg(not(target_family = "wasm"))]
             last_attached_status: std::sync::Mutex::new(None),

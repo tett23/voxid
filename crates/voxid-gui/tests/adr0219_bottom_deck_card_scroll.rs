@@ -4,6 +4,8 @@
 //! narrow/single-column double-scroll prevention.
 #![cfg(not(target_arch = "wasm32"))]
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,9 +16,8 @@ use gpui::{
 };
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
-    AudioAssetCategory, AudioFileSourceConfig, DECK_HEIGHT_DEFAULT_PX, DECK_HEIGHT_MIN_PX,
-    InputDevice, InputSourceKind, LoopAudioRole, OutputDevice, SeButtonConfig, SeQueueConfig,
-    VoxidConfig,
+    AudioAssetCategory, DECK_HEIGHT_DEFAULT_PX, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind,
+    OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
 use voxid::fs::save_config;
 use voxid_gui::app::{DECK_OUTER_PADDING_Y_PX, NarrowReflowPane, SidebarTab, VoxidApp};
@@ -373,27 +374,23 @@ fn adr0219_i1_i2_a1_buttons_visible_bgm_and_foley_cards_scroll_at_min_height(
 
     // Multiple BGM tracks.
     for i in 1..=3 {
-        let mut bgm = InputDevice::new(format!("bgm-{i}"), format!("BGM Track {i}"));
-        bgm.source_kind = InputSourceKind::LoopAudio;
-        bgm.audio_file = Some(AudioFileSourceConfig {
-            path: wav.display().to_string(),
-            auto_play: false,
-            role: LoopAudioRole::Bgm,
-        });
-        cfg.inputs.push(bgm);
+        deck_support::add_bgm_track(
+            &mut cfg,
+            format!("bgm-{i}"),
+            format!("BGM Track {i}"),
+            wav.display().to_string(),
+        );
     }
     // Multiple Foley tracks.
     for i in 1..=3 {
-        let mut foley = InputDevice::new(format!("foley-{i}"), format!("Foley Loop {i}"));
-        foley.source_kind = InputSourceKind::LoopAudio;
-        foley.audio_file = Some(AudioFileSourceConfig {
-            path: wav.display().to_string(),
-            auto_play: false,
-            role: LoopAudioRole::Foley,
-        });
-        cfg.inputs.push(foley);
+        deck_support::add_foley_track(
+            &mut cfg,
+            format!("foley-{i}"),
+            format!("Foley Loop {i}"),
+            wav.display().to_string(),
+        );
     }
-    // Multiple SE queues + pads + OneShotAudio input.
+    // Multiple SE queues + pads.
     for q in 1..=2 {
         let qid = format!("q-{q}");
         let mut qi = InputDevice::new(&qid, format!("Queue {q}"));
@@ -414,14 +411,6 @@ fn adr0219_i1_i2_a1_buttons_visible_bgm_and_foley_cards_scroll_at_min_height(
             });
         }
     }
-    let mut os = InputDevice::new("os-1", "Shot 1");
-    os.source_kind = InputSourceKind::OneShotAudio;
-    os.audio_file = Some(AudioFileSourceConfig {
-        path: wav.display().to_string(),
-        auto_play: false,
-        role: LoopAudioRole::Bgm,
-    });
-    cfg.inputs.push(os);
 
     save_config(&cfg_path, &cfg).unwrap();
 
@@ -458,13 +447,6 @@ fn adr0219_i1_i2_a1_buttons_visible_bgm_and_foley_cards_scroll_at_min_height(
         "se-pad-list must not collapse to 0 px at min deck height (got {pad_list:?})"
     );
 
-    // Scroll se-queues-card to reach se-oneshot-trig-os-1 and trigger it.
-    let (se_card, trig_btn) =
-        scroll_until_center_visible(&mut vcx, "se-queues-card", "se-oneshot-trig-os-1");
-    assert_center_within_vertical("se-oneshot-trig-os-1", trig_btn, "se-queues-card", se_card);
-    assert_wcag_target_size("se-oneshot-trig-os-1", trig_btn);
-    click_selector(&mut vcx, "se-oneshot-trig-os-1");
-
     // Scroll bgm-deck-card to reach bgm-deck-play and click it.
     let (bgm_card, bgm_play) =
         scroll_until_center_visible(&mut vcx, "bgm-deck-card", "bgm-deck-play");
@@ -484,12 +466,7 @@ fn adr0219_i1_i2_a1_buttons_visible_bgm_and_foley_cards_scroll_at_min_height(
     assert_wcag_target_size("foley-play-foley-3", foley_play);
     click_selector(&mut vcx, "foley-play-foley-3");
     let foley_playing = window
-        .update(&mut vcx, |app, _, _| {
-            app.file_loop_playing
-                .get("foley-3")
-                .copied()
-                .unwrap_or(false)
-        })
+        .update(&mut vcx, |app, _, _| app.foley_playing.contains("foley-3"))
         .unwrap();
     assert!(foley_playing, "clicking foley-play-foley-3 must start loop");
 
@@ -509,22 +486,18 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
     let mut cfg = VoxidConfig::default();
     cfg.outputs.push(OutputDevice::new("main", "Main"));
     for i in 1..=2 {
-        let mut bgm = InputDevice::new(format!("bgm-{i}"), format!("BGM {i}"));
-        bgm.source_kind = InputSourceKind::LoopAudio;
-        bgm.audio_file = Some(AudioFileSourceConfig {
-            path: wav.display().to_string(),
-            auto_play: false,
-            role: LoopAudioRole::Bgm,
-        });
-        cfg.inputs.push(bgm);
-        let mut foley = InputDevice::new(format!("foley-{i}"), format!("Foley {i}"));
-        foley.source_kind = InputSourceKind::LoopAudio;
-        foley.audio_file = Some(AudioFileSourceConfig {
-            path: wav.display().to_string(),
-            auto_play: false,
-            role: LoopAudioRole::Foley,
-        });
-        cfg.inputs.push(foley);
+        deck_support::add_bgm_track(
+            &mut cfg,
+            format!("bgm-{i}"),
+            format!("BGM {i}"),
+            wav.display().to_string(),
+        );
+        deck_support::add_foley_track(
+            &mut cfg,
+            format!("foley-{i}"),
+            format!("Foley {i}"),
+            wav.display().to_string(),
+        );
     }
     save_config(&cfg_path, &cfg).unwrap();
 

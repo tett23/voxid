@@ -227,8 +227,8 @@ impl GuiEngineBridge {
         if self.last_written_toml.as_deref() == Some(raw_text) {
             return ConfigReloadOutcome::Ignored;
         }
-        let next = match VoxidConfig::from_toml_str(raw_text) {
-            Ok(cfg) => cfg,
+        let (next, migration) = match VoxidConfig::from_toml_str_with_report(raw_text) {
+            Ok(loaded) => loaded,
             Err(err) => {
                 return ConfigReloadOutcome::Rejected(format!(
                     "failed to parse config.toml: {err}"
@@ -240,6 +240,9 @@ impl GuiEngineBridge {
         }
         let norm = next.normalized();
         if norm == self.config.normalized() {
+            if let Some(report) = migration {
+                self.announce_migration(&report);
+            }
             return ConfigReloadOutcome::Ignored;
         }
 
@@ -261,7 +264,20 @@ impl GuiEngineBridge {
             }
         }
 
+        if let Some(report) = migration {
+            self.announce_migration(&report);
+        }
         ConfigReloadOutcome::Applied { ui_layout_changed }
+    }
+
+    /// Tells the user what the root ADR 0223 migration moved, and schedules a save so that the
+    /// next start finds a migrated `config.toml`. The save keeps a copy of the original text.
+    pub(super) fn announce_migration(&mut self, report: &voxid::config::MigrationReport) {
+        self.notices.push(report.summary());
+        // A daemon older than ADR 0223 still reports file inputs, which cannot be saved.
+        if !voxid::config::has_file_audio_inputs(&self.config.inputs) {
+            self.mark_dirty();
+        }
     }
 
     /// Flushes pending debounced `config.toml` saves if `SAVE_DEBOUNCE` (5 s) has elapsed.

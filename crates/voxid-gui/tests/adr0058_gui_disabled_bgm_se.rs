@@ -1,6 +1,8 @@
 //! Integration tests for ADR 0058: disabling BGM deck and SE pads/shortcuts in GUI
-//! when no matching enabled `LoopAudio` or `SeQueue` input is configured
+//! when no matching enabled `BgmDeck` or `SeQueue` input is configured
 //! (docs/adr/0058-disable-bgm-se-when-no-matching-input.md).
+
+mod deck_support;
 
 use std::fs;
 use std::path::PathBuf;
@@ -8,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::AppContext as _;
 use voxid::config::{
-    AudioFileSourceConfig, BgmTransitionMode, InputDevice, InputSourceKind, OutputDevice,
-    SeButtonConfig, SeQueueConfig, VoxidConfig,
+    BgmTransitionMode, InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig,
+    VoxidConfig,
 };
 use voxid::fs::{load_config, save_config};
 use voxid_gui::app::VoxidApp;
@@ -46,22 +48,15 @@ fn make_empty_inputs_config() -> VoxidConfig {
     }
 }
 
-fn make_disabled_loop_audio_config() -> VoxidConfig {
+fn make_disabled_bgm_deck_config() -> VoxidConfig {
     let mut cfg = make_empty_inputs_config();
-    let mut bgm = InputDevice::new("bgm-1", "BGM 1");
-    bgm.source_kind = InputSourceKind::LoopAudio;
-    bgm.enabled = false;
-    bgm.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm1.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    cfg.inputs = vec![bgm];
+    deck_support::add_bgm_track(&mut cfg, "bgm-1", "BGM 1", "bgm1.wav");
+    cfg.inputs[0].enabled = false;
     cfg
 }
 
-fn make_enabled_loop_audio_config() -> VoxidConfig {
-    let mut cfg = make_disabled_loop_audio_config();
+fn make_enabled_bgm_deck_config() -> VoxidConfig {
+    let mut cfg = make_disabled_bgm_deck_config();
     cfg.inputs[0].enabled = true;
     cfg
 }
@@ -113,7 +108,7 @@ fn make_partial_se_config() -> VoxidConfig {
 }
 
 #[gpui::test]
-fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_loop_audio(cx: &mut gpui::TestAppContext) {
+fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::TestAppContext) {
     // 1. Empty inputs: BGM deck disabled with reason message, operations suppressed.
     let dir_empty = temp_dir("bgm-empty");
     let cfg_path_empty = dir_empty.join("config.toml");
@@ -131,7 +126,7 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_loop_audio(cx: &mut gpui::Tes
         assert!(!this.is_bgm_deck_enabled());
         assert_eq!(
             this.bgm_deck_disabled_reason(),
-            Some("Add a Loop Audio input to enable BGM Deck")
+            Some("Add a BGM Deck input to enable BGM Deck")
         );
 
         let initial_mode = this.bgm_transition_mode;
@@ -158,10 +153,10 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_loop_audio(cx: &mut gpui::Tes
         assert!(!this.bgm_playing);
     });
 
-    // 2. Disabled LoopAudio input: still disabled.
+    // 2. Disabled BgmDeck input: still disabled.
     let dir_dis = temp_dir("bgm-disabled");
     let cfg_path_dis = dir_dis.join("config.toml");
-    save_config(&cfg_path_dis, &make_disabled_loop_audio_config()).unwrap();
+    save_config(&cfg_path_dis, &make_disabled_bgm_deck_config()).unwrap();
 
     let app_dis = cx.new(|ctx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(
@@ -175,7 +170,7 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_loop_audio(cx: &mut gpui::Tes
         assert!(!this.is_bgm_deck_enabled());
         assert_eq!(
             this.bgm_deck_disabled_reason(),
-            Some("Add a Loop Audio input to enable BGM Deck")
+            Some("Add a BGM Deck input to enable BGM Deck")
         );
         this.bgm_play();
         assert!(!this.bgm_playing);
@@ -183,10 +178,10 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_loop_audio(cx: &mut gpui::Tes
         assert!(!this.bgm_playing);
     });
 
-    // 3. Enabled LoopAudio input: BGM deck enabled and operations succeed.
+    // 3. Enabled BgmDeck input: BGM deck enabled and operations succeed.
     let dir_en = temp_dir("bgm-enabled");
     let cfg_path_en = dir_en.join("config.toml");
-    save_config(&cfg_path_en, &make_enabled_loop_audio_config()).unwrap();
+    save_config(&cfg_path_en, &make_enabled_bgm_deck_config()).unwrap();
 
     let app_en = cx.new(|ctx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(

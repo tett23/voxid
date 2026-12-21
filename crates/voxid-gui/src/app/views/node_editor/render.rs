@@ -688,14 +688,6 @@ impl crate::app::VoxidApp {
             this.drop_channel_on_node_editor(dragged.channel_id, pos);
             cx.notify();
         }))
-        .drag_over::<DraggedAsset>(|style, _, _, _| {
-            style.border_1().border_color(rgb(ACCENT_GREEN))
-        })
-        .on_drop(cx.listener(|this, dragged: &DraggedAsset, window, cx| {
-            let pos = this.canvas_drop_position(window);
-            this.drop_asset_on_node_editor(dragged, pos);
-            cx.notify();
-        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {

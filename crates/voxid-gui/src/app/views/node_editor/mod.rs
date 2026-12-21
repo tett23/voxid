@@ -14,7 +14,6 @@ use gpui::{
     Pixels, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, quad,
     rgb, size,
 };
-use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioGraphConfig, BINAURAL_MAX_ELEVATION_DEG, BINAURAL_MIN_ELEVATION_DEG,
     BUILT_IN_VOICE_PRESETS, BinauralDirectionPreset, BinauralMode, GraphEdgeConfig,

@@ -6,7 +6,7 @@ use voxid::config::{
     HowlingProtectionMode, InputChannelMode, InputSoloMode, MixerSend, ParametricEqConfig,
     SendTap as ConfigSendTap, VoxidConfig,
 };
-use voxid::edit::{self, ChannelReorderTarget, DeviceKind, EditError};
+use voxid::edit::{self, ChannelReorderTarget, DeviceKind, EditError, TrackDeck};
 use voxid::engine::EngineError;
 use voxid::group_sync::{sync_endpoint_groups_from_channel_groups, validate_group_sync_invariants};
 use voxid::ui_state::{clamp_delay_ms, clamp_gain_db};
@@ -62,10 +62,24 @@ pub enum StateAction {
         name: Option<String>,
         driver_device: Option<String>,
     },
-    /// Replaces `audio_file.path` of an existing file-source input channel (ADR 0197).
-    SetInputAudioFile {
+    /// Replaces the file of an existing BGM deck track or foley loop (ADR 0197, ADR 0223).
+    SetTrackAudioFile {
+        deck: TrackDeck,
         id: String,
         path: String,
+    },
+    /// Removes a BGM deck track by `id`, keeping the BGM Deck input (ADR 0215, ADR 0223).
+    RemoveBgmTrack {
+        id: String,
+    },
+    /// Removes a foley loop track by `id`, keeping the Foley Loops input (ADR 0223).
+    RemoveFoleyTrack {
+        id: String,
+    },
+    /// Moves a track from `from` to the other deck, adding that deck's input if missing (ADR 0223).
+    MoveTrack {
+        from: TrackDeck,
+        id: String,
     },
     /// Replaces `asset_path` of an existing SE button (ADR 0197).
     SetSeButtonAudioFile {
@@ -379,22 +393,18 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             }
             validate_and_normalize(next)
         }
-        StateAction::SetInputAudioFile { id, path } => {
-            let mut next = current.clone();
-            let Some(dev) = next.inputs.iter_mut().find(|d| d.id == id) else {
-                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
-            };
-            if let Some(ref mut file_cfg) = dev.audio_file {
-                file_cfg.path = path;
-            } else {
-                dev.audio_file = Some(voxid::config::AudioFileSourceConfig {
-                    path,
-                    auto_play: true,
-                    role: voxid::config::LoopAudioRole::Bgm,
-                });
-            }
-            validate_and_normalize(next)
+        StateAction::SetTrackAudioFile { deck, id, path } => {
+            edit::set_track_path(current, deck, &id, &path).map_err(map_edit_err)
         }
+        StateAction::RemoveBgmTrack { id } => {
+            edit::remove_track(current, TrackDeck::Bgm, &id).map_err(map_edit_err)
+        }
+        StateAction::RemoveFoleyTrack { id } => {
+            edit::remove_track(current, TrackDeck::Foley, &id).map_err(map_edit_err)
+        }
+        StateAction::MoveTrack { from, id } => edit::move_track(current, from, &id)
+            .map(|(next, _)| next)
+            .map_err(map_edit_err),
         StateAction::SetSeButtonAudioFile { id, path } => {
             let mut next = current.clone();
             let Some(btn) = next.se_buttons.iter_mut().find(|b| b.id == id) else {

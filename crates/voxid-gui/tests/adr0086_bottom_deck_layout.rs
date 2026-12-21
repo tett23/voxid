@@ -2,6 +2,8 @@
 //! narrow-width wrapping, Stream Deck Bridge status, always-visible SE search box,
 //! collapsible SE panel, and `deck-height-divider` drag preservation.
 
+mod deck_support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,8 +13,8 @@ use gpui::{
     px, size,
 };
 use voxid::config::{
-    AudioFileSourceConfig, DECK_HEIGHT_MAX_PX, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind,
-    LocalBridgeConfig, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
+    DECK_HEIGHT_MAX_PX, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind, LocalBridgeConfig,
+    OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
 use voxid::fs::save_config;
 use voxid_gui::app::VoxidApp;
@@ -55,21 +57,7 @@ fn allocate_ephemeral_port() -> u16 {
 }
 
 fn rich_deck_config(se_button_count: usize, bridge_enabled: bool) -> VoxidConfig {
-    let mut bgm1 = InputDevice::new("bgm-1", "Chill Lo-Fi");
-    bgm1.source_kind = InputSourceKind::LoopAudio;
-    bgm1.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm1.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    let mut bgm2 = InputDevice::new("bgm-2", "Battle Theme");
-    bgm2.source_kind = InputSourceKind::LoopAudio;
-    bgm2.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm2.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    let mut inputs = vec![bgm1, bgm2];
+    let mut inputs = Vec::new();
     let se_queues = vec![
         SeQueueConfig {
             id: "q-jingle".to_string(),
@@ -92,14 +80,6 @@ fn rich_deck_config(se_button_count: usize, bridge_enabled: bool) -> VoxidConfig
         input.source_kind = InputSourceKind::SeQueue;
         inputs.push(input);
     }
-    let mut oneshot = InputDevice::new("os-1", "Clap");
-    oneshot.source_kind = InputSourceKind::OneShotAudio;
-    oneshot.audio_file = Some(AudioFileSourceConfig {
-        path: "foley1.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    inputs.push(oneshot);
 
     let se_buttons = (0..se_button_count)
         .map(|i| SeButtonConfig {
@@ -115,7 +95,7 @@ fn rich_deck_config(se_button_count: usize, bridge_enabled: bool) -> VoxidConfig
         })
         .collect();
 
-    VoxidConfig {
+    let mut cfg = VoxidConfig {
         outputs: vec![OutputDevice::new("main", "Main")],
         inputs,
         se_queues,
@@ -130,7 +110,10 @@ fn rich_deck_config(se_button_count: usize, bridge_enabled: bool) -> VoxidConfig
             auth_token: None,
         },
         ..VoxidConfig::default()
-    }
+    };
+    deck_support::add_bgm_track(&mut cfg, "bgm-1", "Chill Lo-Fi", "bgm1.wav");
+    deck_support::add_bgm_track(&mut cfg, "bgm-2", "Battle Theme", "bgm2.wav");
+    cfg
 }
 
 #[gpui::test]
@@ -185,9 +168,6 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
     let _ = vcx
         .debug_bounds("se-pad-list")
         .expect("se-pad-list must render");
-    let _ = vcx
-        .debug_bounds("se-oneshot-strip")
-        .expect("se-oneshot-strip must render");
 
     assert!(
         bgm_card.right() <= se_card.left(),
@@ -220,7 +200,6 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
         "se-filter-all",
         "se-pad-se-000",
         "se-clr-q-jingle",
-        "se-oneshot-trig-os-1",
     ] {
         let b = vcx
             .debug_bounds(sel)
@@ -321,7 +300,6 @@ fn adr0086_i2_i3_a2_a3_empty_compact_collapse_and_divider_drag(cx: &mut gpui::Te
     assert!(vcx.debug_bounds("se-page-prev").is_some());
     assert!(vcx.debug_bounds("se-page-next").is_some());
     assert!(vcx.debug_bounds("se-pad-list").is_some());
-    assert!(vcx.debug_bounds("se-oneshot-strip").is_some());
 
     // Collapse SE panel
     click_selector(&mut vcx, "se-panel-collapse");

@@ -16,7 +16,6 @@ use notify::Watcher as _;
 
 use voxid::asset_catalog::{
     AssetScanOptions, AudioAssetCatalog, AudioAssetEntry, normalize_asset_path,
-    resolve_drop_loop_role, resolve_drop_source_kind,
 };
 use voxid::catalog::{
     AudioSourceCatalog, CatalogSnapshot, NativeAudioSourceCatalog, add_input_from_catalog,
@@ -27,9 +26,9 @@ use voxid::config::{
     AudioGraphConfig, BgmDeckConfig, BgmTransitionMode, BinauralMode, BuiltInVoicePreset,
     ConfigProfile, DEFAULT_SE_QUEUE_CAPACITY, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
     GraphNodeKind, GraphPortRef, GroupKind, HowlingProtectionMode, InputChannelMode, InputSoloMode,
-    InputSourceKind, LoopAudioRole, MixerSend, NodePosition, OutputTargetKind, RecordingTarget,
-    SeButtonConfig, SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig,
-    SpeakerBaseline, UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+    InputSourceKind, MixerSend, NodePosition, OutputTargetKind, RecordingTarget, SeButtonConfig,
+    SeQueueConfig, SendTap as ConfigSendTap, SidechainDuckingConfig, SpeakerBaseline,
+    UiLayoutConfig, VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
 };
 #[cfg(not(target_family = "wasm"))]
 use voxid::driver::WindowsDriverProbe;
@@ -43,7 +42,7 @@ use voxid::driver::{
     SystemAudioPermission, SystemAudioPermissionProvider, SystemSettingsOpener, SystemSettingsPane,
     evaluate_preflight,
 };
-use voxid::edit::{self, ChannelReorderTarget, DeviceKind, DuckingRuleUpdate};
+use voxid::edit::{self, ChannelReorderTarget, DeviceKind, DuckingRuleUpdate, TrackDeck};
 use voxid::engine::audio_edit::AudioExportFormat;
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, MAX_DUCKING_RULES, RuntimeMode,
@@ -219,6 +218,8 @@ pub struct GuiEngineBridge {
     profiles: Vec<VoiceProfileConfig>,
     config_profiles: Vec<ConfigProfile>,
     backend_warnings: Vec<String>,
+    /// Messages for the user that do not indicate degraded audio.
+    notices: Vec<String>,
     recent_io_warnings: std::collections::VecDeque<String>,
     #[cfg(not(target_family = "wasm"))]
     last_attached_status: std::sync::Mutex<Option<AudioEngineStatus>>,
