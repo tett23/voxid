@@ -145,6 +145,7 @@ Commands:
   record          Manage audio recording and output directory
   ducking         Manage sidechain ducking rules
   bgm             Control the BGM deck playback and fade transitions
+  foley           Manage foley loop tracks played through the Foley Loops input
   se              Trigger and inspect independent FIFO SE queues
   obs             Manage OBS WebSocket v5 scene-triggered preset switching
   help            Show human-readable or AI-structured help for voxid commands
@@ -181,9 +182,6 @@ Commands:
   phase     Toggle input phase inversion
   delay     Set input delay compensation in milliseconds
   bypass    Toggle input voice conversion bypass
-  trigger   Trigger playback from the beginning of a file audio source
-  stop      Stop playback of a file audio source
-  play      Start or stop a loop audio source
 
 Options:
   -h, --help  Print help
