@@ -279,6 +279,7 @@ pub struct AudioEngineRuntime {
     recording_telemetry: Arc<RecordingTelemetry>,
     preview_cursor_frames: Arc<AtomicU64>,
     preview_playing: Arc<AtomicBool>,
+    preview_load_seq: Arc<AtomicU64>,
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     recording_consumer: Option<RecordingConsumer>,
     #[cfg(feature = "fs")]
@@ -316,6 +317,7 @@ impl AudioEngineRuntime {
         let se_queue_telemetry = graph.se_queue_telemetry().to_vec();
         let preview_cursor_frames = graph.preview_cursor_frames();
         let preview_playing = graph.preview_playing();
+        let preview_load_seq = graph.preview_load_seq();
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         let se_slot_assignments = initial_se_slot_assignments(&norm);
         let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
@@ -358,6 +360,7 @@ impl AudioEngineRuntime {
             recording_telemetry,
             preview_cursor_frames,
             preview_playing,
+            preview_load_seq,
             recording_consumer: Some(rec_rx),
             #[cfg(feature = "fs")]
             recording_writer: None,
@@ -478,6 +481,12 @@ impl AudioEngineRuntime {
     #[must_use]
     pub fn is_preview_playing(&self) -> bool {
         self.preview_playing.load(Ordering::Acquire)
+    }
+
+    /// Returns how many `LoadPreviewClip` commands the audio thread has consumed (root ADR 0230).
+    #[must_use]
+    pub fn preview_load_seq(&self) -> u64 {
+        self.preview_load_seq.load(Ordering::Acquire)
     }
 
     /// Returns a shared handle to the foley preview cursor counter (ADR 0063).
