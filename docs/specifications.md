@@ -535,7 +535,7 @@ CLI は `voxid chain`（`export`、`import <FILE|->`、`--map <SLOT=DEV_ID>`、`
 `features/` が `bridge/` から参照してよいのは `crate::bridge::GuiEngineBridge` だけで、それも関数の引数の `&GuiEngineBridge` か `&mut GuiEngineBridge` としてだけ使う。`features/` の型は `GuiEngineBridge` を欄に持たず、`features/` の関数は `GuiEngineBridge` を作らず返さないので、持ち主は `app/` の `VoxidApp` だけである。`features/` のテスト（`tests.rs`）はこの制限を受けない。
 `bridge/` は `features/` と `app/` を参照しない。ただし、`bridge/graph.rs` の `GuiEngineBridge::move_node_group` が `crate::node_editor::layout_group_members` を呼ぶ 1 か所は、例外として残している。
 `features/` は各機能の状態と純粋ロジック（グラフの幾何とレイアウト、パラメータ、`WaveformEditorSession`、チェーンのダイアログ状態）を持ち、`VoxidApp` に結びつく描画と操作のアダプタ（`impl VoxidApp`）は `app/views/node_editor/`、`app/views/foley_editor.rs`、および `app/views/chain_ui.rs` に置く。移行中の互換のため、`voxid_gui::node_editor`、`voxid_gui::foley_editor`、および `voxid_gui::chain_ui` は `features/` の再エクスポートとして残す。SVG アイコン定義は `ui/icons.rs` に置き、`voxid_gui::icons` はその再エクスポートとして残す。
-埋め込み IPC サーバー、ローカルブリッジ、OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc`）と遅延保存（`flush_debounced_save`）のポンプは `app/lifecycle.rs` の `pump_engine_io` が受け持つ（[ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
+OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc`）と遅延保存（`flush_debounced_save`）のポンプは `app/lifecycle.rs` の `pump_engine_io` が受け持つ（[ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
 `pump_engine_io` を呼ぶのは、同じファイルの `spawn_engine_io_pump` が起こすタイマーだけである。このタイマーは UI の tick（`UI_TICK_INTERVAL_MS`）とは別の定数 `ENGINE_IO_PUMP_INTERVAL_MS`（`33` ms）ごとに、`window_visible` を見ずに回り、`cx.notify()` を呼ばない。ポンプが変えた表示にかかわる状態は、次の `tick_ui` が拾う。`tick_ui` と `tick_waveform` はポンプを呼ばない（[root ADR 0228](adr/0228-engine-io-pump-on-its-own-timer.md)）。
 `poll_ipc` は Unix の対象にだけあるので、Windows のポンプは遅延保存だけを行い、`wasm` のポンプは何もしない。
 
