@@ -501,6 +501,8 @@ pub struct VoxidApp {
     pub(crate) marquee_select: Option<((f32, f32), (f32, f32))>,
     pub(crate) group_rename_input: Option<(String, String, gpui::FocusHandle)>,
     window_activation_observed: bool,
+    /// Number of `pump_engine_io` calls (root ADR 0228 `I2`, `I3`).
+    engine_io_pump_count: u64,
     last_recording_elapsed_sec: Option<u64>,
     pub split_ratio: f32,
     pub eq_panel_height_px: f32,
@@ -529,6 +531,8 @@ pub struct VoxidApp {
     last_hidden_status_poll_ms: Option<u64>,
     pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
     pub quit_confirmation: Option<QuitConfirmationState>,
+    /// Open restart-GUI-while-recording confirmation (root ADR 0227).
+    pub gui_restart_confirmation: Option<crate::quit_guard::GuiRestartConfirmationPlan>,
     pub ui: WorkspaceUiState,
     pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
     pub group_sync_conflict_modal: Option<GroupSyncConflictModalState>,
@@ -1037,6 +1041,11 @@ impl Render for VoxidApp {
                     root = root.child(self.render_quit_confirmation_modal(confirm, cx));
                 }
             }
+            OverlayKind::GuiRestartConfirmation => {
+                if let Some(plan) = self.gui_restart_confirmation.clone() {
+                    root = root.child(self.render_gui_restart_confirmation_modal(plan, cx));
+                }
+            }
         }
 
         if let Some(tooltip_overlay) = self.render_tooltip_overlay(window) {
@@ -1251,8 +1260,9 @@ impl VoxidApp {
         let mut output_monitor_enabled = HashMap::new();
         let (producer, consumer) = WaveformRing::new(WAVEFORM_RING_CAPACITY);
 
-        // Periodic 33 ms (~30 fps) frame tick to feed demo telemetry, poll IPC/saves,
-        // and drain the SPSC ring. Only notifies GPUI when UI-visible state changed.
+        // Periodic 33 ms (~30 fps) frame tick to feed demo telemetry and drain the SPSC ring.
+        // Only notifies GPUI when UI-visible state changed. The engine IO pump (IPC, OBS,
+        // I/O stall recovery, debounced save) runs on its own timer (root ADR 0228).
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1269,6 +1279,7 @@ impl VoxidApp {
             }
         })
         .detach();
+        Self::spawn_engine_io_pump(cx);
 
         let target = if cfg!(target_family = "wasm") {
             RuntimeTarget::BrowserDemo
@@ -1638,6 +1649,7 @@ impl VoxidApp {
             marquee_select: None,
             group_rename_input: None,
             window_activation_observed: false,
+            engine_io_pump_count: 0,
             last_recording_elapsed_sec,
             split_ratio: ui_layout.split_ratio,
             eq_panel_height_px: ui_layout.eq_panel_height_px,
@@ -1666,6 +1678,7 @@ impl VoxidApp {
             last_hidden_status_poll_ms: None,
             restart_confirmation: None,
             quit_confirmation: None,
+            gui_restart_confirmation: None,
             ui: WorkspaceUiState::default(),
             degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
             group_sync_conflict_modal: None,

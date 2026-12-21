@@ -244,6 +244,7 @@ impl VoxidApp {
         source: QuitRequestSource,
         predicates: &[QuitGuardPredicate],
     ) -> QuitRequestOutcome {
+        let _ = self.cancel_gui_restart();
         if self.quit_committed {
             let mode = if self.stop_engine_on_exit {
                 QuitTargetMode::StopEngine
@@ -378,6 +379,7 @@ impl VoxidApp {
                 }
                 crate::tray::TrayDispatchOutcome::None
             }
+            crate::tray::TrayAction::RestartGui => self.request_gui_restart(),
             crate::tray::TrayAction::QuitGuiKeepDaemon => {
                 match self.request_quit(QuitRequestSource::TrayQuitGui) {
                     QuitRequestOutcome::Ignored => crate::tray::TrayDispatchOutcome::None,
@@ -401,6 +403,109 @@ impl VoxidApp {
                 }
             }
         }
+    }
+
+    /// Returns whether this process has committed to exit (ADR 0175, root ADR 0227).
+    #[must_use]
+    pub const fn is_quit_committed(&self) -> bool {
+        self.quit_committed
+    }
+
+    /// Whether `Restart GUI` may run now: not quitting, and enabled in the tray (root ADR 0227 section 2).
+    fn can_restart_gui(&self) -> bool {
+        !self.quit_committed && self.tray_menu_snapshot().restart_gui_enabled
+    }
+
+    /// Tray `Restart GUI`: confirms while a quit guard is active, otherwise asks the tray
+    /// loop to replace the process (root ADR 0227 sections 3 and 4).
+    fn request_gui_restart(&mut self) -> crate::tray::TrayDispatchOutcome {
+        if !self.can_restart_gui() {
+            return crate::tray::TrayDispatchOutcome::None;
+        }
+        if self.gui_restart_confirmation.is_some() {
+            self.restore_window_from_hidden();
+            return crate::tray::TrayDispatchOutcome::ShowGuiRestartConfirmation;
+        }
+        if self.quit_confirmation.is_some() || self.restart_confirmation.is_some() {
+            self.restore_window_from_hidden();
+            return crate::tray::TrayDispatchOutcome::ShowWindowFromTray;
+        }
+        let reasons =
+            evaluate_quit_guards(DEFAULT_QUIT_GUARD_PREDICATES, &self.quit_guard_context());
+        if let Some(plan) = crate::quit_guard::build_gui_restart_confirmation_plan(reasons) {
+            self.open_confirmation_overlay(OverlayState::GuiRestartConfirmation(plan));
+            self.restore_window_from_hidden();
+            return crate::tray::TrayDispatchOutcome::ShowGuiRestartConfirmation;
+        }
+        crate::tray::TrayDispatchOutcome::RestartGui
+    }
+
+    /// Dismisses the restart-GUI confirmation (root ADR 0227). Returns `true` when one was open.
+    pub fn cancel_gui_restart(&mut self) -> bool {
+        let had = self.gui_restart_confirmation.take().is_some();
+        if had && matches!(self.ui.overlay, OverlayState::GuiRestartConfirmation(_)) {
+            self.ui.close_overlay();
+        }
+        had
+    }
+
+    /// Flushes pending `config.toml` changes, launches the replacement GUI, and commits
+    /// this process to exit. Returns `true` only when the launch succeeded (root ADR 0227).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn execute_gui_restart<L: crate::gui_restart::GuiRestartLauncher + ?Sized>(
+        &mut self,
+        launcher: &mut L,
+    ) -> bool {
+        let _ = self.dispatch_effect(BridgeEffect::FlushPendingSave);
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(err) => {
+                self.last_error = Some(format!("Failed to restart GUI: {err}"));
+                return false;
+            }
+        };
+        let command = crate::gui_restart::plan_gui_restart_command(
+            exe,
+            std::env::args_os().skip(1).collect(),
+            std::process::id(),
+        );
+        if let Err(err) = launcher.launch(&command) {
+            self.last_error = Some(format!("Failed to restart GUI: {err}"));
+            return false;
+        }
+        self.commit_restart_exit();
+        true
+    }
+
+    /// `Restart GUI` button of the confirmation: re-checks the enablement and launches
+    /// without re-evaluating the guards (root ADR 0227 section 3).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn confirm_gui_restart<L: crate::gui_restart::GuiRestartLauncher + ?Sized>(
+        &mut self,
+        launcher: &mut L,
+    ) -> bool {
+        let _ = self.cancel_gui_restart();
+        if !self.can_restart_gui() {
+            return false;
+        }
+        self.execute_gui_restart(launcher)
+    }
+
+    /// Detaches from the daemon without stopping it and commits to exit, as
+    /// `DetachAndExitProcess` does (root ADR 0227 section 4).
+    #[cfg(not(target_family = "wasm"))]
+    fn commit_restart_exit(&mut self) {
+        self.stop_engine_on_exit = false;
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.shutdown()
+        {
+            self.last_error = Some(err.to_string());
+        }
+        self.quit_confirmation = None;
+        self.restart_confirmation = None;
+        self.gui_restart_confirmation = None;
+        self.ui.close_overlay();
+        self.quit_committed = true;
     }
 
     /// Drains pending actions from `backend`, applies them to `VoxidApp`, and pushes the updated snapshot (ADR 0164, ADR 0174, ADR 0185).

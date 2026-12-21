@@ -1,6 +1,6 @@
 # ADR 0033: GUI の条件付き再描画と 30 fps スロットリング
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 3.","by":["docs/adr/0228-engine-io-pump-on-its-own-timer.md"],"kind":"replace"},{"part":"不変条件 / I3","by":["docs/adr/0228-engine-io-pump-on-its-own-timer.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0225: コアと GUI のモジュールの責務と依存の向き（モジュール責務監査の第一段）
 
-Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3.","by":["docs/adr/0229-allow-features-to-depend-on-bridge-facade.md"],"kind":"replace"},{"part":"実装すること / 4.","by":["docs/adr/0228-engine-io-pump-on-its-own-timer.md"],"kind":"replace"},{"part":"指示者が決める点 / 2","by":["docs/adr/0228-engine-io-pump-on-its-own-timer.md"],"kind":"replace"},{"part":"指示者が決める点 / 3","by":["docs/adr/0229-allow-features-to-depend-on-bridge-facade.md"],"kind":"replace"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md"]}
 
 ## 文脈
 

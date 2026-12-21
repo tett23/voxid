@@ -1,6 +1,8 @@
 //! Window lifecycle callback registration extracted from `Render::render`
 //! (root ADR 0178 Phase 4).
 
+use std::time::Duration;
+
 use gpui::{Context, Window};
 
 use super::{VoxidApp, quit_controller};
@@ -54,14 +56,38 @@ pub fn attach_window(app: &mut VoxidApp, window: &mut Window, cx: &mut Context<V
     .detach();
 }
 
+/// Period of the engine IO pump timer (root ADR 0228 `I4`). Kept separate from
+/// `UI_TICK_INTERVAL_MS` so the pump does not follow the UI tick.
+pub const ENGINE_IO_PUMP_INTERVAL_MS: u64 = 33;
+
 impl VoxidApp {
+    /// Starts the engine IO pump timer: every `ENGINE_IO_PUMP_INTERVAL_MS` it calls
+    /// `pump_engine_io`, regardless of window visibility, without `cx.notify()` (root ADR 0228).
+    /// UI-visible changes made by the pump are picked up by the next `tick_ui`.
+    pub(crate) fn spawn_engine_io_pump(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(ENGINE_IO_PUMP_INTERVAL_MS))
+                    .await;
+                let updated = this.update(cx, |app, _| app.pump_engine_io());
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Pumps the engine-facing work that is not waveform rendering: OBS events, monitor
     /// switch, and I/O stall recovery (`poll_ipc`), then the debounced config save (root ADR
     /// 0178 `lifecycle.rs`, ADR 0072, ADR 0124). IPC requests are served only by the daemon
     /// (root ADR 0226).
     ///
-    /// `tick_waveform` still calls this first, so the pump keeps the same cadence and order.
-    pub(crate) fn pump_engine_io(&mut self) {
+    /// Only the `spawn_engine_io_pump` timer calls this outside tests (root ADR 0228 `I1`).
+    /// Every call increments `engine_io_pump_count`, even without a bridge.
+    pub fn pump_engine_io(&mut self) {
+        self.engine_io_pump_count = self.engine_io_pump_count.saturating_add(1);
         if let Some(bridge) = &mut self.bridge {
             #[cfg(not(target_family = "wasm"))]
             bridge.poll_ipc();
@@ -69,5 +95,10 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
             }
         }
+    }
+
+    /// Number of `pump_engine_io` calls since the app was created (root ADR 0228).
+    pub fn engine_io_pump_count(&self) -> u64 {
+        self.engine_io_pump_count
     }
 }

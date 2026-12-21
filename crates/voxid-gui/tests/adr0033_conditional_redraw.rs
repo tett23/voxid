@@ -131,7 +131,9 @@ fn adr0033_i2_a2_unfrozen_active_buckets_tick_waveform_returns_true(cx: &mut gpu
 }
 
 #[gpui::test]
-fn adr0033_i1_i3_a3_ipc_save_and_loading_or_recording_dirty_flag(cx: &mut gpui::TestAppContext) {
+fn adr0033_i1_a3_adr0228_i2_ipc_save_and_loading_or_recording_dirty_flag(
+    cx: &mut gpui::TestAppContext,
+) {
     let dir = temp_dir("a3");
     let cfg_path = dir.join("config.toml");
     save_config(&cfg_path, &sample_config()).unwrap();
@@ -140,7 +142,8 @@ fn adr0033_i1_i3_a3_ipc_save_and_loading_or_recording_dirty_flag(cx: &mut gpui::
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir));
 
     app.update(cx, |this, _cx| {
-        // I3 / A3: Debounced save flushes on ticks even when frozen (tick_waveform returns false).
+        // A3 / root ADR 0228 I2: the engine IO pump flushes the debounced save even when frozen
+        // (tick_waveform still returns false).
         this.state.set_frozen(true);
         let op_id = this
             .state
@@ -150,6 +153,7 @@ fn adr0033_i1_i3_a3_ipc_save_and_loading_or_recording_dirty_flag(cx: &mut gpui::
         // Wait past LOADING_THRESHOLD_MS (500 ms), then backdate past SAVE_DEBOUNCE (5 s).
         std::thread::sleep(Duration::from_millis(520));
         this.backdate_dirty_for_test(SAVE_DEBOUNCE);
+        this.pump_engine_io();
         assert!(!this.tick_waveform());
         let saved = load_config(&cfg_path).unwrap().unwrap();
         assert!((saved.inputs[0].gain_db - (-6.0)).abs() < 1e-4);
