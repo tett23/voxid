@@ -1,6 +1,6 @@
 # ADR 0228: エンジンの IO のポンプを UI の tick から外し、独自のタイマーで回す
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
