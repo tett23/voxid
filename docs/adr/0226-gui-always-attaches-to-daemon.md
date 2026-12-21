@@ -1,6 +1,6 @@
 # ADR 0226: voxid-gui は常に常駐デーモンへ接続する（EmbeddedInGui の廃止）
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0192-degraded-status-diagnosis-and-recovery-ui.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md","docs/adr/0225-module-responsibilities-and-layering.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0192-degraded-status-diagnosis-and-recovery-ui.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md","docs/adr/0225-module-responsibilities-and-layering.md"]}
 
 ## 文脈
 
