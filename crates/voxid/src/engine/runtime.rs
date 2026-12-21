@@ -30,7 +30,7 @@ use crate::recording::{
     RecordingTelemetry,
 };
 #[cfg(feature = "fs")]
-use crate::recording::{RecordingSummary, RecordingWriter};
+use crate::recording::{RECORDING_WAVEFORM_RING_BUCKETS, RecordingSummary, RecordingWriter};
 use crate::telemetry::{AudioEngineStatus, WaveformBucket, WaveformConsumer, WaveformRing};
 
 use super::compiled_graph::{
@@ -294,6 +294,8 @@ pub struct AudioEngineRuntime {
     graph_return_rx: GraphReturnConsumer,
     file_return_rx: FileClipReturnConsumer,
     wf_rx: WaveformConsumer,
+    /// Buckets of the running or last recording (root ADR 0237).
+    recording_wf_rx: Option<WaveformConsumer>,
     graph: Option<AudioGraph>,
     howling_telemetry: Arc<HowlingGuardTelemetry>,
     recording_telemetry: Arc<RecordingTelemetry>,
@@ -377,6 +379,7 @@ impl AudioEngineRuntime {
             graph_return_rx,
             file_return_rx,
             wf_rx,
+            recording_wf_rx: None,
             graph: Some(graph),
             howling_telemetry,
             recording_telemetry,
@@ -976,9 +979,13 @@ impl AudioEngineRuntime {
         self.profiler_aggregator.to_chrome_trace_json()
     }
 
-    /// Drains all available [`WaveformBucket`]s from the SPSC telemetry ring.
-    pub fn drain_waveform_buckets(&mut self, f: impl FnMut(WaveformBucket)) {
-        self.wf_rx.drain_into(f);
+    /// Drains all available [`WaveformBucket`]s from the SPSC telemetry ring, then those of
+    /// the running or last recording (root ADR 0237).
+    pub fn drain_waveform_buckets(&mut self, mut f: impl FnMut(WaveformBucket)) {
+        self.wf_rx.drain_into(&mut f);
+        if let Some(rx) = &mut self.recording_wf_rx {
+            rx.drain_into(f);
+        }
     }
 
     /// Validates a new TOML configuration string and hot-reloads it if valid.
@@ -1369,7 +1376,8 @@ impl AudioEngineRuntime {
         let consumer = self.recording_consumer.take().ok_or_else(|| {
             EngineError::InvalidConfig("recording consumer is unavailable".to_string())
         })?;
-        let writer = RecordingWriter::start(consumer, &output_dir)?;
+        let (waveform_tx, waveform_rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS);
+        let writer = RecordingWriter::start_with_waveform(consumer, &output_dir, waveform_tx)?;
         let path_str = writer.path().display().to_string();
         if let Err(err) = self.send_command(EngineCommand::StartRecording { tap }) {
             if let Ok((restored, _)) = writer.stop() {
@@ -1378,6 +1386,7 @@ impl AudioEngineRuntime {
             return Err(err);
         }
         self.recording_writer = Some(writer);
+        self.recording_wf_rx = Some(waveform_rx);
         self.prev_recording_output_path = self.recording_output_path.replace(path_str.clone());
         Ok(path_str)
     }

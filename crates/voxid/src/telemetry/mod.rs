@@ -19,6 +19,10 @@ pub const WAVEFORM_RING_CAPACITY: usize = 8_192;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ChannelId(pub u32);
 
+/// ID of the buckets made from the samples written to a recording (root ADR 0237).
+/// Distinct from every input (from 0) and output bus (from 10,000).
+pub const RECORDING_CHANNEL_ID: ChannelId = ChannelId(u32::MAX);
+
 /// オーディオ I/O ドライバのクロック駆動モード (ADR 0022)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
