@@ -195,6 +195,21 @@ fn adr0156_a4_i4_attached_client_forwards_node_enabled_and_bypass_via_ipc() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Pushes the bridge's edits to the attached daemon through `config.toml` and `ReloadConfig`,
+/// then checks that the daemon config equals the bridge config. The daemon replaces the
+/// in-process runtime that this test compared before root ADR 0226.
+fn assert_daemon_converged(bridge: &mut GuiEngineBridge) {
+    bridge.flush_pending_save().unwrap();
+    assert!(matches!(
+        bridge.send_ipc_request_for_test(IpcRequest::ReloadConfig),
+        IpcResponse::Ok
+    ));
+    assert_eq!(
+        bridge.runtime_config_for_test().as_ref(),
+        Some(bridge.config())
+    );
+}
+
 #[test]
 fn adr0156_a5_i5_bridge_and_runtime_config_stay_synchronized() {
     let dir = temp_dir("a5");
@@ -207,17 +222,17 @@ fn adr0156_a5_i5_bridge_and_runtime_config_stay_synchronized() {
 
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, rt_dir).unwrap();
     assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);
-    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+    assert_daemon_converged(&mut bridge);
 
-    // Disable mic input -> runtime.config() must reflect disabled state immediately.
+    // Disable mic input -> the daemon config converges to the disabled state.
     bridge.set_input_enabled(ChannelId(0), false).unwrap();
     assert!(!bridge.config().inputs[0].enabled);
-    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+    assert_daemon_converged(&mut bridge);
 
-    // Re-enable mic input -> runtime.config() must reflect enabled state immediately.
+    // Re-enable mic input -> the daemon config converges to the enabled state.
     bridge.set_input_enabled(ChannelId(0), true).unwrap();
     assert!(bridge.config().inputs[0].enabled);
-    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+    assert_daemon_converged(&mut bridge);
 
     let rec_dir = dir.join("rec");
     fs::create_dir_all(&rec_dir).unwrap();
@@ -231,7 +246,7 @@ fn adr0156_a5_i5_bridge_and_runtime_config_stay_synchronized() {
         })
         .unwrap_or_default();
 
-    // Disable output bus and toggle graph node -> bridge.config() and runtime.config() stay synced.
+    // Disable output bus and toggle graph node -> bridge.config() and the daemon config converge.
     bridge
         .save_recording_settings(
             Some(rec_dir.display().to_string()),
@@ -240,20 +255,20 @@ fn adr0156_a5_i5_bridge_and_runtime_config_stay_synchronized() {
             },
         )
         .unwrap();
-    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+    assert_daemon_converged(&mut bridge);
 
     bridge
         .set_bus_enabled(ChannelId(OUTPUT_CHANNEL_ID_OFFSET), false)
         .unwrap();
     assert!(!bridge.config().outputs[0].enabled);
-    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+    assert_daemon_converged(&mut bridge);
 
     bridge.set_graph_node_enabled("n-out", true).unwrap();
     assert!(bridge.config().outputs[0].enabled);
-    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+    assert_daemon_converged(&mut bridge);
 
     bridge.set_graph_node_bypass("n-gain", true).unwrap();
-    assert_eq!(bridge.runtime_config(), Some(bridge.config()));
+    assert_daemon_converged(&mut bridge);
 
     // Recording on the re-enabled OutputBus target succeeds with the synced runtime config.
     let started = bridge

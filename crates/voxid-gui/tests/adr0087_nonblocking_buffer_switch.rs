@@ -157,9 +157,10 @@ fn adr0087_i1_i2_a1_a2_real_worker_switch_and_adr0072_persistence(cx: &mut gpui:
         })
         .unwrap();
     vcx.run_until_parked();
-    click_selector(&mut vcx, "buffer-preset-128");
 
-    // Edit another setting while switch is in flight (or immediately) so pending_save == true.
+    // Edit another setting before the switch so pending_save == true when it runs. The
+    // attached daemon applies the switch synchronously (root ADR 0226), so an edit made
+    // after the click would land after the switch's save.
     window
         .update(&mut vcx, |app, _window, _cx| {
             if let Some(bridge) = app.bridge_mut() {
@@ -170,6 +171,7 @@ fn adr0087_i1_i2_a1_a2_real_worker_switch_and_adr0072_persistence(cx: &mut gpui:
             }
         })
         .unwrap();
+    click_selector(&mut vcx, "buffer-preset-128");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut completed = false;

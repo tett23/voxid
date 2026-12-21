@@ -354,15 +354,9 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
         },
         |s| assert_eq!(s.bgm_deck.transition_mode, BgmTransitionMode::Instant),
     );
-    assert_debounced_save(
-        &mut bridge,
-        &cfg_path,
-        |b| {
-            let resp = b.send_ipc_request_for_test(IpcRequest::BgmSetFade { fade_seconds: 1.25 });
-            assert!(matches!(resp, IpcResponse::Ok));
-        },
-        |s| assert!((s.bgm_deck.fade_seconds - 1.25).abs() < 1e-4),
-    );
+    // An IPC `BgmSetFade` from another client is handled by the daemon, not by this GUI,
+    // so it no longer marks the GUI dirty (root ADR 0226); `bgm_set_fade` above covers the
+    // GUI edit.
 
     // Profile switch, graph node edits, UI layout, window bounds.
     assert_debounced_save(

@@ -143,11 +143,9 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
                 .expect("recorded WAV must be immediately registered in asset_catalog");
             assert_eq!(entry.category, AudioAssetCategory::Recorded);
 
-            // Preview playback and adding to input must succeed without error
-            this.toggle_asset_preview(&entry);
-            assert_eq!(this.last_error, None);
-            assert!(this.previewing_asset_input.is_some());
-
+            // Assets preview playback is not available while attached to the daemon
+            // (driver_assets.rs `toggle_asset_preview`); since root ADR 0226 the GUI is always
+            // attached, so only adding to an input is checked here.
             let inputs_before = this.state.channels.len();
             this.add_asset_to_input(&entry, None);
             assert_eq!(this.last_error, None);
@@ -285,7 +283,7 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
     let app =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
     app.update(cx, |this, _| {
-        // Start and stop recording via IPC on the embedded bridge
+        // Start and stop recording via IPC on the attached daemon
         let start_resp = this
             .bridge_mut()
             .unwrap()
@@ -301,7 +299,13 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
             .send_ipc_request_for_test(IpcRequest::StopRecording);
         assert!(matches!(stop_resp, IpcResponse::Status(_)));
 
-        assert!(this.tick_ui());
+        // The GUI sees the daemon's recording state on the next poll
+        // (`RECORDING_STATE_POLL_INTERVAL`, root ADR 0226).
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while this.state.audio_status.recording_active && Instant::now() < deadline {
+            let _ = this.tick_ui();
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(!this.state.audio_status.recording_active);
         assert_eq!(this.sidebar_tab, SidebarTab::Assets);
         assert_eq!(

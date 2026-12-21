@@ -155,8 +155,9 @@ Run the headless audio routing daemon
 Usage: voxid run [OPTIONS]
 
 Options:
-      --foreground  Keep the audio engine attached to the foreground terminal
-  -h, --help        Print help
+      --foreground            Keep the audio engine attached to the foreground terminal
+      --allow-missing-config  Start with the default configuration in memory when config.toml is missing (the file is not created)
+  -h, --help                  Print help
 "
     );
 

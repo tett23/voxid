@@ -341,8 +341,6 @@ fn adr0178_a4_a7_cli_catalog_and_help_flags() {
         for token in [
             "--catalog",
             "--config",
-            "--embedded",
-            "--allow-embedded-fallback",
             "--render-tray-preview",
             "--help",
             "exclusive",
@@ -352,13 +350,33 @@ fn adr0178_a4_a7_cli_catalog_and_help_flags() {
                 "{flag} stdout missing `{token}`:\n{stdout}"
             );
         }
+        for removed in ["--embedded", "--allow-embedded-fallback"] {
+            assert!(
+                !stdout.contains(removed),
+                "{flag} stdout must not list `{removed}` (root ADR 0226):\n{stdout}"
+            );
+        }
+    }
+
+    for removed in [
+        &["--catalog", "--embedded"][..],
+        &["--catalog", "--allow-embedded-fallback"][..],
+    ] {
+        let output = Command::new(bin)
+            .args(removed)
+            .output()
+            .expect("run voxid-gui");
+        assert_eq!(output.status.code(), Some(1), "{removed:?} must exit 1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("root ADR 0226"),
+            "{removed:?} stderr must say the flag was removed:\n{stderr}"
+        );
     }
 
     for conflicting in [
-        &["--catalog", "--embedded"][..],
         &["--catalog", "--config", "/tmp/cfg.toml"][..],
         &["--catalog", "-c", "/tmp/cfg.toml"][..],
-        &["--catalog", "--allow-embedded-fallback"][..],
         &["--catalog", "--render-tray-preview", "/tmp/tray"][..],
     ] {
         let output = Command::new(bin)
