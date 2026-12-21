@@ -281,6 +281,41 @@ fn adr0070_i5_a2_external_drop_import_preserves_recording_output_dir_assets(
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The top bar shows `Stop (MM:SS)` from this value. An attached GUI must keep reading it from
+/// the daemon while the recording runs (ADR 0047, root ADR 0226).
+#[gpui::test]
+fn adr0047_attached_gui_advances_recording_elapsed_time(cx: &mut gpui::TestAppContext) {
+    let dir = temp_dir("elapsed");
+    let cfg_path = dir.join("config.toml");
+    save_config(&cfg_path, &sample_config(&dir.join("recorded"))).unwrap();
+
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
+    app.update(cx, |this, _| {
+        this.toggle_recording();
+        assert!(this.state.audio_status.recording_active);
+        this.recording_status_notice = Some("kept".into());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut redrawn = false;
+        while this.state.audio_status.recording_elapsed_ms < 1_000 && Instant::now() < deadline {
+            let dirty = this.tick_ui();
+            redrawn |= dirty && this.state.audio_status.recording_elapsed_ms >= 1_000;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(this.state.audio_status.recording_elapsed_ms >= 1_000);
+        assert!(redrawn, "a new second must redraw the top bar");
+        assert_eq!(
+            this.recording_status_notice.as_deref(),
+            Some("kept"),
+            "reading the elapsed time must not clear a notice"
+        );
+        this.toggle_recording();
+    });
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[gpui::test]
 fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("i6-a3");

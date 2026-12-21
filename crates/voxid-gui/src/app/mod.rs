@@ -99,7 +99,7 @@ use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
 };
 
-use crate::bridge::{ConfigReloadOutcome, GuiEngineBridge};
+use crate::bridge::{ConfigReloadOutcome, GuiEngineBridge, IpcRecordingUpdate};
 pub(in crate::app) use crate::degraded::{
     DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DiagnosisSeverity,
     diagnose_degraded_status,
@@ -2275,16 +2275,24 @@ impl VoxidApp {
             .as_ref()
             .is_some_and(|session| session.preview_playing);
         if let Some(bridge) = &mut self.bridge {
-            if let Some(status) = bridge.take_ipc_recording_update() {
-                if status.recording_active {
-                    self.state.audio_status = status;
-                    self.recording_status_notice = None;
-                } else {
-                    self.handle_recording_stopped(status);
+            match bridge.take_ipc_recording_update() {
+                Some(IpcRecordingUpdate::Changed(status)) => {
+                    if status.recording_active {
+                        self.state.audio_status = status;
+                        self.recording_status_notice = None;
+                    } else {
+                        self.handle_recording_stopped(status);
+                    }
+                    dirty = true;
                 }
-                dirty = true;
-            } else if bridge.is_runtime_recording_active() {
-                self.state.audio_status = bridge.status();
+                // A new second marks the root dirty below.
+                Some(IpcRecordingUpdate::Elapsed(ms)) => {
+                    self.state.audio_status.recording_elapsed_ms = ms;
+                }
+                None if bridge.is_runtime_recording_active() => {
+                    self.state.audio_status = bridge.status();
+                }
+                None => {}
             }
         }
         let current_rec = if self.state.audio_status.recording_active {

@@ -65,6 +65,15 @@ pub const fn resolve_external_drop_category(
 #[cfg(not(target_family = "wasm"))]
 pub const RECORDING_STATE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// What [`GuiEngineBridge::take_ipc_recording_update`] read from the attached daemon.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IpcRecordingUpdate {
+    /// The recording started, stopped, or moved to another file.
+    Changed(AudioEngineStatus),
+    /// The same recording is still running; its elapsed time in milliseconds.
+    Elapsed(u64),
+}
+
 impl GuiEngineBridge {
     /// Replaces the [`AudioSourceCatalog`] implementation (useful for mock testing). The
     /// replacement is used instead of the attached daemon's catalog.
@@ -887,10 +896,11 @@ impl GuiEngineBridge {
             .is_some_and(|rt| rt.status().recording_active)
     }
 
-    /// Returns the daemon status once when another IPC client changed the recording state or
-    /// output path (ADR 0070). Polls the attached daemon at most every
-    /// [`RECORDING_STATE_POLL_INTERVAL`] (root ADR 0226).
-    pub fn take_ipc_recording_update(&mut self) -> Option<AudioEngineStatus> {
+    /// Returns [`IpcRecordingUpdate::Changed`] once when another IPC client changed the recording
+    /// state or output path (ADR 0070), and [`IpcRecordingUpdate::Elapsed`] while a recording
+    /// runs. Polls the attached daemon at most every [`RECORDING_STATE_POLL_INTERVAL`]
+    /// (root ADR 0226).
+    pub fn take_ipc_recording_update(&mut self) -> Option<IpcRecordingUpdate> {
         #[cfg(not(target_family = "wasm"))]
         {
             if self.mode != RuntimeMode::AttachedClient || self.shut_down {
@@ -908,7 +918,13 @@ impl GuiEngineBridge {
             else {
                 return None;
             };
-            self.observe_recording_status(&status).then_some(status)
+            if self.observe_recording_status(&status) {
+                Some(IpcRecordingUpdate::Changed(status))
+            } else {
+                status
+                    .recording_active
+                    .then_some(IpcRecordingUpdate::Elapsed(status.recording_elapsed_ms))
+            }
         }
         #[cfg(target_family = "wasm")]
         None
