@@ -173,7 +173,7 @@ pub use self::views::waveform::{
     WaveformToolbarLayoutPlan, decimate_waveform_buckets, decimate_waveform_buckets_into,
     effective_waveform_bucket_count, format_waveform_time_window, linear_to_dbfs,
     meter_db_to_ratio, plan_waveform_render_budget, plan_waveform_toolbar_layout,
-    plan_waveform_toolbar_layout_with_buffer, waveform_max_columns,
+    plan_waveform_toolbar_layout_with_buffer, waveform_max_columns, waveform_meter_row_height_px,
 };
 
 pub use voxid::ui_state::SidebarTab;
@@ -2369,7 +2369,8 @@ pub(in crate::app) use self::views::top_bar::gain_db_from_bar_x;
 #[cfg(test)]
 pub(in crate::app) use self::views::top_bar::{gain_bar_ratio, vox_monogram_color_at};
 pub use self::views::waveform::{
-    METER_CLIP_THRESHOLD_DB, METER_MAX_DB, METER_MIN_DB, METER_SCALE_TICKS_DB,
+    METER_CLIP_THRESHOLD_DB, METER_FIXED_CHROME_PX, METER_IO_LABEL_FONT_PX, METER_MAX_DB,
+    METER_MIN_DB, METER_SCALE_LABEL_COUNT, METER_SCALE_LABEL_FONT_PX, METER_SCALE_TICKS_DB,
     WAVEFORM_COLUMN_STEP_COARSE_PX, WAVEFORM_COLUMN_STEP_DEFAULT_PX,
     WAVEFORM_COLUMN_STEP_DETAIL_PX, WAVEFORM_COLUMN_STEP_PX, WAVEFORM_FRAME_QUAD_BUDGET,
     WAVEFORM_TOOLBAR_SINGLE_ROW_MIN_WIDTH_PX, WAVEFORM_TOOLBAR_WITH_BUFFER_SINGLE_ROW_MIN_WIDTH_PX,
