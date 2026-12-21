@@ -1,6 +1,6 @@
 # ADR 0224: テストから開発者の常駐デーモンとその環境を隔離する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
