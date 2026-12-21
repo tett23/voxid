@@ -1,6 +1,6 @@
 # ADR 0222: 波形の再描画範囲の分離と波形の更新間隔の設定
 
-Status: proposed {"depends":["docs/adr/0033-gui-conditional-redraw-and-30fps-throttle.md","docs/adr/0035-waveform-column-decimation-and-true-peak-threshold.md","docs/adr/0088-design-principle-uninterrupted-waveform-continuity.md","docs/adr/0165-high-resolution-waveform-zoom-and-detail.md","docs/adr/0181-gui-view-switch-cpu-optimization.md"]}
+Status: accepted-pending {"depends":["docs/adr/0033-gui-conditional-redraw-and-30fps-throttle.md","docs/adr/0035-waveform-column-decimation-and-true-peak-threshold.md","docs/adr/0088-design-principle-uninterrupted-waveform-continuity.md","docs/adr/0165-high-resolution-waveform-zoom-and-detail.md","docs/adr/0181-gui-view-switch-cpu-optimization.md"]}
 
 ## 文脈
 
