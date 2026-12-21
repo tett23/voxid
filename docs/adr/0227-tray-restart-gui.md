@@ -1,6 +1,6 @@
 # ADR 0227: トレイのメニューから GUI プロセスを再起動する
 
-Status: proposed {"depends":["docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md","docs/adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
+Status: accepted-pending {"depends":["docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md","docs/adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
 
 ## 文脈
 
