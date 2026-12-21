@@ -296,7 +296,10 @@ pub fn run_headless_daemon_with(
     let virtual_shm_arena: Option<crate::backend::SharedShmArena> = None;
     let mut startup_warnings = Vec::new();
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-        let msg = format!("failed to load audio file for `{id}`: {err}");
+        let msg = format!(
+            "{}`{id}`: {err}",
+            crate::diagnostics::FILE_SOURCE_WARNING_PREFIX
+        );
         logger.warn("file_source", &msg);
         startup_warnings.push(msg);
     }

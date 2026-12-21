@@ -308,3 +308,13 @@ fn adr0226_unseen_warnings_returns_only_new_ring_entries() {
     );
     assert_eq!(unseen_warnings(&s(&["x"]), &s(&["y"])), s(&["y"]));
 }
+
+#[test]
+fn adr0226_file_source_warnings_are_classified() {
+    assert!(voxid::diagnostics::is_file_source_warning(
+        "failed to load audio file for `se-1`: missing"
+    ));
+    assert!(!voxid::diagnostics::is_file_source_warning(
+        "audio driver startup: output device not found; using timer fallback"
+    ));
+}

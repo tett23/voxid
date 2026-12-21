@@ -735,15 +735,16 @@ impl GuiEngineBridge {
         }
         // The attached daemon's driver warnings arrive in the cached `IoDiagnostics`; they
         // are already in `recent_io_warnings`, so only the unseen ones are returned (ADR 0111,
-        // root ADR 0226).
+        // root ADR 0226). File-source load failures stay in diagnostics only.
         #[cfg(not(target_family = "wasm"))]
         if let Some(diag) = &self.last_attached_io_diagnostics
             && !diag.recent_warnings.is_empty()
         {
-            warnings.extend(unseen_warnings(
-                &self.seen_daemon_warnings,
-                &diag.recent_warnings,
-            ));
+            warnings.extend(
+                unseen_warnings(&self.seen_daemon_warnings, &diag.recent_warnings)
+                    .into_iter()
+                    .filter(|w| !voxid::diagnostics::is_file_source_warning(w)),
+            );
             self.seen_daemon_warnings = diag.recent_warnings.clone();
         }
         warnings
